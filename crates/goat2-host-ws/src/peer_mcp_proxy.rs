@@ -772,6 +772,15 @@ async fn handle_peer_mcp_proxy_inner(
             });
             no_store_json(status, parsed)
         }
+        Err(err) if err.contains(goat2_host_secrets::ERR_OUTBOUND_SECRET_EGRESS_HELD) => {
+            no_store_json(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "code": goat2_host_secrets::ERR_OUTBOUND_SECRET_EGRESS_HELD,
+                    "message": err
+                }),
+            )
+        }
         Err(err) => no_store_json(
             StatusCode::BAD_GATEWAY,
             json!({ "code": "upstream_proxy_failed", "message": err }),

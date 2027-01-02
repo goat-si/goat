@@ -21,6 +21,10 @@ fn row(id: &str, driver: &str, ready: bool, models: Value) -> Value {
         "constraints": if ready { json!([]) } else { json!(["Provider instance is disabled."]) },
         "slotNumber": 1, "accountType": "oauth", "isDriverDefault": true, "paused": false,
         "accountHealth": {"status": "ok", "diagnosticReason": "Weekly limit at 40 percent"},
+        "usage": {
+            "checkedAt": "2026-12-24T07:45:04.191Z",
+            "windows": [{"id": "gemini-5h", "kind": "session", "label": "Gemini Bucket", "usedPercent": 40.0, "exhausted": false}],
+        },
         "credits": {"hasCredits": true, "unlimited": false, "balance": "12.50"}, "resetCredits": null,
         "version": "1.6.3", "catalogFetchedAt": "2026-12-24T07:45:04.191Z",
     })
@@ -177,6 +181,8 @@ fn account_details_stay_out() {
         "Team plan",
         "12.50",
         "Weekly limit",
+        "Gemini Bucket",
+        "gemini-5h",
         "oauth",
         "signed_in",
         "contextWindow",

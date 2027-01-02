@@ -28,7 +28,6 @@ use goat2_contracts::{
     BotChannelResult, BotId, SidecarBackpressurePolicy, SidecarSlotInput, SidecarSlotState,
     SidecarSlotView,
 };
-use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -99,13 +98,13 @@ impl SidecarCursorProvider for SidecarStateDb {
 /// Secret store file name of a slot's bearer token: a hash of `sidecar:<slot_id>:bearer`, so the
 /// name is portable (no `:` on Windows file systems).
 pub fn bearer_secret_name(slot_id: &str) -> String {
-    let digest = Sha256::digest(manifest::secret_ref(slot_id).as_bytes());
-    format!("sidecar-bearer-{}", gate::hex(&digest))
+    format!(
+        "sidecar-bearer-{}",
+        goat2_host_kit::primitives::sha256_hex(manifest::secret_ref(slot_id).as_bytes())
+    )
 }
 
-pub(crate) fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+pub(crate) use goat2_host_kit::primitives::now_ms_i64 as now_ms;
 
 /// The started bridge of each data dir. A manager opened again for the same dir (the host
 /// replacing its channels manager) must not leave the earlier bridge streaming the same slots.

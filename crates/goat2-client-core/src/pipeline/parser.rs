@@ -7,12 +7,7 @@ use super::types::{
     ThreadLifecycleEvent,
 };
 
-fn non_empty_str(val: Option<&Value>) -> Option<String> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
+use crate::text_util::non_empty_json_string as non_empty_str;
 
 fn extract_machine_id(obj: &Map<String, Value>) -> Option<String> {
     if let Some(m) = obj.get("machine") {

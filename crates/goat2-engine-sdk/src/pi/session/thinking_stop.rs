@@ -1,28 +1,39 @@
-//! Stops an engine whose model sends nothing but empty thinking.
+//! Stops an engine whose model is stuck in empty thinking or a streaming echo loop.
 use super::*;
 
 /// How long an engine may take to end the turn once it is told to stop.
 const SETTLE: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
 
-/// Tells the engine to stop `turn`, whose failure the translator already holds: the turn then ends with
-/// it as any other turn does. An engine that does not stop is ended.
-pub(super) fn stop_thinking_loop(
+/// Whether a stuck loop may terminate the engine process if the turn does not settle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoopStopPolicy {
+    /// Empty thinking loop: kill the process if the turn still refuses to settle.
+    KillIfStuck,
+    /// Echo loop breaker: abort only the degenerate response and never kill a live session.
+    ResponseOnly,
+}
+
+/// Tells the engine to stop `turn`, whose failure the translator already holds: clears queued
+/// prompts first (tolerating engines that reject `clear_queue`), then sends `abort`.
+pub(super) fn stop_loop_turn(
     turn: String,
+    fallback_reason: String,
+    policy: LoopStopPolicy,
     shared: Arc<StateLock>,
     client: Arc<Client>,
     tx: mpsc::UnboundedSender<EngineEvent>,
 ) {
     tokio::spawn(async move {
-        let asked = async {
-            client.call_bounded(json!({"type":"abort"}), SETTLE).await?;
-            // A message that waits behind the loop would start it again.
-            client
-                .call_bounded(json!({"type":"clear_queue"}), SETTLE)
-                .await?;
-            Ok::<_, CallError>(())
-        };
-        let asked = asked.await.is_ok();
+        // Best-effort clear queued prompts before aborting so a waiting prompt cannot restart the
+        // loop; always proceed to `abort` even if `clear_queue` is unsupported or times out.
+        let _ = client
+            .call_bounded(json!({"type":"clear_queue"}), SETTLE)
+            .await;
+        let aborted = client
+            .call_bounded(json!({"type":"abort"}), SETTLE)
+            .await
+            .is_ok();
         {
             let mut state = shared.lock().await;
             if state.turn.as_deref() != Some(turn.as_str()) {
@@ -33,7 +44,7 @@ pub(super) fn stop_thinking_loop(
                 start_probe(&mut state, shared.clone(), client.clone(), tx.clone()).await;
             }
         }
-        if asked {
+        if aborted {
             let ended = async {
                 while shared.lock().await.turn.as_deref() == Some(turn.as_str()) {
                     tokio::time::sleep(POLL).await;
@@ -47,9 +58,12 @@ pub(super) fn stop_thinking_loop(
         if state.exited || state.turn.as_deref() != Some(turn.as_str()) {
             return;
         }
-        let reason = goat2_engine_api::empty_thinking_failure(state.translator.name()).message;
-        state.fail_turn(&turn, &reason, &tx);
-        let process = state.exit(reason, &tx);
+        state.fail_turn(&turn, &fallback_reason, &tx);
+        if policy == LoopStopPolicy::ResponseOnly {
+            // Terminate only the degenerate response; keep the live session process open.
+            return;
+        }
+        let process = state.exit(fallback_reason, &tx);
         drop(state);
         if let Some(process) = process {
             process.lock().await.kill_group();

@@ -77,6 +77,7 @@ fn methods_match_the_prelude_export_list() {
         "tab_ws_frames",
         "tab_analyze",
         "tab_wait_for_function",
+        "tab_dom_settle",
         "tab_pdf",
         "tab_export_har",
         "tab_route",

@@ -65,12 +65,3 @@ pub(super) fn create_private_staging_file(path: &Path) -> std::io::Result<std::f
         .create_new(true)
         .open(path)
 }
-
-pub(super) fn format_sha256_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}

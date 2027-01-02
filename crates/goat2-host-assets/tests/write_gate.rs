@@ -315,12 +315,7 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, (Vec<u8>, std::tim
     out
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-}
+use goat2_host_kit::primitives::now_ms;
 
 /// Review R2 P1-2: an upload is refused before anything is staged when its thread's own write
 /// gate refuses (here a supported volume whose hot-log identity cannot be read, the thread's

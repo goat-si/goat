@@ -14,7 +14,14 @@ use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode};
 
+mod duty_vacuum;
 mod fts_heal;
+pub use duty_vacuum::{
+    DUTY_VACUUM_BATCH_PAGES, DUTY_VACUUM_MAX_BATCHES, DUTY_VACUUM_MAX_DURATION,
+    DUTY_VACUUM_MAX_REST, DUTY_VACUUM_REST_MULTIPLIER, DutyCycledStepOutcome,
+    DutyCycledVacuumConfig, DutyCycledVacuumReport, duty_cycled_incremental_vacuum,
+    duty_cycled_incremental_vacuum_with_sleeper, duty_cycled_vacuum_step, resolve_sqlite_wal_path,
+};
 pub use fts_heal::{FtsCheck, FtsHealth, heal_fts, is_damage};
 
 /// Default maximum combined SQLite main + WAL size (`32 GiB`) permitted before a destructive or
@@ -64,13 +71,12 @@ fn file_size_or_zero(path: &Path) -> Result<u64, MigrationPreflightError> {
     }
 }
 
-/// Returns `(db_bytes, wal_bytes)` for a SQLite file and its `-wal` sidecar.
+/// Returns `(db_bytes, wal_bytes)` for a SQLite file and its `-wal` sidecar (resolving
+/// symlinked DB paths so `<canonical>-wal` is inspected accurately).
 /// Missing files report `0`; all other filesystem errors fail closed.
 pub fn sqlite_db_and_wal_bytes(db_path: &Path) -> Result<(u64, u64), MigrationPreflightError> {
     let db_bytes = file_size_or_zero(db_path)?;
-    let mut wal_os = db_path.as_os_str().to_owned();
-    wal_os.push("-wal");
-    let wal_path = PathBuf::from(wal_os);
+    let wal_path = resolve_sqlite_wal_path(db_path);
     let wal_bytes = file_size_or_zero(&wal_path)?;
     Ok((db_bytes, wal_bytes))
 }
@@ -432,7 +438,7 @@ pub fn compact_deleted(path: &Path, free: u64) -> rusqlite::Result<Compacted> {
         }
         Err(_) => return Err(rusqlite::Error::InvalidPath(path.to_path_buf())),
     };
-    let wal = std::fs::metadata(path.with_extension("sqlite-wal")).map_or(0, |meta| meta.len());
+    let wal = std::fs::metadata(resolve_sqlite_wal_path(path)).map_or(0, |meta| meta.len());
     if free < size.saturating_add(wal).saturating_mul(2) {
         return Ok(Compacted::NoSpace);
     }

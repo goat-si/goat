@@ -416,6 +416,11 @@ impl ServerHandler for CircuitGuardedService {
                 && resolve_call_args(&args).is_ok_and(|(path, _)| {
                     entry(&path).is_some_and(|e| e["path"] == "host.status")
                 }));
+        let is_scheduler_status = path == Some("scheduler.status")
+            || (path == Some("surface.call")
+                && resolve_call_args(&args).is_ok_and(|(path, _)| {
+                    entry(&path).is_some_and(|e| e["path"] == "scheduler.status")
+                }));
         let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
         let outside_client = grant.client.clone();
         let caller_grant = grant.clone();
@@ -555,6 +560,9 @@ impl ServerHandler for CircuitGuardedService {
         }
         if is_host_status {
             outbound::compact_host_status(&mut result, max_bytes);
+        }
+        if is_scheduler_status {
+            outbound::compact_scheduler_status(&mut result, max_bytes);
         }
         let frame = result.is_ok()
             && framing_target.as_ref().is_some_and(|(p, _)| {

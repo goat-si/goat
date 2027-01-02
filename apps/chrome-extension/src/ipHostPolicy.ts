@@ -1,12 +1,13 @@
-// Pure IPv4/IPv6/SSRF/authority/hostname classification for UrlGuard and NetworkNavigationGuard.
-// Fail-closed defense for RFC1918, loopback, link-local, metadata, IPv6-mapped IPv4 (::ffff:),
-// NAT64 (64:ff9b::/96), ULA (fc00::/7), .local, .ts.net, single-label hostnames, and obfuscated forms.
+// Pure IPv4/IPv6/SSRF/authority/hostname classification and Layer 1 self-origin policy.
+// Blocks cloud metadata, GOAT control UI self-origins, and non-routable/obfuscated forms
+// while permitting user-reachable localhost/RFC1918/CGNAT/ULA/VPN sites.
 
 import { networkRanges } from "@goat2/secret-redaction";
 
 export type IpAddressClass = "public" | "private_or_loopback" | "metadata_or_link_local";
 
 const METADATA_HOSTS = new Set([
+  "metadata",
   "metadata.google.internal",
   "metadata.goog",
   "metadata.azure.internal",
@@ -14,15 +15,59 @@ const METADATA_HOSTS = new Set([
   "instance-data.ec2.internal",
 ]);
 
+const METADATA_HOST_SUFFIXES: readonly string[] = [
+  ".metadata.google.internal",
+  ".metadata.goog",
+  ".metadata.azure.internal",
+  ".instance-data.ec2.internal",
+];
+
 const PRIVATE_DNS_SUFFIXES: readonly string[] = [
   ".localhost",
   ".local",
   ".ts.net",
   ".home.arpa",
   ".internal",
+  ".corp",
+  ".lan",
+  ".intranet",
+  ".vpn",
+  ".private",
+  ".localdomain",
 ];
 
 const PRIVATE_EXACT_HOSTNAMES = new Set(["localhost", "local", "ts.net"]);
+
+/** Authoritative GOAT control UI hosted origins (docs.goat.si intentionally excluded). */
+export const GOAT_CONTROL_EXACT_HOSTS: ReadonlySet<string> = new Set([
+  "app.trygoat.ai",
+  "auth.trygoat.ai",
+  "relay.trygoat.ai",
+  "app.goat.si",
+  "pair.goat.si",
+  "goat2.app",
+]);
+
+export const GOAT_CONTROL_HOST_SUFFIXES: readonly string[] = [
+  ".app.trygoat.ai",
+  ".app.goat.si",
+  ".goat2.app",
+];
+
+/** Dedicated GOAT host HTTP/WS control ports (dev/nightly/stable), Vite UI dev port, and WS bridge port. */
+export const GOAT_CONTROL_PORTS: ReadonlySet<string> = new Set([
+  "3873",
+  "3874",
+  "3875",
+  "5733",
+  "17831",
+]);
+
+export const GOAT_CONTROL_SCHEMES: ReadonlySet<string> = new Set([
+  "goat2:",
+  "goat2-dev:",
+  "goat2-nightly:",
+]);
 
 export function normalizeHostToken(rawHost: string): string {
   const lower = rawHost.trim().toLowerCase().replace(/\.+$/u, "");
@@ -324,10 +369,17 @@ export function classifyIpAddress(rawIp: string): IpAddressClass | null {
   return null;
 }
 
+export function isMetadataHostname(rawHostname: string): boolean {
+  const host = normalizeHostToken(rawHostname);
+  if (host.length === 0) return false;
+  if (METADATA_HOSTS.has(host)) return true;
+  return METADATA_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
 export function classifyHostname(rawHostname: string): IpAddressClass {
   const host = normalizeHostToken(rawHostname);
   if (host.length === 0) return "private_or_loopback";
-  if (METADATA_HOSTS.has(host)) {
+  if (isMetadataHostname(host)) {
     return "metadata_or_link_local";
   }
   const ipClass = classifyIpAddress(host);
@@ -351,4 +403,85 @@ export function classifyHostname(rawHostname: string): IpAddressClass {
     return "private_or_loopback";
   }
   return "public";
+}
+
+const USER_REACHABLE_IPV4_RANGES: readonly AddressRange[] = rangesOf([
+  "127.0.0.0/8",
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "100.64.0.0/10",
+]);
+
+function isIpv6LoopbackHextets(h: readonly number[]): boolean {
+  return (
+    h[0] === 0 &&
+    h[1] === 0 &&
+    h[2] === 0 &&
+    h[3] === 0 &&
+    h[4] === 0 &&
+    h[5] === 0 &&
+    h[6] === 0 &&
+    h[7] === 1
+  );
+}
+
+/** True for user-reachable local/VPN/RFC1918/CGNAT/ULA/internal hosts; excludes metadata, 0.0.0.0, multicast, mapped IPv6, and public FQDNs. */
+export function isUserReachableLocalOrVpnHost(rawHostname: string): boolean {
+  const host = normalizeHostToken(rawHostname);
+  if (host.length === 0 || isMetadataHostname(host)) return false;
+
+  const v4 = parseIpv4ToUint32(host);
+  if (v4 !== null) {
+    if (classifyIpv4Uint32(v4) === "metadata_or_link_local") return false;
+    return USER_REACHABLE_IPV4_RANGES.some((range) => isInRange(wordsOfIpv4(v4), range));
+  }
+
+  const v6 = parseIpv6ToHextets(host);
+  if (v6 !== null) {
+    if (classifyIpv6Hextets(v6) === "metadata_or_link_local") return false;
+    if (isIpv6LoopbackHextets(v6)) return true;
+    // IPv6 ULA fc00::/7 (fd00:ec2::254/128 already excluded as metadata_or_link_local above).
+    return ((v6[0] ?? 0) & 0xfe00) === 0xfc00;
+  }
+
+  if (host.includes(":")) return false;
+  if (PRIVATE_EXACT_HOSTNAMES.has(host)) return true;
+  for (const suffix of PRIVATE_DNS_SUFFIXES) {
+    if (host.endsWith(suffix)) return true;
+  }
+  return !host.includes(".");
+}
+
+/** True for non-routable special IPs (metadata, link-local, 0.0.0.0/8, ::, multicast, reserved, mapped/NAT64/6to4/Teredo IPv6) that may never be allowlisted. */
+export function isNonReachableSpecialIp(rawHost: string): boolean {
+  const host = normalizeHostToken(rawHost);
+  if (host.length === 0) return true;
+  if (isMetadataHostname(host)) return true;
+  const ipClass = classifyIpAddress(host);
+  if (ipClass === null) return false;
+  if (ipClass === "metadata_or_link_local") return true;
+  if (ipClass === "private_or_loopback") return !isUserReachableLocalOrVpnHost(host);
+  return false;
+}
+
+/**
+ * Layer 1 built-in GOAT control UI self-origin check (hostname + effective port).
+ * Matches official GOAT control hosts on any port, and dedicated GOAT host/UI/bridge
+ * ports on any host name (defeating DNS rebinding or `/etc/hosts` aliases).
+ */
+export function isBuiltInGoatControlHostPort(
+  rawHostname: string,
+  effectivePort: string = "",
+): boolean {
+  const host = normalizeHostToken(rawHostname);
+  if (host.length === 0) return false;
+  if (GOAT_CONTROL_EXACT_HOSTS.has(host)) return true;
+  for (const suffix of GOAT_CONTROL_HOST_SUFFIXES) {
+    if (host.endsWith(suffix)) return true;
+  }
+  if (effectivePort.length > 0 && GOAT_CONTROL_PORTS.has(effectivePort)) {
+    return true;
+  }
+  return false;
 }

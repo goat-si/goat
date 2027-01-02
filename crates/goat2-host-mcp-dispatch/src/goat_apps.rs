@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::sync::{OwnedMutexGuard, oneshot};
 
 use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost as _};
+use crate::auth::{active_outside_client, active_remote_mcp};
 use crate::bot::capabilities::{
     authorize_local_owner, effective_bot_capabilities, effective_thread_capabilities,
     is_external_boundary, lineage_owned, remote_launch_personal_capabilities,
@@ -172,7 +173,8 @@ pub(crate) async fn dispatch(
 }
 
 /// One try of a call of an app. Who calls is looked at again after a wait for the page, in which somebody from outside can
-/// have got a part in the run, and the owner can have bound a secret.
+/// have got a part in the run, and the owner can have bound a secret. A run that was
+/// stopped opens no page, and its call does not reach the app.
 async fn call(
     host: &Host,
     apps: &Arc<AppsHub>,
@@ -181,16 +183,27 @@ async fn call(
     args: Value,
 ) -> Result<SurfaceResult, Box<SurfaceError>> {
     let thread = thread_of(host, caller);
+    still_runs(host, caller)?;
     let mut user = user_of(host, apps, caller, path, &args).await;
     if apps.prepare(user.caller, thread, path, &args).await? {
         user = user_of(host, apps, caller, path, &args).await;
     }
+    still_runs(host, caller)?;
     let (value, images) = apps.dispatch(user, thread, path, args).await?;
     Ok(SurfaceResult::Ok {
         value,
         meta: None,
         images,
     })
+}
+
+/// Refuses the call of a run that has ended or is being stopped. An outside client has no run here.
+fn still_runs(host: &Host, caller: &Caller) -> Result<(), Box<SurfaceError>> {
+    let has_no_run = active_outside_client().is_some() || active_remote_mcp().is_some();
+    let why = "The run ended before the app got this call, so the app did nothing.";
+    (has_no_run || host.caller_live(caller))
+        .then_some(())
+        .ok_or_else(|| refusal(ErrorCode::FailedPrecondition, "no_active_run", why))
 }
 
 async fn for_owner(

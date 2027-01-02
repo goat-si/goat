@@ -38,9 +38,15 @@ class PillPlacement(
     private val gap: Int,
 ) {
     /** The edge to use for [path], or null when the path runs through the pill at both edges. */
-    fun edgeFor(current: PillEdge, path: TouchPath): PillEdge? {
+    fun edgeFor(current: PillEdge, path: TouchPath): PillEdge? = edgeFor(current, listOf(path))
+
+    /** The edge that stays clear of every segment in [paths], or null when both edges are crossed. */
+    fun edgeFor(current: PillEdge, paths: List<TouchPath>): PillEdge? {
         val other = if (current == PillEdge.TOP) PillEdge.BOTTOM else PillEdge.TOP
-        return listOf(current, other).firstOrNull { !path.crosses(area(it)) }
+        return listOf(current, other).firstOrNull { candidate ->
+            val box = area(candidate)
+            paths.none { it.crosses(box) }
+        }
     }
 
     private fun area(edge: PillEdge): Bounds {

@@ -57,6 +57,25 @@ async fn run(
             let workspace = crate::worktree::wiring::resolve_thread_cwd(&card)
                 .await
                 .map_err(|error| refusal::unavailable("worktree_missing", error.to_string()))?;
+            let mut extra = vec![PathBuf::from(&workspace)];
+            if let Some(sub) = args.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let candidate = PathBuf::from(sub);
+                extra.push(if candidate.is_absolute() {
+                    candidate
+                } else {
+                    PathBuf::from(&workspace).join(candidate)
+                });
+            }
+            crate::core::mcp_ops::pre_program_checkpoint::snapshot_before_tool(
+                host,
+                caller,
+                "server.start",
+                &extra,
+            )
+            .await;
+            if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+                return Err(refusal);
+            }
             let request = StartRequest {
                 project_id: project,
                 thread_id: caller.thread_id.clone(),
@@ -101,6 +120,22 @@ async fn run(
         }
         "server.restart" => {
             let args: ServerWriteArgs = serde_json::from_value(args).map_err(bad)?;
+            let extra: Vec<PathBuf> = servers
+                .open(&args.server_id, Some(&project))
+                .ok()
+                .map(|server| PathBuf::from(server.cwd))
+                .into_iter()
+                .collect();
+            crate::core::mcp_ops::pre_program_checkpoint::snapshot_before_tool(
+                host,
+                caller,
+                "server.restart",
+                &extra,
+            )
+            .await;
+            if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+                return Err(refusal);
+            }
             let server = servers.restart(&args.server_id, Some(&project)).await;
             answer(&server.map_err(refused)?)
         }

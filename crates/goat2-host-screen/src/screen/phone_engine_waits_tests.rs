@@ -197,6 +197,14 @@ async fn wait_arguments_are_checked_before_anything_runs() {
             PhoneMethod::PhoneWaitStable,
             json!({ "stableMs": 2000, "timeoutMs": 1000 }),
         ),
+        (
+            PhoneMethod::PhoneWaitStable,
+            json!({ "ignore": { "refs": ["not-a-ref"] } }),
+        ),
+        (
+            PhoneMethod::PhoneWaitStable,
+            json!({ "ignore": { "unknown": ["x"] } }),
+        ),
         (PhoneMethod::PhonePressKey, json!({ "key": "" })),
         (PhoneMethod::PhonePressKey, json!({ "key": "k".repeat(65) })),
     ] {

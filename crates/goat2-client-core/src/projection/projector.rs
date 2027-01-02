@@ -19,7 +19,7 @@ use types::{ItemRef, Listed, Segment, Shown, Stream, StreamKey, nonblank};
 
 use super::ids::{child_row_id, follow_row_id, named_row_id};
 use super::queue::OpQueue;
-use super::row::{DrainBoundsError, DrainLimits, FeedRow, RowBatch, RowOp, TextLaneName};
+use super::row::{DrainBoundsError, DrainLimits, FeedRow, RowBatch, RowOp};
 use crate::indexes::{
     CardIndexes, ChildCard, FollowedThreadKey, IndexNotifications, child_list_key,
 };
@@ -55,7 +55,7 @@ pub struct RowProjector {
     inert: bool,
     markdown: HashMap<String, MarkdownStream>,
     /// Shown lanes that hold exactly a stream's text, by the stream's `seq` (the append fast path needs it).
-    mirrors: HashMap<(String, TextLaneName), u64>,
+    mirrors: HashMap<String, [Option<u64>; 2]>,
     /// Tool rows shown finished for the stream with this `seq` under this binding: they stay finished after the stream
     /// is forgotten, while the row keeps the binding.
     finished_latch: HashMap<String, (u64, Option<LiveBinding>)>,
@@ -251,13 +251,13 @@ impl RowProjector {
                 FeedEntry::Row(row) => {
                     let id = named_row_id(&row.key);
                     claim(&id, &mut ids)?;
-                    FeedRow {
-                        id: id.clone(),
-                        body: row.body.clone(),
-                        text: row.text.clone(),
-                        output: row.output.clone(),
-                    }
-                    .validate()
+                    FeedRow::validate_parts(
+                        &id,
+                        &row.body,
+                        row.text.as_ref(),
+                        row.output.as_ref(),
+                        true,
+                    )
                     .map_err(|row| ProjectionError::InvalidRow {
                         id: row.id,
                         reason: row.reason,
@@ -383,7 +383,7 @@ impl RowProjector {
                 && let Some(live) = &listed[id].live
             {
                 bindings
-                    .entry((live.source_thread.clone(), live.item_id.clone()))
+                    .entry(ItemRef(live.source_thread.clone(), live.item_id.clone()))
                     .or_default()
                     .push(id.clone());
             }
@@ -425,12 +425,14 @@ impl RowProjector {
     }
 
     fn card_listed(&self, id: &str, card: &ChildCard, steer_label: Option<&str>) -> Listed {
-        let stamp = (card.clone(), steer_label.map(str::to_owned));
         if let Some(old) = self.listed.get(id)
-            && old.card.as_deref() == Some(&stamp)
+            && old.card.as_deref().is_some_and(|(old_card, old_steer)| {
+                old_card == card && old_steer.as_deref() == steer_label
+            })
         {
             return old.clone();
         }
+        let stamp = (card.clone(), steer_label.map(str::to_owned));
         Listed {
             body: child_card_body(card, steer_label),
             text: None,
@@ -507,7 +509,6 @@ impl RowProjector {
         let told_lists: HashSet<&str> = told.child_lists.iter().map(String::as_str).collect();
         let told_bots: HashSet<&str> = told.bots.iter().map(String::as_str).collect();
         let mut segments = std::mem::take(&mut self.segments);
-        let mut changed_rows: Vec<(Vec<String>, Vec<String>)> = Vec::new();
         for segment in &mut segments {
             match segment {
                 Segment::Children {
@@ -524,7 +525,16 @@ impl RowProjector {
                         &mut listed,
                     );
                     self.absorb(listed);
-                    changed_rows.push((std::mem::replace(rows, next.clone()), next));
+                    if *rows != next {
+                        self.structure = true;
+                        let before = std::mem::replace(rows, next);
+                        let keep: HashSet<&str> = rows.iter().map(String::as_str).collect();
+                        for id in before {
+                            if !keep.contains(id.as_str()) {
+                                self.listed.remove(&id);
+                            }
+                        }
+                    }
                 }
                 Segment::Card {
                     thread_id,
@@ -562,21 +572,21 @@ impl RowProjector {
                     let next =
                         Self::follow_rows(indexes, bot_id, titles, fallback_title, &mut listed);
                     self.absorb(listed);
-                    changed_rows.push((std::mem::replace(rows, next.clone()), next));
+                    if *rows != next {
+                        self.structure = true;
+                        let before = std::mem::replace(rows, next);
+                        let keep: HashSet<&str> = rows.iter().map(String::as_str).collect();
+                        for id in before {
+                            if !keep.contains(id.as_str()) {
+                                self.listed.remove(&id);
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
         }
         self.segments = segments;
-        for (before, after) in changed_rows {
-            if before != after {
-                self.structure = true;
-                let keep: HashSet<&String> = after.iter().collect();
-                for id in before.iter().filter(|id| !keep.contains(id)) {
-                    self.listed.remove(id);
-                }
-            }
-        }
         self.flush();
     }
 

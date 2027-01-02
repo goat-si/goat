@@ -58,6 +58,10 @@ impl TabPort for RoutingTabPort {
         self.builtin.take_last_fill_diagnostics(thread, tab_id)
     }
 
+    fn cobrowsing(&self) -> Option<&crate::screen::cobrowsing::CobrowsingHub> {
+        self.builtin.cobrowsing()
+    }
+
     async fn send(
         &self,
         thread: &ThreadId,

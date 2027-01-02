@@ -70,6 +70,7 @@ pub(crate) fn allowed_during_takeover(op: &str, request: &Map<String, Value>) ->
         op,
         "human_take_control" | "human_release_control" | "human_input" | "human_navigate"
     ) || (op == "live_frame" && request.get("allowHumanOwner") == Some(&Value::Bool(true)))
+        || (op == "observe" && request.get("internal") == Some(&Value::Bool(true)))
 }
 
 /// Lease holder of the person using live view. The live-view hub admits one viewer per tab

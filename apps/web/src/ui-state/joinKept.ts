@@ -9,8 +9,9 @@ import { joinTyped } from "../host/ownerHandover.ts";
 type KeptRule = "text" | "choice" | "names" | { readonly written: readonly string[]; readonly later?: true; readonly target?: { readonly field: string; readonly key: (target: never) => string } };
 const EDIT: KeptRule = { written: ["text"] };
 
-/** Every form that keeps text (the first part of keptPlace). */
+/** Every form that keeps text (the first part of keptPlace), and what GOAT has to say about text that is gone. */
 const RULES = {
+  "app-pages-ended": { written: ["*"], later: true },
   "artifact": EDIT,
   "bot-settings": { written: ["*.identity.name.value", "*.identity.purpose.value", "*.instructions.value"] },
   "bot-tools": { written: ["*.text"] },

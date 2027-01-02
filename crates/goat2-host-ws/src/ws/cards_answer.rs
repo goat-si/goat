@@ -20,7 +20,10 @@ pub(super) async fn cards_answer(
     cold_unread_warmed: Option<&AtomicBool>,
 ) -> CardsSeen {
     let resuming = client.cursor.is_some();
-    let mut read = host.store().cards_after(client.cursor.as_ref());
+    let mut read = host
+        .store()
+        .cards_after_with_event_log(client.cursor.as_ref(), client.event_log_id.as_deref());
+    let active_event_log_id = host.store().event_log_id();
     client.whole_next = true;
     let mut seen = CardsSeen::from_cursor(match (&read.reset, &client.cursor) {
         (None, Some(cursor)) => cursor.card_seq,
@@ -276,6 +279,7 @@ pub(super) async fn cards_answer(
     // prune redundant per-thread entries covered by the raised floor so bootstrap does not retain
     // thousands of `ThreadId` allocations per subscription.
     seen.advance_floor(cursor.card_seq);
+    client.event_log_id = active_event_log_id.clone();
     match remote {
         None => {
             if let Some(pages) = &mut client.pages {
@@ -288,6 +292,7 @@ pub(super) async fn cards_answer(
                     sub_id: sub_id.to_owned(),
                     cursor: cursor.clone(),
                     delta: false,
+                    event_log_id: active_event_log_id,
                 },
             );
             client.cursor = Some(cursor);

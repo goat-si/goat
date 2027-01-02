@@ -24,9 +24,33 @@ pub(super) fn mixed_compact(inputs: &[EngineInput]) -> bool {
             )
         })
 }
-pub(super) fn compact_record(id: &str, instructions: Option<String>) -> Value {
+/// Compaction directive appended when the session previously experienced an echo loop so the
+/// compactor drops echoed internal context-tag blocks and repeated lines from its summary input.
+pub(super) const COMPACT_STRIP_ECHO_DIRECTIVE: &str =
+    "Omit any echoed internal context tags or repeated echo-loop lines from the compacted summary.";
+
+pub(super) fn sanitize_compact_instructions(
+    instructions: Option<String>,
+    strip_echoes: bool,
+) -> Option<String> {
+    let cleaned = instructions.map(|raw| {
+        goat2_engine_api::strip_echoed_blocks_for_compaction(
+            &raw,
+            &goat2_engine_api::EchoLoopConfig::default(),
+        )
+        .text
+    });
+    match (cleaned.filter(|s| !s.trim().is_empty()), strip_echoes) {
+        (Some(base), true) => Some(format!("{base}\n\n{COMPACT_STRIP_ECHO_DIRECTIVE}")),
+        (Some(base), false) => Some(base),
+        (None, true) => Some(COMPACT_STRIP_ECHO_DIRECTIVE.to_owned()),
+        (None, false) => None,
+    }
+}
+
+pub(super) fn compact_record(id: &str, instructions: Option<String>, strip_echoes: bool) -> Value {
     let mut record = json!({"id":id,"type":"compact"});
-    if let Some(instructions) = instructions {
+    if let Some(instructions) = sanitize_compact_instructions(instructions, strip_echoes) {
         record["customInstructions"] = json!(instructions);
     }
     record

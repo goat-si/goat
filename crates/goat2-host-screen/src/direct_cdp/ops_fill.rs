@@ -15,7 +15,7 @@
 use super::browser::Browser;
 use super::ops_input::{Target, parse_target};
 use super::outcome::{dispatched_ok, lost_channel, refused};
-use super::scripts::FILL_FIELDS_FN;
+use super::scripts::{FILL_FIELDS_FN, FILLED_INPUT_WATCHER_FN};
 use super::tab::{OpError, TabHandle};
 use crate::screen::auth_diagnostics::{
     LocatorError, SubmissionDiagnostics, SubmissionDiagnosticsBuilder, SubmissionMode,
@@ -34,10 +34,11 @@ mod gateways;
 /// Refuses a frame inside a page of another site, and answers the origins around it.
 const FRAME_PROOF_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/fill_frame_proof.js");
-/// The proof and the typing in one call, so no other document fits in between.
+/// The proof, the 60s filled-input WeakSet watcher, and the typing in one isolated-world call,
+/// so no other document fits in between and filled secret fields stay masked across reveals.
 static PROVEN_FILL_FN: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "function (args, target) {{ return {FRAME_PROOF_FN}(args) || {FILL_FIELDS_FN}(args, target); }}"
+        "function (args, target) {{ {FILLED_INPUT_WATCHER_FN}; return {FRAME_PROOF_FN}(args) || {FILL_FIELDS_FN}(args, target); }}"
     )
 });
 
@@ -452,7 +453,7 @@ fn fill_values(op: &str, request: &Map<String, Value>) -> Option<FillValues> {
         "fill_secret" => {
             let kind = match request.get("kind").and_then(Value::as_str) {
                 None => "secret",
-                Some(kind @ ("secret" | "one_time_code")) => kind,
+                Some(kind @ ("secret" | "one_time_code" | "custom_secret")) => kind,
                 Some(_) => return None,
             };
             let value = text("value")?;

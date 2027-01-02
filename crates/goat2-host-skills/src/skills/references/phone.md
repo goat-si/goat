@@ -40,7 +40,7 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
   - `await phone.fillSecret(handle, mode?, target?)`: `mode` is `"keypad"`, `"ax_press"`, or `"text"`. Without it GOAT uses `"text"` when you pass a target or the phone runs Android, else `"keypad"`. `target` is the secure field or keypad from the current observation (`obs.ref(n)`, `"@eN"`, `{ ref, snapshotId? }`). A text fill on an unlocked screen needs the target (login pages: `await phone.fillSecret(secretRef, "text", obs.ref(n))` with the password field's ref). Plaintext is never echoed to JS, observations, logs, or chat.
   - `await phone.waitFor(text, { timeoutMs? })`: observes until the text shows (`1..60000` ms, default 5000) and returns `{ refId, snapshotId }`; sends nothing. It looks again after 50, 75 and 125 ms, then every 250 ms (`waitGone` too), so call it right after the action instead of sleeping first.
   - `await phone.waitGone(text, { timeoutMs? })`: until the text is gone from a complete, unlocked, uncurtained screen; sends nothing.
-  - `await phone.waitStable({ stableMs?, timeoutMs? })`: until the screen stops changing (`stableMs` `50..10000`, default 250); sends nothing.
+  - `await phone.waitStable({ stableMs?, timeoutMs?, ignore? })`: until the screen stops changing (`stableMs` `50..10000`, default 250; `ignore`: `{ roles?, refs?, labels? }` to exclude noisy elements); sends nothing.
   - `await phone.waitAuth(reason, { timeoutMs? })`: hands a locked phone to the person (section 2).
   - `await phone.claimControl()` (0 args): takes the control lease that input needs.
   - `await phone.releaseControl()` (0 args): gives the lease back. It also works in a cell that a failed call has halted.

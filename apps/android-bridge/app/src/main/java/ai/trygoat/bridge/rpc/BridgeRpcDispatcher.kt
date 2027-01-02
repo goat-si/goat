@@ -36,6 +36,13 @@ import org.json.JSONObject
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Runs the operations of goat2-android-bridge/v1. Each one checks that control is allowed when it starts, directly before it
@@ -104,6 +111,8 @@ class BridgeRpcDispatcher(
             "screenshot" -> { _, generation -> screenshot(generation) }
             "tap" -> { it, generation -> tap(it.params, generation) }
             "swipe" -> { it, generation -> swipe(it.params, generation) }
+            "pinch" -> { it, generation -> pinch(it.params, generation) }
+            "rotate" -> { it, generation -> rotate(it.params, generation) }
             "type" -> { it, generation -> type(it.params, generation) }
             "press" -> { it, generation -> press(it.params, generation) }
             "open_app" -> { it, generation -> openApp(it.params, generation) }
@@ -332,6 +341,108 @@ class BridgeRpcDispatcher(
         if (!control.use.gesture(fence) { port.swipe(x1, y1, x2, y2, duration, hold, fence) }) throw unfinished(fence, "swipe")
         return JSONObject()
     }
+
+    private suspend fun pinch(params: JSONObject, generation: Long): JSONObject {
+        val port = requireDevice()
+        val limit = passes.deadline(TOUCH_LIMIT_MS)
+        val start = startControl(port, limit)
+        val cx = params.requiredDouble("centerX")
+        val cy = params.requiredDouble("centerY")
+        val scale = params.requiredDouble("scale")
+        if (scale <= 0.0) throw BridgeException(ErrorCode.INVALID_PARAMS, "scale must be positive.")
+        val spanPt = params.optionalDouble("spanPt") ?: params.optionalDouble("spanPx")
+        if (spanPt != null && spanPt <= 0.0) throw BridgeException(ErrorCode.INVALID_PARAMS, "spanPt must be positive.")
+        val duration = params.optionalInt("durationMs") ?: DEFAULT_GESTURE_MS
+        if (duration !in 1..MAX_SWIPE_MS) throw BridgeException(ErrorCode.INVALID_PARAMS, "durationMs is out of range.")
+
+        val defaultSpan = (min(start.size.width, start.size.height) * 0.25).coerceIn(40.0, 240.0)
+        val r0 = (spanPt ?: defaultSpan) * 0.5
+        val r1 = r0 * scale
+        if (!r0.isFinite() || !r1.isFinite() || !(cx - r1).isFinite() || !(cx + r1).isFinite()) {
+            throw BridgeException(ErrorCode.INVALID_PARAMS, "pinch geometry overflows finite coordinates.")
+        }
+        val first = sampleSegment(cx - r0, cy, cx - r1, cy, PINCH_SAMPLES)
+        val second = sampleSegment(cx + r0, cy, cx + r1, cy, PINCH_SAMPLES)
+        return runMultiTouch(port, generation, start, finiteCoord(cx), finiteCoord(cy), first, second, duration, "pinch", limit)
+    }
+
+    private suspend fun rotate(params: JSONObject, generation: Long): JSONObject {
+        val port = requireDevice()
+        val limit = passes.deadline(TOUCH_LIMIT_MS)
+        val start = startControl(port, limit)
+        val cx = params.requiredDouble("centerX")
+        val cy = params.requiredDouble("centerY")
+        val angleRadians = params.requiredDouble("angleRadians")
+        val radiusPt = params.optionalDouble("radiusPt") ?: params.optionalDouble("radiusPx")
+        if (radiusPt != null && radiusPt <= 0.0) throw BridgeException(ErrorCode.INVALID_PARAMS, "radiusPt must be positive.")
+        val duration = params.optionalInt("durationMs") ?: DEFAULT_GESTURE_MS
+        if (duration !in 1..MAX_SWIPE_MS) throw BridgeException(ErrorCode.INVALID_PARAMS, "durationMs is out of range.")
+
+        val defaultRadius = (min(start.size.width, start.size.height) * 0.15).coerceIn(24.0, 140.0)
+        val radius = radiusPt ?: defaultRadius
+        if (!radius.isFinite() || !(cx - radius).isFinite() || !(cx + radius).isFinite() || !(cy - radius).isFinite() || !(cy + radius).isFinite()) {
+            throw BridgeException(ErrorCode.INVALID_PARAMS, "rotate geometry overflows finite coordinates.")
+        }
+        val steps = ceil(abs(angleRadians) / (PI / 16.0)).toInt().coerceIn(8, 64)
+        val first = sampleArc(cx, cy, radius, 0.0, angleRadians, steps)
+        val second = sampleArc(cx, cy, radius, PI, angleRadians, steps)
+        return runMultiTouch(port, generation, start, finiteCoord(cx), finiteCoord(cy), first, second, duration, "rotate", limit)
+    }
+
+    private suspend fun runMultiTouch(
+        port: DevicePort,
+        generation: Long,
+        start: ScreenRead,
+        centerX: Int,
+        centerY: Int,
+        first: List<Pair<Int, Int>>,
+        second: List<Pair<Int, Int>>,
+        duration: Int,
+        name: String,
+        limit: PassDeadline,
+    ): JSONObject {
+        val allPoints = buildList(first.size + second.size + 1) {
+            add(centerX to centerY)
+            addAll(first)
+            addAll(second)
+        }
+        for ((x, y) in allPoints) requireOnScreen(start, x, y)
+        val segments = touchSegments(first) + touchSegments(second)
+        presence()?.keepClear(segments)
+        presence()?.glideTo(centerX, centerY)
+        recheckAfterGlide(port, generation, start, allPoints, limit)
+        val fence = control.touchFence(generation)
+        if (!control.use.gesture(fence) { port.multiStroke(first, second, duration, fence) }) throw unfinished(fence, name)
+        return JSONObject()
+    }
+
+    private fun finiteCoord(value: Double): Int {
+        if (!value.isFinite() || value < Int.MIN_VALUE.toDouble() || value > Int.MAX_VALUE.toDouble()) {
+            throw BridgeException(ErrorCode.INVALID_PARAMS, "Gesture coordinate is out of range.")
+        }
+        return value.roundToInt()
+    }
+
+    private fun sampleSegment(x1: Double, y1: Double, x2: Double, y2: Double, steps: Int): List<Pair<Int, Int>> =
+        (0..steps).map { i ->
+            val t = i.toDouble() / steps.toDouble()
+            finiteCoord(x1 + (x2 - x1) * t) to finiteCoord(y1 + (y2 - y1) * t)
+        }
+
+    private fun sampleArc(
+        cx: Double,
+        cy: Double,
+        radius: Double,
+        startAngle: Double,
+        sweepRadians: Double,
+        steps: Int,
+    ): List<Pair<Int, Int>> = (0..steps).map { i ->
+        val theta = startAngle + sweepRadians * (i.toDouble() / steps.toDouble())
+        finiteCoord(cx + radius * cos(theta)) to finiteCoord(cy + radius * sin(theta))
+    }
+
+    private fun touchSegments(points: List<Pair<Int, Int>>): List<TouchPath> =
+        points.zipWithNext { a, b -> TouchPath(a.first, a.second, b.first, b.second) }
 
     /** A touch that a pause took back may have landed in part, so it is not reported as a pause that came before it. */
     private fun unfinished(fence: TouchFence, name: String) = if (fence.isLost) {
@@ -693,15 +804,19 @@ class BridgeRpcDispatcher(
         if (now.active?.packageName != start.active?.packageName) {
             throw BridgeException(ErrorCode.STALE_SNAPSHOT, "Another app came to the front. Observe again.")
         }
+        var imeFieldChecked = false
         for ((x, y) in points) {
             val window = now.windowAt(x, y)
                 ?: throw BridgeException(ErrorCode.ACCESSIBILITY_UNAVAILABLE, "The screen is changing. Try again.")
             if (window.kind == WindowKind.INPUT_METHOD) {
-                // Keys of the on-screen keyboard must not be a way around the rule for password fields.
-                val field = focusedInput(port, limit)
-                    ?: throw BridgeException(ErrorCode.ACCESSIBILITY_UNAVAILABLE, "The field for this keyboard is not known yet. Try again.")
-                if (PasswordFields.isPassword(field) || field.isDataSensitive) {
-                    throw BridgeException(ErrorCode.PASSWORD_FIELD_PROTECTED, "This field only takes a secret from the vault.")
+                if (!imeFieldChecked) {
+                    // Keys of the on-screen keyboard must not be a way around the rule for password fields.
+                    val field = focusedInput(port, limit)
+                        ?: throw BridgeException(ErrorCode.ACCESSIBILITY_UNAVAILABLE, "The field for this keyboard is not known yet. Try again.")
+                    if (PasswordFields.isPassword(field) || field.isDataSensitive) {
+                        throw BridgeException(ErrorCode.PASSWORD_FIELD_PROTECTED, "This field only takes a secret from the vault.")
+                    }
+                    imeFieldChecked = true
                 }
             } else {
                 policy.requireControl(window, now.size)
@@ -732,9 +847,13 @@ class BridgeRpcDispatcher(
         val IMMEDIATE_OPS = setOf("health", "control_state")
 
         /** The operations that change something on the phone. */
-        val ACTING_OPS =
-            setOf("tap", "swipe", "type", "press", "open_app", "notification_reply", "notification_action", "file_remove", "file_put")
+        val ACTING_OPS = setOf(
+            "tap", "swipe", "pinch", "rotate", "type", "press", "open_app",
+            "notification_reply", "notification_action", "file_remove", "file_put",
+        )
         const val OVERLAY_SETTLE_MS = 40L
+        const val DEFAULT_GESTURE_MS = 250
+        const val PINCH_SAMPLES = 4
         const val MAX_SWIPE_MS = 3000
         const val MAX_HOLD_MS = 3000
 

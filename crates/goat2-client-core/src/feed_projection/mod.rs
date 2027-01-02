@@ -65,6 +65,10 @@ pub(crate) fn json_string_array(obj: &Map<String, Value>, key: &str) -> Vec<Stri
         .unwrap_or_default()
 }
 
+pub(crate) fn trimmed_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    crate::text_util::non_empty_json_str(obj.get(key))
+}
+
 /// Returns `true` ONLY when `stream_kind` is the assistant markdown stream (`None` — wire default
 /// for `assistant_text` — or `Some("assistant_text")`).
 ///

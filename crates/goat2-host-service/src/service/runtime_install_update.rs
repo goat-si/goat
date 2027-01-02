@@ -1,6 +1,7 @@
 //! Build runtime update and version commands.
 
 use super::*;
+pub(crate) use goat2_engine_api::macos_asks::MACOS_ASKS;
 
 // ---------------------------------------------------------------------------------------------
 // Updates
@@ -205,9 +206,6 @@ pub fn update_command(
             .to_owned()),
     }
 }
-
-/// What GOAT says about a program with [NoVersion::Held]. Shell scripts print it between single quotes.
-pub const MACOS_ASKS: &str = "macOS asks before it opens this program. Start it once on that Mac and press Open. Without an Open button, allow it in System Settings under Privacy & Security.";
 
 /// Reads `install`'s version again, under the same PATH its update used. An update can bring a file that macOS asks about first.
 #[must_use]

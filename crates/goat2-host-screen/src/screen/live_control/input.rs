@@ -1,5 +1,6 @@
 //! Per-tab FIFO serialized live-view input dispatch (`HumanInput`).
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use goat2_contracts::screen_relay::{ScreenTabOutcome, ScreenTabRefusalReason, ScreenTabRequest};
@@ -12,13 +13,14 @@ use super::{
     CONTROL_OP_DEADLINE, LiveControlTable, LiveViewControlError, PruneTabOpLocksOnDrop,
     paused_error,
 };
+use crate::screen::cobrowsing::classify_live_view_input;
 use crate::screen::live_frames::BrowserLiveFramesHub;
 use crate::screen::relay::TabSend;
 
 impl LiveControlTable {
     pub(crate) async fn send_input(
         &self,
-        hub: &BrowserLiveFramesHub,
+        hub: &Arc<BrowserLiveFramesHub>,
         conn_id: u64,
         thread_id: &ThreadId,
         tab_id: Option<&str>,
@@ -106,6 +108,23 @@ impl LiveControlTable {
             }
         };
 
+        let activity = classify_live_view_input(&event);
+        let outcome =
+            hub.cobrowsing()
+                .record_human_input(thread_id, tab_ref.tab_id.as_str(), activity);
+        if !outcome.ignored
+            && let Some(until) = outcome.decay_until_ms
+        {
+            self.schedule_decay_check(
+                hub,
+                key.clone(),
+                thread_id.clone(),
+                tab_ref.tab_id.as_str().to_owned(),
+                outcome.turn,
+                until,
+            );
+        }
+
         let sent = hub
             .port()
             .send_live_frame(
@@ -133,7 +152,7 @@ impl LiveControlTable {
                         | ScreenTabRefusalReason::StaleGeneration
                         | ScreenTabRefusalReason::NotOwner
                         | ScreenTabRefusalReason::NotInControl
-                ) && let Some(removed) = self.remove_if_matching(&key, lease_id)
+                ) && let Some(removed) = self.remove_if_matching(hub, &key, lease_id)
                 {
                     hub.set_human_takeover(thread_id, Some(tab_ref.tab_id.as_str()), false);
                     hub.notify_worker();

@@ -281,6 +281,9 @@ fn dream_target_path_and_garbage_filters_block_junk_slugs_and_chatter() {
         "entities/korea-university.md",
         "playbooks/cargo-kache.md",
         "projects/goat2/architecture.md",
+        "sites/github.com.md",
+        "sites/docs.rs.md",
+        "sites/docs.example.org.md",
     ] {
         assert!(validate_dream_target_path(ok).is_ok(), "{ok}");
     }
@@ -293,6 +296,16 @@ fn dream_target_path_and_garbage_filters_block_junk_slugs_and_chatter() {
         "../secrets.md",
         "forgotten.jsonl",
         "unknown_root/foo.md",
+        "sites/158-180-76-7.sslip.io.md",
+        "sites/owner-request-kst-tomorrow.md",
+        "sites/localhost.md",
+        "sites/dev.local.md",
+        "sites/box.internal.md",
+        "sites/10-0-0-1.nip.io.md",
+        "sites/demo.trycloudflare.com.md",
+        "concepts/CON.md",
+        "concepts/foo:.md",
+        "concepts/trailing..md",
     ] {
         assert!(validate_dream_target_path(bad).is_err(), "{bad}");
     }
@@ -303,6 +316,41 @@ fn dream_target_path_and_garbage_filters_block_junk_slugs_and_chatter() {
         filter_episodic_bullet_for_agent("Prefer pnpm over npm in workspace repos.", true)
             .is_some()
     );
+    for url in [
+        "https://158-180-76-7.sslip.io/pen",
+        "https://demo.trycloudflare.com/app",
+        "https://box.local/status",
+    ] {
+        assert!(first_url_host(url).is_none(), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn agentic_read_file_caps_single_page_and_cumulative_session_budget() {
+    let (_dir, svc) = open_svc("dev-read-cap");
+    std::fs::create_dir_all(svc.memory_root().join("concepts")).unwrap();
+    let big = format!("# Big\n\n## Current\n- {}\n", "x".repeat(45_000));
+    std::fs::write(svc.memory_root().join("concepts/big.md"), &big).unwrap();
+    let sb = DreamMemorySandbox::new(svc, Vec::new(), &AgenticDreamBounds::default());
+    let p = sb.read_file("concepts/big.md".into()).await.unwrap();
+    assert!(p["content"].as_str().unwrap().chars().count() <= 25_000 && p["truncated"] == true);
+    let rej = sb
+        .propose_edit(
+            "concepts/big.md".into(),
+            "# Big\n\n## Current\n- Short.\n".into(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(rej.contains("truncated memory_read"), "{rej}");
+    let mut err = String::new();
+    for _ in 0..10 {
+        if let Err(e) = sb.read_file("concepts/big.md".into()).await {
+            err = e;
+            break;
+        }
+    }
+    assert!(err.contains("read budget"), "{err}");
 }
 
 #[tokio::test]

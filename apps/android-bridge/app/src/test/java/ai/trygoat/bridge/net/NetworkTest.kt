@@ -214,5 +214,41 @@ class NetworkTest {
         table.update(3) { it.copy(hasInternet = true) }
         assertFalse(table.clear().isOnline)
     }
+
+    @Test
+    fun routeKeyValidationPromotionAndSameHandleIpDnsRebind() = runTest {
+        val base = NetworkSnapshot(1, "wlan0", listOf("10.0.0.10", "fe80::1"), listOf("8.8.8.8", "1.1.1.1"), "wifi", hasInternet = true, isValidated = false)
+        assertEquals("1|0|wlan0|10.0.0.10,fe80::1|1.1.1.1,8.8.8.8", base.routeKey)
+        assertEquals(base.routeKey, base.copy(addresses = base.addresses.reversed(), dnsServers = base.dnsServers.reversed()).routeKey)
+
+        // Backed-off unvalidated handle resets backoff and dials immediately when validated.
+        val backingOff = Setup(this, NetworkState(listOf(base), 1))
+        backingOff.supervisor.start()
+        advanceTimeBy(5 * 60 * 1000L); runCurrent()
+        val before = backingOff.dials.size
+        backingOff.network.value = NetworkState(listOf(base.copy(isValidated = true)), 1)
+        advanceTimeBy(10)
+        assertEquals(before + 1, backingOff.dials.size)
+        advanceTimeBy(ReconnectPolicy.MIN_MS + 10)
+        assertEquals(before + 2, backingOff.dials.size)
+
+        // Connected link ignores validation true->false flicker but immediately rebinds on IP or DNS change.
+        val validated = base.copy(isValidated = true)
+        val live = Setup(this, NetworkState(listOf(validated), 1)).apply { answer = { it.onOpen(FakeLink()) } }
+        live.supervisor.start(); runCurrent()
+        live.network.value = NetworkState(listOf(validated.copy(isValidated = false)), 1)
+        advanceTimeBy(2000)
+        assertEquals(1, live.dials.size)
+        assertFalse(live.sessions[0].closed)
+        val ipChanged = validated.copy(addresses = listOf("10.0.0.22"))
+        live.network.value = NetworkState(listOf(ipChanged), 1)
+        advanceTimeBy(1500)
+        assertTrue(live.sessions[0].closed && live.links[0].closed)
+        assertEquals(2, live.dials.size)
+        live.network.value = NetworkState(listOf(ipChanged.copy(dnsServers = listOf("9.9.9.9"))), 1)
+        advanceTimeBy(1500)
+        assertTrue(live.sessions[1].closed)
+        assertEquals(3, live.dials.size)
+    }
 }
 

@@ -86,6 +86,15 @@ pub(crate) fn reconcile_cards(
         request_resolved(rt, &conversation.connection_id, lease_seq, &id);
     }
     for request in open {
+        // Outbound egress secret holds (`ehld_*`) are confirmed strictly in GOAT, never routed back
+        // out to Slack.
+        if request
+            .request_id
+            .as_str()
+            .starts_with(crate::slack_runtime::egress_review::EGRESS_HOLD_REQUEST_PREFIX)
+        {
+            continue;
+        }
         if matches!(
             request.kind,
             RequestKind::Approval
@@ -168,7 +177,7 @@ pub(super) fn request_opened(
         match posted {
             CardPost::Posted(card) => {
                 agent
-                    .card_posted(store, tid, request_id.clone(), card)
+                    .card_posted(store, tid, request_id.clone(), *card)
                     .await;
                 // Closed while the post was on its way (and no click is resolving it): the card
                 // loses its buttons now, since the scan that read the close found no card.
@@ -255,6 +264,21 @@ pub(crate) async fn post_card(
     };
     // The settled card shows this text again.
     let text = card_text(request, &text);
+    if cards::requires_approver_dm(request, &address.channel_id) {
+        return post_shared_channel_approval_to_dm(
+            host,
+            rt,
+            connection_id,
+            thread_id,
+            lease_seq,
+            request,
+            address,
+            bot_name.as_deref(),
+            text,
+            buttons,
+        )
+        .await;
+    }
     let (blocks, fallback) = card_message(request, &text, &buttons);
     slack_ops::post_request_card(
         &rt.slot,
@@ -271,6 +295,199 @@ pub(crate) async fn post_card(
         REQUEST_TIMEOUT,
     )
     .await
+}
+
+/// Routes a shared-channel execution/tool approval strictly to the authorized approver's DM
+/// (`conversations.open`) and posts only a minimal non-sensitive status notice in the originating
+/// shared channel with zero raw command arguments, paths, or secrets.
+#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason mirrors post_card fields for DM approval routing
+async fn post_shared_channel_approval_to_dm(
+    host: &Host,
+    rt: &SlackRuntime,
+    connection_id: &str,
+    thread_id: &ThreadId,
+    lease_seq: u64,
+    request: &RequestOpened,
+    origin_address: &goat2_contracts::ReplyAddress,
+    bot_name: Option<&str>,
+    text: String,
+    buttons: Vec<Value>,
+) -> CardPost {
+    let thread_mode = {
+        let reading = rt.reading_store(host.store().clone());
+        let tid = thread_id.clone();
+        tokio::task::spawn_blocking(move || reading.store().card(&tid))
+            .await
+            .ok()
+            .flatten()
+            .map(|c| c.engine.runtime_mode)
+            .unwrap_or(goat2_contracts::RuntimeMode::FullAccess)
+    };
+    let triggering_user = rt
+        .agent
+        .target(thread_id.as_str())
+        .map(|t| t.user_id)
+        .filter(|u| !u.trim().is_empty());
+    let Some(approver_user_id) = slack_ops::resolve_approver_user_id(
+        &rt.manager,
+        connection_id,
+        origin_address.team_id.as_deref(),
+        &origin_address.channel_id,
+        triggering_user.as_deref(),
+        thread_mode,
+        now_ms(),
+    )
+    .await
+    else {
+        // Fail closed: never post command details or approval buttons to the shared channel.
+        let (notice_blocks, notice_text) = cards::shared_channel_approval_goat_notice();
+        let _ = slack_ops::post_shared_channel_notice(
+            &rt.slot,
+            &rt.manager,
+            &rt.agent,
+            connection_id,
+            lease_seq,
+            origin_address,
+            bot_name,
+            notice_blocks,
+            notice_text,
+            REQUEST_TIMEOUT,
+        )
+        .await;
+        return CardPost::Refused;
+    };
+    let dm_channel_id = match slack_ops::open_approver_dm(
+        &rt.slot,
+        &rt.manager,
+        connection_id,
+        lease_seq,
+        &approver_user_id,
+        REQUEST_TIMEOUT,
+    )
+    .await
+    {
+        Ok(channel_id) => channel_id,
+        Err(SlackTransportError::RateLimited { retry_after_ms, .. }) => {
+            return CardPost::NotSent { retry_after_ms };
+        }
+        Err(
+            SlackTransportError::NotSent(_)
+            | SlackTransportError::Unavailable(_)
+            | SlackTransportError::Refused(_)
+            | SlackTransportError::Timeout(_),
+        ) => {
+            return CardPost::NotSent {
+                retry_after_ms: None,
+            };
+        }
+        Err(SlackTransportError::Slack { slack_error, .. })
+            if matches!(
+                slack_error.as_str(),
+                "ratelimited"
+                    | "internal_error"
+                    | "service_unavailable"
+                    | "request_timeout"
+                    | "fatal_error"
+            ) =>
+        {
+            return CardPost::NotSent {
+                retry_after_ms: None,
+            };
+        }
+        Err(_) => {
+            let (notice_blocks, notice_text) = cards::shared_channel_approval_goat_notice();
+            let _ = slack_ops::post_shared_channel_notice(
+                &rt.slot,
+                &rt.manager,
+                &rt.agent,
+                connection_id,
+                lease_seq,
+                origin_address,
+                bot_name,
+                notice_blocks,
+                notice_text,
+                REQUEST_TIMEOUT,
+            )
+            .await;
+            return CardPost::Refused;
+        }
+    };
+    let dm_address = goat2_contracts::ReplyAddress {
+        channel_id: dm_channel_id,
+        thread_ts: None,
+        team_id: origin_address.team_id.clone(),
+        reply_broadcast: false,
+    };
+    let dm_text = cards::with_origin_channel_header(&text, &origin_address.channel_id);
+    let (dm_blocks, dm_fallback) = card_message(request, &dm_text, &buttons);
+    let posted = slack_ops::post_request_card(
+        &rt.slot,
+        &rt.manager,
+        &rt.agent,
+        connection_id,
+        lease_seq,
+        &dm_address,
+        bot_name,
+        dm_blocks,
+        dm_fallback,
+        dm_text,
+        None,
+        REQUEST_TIMEOUT,
+    )
+    .await;
+    match posted {
+        CardPost::Posted(mut card) => {
+            card.approver_user_id = Some(approver_user_id);
+            // Persist the DM card BEFORE posting the shared-channel notice so early clicks in the
+            // DM are never lost and a crash in this window never leaves dead buttons.
+            rt.agent
+                .clone()
+                .card_posted(
+                    rt.conversations.clone(),
+                    thread_id.to_string(),
+                    request.request_id.as_str().to_owned(),
+                    (*card).clone(),
+                )
+                .await;
+            let (notice_blocks, notice_text) = cards::shared_channel_approval_notice();
+            if let Some((notice_channel_id, notice_ts)) = slack_ops::post_shared_channel_notice(
+                &rt.slot,
+                &rt.manager,
+                &rt.agent,
+                connection_id,
+                lease_seq,
+                origin_address,
+                bot_name,
+                notice_blocks,
+                notice_text,
+                REQUEST_TIMEOUT,
+            )
+            .await
+            {
+                card.notice_channel_id = Some(notice_channel_id);
+                card.notice_ts = Some(notice_ts);
+            }
+            CardPost::Posted(card)
+        }
+        CardPost::Refused => {
+            let (notice_blocks, notice_text) = cards::shared_channel_approval_goat_notice();
+            let _ = slack_ops::post_shared_channel_notice(
+                &rt.slot,
+                &rt.manager,
+                &rt.agent,
+                connection_id,
+                lease_seq,
+                origin_address,
+                bot_name,
+                notice_blocks,
+                notice_text,
+                REQUEST_TIMEOUT,
+            )
+            .await;
+            CardPost::Refused
+        }
+        other => other,
+    }
 }
 
 /// A request a card was posted for closed without a click here (answered in GOAT, expired,
@@ -305,6 +522,20 @@ pub(crate) fn request_resolved(
             "This request was settled in GOAT.",
         )
         .await;
+        if let (Some(notice_channel), Some(notice_ts)) =
+            (card.notice_channel_id.as_deref(), card.notice_ts.as_deref())
+        {
+            settle_card(
+                &owner,
+                &connection_id,
+                lease_seq,
+                notice_channel,
+                notice_ts,
+                None,
+                "This request was settled in GOAT.",
+            )
+            .await;
+        }
     });
 }
 
@@ -371,11 +602,15 @@ pub(crate) async fn interaction(
         live(host, rt).clicked(click).await;
         return;
     }
-    if action_id != ACTION_APPROVE
-        && action_id != ACTION_APPROVE_SESSION
-        && action_id != ACTION_DENY
-        && !is_option_action(action_id)
-    {
+    let is_approval_action = matches!(
+        action_id,
+        ACTION_APPROVE | ACTION_APPROVE_SESSION | ACTION_DENY
+    );
+    if !is_approval_action && !is_option_action(action_id) {
+        return;
+    }
+    if is_approval_action && cards::is_shared_channel(channel) {
+        // Fail closed: execution/tool approval clicks are never accepted from shared channels.
         return;
     }
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
@@ -384,13 +619,57 @@ pub(crate) async fn interaction(
     let Some(request_id) = value.get("r").and_then(Value::as_str).map(str::to_owned) else {
         return;
     };
-    let Some(key) = event_conversation_key(team, channel, text_of(event, "threadTs")) else {
-        return;
+    // Shared-channel approvals are delivered strictly to the authorized approver's DM (`D...`).
+    // Verify DM-routed cards only accept clicks from their exact DM channel, message ts, and
+    // authorized approver (blocking spoofed clicks from other channels, threads, or users).
+    let recorded_card = {
+        let store = rt.conversations.clone();
+        let req_id = request_id.clone();
+        tokio::task::spawn_blocking(move || store.card_by_request_id(&req_id))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
     };
-    let Some(conversation) = conversation_by_key(rt, connection_id, key).await else {
-        return;
+    let conversation = if let Some((thread_id, posted_card)) = recorded_card
+        && posted_card.approver_user_id.is_some()
+    {
+        if !channel.starts_with('D')
+            || posted_card.channel_id != channel
+            || posted_card.ts != message_ts
+            || posted_card.approver_user_id.as_deref() != Some(user)
+        {
+            return;
+        }
+        let store = rt.conversations.clone();
+        let Some(conv) = tokio::task::spawn_blocking(move || store.by_thread(&thread_id))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .filter(|conv| {
+                conv.connection_id == connection_id
+                    && conv
+                        .reply_address
+                        .team_id
+                        .as_deref()
+                        .is_none_or(|t| t == team)
+            })
+        else {
+            return;
+        };
+        conv
+    } else {
+        let Some(key) = event_conversation_key(team, channel, text_of(event, "threadTs")) else {
+            return;
+        };
+        let Some(conv) = conversation_by_key(rt, connection_id, key).await else {
+            return;
+        };
+        conv
     };
-    let Some(actor) = authorize(rt, connection_id, team, channel, user).await else {
+    let auth_channel = conversation.reply_address.channel_id.as_str();
+    let Some(actor) = authorize(rt, connection_id, team, auth_channel, user).await else {
         return;
     };
     if !rt.agent.lock().resolving.insert(request_id.clone()) {
@@ -437,6 +716,21 @@ pub(crate) async fn interaction(
         &text,
     )
     .await;
+    if let Some(card) = card.as_ref()
+        && let (Some(notice_channel), Some(notice_ts)) =
+            (card.notice_channel_id.as_deref(), card.notice_ts.as_deref())
+    {
+        settle_card(
+            rt,
+            connection_id,
+            lease_seq,
+            notice_channel,
+            notice_ts,
+            None,
+            &text,
+        )
+        .await;
+    }
 }
 
 pub(super) struct Click<'a> {

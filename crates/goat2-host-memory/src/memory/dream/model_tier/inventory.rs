@@ -1,5 +1,73 @@
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
 use super::super::*;
 use super::{DreamModelDescriptor, DreamProviderCandidate};
+
+const CATALOG_WAIT_MAX: Duration = Duration::from_secs(10);
+const CATALOG_WAIT_WITH_FALLBACK: Duration = Duration::from_secs(5);
+const CATALOG_PENDING_COOLDOWN: Duration = Duration::from_secs(90);
+
+/// Negative-wait cooldown for providers whose catalog stayed pending (`Warning` or `Ready+Cached`)
+/// past the wait budget: keyed by `instance_id -> (checked_at, until)` so repeated Dreaming or
+/// Stage 1 extraction calls fall through immediately while the probe remains unchanged.
+static PENDING_CATALOG_COOLDOWN: LazyLock<Mutex<HashMap<String, (String, tokio::time::Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn is_catalog_wait_cooled_down(entry: &goat2_contracts::ServerProviderEntry) -> bool {
+    let now = tokio::time::Instant::now();
+    let mut map = PENDING_CATALOG_COOLDOWN
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let key = entry.instance_id.as_str();
+    match map.get(key) {
+        Some((checked_at, until)) if *checked_at == entry.probe.checked_at && now < *until => true,
+        Some(_) => {
+            map.remove(key);
+            false
+        }
+        None => false,
+    }
+}
+
+fn clear_catalog_wait_cooldown(instance_id: &str) {
+    let mut map = PENDING_CATALOG_COOLDOWN
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    map.remove(instance_id);
+}
+
+fn mark_catalog_wait_timed_out(
+    rows: &[goat2_contracts::ServerProviderEntry],
+    pinned: Option<&str>,
+) {
+    let waiting_on_pinned = pinned.is_some_and(|pid| {
+        rows.iter()
+            .any(|r| r.instance_id.as_str() == pid && provider_catalog_pending_effective(r))
+    });
+    let until = tokio::time::Instant::now() + CATALOG_PENDING_COOLDOWN;
+    let mut map = PENDING_CATALOG_COOLDOWN
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for row in rows {
+        if provider_catalog_pending(row)
+            && (!waiting_on_pinned || pinned == Some(row.instance_id.as_str()))
+        {
+            map.insert(
+                row.instance_id.as_str().to_owned(),
+                (row.probe.checked_at.clone(), until),
+            );
+        }
+    }
+}
+
+fn provider_catalog_pending_effective(r: &goat2_contracts::ServerProviderEntry) -> bool {
+    if fresh_memory_probe(r) {
+        clear_catalog_wait_cooldown(r.instance_id.as_str());
+        return false;
+    }
+    provider_catalog_pending(r) && !is_catalog_wait_cooled_down(r)
+}
 
 /// Returns `true` strictly for host engine drivers whose `EngineFactory::generate_text`
 /// implementation disables tools and MCP fail-closed inside an empty private directory:
@@ -84,9 +152,9 @@ pub async fn await_memory_inventory(
     await_memory_inventory_for(rx, None).await;
 }
 
-/// Wait up to 20s for the pinned provider to become fresh or stop pending, regardless of other
-/// providers. Auto waits for all pending catalogs but caps the remaining wait at 5s once any
-/// provider is fresh.
+/// Wait up to 10s (capped at 5s once any provider is already fresh for fallback) for the pinned
+/// provider to become fresh or stop pending. When the pinned provider is non-pending (e.g. Error,
+/// disabled, or in negative-wait cooldown), falls through to settling fallback providers.
 pub async fn await_memory_inventory_for(
     mut rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
     pinned_instance_id: Option<&str>,
@@ -95,37 +163,47 @@ pub async fn await_memory_inventory_for(
     let settled = |snapshot: &Option<Vec<goat2_contracts::ServerProviderEntry>>| {
         let rows = snapshot.as_deref().unwrap_or_default();
         if let Some(pid) = pinned {
-            rows.iter()
+            if rows
+                .iter()
                 .any(|r| r.instance_id.as_str() == pid && fresh_memory_probe(r))
-                || !rows
-                    .iter()
-                    .any(|r| r.instance_id.as_str() == pid && provider_catalog_pending(r))
-        } else {
-            !rows.iter().any(provider_catalog_pending)
+            {
+                clear_catalog_wait_cooldown(pid);
+                return true;
+            }
+            if rows
+                .iter()
+                .any(|r| r.instance_id.as_str() == pid && provider_catalog_pending_effective(r))
+            {
+                return false;
+            }
         }
+        !rows.iter().any(provider_catalog_pending_effective)
     };
-    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let mut auto_capped = false;
+    let mut deadline = tokio::time::Instant::now() + CATALOG_WAIT_MAX;
+    let mut fallback_capped = false;
     loop {
         {
             let snapshot = rx.borrow_and_update();
             if settled(&snapshot) {
                 return;
             }
-            if pinned.is_none()
-                && !auto_capped
+            if !fallback_capped
                 && snapshot
                     .as_deref()
                     .is_some_and(|rows| rows.iter().any(fresh_memory_probe))
             {
-                auto_capped = true;
-                deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
+                fallback_capped = true;
+                deadline = deadline.min(tokio::time::Instant::now() + CATALOG_WAIT_WITH_FALLBACK);
             }
         }
         match tokio::time::timeout_at(deadline, rx.changed()).await {
             Ok(Ok(())) => continue,
             Ok(Err(_)) => return,
             Err(_) => {
+                let snapshot = rx.borrow();
+                if let Some(rows) = snapshot.as_deref() {
+                    mark_catalog_wait_timed_out(rows, pinned);
+                }
                 tracing::warn!(
                     pinned_provider = ?pinned,
                     "Provider catalog still unavailable for Memory"
@@ -141,8 +219,8 @@ pub fn memory_probes_current(rows: &[goat2_contracts::ServerProviderEntry]) -> b
 }
 
 /// Checks whether the current provider snapshot is fresh enough to skip a memory probe refresh.
-/// Returns `false` if any enabled Antigravity catalog is still settling (`Warning`/`Cached`), or
-/// if `pinned_instance_id` is enabled/installed/non-unauthenticated and not yet `fresh_memory_probe`.
+/// Returns `false` if any non-cooled-down enabled Antigravity catalog is still settling, or if
+/// `pinned_instance_id` is enabled/installed/non-unauthenticated and neither fresh nor cooled-down.
 pub fn memory_probes_current_for(
     rows: &[goat2_contracts::ServerProviderEntry],
     pinned_instance_id: Option<&str>,
@@ -153,16 +231,23 @@ pub fn memory_probes_current_for(
         && row.probe.installed
         && row.probe.auth.status != goat2_contracts::ServerProviderAuthStatus::Unauthenticated
     {
-        return fresh_memory_probe(row);
+        if fresh_memory_probe(row) {
+            clear_catalog_wait_cooldown(pid);
+            return true;
+        }
+        if !(provider_catalog_pending(row) && is_catalog_wait_cooled_down(row)) {
+            return false;
+        }
     }
     rows.iter().any(fresh_memory_probe)
-        && !rows.iter().any(provider_catalog_pending)
+        && !rows.iter().any(provider_catalog_pending_effective)
         && rows
             .iter()
             .filter(|p| {
                 p.enabled
                     && p.probe.installed
                     && p.probe.status == goat2_contracts::ServerProviderState::Ready
+                    && !(provider_catalog_pending(p) && is_catalog_wait_cooled_down(p))
             })
             .all(fresh_memory_probe)
 }
@@ -252,4 +337,47 @@ pub fn dream_candidates_with_metadata(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod inventory_cooldown_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn pinned_cached_antigravity_caps_wait_with_fresh_fallback_and_cools_down() {
+        let now = Utc::now().to_rfc3339();
+        let caps: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let mk = |id: &str, driver: &str, freshness: &str, model: &str| {
+            serde_json::from_value::<goat2_contracts::ServerProviderEntry>(serde_json::json!({
+                "instanceId": id, "driver": driver, "enabled": true, "capabilities": caps,
+                "probe": {
+                    "installed": true, "version": "1.0.0", "status": "ready",
+                    "auth": { "status": "authenticated" },
+                    "models": [{ "slug": model, "name": model, "isCustom": false, "supportsTextGeneration": true, "capabilities": null }],
+                    "checkedAt": now, "catalogFetchedAt": now, "catalogFreshness": freshness
+                },
+                "config": [], "environment": []
+            }))
+            .unwrap()
+        };
+        let rows = vec![
+            mk("antigravity-cool", "antigravity", "cached", "gemini-helium"),
+            mk("codex", "codex", "live", "gpt-6-luna"),
+        ];
+        let (_tx, rx) = watch::channel(Some(rows.clone()));
+        let t0 = tokio::time::Instant::now();
+        await_memory_inventory_for(rx.clone(), Some("antigravity-cool")).await;
+        assert!(t0.elapsed() <= Duration::from_secs(6));
+        assert!(memory_probes_current_for(&rows, Some("antigravity-cool")));
+        let t1 = tokio::time::Instant::now();
+        await_memory_inventory_for(rx, Some("antigravity-cool")).await;
+        assert!(t1.elapsed() < Duration::from_secs(1));
+    }
 }

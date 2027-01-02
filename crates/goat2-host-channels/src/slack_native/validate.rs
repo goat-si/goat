@@ -36,9 +36,7 @@ pub fn is_emoji_name(value: &str) -> bool {
 }
 
 /// JavaScript `string.length`: UTF-16 code units.
-pub fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
-}
+pub use goat2_host_kit::primitives::utf16_len;
 
 /// JavaScript `String.prototype.trim` (Unicode whitespace plus the BOM).
 pub fn js_trim(value: &str) -> &str {

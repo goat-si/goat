@@ -108,36 +108,41 @@
     }
     return hints;
   }
+  function isTrackedSensitive(el) {
+    var watcher = globalThis.__goat2_filled_input_watcher__ || null;
+    if (watcher && typeof watcher.isFilledSecret === "function" && watcher.isFilledSecret(el)) return true;
+    return Boolean(tracker && typeof tracker.isTrackedSensitive === "function" && tracker.isTrackedSensitive(el));
+  }
+  function isSensitiveField(el, type, val, root, tracked) {
+    var style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+    var ts = String(style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "").trim().toLowerCase();
+    if (tracked || type === "password" || (ts !== "" && ts !== "none")) return true;
+    if (val.length < 3) return false;
+    if (SENSITIVE_AC.test(safeAttr(el, "autocomplete"))) return true;
+    var hints = collectHints(el, root);
+    for (var h = 0; h < hints.length; h += 1) {
+      if (hints[h] && SENSITIVE_HINT.test(hints[h])) return true;
+    }
+    return hasLuhn(val);
+  }
+  function visitElement(el, root) {
+    var tag = el.tagName ? el.tagName.toUpperCase() : "";
+    var type = tag === "INPUT" ? (safeAttr(el, "type") || "text").toLowerCase() : "";
+    var tracked = isTrackedSensitive(el);
+    if (!tracked && tag === "INPUT" && EXCLUDED_TYPES[type]) return true;
+    var val = safeVal(el, tag);
+    if (!val || !isSensitiveField(el, type, val, root, tracked)) return true;
+    if (val.length > MAX_CHARS) { complete = false; return true; }
+    if (!seen.has(val) && out.length >= MAX_VALUES) { complete = false; return false; }
+    if (!seen.has(val)) { seen.add(val); out.push(val); }
+    return true;
+  }
   function visitRoot(root) {
     if (!root) return;
     var els = root.querySelectorAll ? root.querySelectorAll('input, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]') : [];
     for (var i = 0; i < els.length; i += 1) {
       try {
-        var el = els[i];
-        var tag = el.tagName ? el.tagName.toUpperCase() : "";
-        var type = tag === "INPUT" ? (safeAttr(el, "type") || "text").toLowerCase() : "";
-        var tracked = tracker && typeof tracker.isTrackedSensitive === "function" ? Boolean(tracker.isTrackedSensitive(el)) : false;
-        if (!tracked && tag === "INPUT" && EXCLUDED_TYPES[type]) continue;
-        var val = safeVal(el, tag);
-        if (!val) continue;
-        var style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
-        var ts = String(style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "").trim().toLowerCase();
-        var sensitive = tracked || type === "password" || (ts !== "" && ts !== "none");
-        if (!sensitive && val.length < 3) continue;
-        if (!sensitive) sensitive = SENSITIVE_AC.test(safeAttr(el, "autocomplete"));
-        if (!sensitive) {
-          var hints = collectHints(el, root);
-          for (var h = 0; h < hints.length; h += 1) {
-            if (hints[h] && SENSITIVE_HINT.test(hints[h])) { sensitive = true; break; }
-          }
-        }
-        if (!sensitive && hasLuhn(val)) sensitive = true;
-        if (sensitive && val.length > MAX_CHARS) { complete = false; continue; }
-        if (sensitive && !seen.has(val) && out.length >= MAX_VALUES) { complete = false; return; }
-        if (sensitive && !seen.has(val)) {
-          seen.add(val);
-          out.push(val);
-        }
+        if (!visitElement(els[i], root)) return;
       } catch (_) {
         complete = false;
       }
@@ -145,9 +150,6 @@
     var hosts = root.querySelectorAll ? root.querySelectorAll("*") : [];
     for (var k = 0; k < hosts.length && complete; k += 1) {
       if (hosts[k].shadowRoot) visitRoot(hosts[k].shadowRoot);
-      // Same-origin frames: page scripts can read their fields through contentDocument, so their
-      // values are masked too (cross-origin frames are unreadable to page scripts).
-      // A form with a field of that name answers with the field.
       var tag2 = String(hosts[k].tagName).toUpperCase();
       if (tag2 === "IFRAME" || tag2 === "FRAME") {
         var doc = null;

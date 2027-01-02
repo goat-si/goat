@@ -32,9 +32,7 @@ pub fn valid_sample_rate(rate: u32) -> bool {
 }
 
 /// Text length in UTF-16 units, the unit GOAT 1's limits count.
-pub fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
-}
+pub use goat2_host_kit::primitives::utf16_len;
 
 /// Refuses audio longer than max_seconds at its own rate before decoding anything.
 pub fn bounded_pcm(

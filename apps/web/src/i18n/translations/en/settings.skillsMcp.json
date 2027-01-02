@@ -118,6 +118,8 @@
   "settings.skillsMcp.secretCountEnvOne": "1 env secret stored",
   "settings.skillsMcp.secretCountHeaderMany": "{count} header secrets stored",
   "settings.skillsMcp.secretCountHeaderOne": "1 header secret stored",
+  "settings.skillsMcp.showPinnedInComposerDescription": "Show up to three pinned skills as quick-insert chips in the composer footer. Pinned skills always stay at the top of the / menu.",
+  "settings.skillsMcp.showPinnedInComposerTitle": "Show pinned skills in the composer",
   "settings.skillsMcp.skillsFolderPrefix": "Put a skill folder with a SKILL.md in this host's skills folder, then rescan. Call it in a message with",
   "settings.skillsMcp.skillsFolderRescanHint": "Rescan to show the folder path.",
   "settings.skillsMcp.skillsFolderTitle": "Skills folder"

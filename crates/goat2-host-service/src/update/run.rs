@@ -5,7 +5,8 @@ use super::*;
 /// With `--stage-only`, verifies and publishes into `<prefix>/versions/<version>` without
 /// touching launchers or restarting any running service.
 pub fn run(options: &Options) -> Result<String, String> {
-    let _update_lock = activation::lock_update(&options.prefix)?;
+    let _update_lock =
+        activation::lock_update_within(&options.prefix, std::time::Duration::from_secs(2))?;
     let home = crate::config::home_dir();
     #[cfg(unix)]
     let bin = (home.as_deref().ok_or("no HOME for launchers")?).join(".local/bin");

@@ -430,8 +430,7 @@ impl ScopeState {
 
     fn insert_event(&mut self, event: BoardEventRecord, rev: u64) {
         let seq = event.seq;
-        let event_id = event.event_id.clone();
-        self.seq_by_event.insert(event_id.clone(), seq);
+        self.seq_by_event.insert(event.event_id.clone(), seq);
         self.high_water_seq = self.high_water_seq.max(seq);
         self.known_high_water_seq = self.known_high_water_seq.max(self.high_water_seq);
         if seq == self.high_water_seq {
@@ -463,7 +462,7 @@ impl ScopeState {
             _ => None,
         };
         self.events.insert(seq, Tracked { value: event, rev });
-        self.refresh_attention(&event_id, rev);
+        self.refresh_attention_seq(seq, rev);
         if let Some(target) = reply_target {
             self.settle(&target, seq, rev);
         }
@@ -495,10 +494,8 @@ impl ScopeState {
         }
     }
 
-    fn upsert_member(&mut self, member: BoardMemberRecord, rev: u64) -> MemberChange {
-        let thread = member.thread_key.clone();
-        let mut next = member;
-        if let Some(held) = self.members.get(&thread) {
+    fn upsert_member(&mut self, mut next: BoardMemberRecord, rev: u64) -> MemberChange {
+        if let Some(held) = self.members.get(&next.thread_key) {
             let held = &held.value;
             if next.membership_generation < held.membership_generation {
                 return MemberChange::Stale;
@@ -519,6 +516,7 @@ impl ScopeState {
                 self.log_removal(RemovalKind::Member, old, rev);
             }
         }
+        let thread = next.thread_key.clone();
         self.thread_by_member
             .insert(next.member_id.clone(), thread.clone());
         let is_viewer = self.viewer_member_id.as_deref() == Some(next.member_id.as_str())
@@ -532,8 +530,12 @@ impl ScopeState {
             {
                 hide_before = Some(next.joined_at_seq);
             }
-            self.viewer_thread = Some(thread.clone());
-            self.viewer_member_id = Some(next.member_id.clone());
+            if self.viewer_thread.as_deref() != Some(thread.as_str()) {
+                self.viewer_thread = Some(thread.clone());
+            }
+            if self.viewer_member_id.as_deref() != Some(next.member_id.as_str()) {
+                self.viewer_member_id = Some(next.member_id.clone());
+            }
             self.joined_at_seq = Some(next.joined_at_seq);
             self.membership_generation = next.membership_generation;
             let read = next.last_read_seq.min(self.high_water_seq);
@@ -580,21 +582,25 @@ impl ScopeState {
         let Some(&seq) = self.seq_by_event.get(event_id) else {
             return;
         };
+        self.refresh_attention_seq(seq, rev);
+    }
+
+    fn refresh_attention_seq(&mut self, seq: u64, rev: u64) {
         let Some(held) = self.events.get(&seq) else {
             return;
         };
         let event = &held.value;
-        let root = event.root_event_id.clone();
         let wanted = attention_kind(event)
-            .filter(|_| !self.is_resolved(event_id))
+            .filter(|_| !self.is_resolved(&event.event_id))
             .map(|kind| ProjectedBoardAttentionEntry {
-                event_id: event_id.to_owned(),
+                event_id: event.event_id.clone(),
                 seq,
                 kind,
                 author: event.author.clone(),
             });
         match wanted {
             Some(entry) => {
+                let root = event.root_event_id.clone();
                 let group = self.attention.entry(root).or_insert_with(|| Tracked {
                     value: AttentionGroup::default(),
                     rev,
@@ -605,14 +611,16 @@ impl ScopeState {
                 }
             }
             None => {
-                let mut emptied = false;
-                if let Some(group) = self.attention.get_mut(&root)
+                let emptied = if let Some(group) = self.attention.get_mut(&event.root_event_id)
                     && group.value.entries.remove(&seq).is_some()
                 {
                     group.rev = rev;
-                    emptied = group.value.entries.is_empty();
-                }
+                    group.value.entries.is_empty()
+                } else {
+                    false
+                };
                 if emptied {
+                    let root = event.root_event_id.clone();
                     self.attention.remove(&root);
                     self.log_removal(RemovalKind::Attention, root, rev);
                 }
@@ -634,9 +642,9 @@ impl ScopeState {
         receipt: BoardReceiptRecord,
         rev: u64,
     ) -> Result<(), BoardIgnoreReason> {
-        if !self.seq_by_event.contains_key(&receipt.event_id) {
+        let Some(&event_seq) = self.seq_by_event.get(&receipt.event_id) else {
             return Err(BoardIgnoreReason::UnknownEventReceipt);
-        }
+        };
         let key = (receipt.event_id.clone(), receipt.member_id.clone());
         if let Some(held) = self.receipts.get(&key) {
             if receipt.state < held.value.state {
@@ -646,10 +654,8 @@ impl ScopeState {
                 return Err(BoardIgnoreReason::Unchanged);
             }
         }
-        let resolved_at = (receipt.state == BoardDeliveryState::Resolved)
-            .then(|| self.seq_by_event.get(&receipt.event_id).copied())
-            .flatten();
-        let event_id = receipt.event_id.clone();
+        let resolved_event_id =
+            (receipt.state == BoardDeliveryState::Resolved).then(|| receipt.event_id.clone());
         self.receipts.insert(
             key,
             Tracked {
@@ -657,8 +663,8 @@ impl ScopeState {
                 rev,
             },
         );
-        if let Some(order) = resolved_at {
-            self.settle(&event_id, order, rev);
+        if let Some(event_id) = resolved_event_id {
+            self.settle(&event_id, event_seq, rev);
         }
         Ok(())
     }
@@ -716,7 +722,7 @@ impl ScopeState {
         }
         for row in &mut self.outcomes {
             let o = &mut row.value;
-            let mut hosts = BTreeSet::new();
+            let mut hosts: BTreeSet<&str> = BTreeSet::new();
             let mut working = false;
             for m in self.members.values().map(|r| &r.value).filter(|m| m.active) {
                 if o.members.iter().any(|id| {
@@ -725,8 +731,8 @@ impl ScopeState {
                         || m.alias.as_deref() == Some(id.trim_start_matches('@'))
                         || (id == "@owner" && m.origin == super::BoardMembershipOrigin::Owner)
                 }) {
-                    if let Some(name) = &m.host_name {
-                        hosts.insert(name.clone());
+                    if let Some(name) = m.host_name.as_deref() {
+                        hosts.insert(name);
                     }
                     working |= !m.muted && m.status == Some(BoardMemberStatus::Working);
                 }
@@ -752,9 +758,18 @@ impl ScopeState {
             } else {
                 BoardOutcomeStatus::Waiting
             };
+            let hosts_changed = o.host_names.len() != hosts.len()
+                || !o
+                    .host_names
+                    .iter()
+                    .map(String::as_str)
+                    .eq(hosts.iter().copied());
+            if hosts_changed {
+                o.host_names = hosts.into_iter().map(str::to_owned).collect();
+            }
             if replace(&mut o.status, status)
                 | replace(&mut o.latest_seq, latest.map(|e| e.seq))
-                | replace(&mut o.host_names, hosts.into_iter().collect())
+                | hosts_changed
             {
                 row.rev = rev;
             }
@@ -764,6 +779,9 @@ impl ScopeState {
     fn set_plan(&mut self, plan: BoardPlanRecord, rev: u64) {
         self.plan_revision = Some(plan.revision);
         self.goal = plan.goal;
+        let old_outcomes = std::mem::take(&mut self.outcomes);
+        let mut old_slots: Vec<Option<Tracked<ProjectedBoardOutcome>>> =
+            old_outcomes.into_iter().map(Some).collect();
         let mut seen = BTreeSet::new();
         let mut next: Vec<Tracked<ProjectedBoardOutcome>> = Vec::new();
         for outcome in plan.outcomes {
@@ -773,6 +791,7 @@ impl ScopeState {
             if !seen.insert(outcome.id.clone()) {
                 continue;
             }
+            let idx = next.len();
             let value = ProjectedBoardOutcome {
                 channel: outcome.channel,
                 members: outcome.members,
@@ -781,25 +800,29 @@ impl ScopeState {
                 host_names: Vec::new(),
                 id: outcome.id,
                 text: outcome.text,
-                index: next.len() as u32,
+                index: idx as u32,
             };
-            let kept = self.outcomes.get(next.len()).filter(|held| {
-                let old = &held.value;
-                old.id == value.id
-                    && old.text == value.text
-                    && old.channel == value.channel
-                    && old.members == value.members
-            });
-            next.push(kept.cloned().unwrap_or(Tracked { value, rev }));
+            let matches_old = old_slots
+                .get(idx)
+                .and_then(Option::as_ref)
+                .is_some_and(|held| {
+                    let old = &held.value;
+                    old.id == value.id
+                        && old.text == value.text
+                        && old.channel == value.channel
+                        && old.members == value.members
+                });
+            let kept = if matches_old {
+                old_slots[idx].take()
+            } else {
+                None
+            };
+            next.push(kept.unwrap_or(Tracked { value, rev }));
         }
-        let removed: Vec<String> = self
-            .outcomes
-            .iter()
-            .filter(|held| !seen.contains(&held.value.id))
-            .map(|held| held.value.id.clone())
-            .collect();
-        for id in removed {
-            self.log_removal(RemovalKind::Outcome, id, rev);
+        for held in old_slots.into_iter().flatten() {
+            if !seen.contains(&held.value.id) {
+                self.log_removal(RemovalKind::Outcome, held.value.id, rev);
+            }
         }
         self.outcomes = next;
     }

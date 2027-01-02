@@ -213,6 +213,7 @@ fn caught_up(sub_id: &str, thread: &str, seq: u64) -> HostFrame {
         fold: None,
         folded_turns: vec![],
         replay_gap: None,
+        event_log_id: None,
     }
 }
 

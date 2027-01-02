@@ -42,6 +42,7 @@ goat2-host-search.workspace = true
 goat2-host-secrets.workspace = true
 goat2-host-store.workspace = true
 goat2-mesh.workspace = true
+goat2-pen-net.workspace = true
 goat2-sandbox.workspace = true
 goat2-secret-redaction.workspace = true
 async-trait.workspace = true

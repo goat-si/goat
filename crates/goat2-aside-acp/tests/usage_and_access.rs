@@ -436,7 +436,13 @@ async fn remote_control_sends_only_allowlisted_procedures() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (config, server) = serve_remote(dir.path(), app).await;
     let client = RemoteControlClient::from_config(&config).expect("client");
-    for procedure in ["settings.listFolderGrants", "settings.revokeFolderGrant"] {
+    for procedure in [
+        "agents.list",
+        "settings.listFolderGrants",
+        "settings.revokeFolderGrant",
+        "settings.listAppGrants",
+        "settings.revokeAppGrant",
+    ] {
         client
             .trpc_call("host-1", procedure, json!({}))
             .await
@@ -444,7 +450,9 @@ async fn remote_control_sends_only_allowlisted_procedures() {
     }
     for procedure in [
         "settings.addFolderGrant",
+        "settings.addAppGrant",
         "settings.listFolderGrants/../x",
+        "settings.listAppGrants/../x",
         "",
     ] {
         let refused = client.trpc_call("host-1", procedure, json!({})).await;
@@ -452,7 +460,13 @@ async fn remote_control_sends_only_allowlisted_procedures() {
     }
     assert_eq!(
         *calls.lock().await,
-        ["settings.listFolderGrants", "settings.revokeFolderGrant"]
+        [
+            "agents.list",
+            "settings.listFolderGrants",
+            "settings.revokeFolderGrant",
+            "settings.listAppGrants",
+            "settings.revokeAppGrant",
+        ]
     );
     server.abort();
 }

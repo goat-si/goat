@@ -14,6 +14,9 @@ impl Translator {
             "message_start" if s(&record["message"], "role") == Some("assistant") => {
                 self.message += 1;
                 self.streams.clear();
+                if !self.echo_looping {
+                    self.echo_loop.reset();
+                }
                 // The model went on after a refused answer.
                 let refusal = goat2_engine_api::policy_refusal_message(self.name());
                 if self.failure.as_ref() == Some(&refusal) {
@@ -81,12 +84,26 @@ impl Translator {
                         done: false,
                     });
                     if kind.ends_with("_delta") && !item.done {
-                        let delta = s(d, "delta").unwrap_or("");
-                        item.text.push_str(delta);
+                        let mut delta = s(d, "delta").unwrap_or("");
                         if item.reasoning {
+                            item.text.push_str(delta);
                             self.thinking.thinking_text(delta);
                         } else {
                             self.thinking.output_text(delta);
+                            let (decision, safe_prefix) =
+                                self.echo_loop.feed_delta_with_prefix(delta);
+                            if decision.should_terminate() {
+                                self.echo_looping = true;
+                                self.echo_loop_stop = true;
+                                self.session_echo_loop_seen = true;
+                                delta = &delta[..safe_prefix];
+                            } else if decision.is_terminated() {
+                                return out;
+                            }
+                            if delta.is_empty() {
+                                return out;
+                            }
+                            item.text.push_str(delta);
                         }
                         // An empty thinking delta says nothing, but the model is still thinking.
                         if !delta.is_empty() || (item.reasoning && s(d, "delta").is_some()) {
@@ -105,6 +122,21 @@ impl Translator {
                                     text: delta.into(),
                                 }
                             });
+                        }
+                    }
+                    if kind == "text_end" && !item.done && !self.echo_looping {
+                        if item.text.is_empty()
+                            && let Some(whole) = s(d, "content")
+                            && self.echo_loop.feed_delta(whole).should_terminate()
+                        {
+                            self.echo_looping = true;
+                            self.echo_loop_stop = true;
+                            self.session_echo_loop_seen = true;
+                        }
+                        if !self.echo_looping && self.echo_loop.finish().should_terminate() {
+                            self.echo_looping = true;
+                            self.echo_loop_stop = true;
+                            self.session_echo_loop_seen = true;
                         }
                     }
                     if kind == "thinking_end" && !item.done {
@@ -127,6 +159,11 @@ impl Translator {
                 }
             }
             "message_end" if s(&record["message"], "role") == Some("assistant") => {
+                if !self.echo_looping && self.echo_loop.finish().should_terminate() {
+                    self.echo_looping = true;
+                    self.echo_loop_stop = true;
+                    self.session_echo_loop_seen = true;
+                }
                 self.progress |= self
                     .streams
                     .values()
@@ -144,7 +181,7 @@ impl Translator {
                     ));
                 }
                 // GOAT's own stop of a loop aborts the answer too.
-                if s(m, "stopReason") == Some("aborted") && !self.looping {
+                if s(m, "stopReason") == Some("aborted") && !self.looping && !self.echo_looping {
                     self.interrupted = true;
                 }
             }
@@ -334,15 +371,23 @@ impl Translator {
                 } else {
                     TurnItemStatus::Completed
                 };
-                let summary = s(result, "summary").map(str::to_owned).or_else(|| {
-                    (status == TurnItemStatus::Failed).then(|| {
-                        super::super::failure::safe(
-                            self.name(),
-                            s(record, "errorMessage"),
-                            "context compaction failed.",
+                let summary = s(result, "summary")
+                    .map(|raw| {
+                        goat2_engine_api::strip_echoed_blocks_for_compaction(
+                            raw,
+                            &goat2_engine_api::EchoLoopConfig::default(),
                         )
+                        .text
                     })
-                });
+                    .or_else(|| {
+                        (status == TurnItemStatus::Failed).then(|| {
+                            super::super::failure::safe(
+                                self.name(),
+                                s(record, "errorMessage"),
+                                "context compaction failed.",
+                            )
+                        })
+                    });
                 if !result.is_null() && record["willRetry"] == true {
                     self.failure = None;
                 }
@@ -489,8 +534,12 @@ impl Translator {
                 if self.looping {
                     let failure = goat2_engine_api::empty_thinking_failure(self.name());
                     self.failure = Some(failure.message);
+                } else if self.echo_looping {
+                    let failure = goat2_engine_api::echo_loop_failure(self.name());
+                    self.failure = Some(failure.message);
                 }
-                let interrupted = self.interrupted || (record["aborted"] == true && !self.looping);
+                let interrupted = self.interrupted
+                    || (record["aborted"] == true && !self.looping && !self.echo_looping);
                 for key in std::mem::take(&mut self.pending) {
                     out.push(EngineEvent::RequestClosed { key });
                 }

@@ -466,16 +466,17 @@ async fn dispatch(
     let id = value.get("id").cloned();
     let response = id.is_some() && (value.get("result").is_some() || value.get("error").is_some());
     let method = value.get("method").and_then(Value::as_str);
-    // The client cancels a listen: close its HTTP stream here (a forwarded notification would be
-    // a separate stateless request and leave the stream open), whatever the request bound.
+    // Record `notifications/cancelled` request IDs immediately so cancelled in-flight tool calls
+    // are NEVER replayed after bridge session reconnect, and close any matching open listen.
     if id.is_none()
         && method == Some("notifications/cancelled")
-        && let Some(handle) = value
-            .pointer("/params/requestId")
-            .and_then(|request| tasks.listen_ids.remove(&request.to_string()))
+        && let Some(request_id) = value.pointer("/params/requestId")
     {
-        handle.abort();
-        return;
+        relay.record_cancelled_request_id(request_id);
+        if let Some(handle) = tasks.listen_ids.remove(&request_id.to_string()) {
+            handle.abort();
+            return;
+        }
     }
     let listen = !response && id.is_some() && method == Some("subscriptions/listen");
     let listen_key = id.as_ref().map(Value::to_string);

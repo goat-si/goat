@@ -763,6 +763,14 @@ impl Goat2PhoneEngine {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid_arg("phone.type requires a text string."))?
             .to_owned();
+        if let Err(err) = crate::secrets::refuse_vault_fill_marker(&text) {
+            return Err(PhoneError::new(
+                err.code,
+                crate::secrets::FILL_MARKER_ERROR_MESSAGE,
+                Effect::NotSent,
+            )
+            .with_next_step(err.guidance));
+        }
         match self.adapter.plan_fill(
             &binding.device_id,
             &ref_id,

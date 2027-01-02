@@ -86,7 +86,8 @@ export interface CreateDesktopUpdaterBackendOptions<
   readonly hostProcessId?: () => number | null;
   /** Flush draft state and freeze trusted windows until handoff commits or is cancelled. */
   readonly rendererRestart?: {
-    prepare(): Promise<boolean>;
+    /** An automatic update asks nothing. It waits for whoever has something unsaved. */
+    prepare(automatic: boolean): Promise<boolean>;
     cancel(): Promise<void>;
   };
   /** The current host identity is distinct from the owned PID an installer waits for. */

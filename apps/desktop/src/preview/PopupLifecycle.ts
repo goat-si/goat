@@ -188,6 +188,8 @@ export interface ManagedPopupTabRecord {
   readonly openedHidden?: boolean;
   readonly sourceWebContentsId?: number;
   readonly adopted: boolean;
+  /** Whether somebody is asked before it closes. An agent that drives it leaves it. */
+  readonly asksPerson?: () => boolean;
   readonly reveal: () => void;
   readonly close: () => void;
 }
@@ -218,9 +220,7 @@ export function createManagedPopupRegistry(options?: {
       const all = [...entries.values()];
       return openerTabId === undefined ? all : all.filter((entry) => entry.openerTabId === openerTabId);
     },
-    getPopup(tabId) {
-      return entries.get(tabId);
-    },
+    getPopup: (tabId) => entries.get(tabId),
     updatePopup(tabId, patch) {
       const existing = entries.get(tabId);
       if (!existing) return;
@@ -481,16 +481,14 @@ export const createPreviewPopupLifecycle = (
         openedHidden: request.hidden,
         sourceWebContentsId: source.id,
         adopted: entry.adopted,
+        asksPerson: () => options?.isAgentDriven?.(tabId) !== true,
         reveal: () => {
           if (entry.host.isDestroyed()) return;
           entry.hidden = false;
           entry.host.show?.();
           options?.registry?.updatePopup?.(tabId, { hidden: false });
         },
-        close: () => {
-          const current = popups.get(tabId);
-          if (current) destroyEntry(current);
-        },
+        close: () => { if (popups.get(tabId) === entry) destroyEntry(entry); },
       }),
     };
 

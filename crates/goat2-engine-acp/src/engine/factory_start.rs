@@ -104,7 +104,12 @@ impl AcpEngineFactory {
     ) -> Result<StartedAcp, StartFailure> {
         let launch = launch_for(self.flavor.as_ref(), &spec)?;
         let deadline = tokio::time::Instant::now() + self.timeouts.request;
-        let candidates: Vec<PathBuf> = launch.program_candidates().collect();
+        let candidates = launch.program_candidates();
+        let candidates: Vec<PathBuf> = if self.only_looks() {
+            goat2_engine_api::macos_asks::for_a_check(candidates).collect()
+        } else {
+            candidates.collect()
+        };
         let alternatives = candidates.len() > 1;
         if alternatives && let Some(check) = self.credential_free_launch(&launch, &spec) {
             // Reuse a verified preflight winner when the ordered candidate prefix and scrubbed
@@ -171,6 +176,14 @@ impl AcpEngineFactory {
             candidates.into_iter(),
         )
         .await
+    }
+
+    /// Whether GOAT starts the agent only to look at it. A person asks for a session, a sign-in and a sign-out.
+    fn only_looks(&self) -> bool {
+        let looks = |run: &Arc<crate::sign_in::SignInRun>| {
+            matches!(run.action(), crate::sign_in::SignInAction::Discover)
+        };
+        self.probe && !self.text_generation && self.sign_in.as_ref().is_none_or(looks)
     }
 
     /// When credentials or the GOAT bridge are present, a launch for metadata
@@ -383,6 +396,10 @@ impl AcpEngineFactory {
             closing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             teardown_done: watch::channel(false).0,
+            force_requested: AtomicBool::new(false),
+            force_stop_notify: tokio::sync::Notify::new(),
+            setup_mcp_servers: Mutex::new(Vec::new()),
+            setup_additional_directories: Mutex::new(Vec::new()),
             loading_session: AtomicBool::new(false),
             any_turn_started: AtomicBool::new(false),
             exited: AtomicBool::new(false),
@@ -578,6 +595,7 @@ impl AcpEngineFactory {
         // P0-01.8: one writer task owns stdin; gated requests wait there for their permit while
         // other lines keep going (crate::send_gate).
         let (writer_tx, writer_rx) = mpsc::unbounded_channel();
+        let invalid_id_writer = writer_tx.clone();
         tokio::spawn(crate::send_gate::write_lines(
             stdin,
             writer_rx,
@@ -594,6 +612,7 @@ impl AcpEngineFactory {
                 let interacted = Arc::clone(&interacted);
                 let weak = weak.clone();
                 let flavor = Arc::clone(&flavor);
+                let invalid_id_writer = invalid_id_writer.clone();
                 async move {
                     loop {
                         let line = match read_frame(&mut reader).await {
@@ -616,15 +635,36 @@ impl AcpEngineFactory {
                         match flavor.stdout_line(&line) {
                             StdoutLine::Json => {
                                 if line.trim_start().starts_with('{') {
-                                    // Record `session/prompt` JSON-RPC responses in strict wire
-                                    // order before subsequent `session/update` notifications run.
-                                    if let Some(shared) = weak.upgrade()
-                                        && let Some((rpc_id, answer)) =
+                                    // Reject ACP v2 numeric JSON-RPC request IDs outside IEEE-754
+                                    // safe-integer range before handler dispatch, returning -32600
+                                    // (`Invalid Request`) with `id: null`.
+                                    if let Some(shared) = weak.upgrade() {
+                                        let enforce_v2_safe_ids = shared.init.get().map_or(
+                                            flavor.offered_protocol_version() >= 2,
+                                            |init| init.protocol_version >= 2,
+                                        );
+                                        if enforce_v2_safe_ids
+                                            && wire_safety::check_inbound_v2_request_id(&line)
+                                                == wire_safety::RequestIdCheck::UnsafeNumericId
+                                        {
+                                            let (ack, _written) = oneshot::channel();
+                                            let _ = invalid_id_writer.send(
+                                                crate::send_gate::Out::Plain {
+                                                    line: wire_safety::invalid_request_id_error_line(),
+                                                    ack,
+                                                },
+                                            );
+                                            continue;
+                                        }
+                                        // Record `session/prompt` JSON-RPC responses in strict wire
+                                        // order before subsequent `session/update` notifications run.
+                                        if let Some((rpc_id, answer)) =
                                             probe_prompt_rpc_response(&line)
-                                        && let Some(turn) =
-                                            shared.state.lock().expect("state").turn.as_mut()
-                                    {
-                                        turn.note_prompt_response_by_rpc_id(&rpc_id, answer);
+                                            && let Some(turn) =
+                                                shared.state.lock().expect("state").turn.as_mut()
+                                        {
+                                            turn.note_prompt_response_by_rpc_id(&rpc_id, answer);
+                                        }
                                     }
                                     return Some((Ok(line), reader));
                                 }

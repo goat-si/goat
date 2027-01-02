@@ -654,7 +654,7 @@ async fn run(
         .reasoning_effort
         .as_deref()
         .unwrap_or(DEFAULT_REASONING_EFFORT);
-    let mut attempts = crate::program_fallback::ProgramAttempts::new(&base);
+    let mut attempts = crate::program_fallback::ProgramAttempts::for_a_check(&base);
     let (status, stdout, stderr) = loop {
         let Some(candidate) = attempts.next() else {
             unreachable!("first attempt always exists")

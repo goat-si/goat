@@ -921,7 +921,20 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 65536,
-          "description": "The password, key or token."
+          "description": "The password, key or token (mutually exclusive with generate)."
+        },
+        "generate": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Declarative server-side password generation rules (mutually exclusive with value).",
+          "properties": {
+            "passwordRules": { "type": "string" },
+            "minLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "maxLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "length": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "include": { "type": "array", "items": { "type": "string" } },
+            "symbols": { "type": "string" }
+          }
         },
         "site": {
           "type": "string",
@@ -938,7 +951,6 @@
       },
       "required": [
         "name",
-        "value",
         "clientRequestId"
       ]
     },
@@ -962,9 +974,9 @@
   {
     "path": "secret.create",
     "name": "goat_secret_create",
-    "summary": "Save a new secret in the Vault without approval.",
-    "description": "Like secret.set, but only for a new name: an existing one is refused with already_exists.",
-    "guide": "Takes the same arguments as secret.set and never replaces a saved value.",
+    "summary": "Save a new secret or login in the Vault without approval.",
+    "description": "Like secret.set, but only for a new name: an existing one is refused with already_exists. Supports kind 'login', declarative server-side password generation, and custom labeled secondary secret fields.",
+    "guide": "Pass value or declarative generate. Pass kind 'login' with site, username, and optional customFields (each with value or generate) to store a login with zero plaintext in transcripts.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Needs the calling thread's personal vaults access. The owner allows saving without approval.",
@@ -981,19 +993,56 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
-          "description": "Name of the secret."
+          "description": "Name of the secret or login."
         },
         "value": {
           "type": "string",
           "minLength": 1,
           "maxLength": 65536,
-          "description": "The password, key or token."
+          "description": "The password, key or token (mutually exclusive with generate)."
+        },
+        "generate": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Declarative server-side password generation rules (mutually exclusive with value).",
+          "properties": {
+            "passwordRules": { "type": "string" },
+            "minLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "maxLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "length": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "include": { "type": "array", "items": { "type": "string" } },
+            "symbols": { "type": "string" }
+          }
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["secret", "login"],
+          "description": "Item kind to create (default 'secret')."
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "Username when kind is 'login'."
+        },
+        "customFields": {
+          "type": "array",
+          "description": "Optional custom labeled secondary secret fields (for example PINs) when kind is 'login'.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "value": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "generate": { "type": "object" }
+            },
+            "required": ["label"]
+          }
         },
         "site": {
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "description": "Host name or https address a new secret belongs to."
+          "description": "Host name or https address a new secret or login belongs to."
         },
         "clientRequestId": {
           "type": "string",
@@ -1004,7 +1053,6 @@
       },
       "required": [
         "name",
-        "value",
         "clientRequestId"
       ]
     },
@@ -1029,7 +1077,7 @@
     "path": "secret.rotate",
     "name": "goat_secret_rotate",
     "summary": "Replace the value of a saved secret in the Vault without approval.",
-    "description": "Like secret.set, but only for a saved name: an unknown one is refused with secret_not_found.",
+    "description": "Like secret.set, but only for a saved name: an unknown one is refused with secret_not_found. Supports value or declarative generate.",
     "guide": "Replaces the value and keeps the site and every other setting of the secret. Refuses logins, cards and code generators.",
     "effect": "write",
     "capability": "none",
@@ -1053,7 +1101,20 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 65536,
-          "description": "The password, key or token."
+          "description": "The password, key or token (mutually exclusive with generate)."
+        },
+        "generate": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Declarative server-side password generation rules (mutually exclusive with value).",
+          "properties": {
+            "passwordRules": { "type": "string" },
+            "minLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "maxLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "length": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "include": { "type": "array", "items": { "type": "string" } },
+            "symbols": { "type": "string" }
+          }
         },
         "clientRequestId": {
           "type": "string",
@@ -1064,7 +1125,6 @@
       },
       "required": [
         "name",
-        "value",
         "clientRequestId"
       ]
     },
@@ -1080,6 +1140,319 @@
     ],
     "annotations": {
       "title": "Rotate a saved secret",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "secret.update",
+    "name": "goat_secret_update",
+    "summary": "Update a saved Vault secret or login without changing its bound site.",
+    "description": "Update a saved secret or login using declarative server-side password generation, password rollback, or custom labeled secondary secret fields. Bound origins and URLs are immutable to agents and require the owner Vault UI.",
+    "guide": "Identify the item by id or name. Pass generate to rotate a password server-side without exposing plaintext, restorePreviousPassword: true to roll back to the previous password, or customFields / removeCustomFields to manage secondary secrets such as PINs. Any attempt to add, remove, or modify bound sites/origins/urls is rejected with site_binding_immutable.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Needs the calling thread's personal vaults access.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Vault item id."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Vault item name (when id is omitted)."
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "Replacement secret or password (mutually exclusive with generate)."
+        },
+        "generate": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Declarative server-side password generation rules (mutually exclusive with value).",
+          "properties": {
+            "passwordRules": { "type": "string" },
+            "minLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "maxLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "length": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "include": { "type": "array", "items": { "type": "string" } },
+            "symbols": { "type": "string" }
+          }
+        },
+        "restorePreviousPassword": {
+          "type": "boolean",
+          "description": "When true, rolls back the login password to its most recent previous password."
+        },
+        "customFields": {
+          "type": "array",
+          "description": "Custom labeled secondary secret fields to add or update on a login.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "value": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "generate": { "type": "object" }
+            },
+            "required": ["label"]
+          }
+        },
+        "removeCustomFields": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "description": "Custom secondary secret field labels to remove from a login."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": [
+        "clientRequestId"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Generate a new password for a saved login",
+        "args": {
+          "name": "Example Login",
+          "generate": { "length": 24 },
+          "clientRequestId": "update-login-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Update a saved secret or login",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "secret.restore_previous_password",
+    "name": "goat_secret_restore_previous_password",
+    "summary": "Roll back a saved login to its previous password.",
+    "description": "Restores the most recent password from LoginPayload.previous_passwords as the active password without exposing plaintext.",
+    "guide": "Use after a failed password change on a site to revert the saved login back to its previous password.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Needs the calling thread's personal vaults access.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Vault login id."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Vault login name (when id is omitted)."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": [
+        "clientRequestId"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Restore previous login password",
+        "args": {
+          "name": "Example Login",
+          "clientRequestId": "restore-pw-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Restore previous login password",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "secret.prepare_fill",
+    "name": "goat_secret_prepare_fill",
+    "summary": "Mint a one-use origin-bound secretRef for a saved login field without revealing its value.",
+    "description": "Prepares a one-use, thread-bound, origin-bound secretRef for a saved login's 'password', 'previous-password', or custom labeled secondary secret (e.g. PIN) for direct browser autofill.",
+    "guide": "Pass origin matching the saved login's bound site and field ('password', 'previous-password', or 'custom:<label>'). Pass the returned secretRef to tab.fillSecret without ever reading plaintext.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Needs the calling thread's personal vaults access and an auto-usable saved login for the exact origin.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Vault login id."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Vault login name."
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "Exact https or localhost origin where the field will be filled."
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Field to fill: 'password', 'previous-password', or 'custom:<label>'."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": [
+        "origin",
+        "field",
+        "clientRequestId"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Prepare a previous-password fill reference",
+        "args": {
+          "name": "Example Login",
+          "origin": "https://example.com",
+          "field": "previous-password",
+          "clientRequestId": "prep-fill-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Prepare a login field fill reference",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "secret.enroll_totp",
+    "name": "goat_secret_enroll_totp",
+    "summary": "Decode a TOTP QR code from the active browser viewport and enroll it directly in the Vault.",
+    "description": "Captures the target browser tab's viewport on the host, decodes an otpauth://totp QR code in memory, and seals the TOTP configuration into a new or existing Vault login without exposing the QR image or seed to the transcript.",
+    "guide": "Pass tabId showing the authenticator QR code. When enrolling into a login that already has TOTP configured, pass replace: true explicitly. Never returns the QR image or seed.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Needs the calling thread's personal vaults access and an open browser tab on the matching site.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tabId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Open browser tab identifier currently displaying the otpauth://totp QR code."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Existing Vault login id to attach TOTP to."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Existing or new Vault login name."
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "Optional username when creating a new login during enrollment."
+        },
+        "generate": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional declarative password generation rules when creating a new login during enrollment.",
+          "properties": {
+            "passwordRules": { "type": "string" },
+            "minLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "maxLength": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "length": { "type": "integer", "minimum": 4, "maximum": 128 },
+            "include": { "type": "array", "items": { "type": "string" } },
+            "symbols": { "type": "string" }
+          }
+        },
+        "replace": {
+          "type": "boolean",
+          "description": "Must be explicitly true to overwrite an already-configured TOTP setup."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": [
+        "tabId",
+        "clientRequestId"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Enroll TOTP from viewport QR code",
+        "args": {
+          "tabId": "tab-1",
+          "name": "Example Login",
+          "clientRequestId": "enroll-totp-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Enroll TOTP from viewport QR code",
       "idempotentHint": true,
       "openWorldHint": false
     }

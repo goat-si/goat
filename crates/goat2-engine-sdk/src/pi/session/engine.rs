@@ -125,6 +125,7 @@ impl EngineSession for PiSession {
                 };
             }
             state.translator.start_turn();
+            let strip_echoes = state.translator.had_echo_loop_in_session();
             state.turn = Some(turn.clone());
             state.last_turn = Some(turn.clone());
             state.pending_prompts.clear();
@@ -146,7 +147,7 @@ impl EngineSession for PiSession {
             state.deferred_failure = None;
             state.abort_pending = false;
             let request = match compact.clone() {
-                Some(instructions) => compact_record(&id, instructions),
+                Some(instructions) => compact_record(&id, instructions, strip_echoes),
                 None => {
                     json!({"id": id, "type":"prompt","message":message,"images":images,"streamingBehavior":"steer"})
                 }
@@ -323,8 +324,9 @@ impl EngineSession for PiSession {
                 PendingPrompt::Steer(ack_tx, None)
             },
         );
+        let strip_echoes = state.translator.had_echo_loop_in_session();
         let request = match compact {
-            Some(instructions) => compact_record(&id, instructions),
+            Some(instructions) => compact_record(&id, instructions, strip_echoes),
             None => {
                 json!({"id":id,"type":"prompt","message":message,"images":images,"streamingBehavior":"steer"})
             }
@@ -698,6 +700,7 @@ pub(super) async fn wait_steer(
 struct PiRpcPreCompactionRunner {
     client: Arc<Client>,
     gate: Option<Arc<dyn SendGate>>,
+    strip_echoes: bool,
 }
 
 #[async_trait]
@@ -712,7 +715,10 @@ impl crate::pi::pre_compaction::PreCompactionRunner for PiRpcPreCompactionRunner
         use crate::pi::pre_compaction::{
             PreCompactionRunError, classify_rpc_compact_error, extract_compact_report,
         };
-        let record = json!({"type": "compact"});
+        let mut record = json!({"type": "compact"});
+        if let Some(instructions) = sanitize_compact_instructions(None, self.strip_echoes) {
+            record["customInstructions"] = json!(instructions);
+        }
         let outcome = match &self.gate {
             Some(gate) => {
                 self.client
@@ -741,7 +747,7 @@ impl PiSession {
     ) -> Option<TurnStartResult> {
         use crate::pi::pre_compaction::PreCompactionOutcome;
 
-        let (budget, gen_before, session_key) = {
+        let (budget, gen_before, session_key, strip_echoes) = {
             let state = self.shared.lock().await;
             if state.exited || state.wake.is_some() {
                 return None;
@@ -751,12 +757,14 @@ impl PiSession {
                 budget,
                 state.translator.compaction_generation(),
                 state.session_file.clone(),
+                state.translator.had_echo_loop_in_session(),
             )
         };
 
         let runner = PiRpcPreCompactionRunner {
             client: Arc::clone(&self.client),
             gate: gate.cloned(),
+            strip_echoes,
         };
         match self
             .pre_compaction

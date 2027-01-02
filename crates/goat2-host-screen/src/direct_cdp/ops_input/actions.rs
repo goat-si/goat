@@ -283,6 +283,9 @@ pub(super) async fn run_type_text(
     let Some(text) = text_param(request) else {
         return refused("params_not_allowed");
     };
+    if let Err(err) = goat2_host_secrets::refuse_vault_fill_marker(&text) {
+        return refused(err.code);
+    }
     let raw = request.get("target");
     let target = raw.and_then(|raw| parse_target(Some(raw)));
     let replace = request.get("replace").map_or(Some(false), Value::as_bool);

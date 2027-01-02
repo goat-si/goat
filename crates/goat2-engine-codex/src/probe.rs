@@ -273,7 +273,7 @@ async fn probe_layout_full(
             usage: ProbeUsageUpdate::Unchanged,
         };
     }
-    let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
+    let mut attempts = crate::program_fallback::ProgramAttempts::for_a_check(&launch);
     let (outcome, stderr_brief) = loop {
         let Some(candidate) = attempts.next() else {
             unreachable!("first attempt always exists")
