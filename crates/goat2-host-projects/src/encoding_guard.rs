@@ -220,11 +220,10 @@ fn is_ascii_text_byte(b: u8) -> bool {
 
 /// Inspect buffered stream prefix and return `(encoding, bom_bytes_to_skip)` once certain.
 ///
-/// Uses ASCII NUL-interleaving (`0x09|0x0A|0x0D|0x20..=0x7E` paired with `0x00`) so Hangul
-/// code points with a zero low byte such as `가` (`U+AC00` -> `00 AC` in UTF-16LE) are never
-/// misclassified as UTF-16BE on partial reads. Pure-ASCII prefixes without NULs stay in
-/// `Detecting` until a non-final EOL, valid multi-byte UTF-8, or `DETECT_MAX_BYTES` arrives so
-/// BOM-less UTF-16LE CJK like `你好\n` (`60 4f 7d 59 0a 00`) is chunk-boundary invariant.
+/// Explicit BOMs (`FF FE`, `FE FF`, `EF BB BF`) lock immediately. Without a BOM, classification
+/// always runs over the exact fixed prefix `buf[..buf.len().min(DETECT_MAX_BYTES)]` (once
+/// `DETECT_MAX_BYTES` bytes arrive or at `eof`), guaranteeing chunk-size-invariant detection for
+/// every input regardless of arbitrary read boundaries.
 fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
     if buf.is_empty() {
         return eof.then_some((StreamEncoding::Utf8, 0));
@@ -238,19 +237,14 @@ fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
     if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Some((StreamEncoding::Utf8, 3));
     }
-    if !eof
-        && ((buf.len() == 1 && matches!(buf[0], 0xFF | 0xFE | 0xEF))
-            || (buf.len() == 2 && buf == [0xEF, 0xBB]))
-    {
-        return None;
-    }
-    if !eof && buf.len() < 2 {
+    if !eof && buf.len() < DETECT_MAX_BYTES {
         return None;
     }
 
+    let sample = &buf[..buf.len().min(DETECT_MAX_BYTES)];
     let (mut ascii_le, mut ascii_be) = (0usize, 0usize);
     let (mut any_le, mut any_be) = (0usize, 0usize);
-    for pair in buf.chunks_exact(2) {
+    for pair in sample.chunks_exact(2) {
         if pair[0] != 0 && pair[1] == 0 {
             any_le += 1;
             if is_ascii_text_byte(pair[0]) {
@@ -263,47 +257,21 @@ fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
             }
         }
     }
-    if ascii_le >= 2 && ascii_le > ascii_be {
-        return Some((StreamEncoding::Utf16Le, 0));
+    if ascii_le != ascii_be {
+        let enc = if ascii_le > ascii_be {
+            StreamEncoding::Utf16Le
+        } else {
+            StreamEncoding::Utf16Be
+        };
+        return Some((enc, 0));
     }
-    if ascii_be >= 2 && ascii_be > ascii_le {
-        return Some((StreamEncoding::Utf16Be, 0));
-    }
-    if eof || buf.len() >= DETECT_MAX_BYTES {
-        if ascii_le != ascii_be {
-            let enc = if ascii_le > ascii_be {
-                StreamEncoding::Utf16Le
-            } else {
-                StreamEncoding::Utf16Be
-            };
-            return Some((enc, 0));
-        }
-        if any_le != any_be {
-            let enc = if any_le > any_be {
-                StreamEncoding::Utf16Le
-            } else {
-                StreamEncoding::Utf16Be
-            };
-            return Some((enc, 0));
-        }
-    }
-
-    if !eof {
-        if !buf.contains(&0)
-            && let Ok(text) = std::str::from_utf8(buf)
-        {
-            let has_multibyte_utf8 = buf.iter().any(|&b| b >= 0x80) && buf.len() >= 4;
-            let has_non_final_eol = buf
-                .iter()
-                .enumerate()
-                .any(|(i, &b)| (b == b'\n' || b == b'\r') && i + 1 < buf.len());
-            if (has_multibyte_utf8 || has_non_final_eol) && !text.is_empty() {
-                return Some((StreamEncoding::Utf8, 0));
-            }
-        }
-        if buf.len() < DETECT_MAX_BYTES {
-            return None;
-        }
+    if any_le != any_be {
+        let enc = if any_le > any_be {
+            StreamEncoding::Utf16Le
+        } else {
+            StreamEncoding::Utf16Be
+        };
+        return Some((enc, 0));
     }
     Some((StreamEncoding::Utf8, 0))
 }
@@ -722,13 +690,16 @@ fn measure_token_span_deltas(before: &str, after: &str) -> (EncodingCorruptionCo
             let a_pass1 = scan_single_mojibake(at);
             let a_counts = counts_from_scan(at, &a_pass1);
             added.add_assign(a_counts.saturating_delta(b_counts));
-            corrupted_prior += count_corrupted_prior_chars(bt, at, &a_pass1);
         }
         if a_span.len() > paired {
             let extra = a_span[paired..].concat();
             let a_pass1 = scan_single_mojibake(&extra);
             added.add_assign(counts_from_scan(&extra, &a_pass1));
         }
+        let b_seg = b_span.concat();
+        let a_seg = a_span.concat();
+        let a_seg_pass1 = scan_single_mojibake(&a_seg);
+        corrupted_prior += count_corrupted_prior_chars(&b_seg, &a_seg, &a_seg_pass1);
 
         b_pos = b_end;
         a_pos = a_end;
