@@ -341,8 +341,9 @@ impl ScheduleStore {
         self.record_dispatch_failed_inner(task_id, now_ms, last_run, error, true)
     }
 
-    /// Record a firing interrupted by host restart without altering the failure streak.
-    pub fn record_restart_interrupted_firing(
+    /// Record a failed firing that is no fault of the routine, such as one that a restart of the host cut off, without altering
+    /// the failure streak.
+    pub fn record_uncounted_failure(
         &mut self,
         task_id: &str,
         now_ms: i64,

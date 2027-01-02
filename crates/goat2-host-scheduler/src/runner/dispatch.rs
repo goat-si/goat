@@ -485,8 +485,7 @@ impl Runner {
 
         if automatic || webhook_id.is_some() {
             // Before its script, which would run again with every new try.
-            self.refuse_held(host, &task, webhook_id.is_some(), now_ms, automatic)
-                .await?;
+            self.refuse_held(host, &task, now_ms, automatic).await?;
         }
 
         // 0-token `gate_script` pre-check: runs BEFORE thread creation or LLM turn admission.

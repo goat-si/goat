@@ -107,7 +107,6 @@ impl Runner {
         &self,
         host: &Host,
         task: &TaskRecord,
-        comes_again: bool,
         now_ms: i64,
         automatic: bool,
     ) -> Result<(), ScheduleError> {
@@ -126,9 +125,12 @@ impl Runner {
         let Some(refusal) = refusal else {
             return Ok(());
         };
-        let why = Some(refusal.message.clone());
-        let is_known = task.last_run.as_ref().is_some_and(|last| last.error == why);
-        if !comes_again || !is_known {
+        let why = refusal.message;
+        let last_error = task.last_run.as_ref().and_then(|last| last.error.as_ref());
+        let is_known = last_error == Some(&why);
+        let mut is_news = false;
+        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+        if !is_known {
             let failed_run = LastRunRecord {
                 // The id of a delivery or an event stands for its run, which is still to come.
                 firing_id: crate::util::new_id("fire"),
@@ -139,13 +141,33 @@ impl Runner {
                 requested_at: format_rfc3339_ms(now_ms),
                 dispatched_at: None,
                 completed_at: Some(format_rfc3339_ms(self.now_ms())),
-                error: why,
+                error: Some(why.clone()),
                 notification_suppressed: None,
                 nothing_to_do: None,
             };
-            self.record_failed_firing(host, task, now_ms, failed_run, automatic, true);
+            // An open question is no fault of the routine, so it does not count toward the ten failures that switch one off.
+            let stored = store.record_uncounted_failure(&task.id, now_ms, failed_run, &why);
+            let runs = stored.ok().flatten().map(|task| task.recent_runs);
+            is_news = runs.is_none_or(|runs| quiet::is_first_failed_start(&runs));
         }
-        Err(ScheduleError::Held(refusal.message))
+        if automatic {
+            let fired_with = (&task.schedule, &task.timing);
+            quiet::apply_failure_backoff(&mut store, &task.id, self.now_ms(), fired_with);
+        }
+        drop(store);
+        if automatic
+            && is_news
+            && let Some(thread) = &task.bound_thread_id
+        {
+            let end = RoutineEnd {
+                title: &task.title,
+                run_id: None,
+                result: Err(&why),
+                important_updates: false,
+            };
+            super::watch::ring_routine(host, &ThreadId::new(thread.clone()), end);
+        }
+        Err(ScheduleError::Held(why))
     }
 }
 

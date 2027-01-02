@@ -183,8 +183,7 @@ impl Runner {
             .filter(|_| filter_reason.is_none());
         if classify.is_some() && !post {
             // A delivery that waits would ask the model again with every try.
-            self.refuse_held(host, &task, true, self.now_ms(), false)
-                .await?;
+            self.refuse_held(host, &task, self.now_ms(), false).await?;
         }
         let semantic_reason = match classify {
             None => None,
@@ -459,7 +458,7 @@ impl Runner {
                 notification_suppressed: None,
                 nothing_to_do: None,
             };
-            store.record_restart_interrupted_firing(
+            store.record_uncounted_failure(
                 &task.id,
                 now,
                 recovered,

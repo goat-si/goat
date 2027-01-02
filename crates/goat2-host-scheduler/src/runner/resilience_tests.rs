@@ -487,13 +487,19 @@ async fn only_by_hand_a_routine_starts_a_program_that_macos_asks_about() {
     let outcome = || webhook::delivery_row(&host, &hook, "whdel-asks").outcome;
     assert_eq!(outcome(), "pending");
     assert_eq!(classified.load(Ordering::SeqCst), 0);
-    assert_eq!(task(&hook).recent_runs.len(), 1, "a delivery fails once");
-    let due = routines.iter().filter_map(|id| task(id).next_run_at_ms);
-    let fired = tasks.fire_due_for_test(&host, due.max().unwrap()).await;
-    assert_eq!(fired, routines.len());
+    // It can take days until a person answers, and that is no fault of the routine.
+    for _ in 0..=FAILURE_STREAK_AUTO_DISABLE_THRESHOLD {
+        let due = routines.iter().filter_map(|id| task(id).next_run_at_ms);
+        let fired = tasks.fire_due_for_test(&host, due.max().unwrap()).await;
+        assert_eq!(fired, routines.len());
+    }
     for id in routines.iter().chain([&hook]) {
-        let why = task(id).last_run.unwrap().error.unwrap();
-        assert!(why.contains("macOS asks"), "{}: {why}", task(id).title);
+        let task = task(id);
+        let why = task.last_run.unwrap().error.unwrap();
+        assert!(why.contains("macOS asks"), "{}: {why}", task.title);
+        assert_eq!(task.recent_runs.len(), 1, "{} fails once", task.title);
+        assert_eq!(state(tasks, id).consecutive_failures, 0, "{}", task.title);
+        assert!(task.enabled, "{}", task.title);
     }
     let last = task(&routines[0]).last_run.unwrap();
     assert_eq!(last.thread_id, None, "no empty thread is left behind");
