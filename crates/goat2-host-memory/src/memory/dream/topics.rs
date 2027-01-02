@@ -37,8 +37,79 @@ pub(super) fn claim_has_key(existing: &TopicClaim, key: &str) -> bool {
     auto_legacy && fact_key_for_subject(&subject, &existing.text) == key
 }
 
+/// Returns `true` when `host` is a real public DNS hostname suitable for a `sites/<host>.md`
+/// page, rejecting single-label names/prose slugs (`localhost`, `owner-request-kst-tomorrow`),
+/// local/LAN/internal domains, wildcard IP-DNS/relay/tunnel domains (`sslip.io`, `nip.io`,
+/// `trycloudflare.com`, `ngrok*`, `ts.net`), and IPv4-encoded leftmost labels (`158-180-76-7.*`).
+pub(crate) fn is_allowed_site_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h.len() > 253 || !h.contains('.') {
+        return false;
+    }
+    let labels: Vec<&str> = h.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    for label in &labels {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return false;
+        }
+    }
+    let tld = labels[labels.len() - 1];
+    let valid_tld = (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_lowercase()))
+        || (tld.starts_with("xn--") && tld.len() >= 5);
+    if !valid_tld {
+        return false;
+    }
+    const DENIED_SUFFIXES: &[&str] = &[
+        "localhost",
+        "local",
+        "internal",
+        "lan",
+        "arpa",
+        "localdomain",
+        "invalid",
+        "sslip.io",
+        "nip.io",
+        "xip.io",
+        "lvh.me",
+        "localtest.me",
+        "trycloudflare.com",
+        "ngrok.io",
+        "ngrok-free.app",
+        "ngrok-free.dev",
+        "loca.lt",
+        "ts.net",
+        "tailscale.net",
+    ];
+    if DENIED_SUFFIXES
+        .iter()
+        .any(|sfx| h == *sfx || h.ends_with(&format!(".{sfx}")))
+    {
+        return false;
+    }
+    if is_ipv4_dash_label(labels[0]) {
+        return false;
+    }
+    true
+}
+
+fn is_ipv4_dash_label(label: &str) -> bool {
+    let trimmed = label.strip_prefix("ip-").unwrap_or(label);
+    let parts: Vec<&str> = trimmed.split('-').collect();
+    parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok())
+}
+
 /// Normalized hostname of the first parseable `http(s)://` URL in `text` (lowercase, `www.`
-/// dropped, port dropped, IDNA as punycode). IP-address hosts and unparsable URLs return `None`.
+/// dropped, port dropped, IDNA as punycode). IP-address, loopback/internal, relay/tunnel, and
+/// unparsable URLs return `None`.
 pub(super) fn first_url_host(text: &str) -> Option<String> {
     // Byte offsets come from `text` itself: Unicode lowercasing can change byte lengths (`İ`), so a
     // lowercased copy's offsets must never index the original.
@@ -68,7 +139,7 @@ pub(super) fn first_url_host(text: &str) -> Option<String> {
         {
             let host = domain.trim_end_matches('.').to_ascii_lowercase();
             let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
-            if !host.is_empty() {
+            if is_allowed_site_host(&host) {
                 return Some(host);
             }
         }
@@ -119,6 +190,7 @@ pub(super) fn topic_path_for_episodic(
             return format!("projects/{slug}.md");
         }
     }
+    // Compatibility exception: preserve routing to pre-existing legacy `sites/<slug>.md` pages.
     if let Some(first) = entry.bullets.first() {
         let lower = first.to_lowercase();
         if lower.contains("https://") || lower.contains("http://") || lower.contains("portal") {

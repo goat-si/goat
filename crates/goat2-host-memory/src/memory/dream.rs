@@ -6,9 +6,8 @@ pub use goat2_contracts::limits::{
     MEMORY_DREAM_MIN_SESSIONS, MEMORY_RULES_L1_MAX_CHARS, MEMORY_USER_L1_MAX_CHARS,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -486,6 +485,26 @@ impl MemoryDreamEngine {
         oracle.leader_status().await
     }
 
+    /// Bounded [`Self::leader_status`] failing closed after 10s so a stalled control plane never
+    /// wedges Dreaming or status refreshes indefinitely.
+    pub(crate) async fn leader_status_bounded(&self) -> DreamLeaderStatus {
+        match tokio::time::timeout(Duration::from_secs(10), self.leader_status()).await {
+            Ok(status) => status,
+            Err(_) => {
+                tracing::warn!(
+                    target: "goat2_host_memory::memory::dream",
+                    "dream leader status check timed out after 10s; failing closed"
+                );
+                DreamLeaderStatus {
+                    is_leader: false,
+                    leader_device: None,
+                    raft_term: None,
+                    reason: "leader_status_timeout".to_owned(),
+                }
+            }
+        }
+    }
+
     /// Returns the live stage of an active transactional dream run, if running.
     pub fn current_stage(&self) -> Option<DreamStage> {
         *self.stage_tx.borrow()
@@ -823,35 +842,10 @@ fn sha256_str_hex(s: &str) -> String {
 }
 
 fn atomic_write_bytes_no_symlinks(abs: &Path, bytes: &[u8]) -> Result<(), MemoryError> {
-    if let Ok(meta) = fs::symlink_metadata(abs)
-        && meta.file_type().is_symlink()
-    {
-        return Err(MemoryError::SymlinkRefused {
-            path: abs.display().to_string(),
-        });
+    if let Some(parent) = abs.parent() {
+        fs::create_dir_all(parent)?;
     }
-    let parent = abs.parent().ok_or_else(|| MemoryError::InvalidPath {
-        path: abs.display().to_string(),
-        reason: "missing parent directory".to_owned(),
-    })?;
-    fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".tmp.{}", Uuid::new_v4().simple()));
-    let res = (|| -> std::io::Result<()> {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, abs)?;
-        if let Ok(dir_handle) = File::open(parent) {
-            let _ = dir_handle.sync_all();
-        }
-        Ok(())
-    })();
-    if let Err(err) = res {
-        let _ = fs::remove_file(&tmp);
-        return Err(MemoryError::Io(err));
-    }
-    Ok(())
+    goat2_memory::io::atomic_write_abs_no_symlinks(abs, bytes)
 }
 
 /// Write options for transactional dream commits: pin pre/after images for revert and leave the
