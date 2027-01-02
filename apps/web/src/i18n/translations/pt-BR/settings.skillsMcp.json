@@ -118,6 +118,8 @@
   "settings.skillsMcp.secretCountEnvOne": "1 segredo de ambiente guardado",
   "settings.skillsMcp.secretCountHeaderMany": "{count} segredos de cabeçalho guardados",
   "settings.skillsMcp.secretCountHeaderOne": "1 segredo de cabeçalho guardado",
+  "settings.skillsMcp.showPinnedInComposerDescription": "Mostra até três skills fixadas como chips de inserção rápida no compositor. Elas sempre permanecem no topo do menu /.",
+  "settings.skillsMcp.showPinnedInComposerTitle": "Mostrar skills fixadas no compositor",
   "settings.skillsMcp.skillsFolderPrefix": "Coloque uma pasta de habilidade com um SKILL.md na pasta de habilidades deste host e verifique novamente. Chame-a em uma mensagem com",
   "settings.skillsMcp.skillsFolderRescanHint": "Verifique novamente para mostrar o caminho da pasta.",
   "settings.skillsMcp.skillsFolderTitle": "Pasta de habilidades"

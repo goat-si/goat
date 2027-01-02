@@ -69,6 +69,7 @@ import {
   toggleConfigToInput,
   type McpDraft,
 } from "./skillsMcpLogic";
+import { PinnedSkillsSettingRow } from "./composer/PinnedSkillsSettingRow.tsx";
 import { useImeSafeFormProps } from "./ui-state/imeForm.ts";
 
 const AGENT_TOOL_LISTING_KEYS = Object.keys(
@@ -831,17 +832,11 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   return (
     <SettingsSection id="global-skills" title={t("settings.skillsMcp.globalSkillsTitle")}>
+      <PinnedSkillsSettingRow />
       {host.isRemoteScope && !host.remoteTarget ? (
-        <SettingsRow
-          title={t("settings.skillsMcp.globalSkillsTitle")}
-          description={t("settings.skillsMcp.remoteSkills", { host: host.targetLabel })}
-          data-global-skills-remote-only=""
-        />
+        <SettingsRow title={t("settings.skillsMcp.globalSkillsTitle")} description={t("settings.skillsMcp.remoteSkills", { host: host.targetLabel })} data-global-skills-remote-only="" />
       ) : !isLive ? (
-        <SettingsRow
-          title={t("settings.skillsMcp.globalSkillsTitle")}
-          description={hostNotReadyText(host, t)}
-        />
+        <SettingsRow title={t("settings.skillsMcp.globalSkillsTitle")} description={hostNotReadyText(host, t)} />
       ) : (
         <>
           <SettingsRow
