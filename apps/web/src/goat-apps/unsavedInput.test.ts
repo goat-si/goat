@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio The order of an agent's steps, the person's keys and the app's writes decides whose a change is. Only a whole sequence shows that.
 import { afterEach, expect, it, vi } from "vitest";
 import { type LastChange, UnsavedInput, type Unsaved } from "./unsavedInput.ts";
 

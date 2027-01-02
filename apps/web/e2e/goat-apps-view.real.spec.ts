@@ -192,7 +192,7 @@ test("agents work in the page of an app while the person types, and the person g
     await typeText("the person goes on", 28);
     await expect(field).toHaveValue("the person goes on");
     // discipline-allow: test-fixed-sleep longer than the pause after which an agent comes back to a page without a cursor
-    await page.waitForTimeout(5_000);
+    await page.waitForTimeout(25_000);
     expect(await cell(a, 'return "let in";'), "the person thinks").toContain("user_in_control");
 
     // A notice over the app hides it, and the person goes on typing there.

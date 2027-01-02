@@ -146,6 +146,15 @@ function focusMoves(slot: HTMLElement) {
   };
 }
 
+/** The page is laid over its panel by a style, so it can move without a new size. An update holds it, or all of GOAT. */
+function watchChanges(slot: HTMLElement, changed: () => void) {
+  const changes = new MutationObserver(changed);
+  const page = slot.closest(".goat-app-page");
+  if (page) changes.observe(page, { attributeFilter: ["style"] });
+  for (const held of [document.documentElement, slot.parentElement]) if (held) changes.observe(held, { attributeFilter: ["inert"] });
+  return () => changes.disconnect();
+}
+
 /** An update holds the page before anything covers it. One that is only out of sight needs no picture. */
 function needsPicture(slot: HTMLElement, free: boolean) {
   const held = slot.closest("[inert]");
@@ -266,15 +275,11 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   inside.className = "goat-app-view-inside";
   slot.append(inside);
   const stopMoves = observeResize(slot, () => { if (free) place(); });
-  // GOAT lays the page over its panel by this style, so it can move without a new size.
-  const moved = new MutationObserver(() => {
+  const stopChanges = watchChanges(slot, () => {
     if (!free) return;
     place();
     dropPicture();
   });
-  const body = slot.closest(".goat-app-page");
-  if (body) moved.observe(body, { attributeFilter: ["style"] });
-  for (const held of [document.documentElement, slot.parentElement]) if (held) moved.observe(held, { attributeFilter: ["inert"] });
   const stopSaying = visibleInterval(() => {
     moves.note();
     if (free || (!asked && isOpening())) place();
@@ -308,7 +313,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     seen.disconnect();
     inside.remove();
     stopMoves();
-    moved.disconnect();
+    stopChanges();
     stopEvents();
     stopPort();
     stopScheme();

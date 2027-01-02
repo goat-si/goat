@@ -208,6 +208,18 @@ passed with the fault. What hiding does was measured in the real window on Linux
 case in `goat-apps-stored.real.spec.ts` looks at the setting for slowing down, which main changes together with the freeze.
 The cases about the keyboard turn the pretended focus off.
 
+Core ran `29a18182c32` on a Mac mini: runs A to D, a quit, an agent at work with GOAT hidden and minimized, and Cmd+Q, H, M and Option+Cmd+H in
+a website, a popup and an app all passed. One fault was left.
+
+**Keys for the Mac stop no agent.** With the keyboard in an app, Command alone counted as an act of the person in the page. So Cmd+Tab, H and M
+stopped an agent there, for as long as five minutes when it was writing a text. Core fixed it in `776c3484ed1`. A modifier alone no longer counts,
+by the list of Batch #34, and neither do the keys that quit, hide or minimize GOAT. A key without a name still counts, because it can be any.
+
+**Batches #34 and #35.** An agent now waits longer after the person, as in a browser tab: 10 seconds after a press and 20 after typing, where it
+was 0.75 and 3. The rule about a cursor in a text stays on top of that. While an app is updated, its page is inert and a notice lies over it. The view
+gives way at once and shows its still picture. `yieldThread`, which gives the tabs of a thread back to its agent, has no caller yet. Whoever
+connects it has to call it for the pages of apps as well, which have a manager of their own.
+
 ## For people who write apps
 
 On a desktop that gives apps views of their own, GOAT's shortcuts work in an app, and the app does not hear their keys. With the
@@ -237,7 +249,7 @@ out of sight, and 0.89 to 1.02 s in a view out of sight.
 
 ## Checks on macOS, for whoever runs them
 
-Done once at `518d34e5477`, `40347042e49` and `b2272e8f5ab`. NOT RUN after the merge of Batches #30 to #33.
+Done at `518d34e5477`, `40347042e49`, `b2272e8f5ab` and `29a18182c32`. NOT RUN after the merge of Batches #34 and #35.
 
 Use a Mac that nobody works on, never the owner's. The screen has to be unlocked, and nobody may touch the keyboard or the mouse
 meanwhile, because the tests send real keys to the window in front. The program that starts them (the terminal, or GOAT) needs the
@@ -300,6 +312,7 @@ To be sure that the app has a view, open the command palette over it: the app tu
 | Korean (2-Set), then Japanese (Hiragana). Double-click a text in Canvas, type 한글 입력 and にほんご with conversion, press Enter. Then the same in the message box, and change between the two in the middle of a syllable. | Each syllable once and in the right place. The candidate window is beside the text. |
 | Type Korean in the message box while an agent works in the app. | Nothing is lost, and no syllable is cut in two. |
 | Cmd+Q, Cmd+H and Cmd+M with the focus in the app: beside a thread, in the full tab, and while an agent works in it. Then with a Korean syllable that is not finished, which needs a packaged app: the part of Batch #33 that handles it is not in one started as above. | Each acts at the first press, once. |
+| An agent works in the app and the keyboard is there: Command alone, Cmd+Tab and back, Cmd+H, Option+Cmd+H, Cmd+M. First while the agent is in an ordinary field, then in Canvas. | The agent goes on. |
 | With the focus in the app: Cmd+K, Cmd+B, Cmd+W, Cmd+Q, Cmd+plus, minus and zero, Cmd+C, V, X, A and Z. | GOAT's commands work as they do beside the app. Editing stays in the app. |
 | Tab and Shift+Tab through the whole window. | In, through and out of the app, in both directions. |
 | VoiceOver. Move into the app, read it, move out. Open the palette over it. | The app is reached by its name and read. The still picture is not. |
@@ -317,4 +330,4 @@ app and delete the scratch folder.
 
 ## Still to do
 
-The checks on macOS for what came with the last merges (run D, a quit, the cases of two threads, and an agent at work while GOAT is hidden), those on Windows, and what is open above.
+The checks on macOS for what came with the last merge (who waits for whom and how long, the keys for the Mac beside an agent, and the update of an app), those on Windows, and what is open above.
