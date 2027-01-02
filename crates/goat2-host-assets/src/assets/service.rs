@@ -611,4 +611,19 @@ impl AssetService {
         let mut file = open_blob_no_follow(&blobs_dir, blob_name).ok()?;
         video_metadata::sniff_video_metadata_from_file(&mut file)
     }
+
+    /// Validate a public/unlisted YouTube URL for native multimodal pass-through without fetching
+    /// or downloading media bytes on the host. Rejects file-only byte/line slice options.
+    pub fn resolve_multimodal_url(
+        &self,
+        requested: &str,
+        slice_options: Option<&youtube::FileSliceOptions>,
+    ) -> Result<youtube::YouTubeMultimodalPassThrough, youtube::YouTubeMultimodalError> {
+        let default_options = youtube::FileSliceOptions::default();
+        youtube::resolve_youtube_multimodal_passthrough(
+            requested,
+            slice_options.unwrap_or(&default_options),
+            youtube::MultimodalRouteKind::AssetReference,
+        )
+    }
 }

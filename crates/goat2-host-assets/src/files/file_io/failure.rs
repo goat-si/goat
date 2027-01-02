@@ -21,6 +21,10 @@ pub enum FileFailure {
     InvalidName,
     /// A git:// address that is malformed or names nothing in this workspace.
     InvalidGitUri,
+    /// A YouTube URL that is malformed, spoofed, credentialed, private/SSRF, or playlist-only.
+    InvalidYouTubeUrl,
+    /// File-only byte/line slice options supplied with a YouTube URL.
+    YouTubeSliceOptionsUnsupported,
     /// Media asset URL: the file is over the size a media URL serves (`host_media.rs`).
     TooLarge,
     /// Media asset URL: the file is empty, not a media type GOAT serves, or its bytes do not
@@ -44,6 +48,8 @@ impl FileFailure {
             Self::AlreadyExists => "already_exists",
             Self::InvalidName => "invalid_name",
             Self::InvalidGitUri => "invalid_git_uri",
+            Self::InvalidYouTubeUrl => "invalid_youtube_url",
+            Self::YouTubeSliceOptionsUnsupported => "youtube_slice_options_unsupported",
             Self::TooLarge => "too_large",
             Self::UnsupportedMedia => "unsupported_media",
             Self::OperationFailed => "operation_failed",
@@ -67,6 +73,12 @@ impl FileFailure {
             Self::InvalidGitUri => {
                 "The git address is not valid, or names nothing in this workspace."
             }
+            Self::InvalidYouTubeUrl => {
+                "The YouTube URL is not valid or is not an allowed public/unlisted video URL."
+            }
+            Self::YouTubeSliceOptionsUnsupported => {
+                "File-only byte or line slice options cannot be used with a YouTube URL."
+            }
             Self::TooLarge => "The file is too large to show.",
             Self::UnsupportedMedia => {
                 "The file is empty, in a format GOAT cannot show, or does not match its extension."
@@ -87,7 +99,10 @@ impl FileFailure {
             | Self::TooLarge
             | Self::UnsupportedMedia => AgentSurfaceErrorCode::FailedPrecondition,
             Self::ChangedOnDisk | Self::AlreadyExists => AgentSurfaceErrorCode::Conflict,
-            Self::InvalidName | Self::InvalidGitUri => AgentSurfaceErrorCode::InvalidRequest,
+            Self::InvalidName
+            | Self::InvalidGitUri
+            | Self::InvalidYouTubeUrl
+            | Self::YouTubeSliceOptionsUnsupported => AgentSurfaceErrorCode::InvalidRequest,
             Self::DeletedOnDisk => AgentSurfaceErrorCode::NotFound,
             Self::OperationFailed => AgentSurfaceErrorCode::Internal,
         }

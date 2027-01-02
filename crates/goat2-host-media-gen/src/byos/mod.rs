@@ -9,6 +9,7 @@ pub mod grok_cli;
 pub mod grok_cli_video;
 pub mod grok_launch;
 pub mod probe;
+pub mod video_backend;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

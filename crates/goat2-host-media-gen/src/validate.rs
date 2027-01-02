@@ -11,9 +11,6 @@ use goat2_contracts::{
 use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_MODEL_ID, ANTIGRAVITY_CLI_PROVIDER};
 use crate::byos::codex_cli::{self, CODEX_CLI_MODEL_ID, CODEX_CLI_PROVIDER};
 use crate::byos::grok_cli::{self, GROK_CLI_MODEL_ID, GROK_CLI_PROVIDER};
-use crate::byos::grok_cli_video::{
-    GROK_CLI_VIDEO_DEFAULT_DURATION, GROK_CLI_VIDEO_MODEL_ID, GROK_CLI_VIDEO_PROFILE,
-};
 use crate::byos::probe::LiveRoutesSnapshot;
 use crate::capabilities::{
     MODEL_PROFILES, MediaKindSpec, ModelProfile, SECRET_VERTEX_ACCESS_TOKEN, SECRET_VERTEX_PROJECT,
@@ -27,7 +24,7 @@ mod video;
 
 pub use video::{
     ValidatedVideoRequest, validate_generate_video, validate_generate_video_live,
-    validate_generate_video_live_with_circuit,
+    validate_generate_video_live_with_circuit, validate_generate_video_with_backends,
 };
 
 #[derive(Debug, Clone)]

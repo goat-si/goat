@@ -111,6 +111,63 @@ pub fn read(
     )
 }
 
+use crate::assets::youtube::{
+    FileSliceOptions, MultimodalRouteKind, YouTubeMultimodalError, YouTubeMultimodalPassThrough,
+    is_youtube_candidate, resolve_youtube_multimodal_passthrough, validate_youtube_url,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadTargetOutcome {
+    WorkspaceFile(WorkspaceFile),
+    YouTubePassThrough(YouTubeMultimodalPassThrough),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadTargetError {
+    File(FileFailure),
+    YouTube(YouTubeMultimodalError),
+}
+
+/// Multimodal-compatible read route: returns a validated native YouTube pass-through for
+/// public/unlisted YouTube URLs (explicitly rejecting file-only byte/line slice options), or
+/// delegates local paths and `git://` addresses to [`read_with_scope`].
+#[allow(clippy::too_many_arguments)] // reason: mirrors read_with_scope plus optional file slice options for YouTube rejection
+pub fn read_or_youtube_passthrough(
+    cwd: &str,
+    requested: &str,
+    allow_missing: bool,
+    range: Option<WorkspaceFileRange>,
+    slice_options: Option<&FileSliceOptions>,
+    internal: Option<&Path>,
+    scope: Option<&ThreadInternalScope>,
+    escaped_budget: usize,
+) -> Result<ReadTargetOutcome, ReadTargetError> {
+    if is_youtube_candidate(requested) {
+        let effective_slices = slice_options
+            .cloned()
+            .unwrap_or_default()
+            .merge_workspace_range(range);
+        return resolve_youtube_multimodal_passthrough(
+            requested,
+            &effective_slices,
+            MultimodalRouteKind::MultimodalRead,
+        )
+        .map(ReadTargetOutcome::YouTubePassThrough)
+        .map_err(ReadTargetError::YouTube);
+    }
+    read_with_scope(
+        cwd,
+        requested,
+        allow_missing,
+        range,
+        internal,
+        scope,
+        escaped_budget,
+    )
+    .map(ReadTargetOutcome::WorkspaceFile)
+    .map_err(ReadTargetError::File)
+}
+
 /// [read] with an optional thread-scoped internal read policy (enabling read-only access to the
 /// requesting thread's own `artifacts/` and live Antigravity `brain/` directory).
 pub fn read_with_scope(
@@ -124,6 +181,13 @@ pub fn read_with_scope(
 ) -> Outcome<WorkspaceFile> {
     if git_uri::is_git_uri(requested) {
         return git_uri::read(cwd, requested, range, internal, escaped_budget);
+    }
+    if is_youtube_candidate(requested) {
+        validate_youtube_url(requested).map_err(|_| FileFailure::InvalidYouTubeUrl)?;
+        if range.is_some() {
+            return Err(FileFailure::YouTubeSliceOptionsUnsupported);
+        }
+        return Err(FileFailure::UnsupportedMedia);
     }
     let guard = InternalGuard::new(internal)?;
     let (relative, target) = resolve_read_target(cwd, requested, allow_missing, &guard, scope)?;
