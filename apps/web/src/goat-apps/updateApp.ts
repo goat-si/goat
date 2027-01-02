@@ -40,8 +40,8 @@ async function alone(appId: string, update: (isSameHost: () => boolean) => Promi
 }
 
 /** Asks about what the previewed version changes, and then takes it. */
-async function takes(app: InstalledGoatApp, diff: AppUpdateDiff, isSameHost: () => boolean, change: () => Promise<Updated>): Promise<Updated> {
-  if (needsConsent(diff) && !await askForUpdateConsent({ name: app.manifest.name, diff })) return null;
+async function takes(app: InstalledGoatApp, diff: AppUpdateDiff | undefined, isSameHost: () => boolean, change: () => Promise<Updated>): Promise<Updated> {
+  if (diff && needsConsent(diff) && !await askForUpdateConsent({ name: app.manifest.name, diff })) return null;
   return changesPages(app, isSameHost, change);
 }
 
@@ -69,8 +69,8 @@ export function updateApp(app: InstalledGoatApp, to: AppUpdateTarget): Promise<U
   });
 }
 
-/** Takes an installed app to the version that the person just previewed in the import dialog. */
-export function updateFromPreview(app: InstalledGoatApp, diff: AppUpdateDiff, change: () => Promise<Updated>): Promise<Updated> {
+/** Takes an installed app to the version that the person just previewed in the import dialog. An older host gives no diff. */
+export function updateFromPreview(app: InstalledGoatApp, diff: AppUpdateDiff | undefined, change: () => Promise<Updated>): Promise<Updated> {
   return alone(app.manifest.id, (isSameHost) => takes(app, diff, isSameHost, change));
 }
 

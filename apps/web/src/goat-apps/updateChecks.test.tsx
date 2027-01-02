@@ -129,6 +129,9 @@ it("says what came of a check only to who asked, and forgets it with the version
   delete answers.check_updates;
   await press("Check for updates", page);
   expect(page.textContent).toContain("GOAT couldn’t check for updates.");
+  answers.check_updates = { checkedAtMs: 6, updates: [{ appId: "notes", state: "unknown", error: "github_unreachable" }] };
+  await press("Check for updates", page);
+  expect(page.textContent).not.toContain("No updates found");
 
   answers.check_updates = { checkedAtMs: 7, updates: [{ appId: "notes", state: "available", release: next }] };
   await press("Check for updates", page);
@@ -188,19 +191,72 @@ it("changes nothing on a host that the person was not asked about", async () => 
   expect(whileStoring).toHaveBeenCalledTimes(1);
   expect(callsOf("update_release")).toEqual([]);
   expect(useUpdateChecks.getState().updating.has("notes")).toBe(true);
+  expect(useAppPages.getState().changing).toEqual({});
 });
 
-it("lets open pages store their state before the same code comes from another release", async () => {
-  const same = { ...diff, addedTools: [], addedNetworkOrigins: [], revokesOwnerAgents: false, pausedGrants: [] };
-  answers.preview_release = { preview: { ...preview, bundleId: "one", updateDiff: same } };
-  answers.update_release = { app: { ...updated, bundleId: "one" } };
-  render(createElement(GitHubImportModal, { initialRepoUrl: repoUrl, initialMode: "release", onClose: () => {} }));
+async function confirmsImport(mode: "release" | "local_dir", whilePreviewed = async () => {}) {
+  render(createElement(GitHubImportModal, { initialRepoUrl: repoUrl, initialMode: mode, onClose: () => {} }));
   await settled();
+  const folder = document.querySelector<HTMLInputElement>("[data-import-folder]");
+  if (folder) act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(folder, "/demo/notes");
+    folder.dispatchEvent(new Event("input", { bubbles: true }));
+  });
   await press("Preview");
+  await act(whilePreviewed);
+  const allows = document.querySelector<HTMLInputElement>("[data-sidecar-consent-checkbox]");
+  if (allows) act(() => allows.click());
   act(() => document.querySelector<HTMLButtonElement>("[data-confirm-import]")!.click());
   await settled();
-  expect(whileStoring).toHaveBeenCalledTimes(1);
-  expect(callsOf("update_release")).toHaveLength(1);
+}
+const nothingNew = { ...diff, addedTools: [], addedNetworkOrigins: [], revokesOwnerAgents: false, pausedGrants: [] };
+
+it("lets open pages store their state before the same code comes from another release, and before the same release comes again", async () => {
+  answers.update_release = { app: { ...updated, bundleId: "one" } };
+  answers.preview_release = { preview: { ...preview, bundleId: "one", updateDiff: nothingNew } };
+  // The second time it is installed already, and a page of the version before can still be open.
+  for (const times of [1, 2]) {
+    await confirmsImport("release");
+    expect([whileStoring.mock.calls.length, callsOf("update_release").length]).toEqual([times, times]);
+    cleanup();
+  }
+});
+
+it("allows a program only on the host where the person allowed it, and does not call it paused", async () => {
+  const program = { ...manifest, level: 2, runtime: { sidecar: { command: "node", args: ["server.js"], idleTimeoutSecs: 60 } } };
+  answers.preview_release = { preview: { ...preview, manifest: program, updateDiff: { ...nothingNew, sidecarChanged: true, pausedGrants: ["sidecar"] } } };
+  answers.update_release = { app: { ...updated, manifest: program } };
+  answers.set_permissions = answers.update_release;
+  await confirmsImport("release");
+  expect(callsOf("set_permissions")).toEqual([{ appId: "notes", sidecarConsent: true, bundleId: "two" }]);
+  cleanup();
+  goatAppsStore.reset();
+  await goatAppsStore.refresh();
+  const stops = goatAppsStore.subscribe(() => {
+    if (goatAppsStore.getSnapshot().installed[0]?.bundleId === "two") goatAppsStore.reset();
+  });
+  await confirmsImport("release");
+  stops();
+  expect([callsOf("update_release").length, callsOf("set_permissions").length]).toEqual([2, 1]);
+});
+
+it("asks with an older host too, and never installs an app anew that was removed after its preview", async () => {
+  answers.list = { apps: [{ ...installed, source: { kind: "local_dir" } }], revision: 2 };
+  await goatAppsStore.refresh();
+  answers.preview_local = { manifest: preview.manifest, bundleId: "two" };
+  answers.install_local = { app: { ...updated, source: { kind: "local_dir" } } };
+  await confirmsImport("local_dir");
+  expect([whileStoring.mock.calls.length, callsOf("install_local")]).toEqual([1, [{ path: "/demo/notes", bundleId: "two" }]]);
+  cleanup();
+
+  answers.preview_release = { preview: { ...preview, updateDiff: { fromVersion: "1.0.0", toVersion: "1.1.0" } } };
+  answers.uninstall = { appId: "notes", revision: 9 };
+  await confirmsImport("release");
+  expect(callsOf("update_release")).toEqual([{ appId: "notes", ...next, bundleId: "two" }]);
+  cleanup();
+  await confirmsImport("release", async () => { await goatAppsStore.uninstall("notes"); });
+  expect([callsOf("install_release").length, callsOf("update_release").length]).toEqual([0, 1]);
+  expect(document.querySelector("[data-import-error]")?.textContent).toContain("Preview it again");
 });
 
 it("offers the catalog's release until GitHub has a later one", async () => {
@@ -210,6 +266,9 @@ it("offers the catalog's release until GitHub has a later one", async () => {
   answers.check_updates = { checkedAtMs: 5, updates: [{ appId: id, state: "available", release: { ...next, tag: "v0.1.9" } }] };
   await goatAppsStore.refresh();
   const page = await show();
+  expect(page.textContent).toContain("Version 0.2.0 is available.");
+  answers.check_updates = { checkedAtMs: 6, updates: [{ appId: id, state: "current" }] };
+  await press("Check for updates", page);
   expect(page.textContent).toContain("Version 0.2.0 is available.");
   answers.check_updates = { checkedAtMs: 6, updates: [{ appId: id, state: "available", release: { ...next, tag: "v0.10.0" } }] };
   await press("Check for updates", page);

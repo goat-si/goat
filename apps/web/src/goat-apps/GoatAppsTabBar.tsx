@@ -13,7 +13,7 @@ import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { openGoatAppsHub } from "./navigation.ts";
 import type { InstalledGoatApp } from "./types.ts";
 import { updateApp } from "./updateApp.ts";
-import { goatAppHasDeviation, offeredUpdate, useUpdateChecks } from "./updateChecks.ts";
+import { goatAppHasDeviation, offeredUpdate, updateCheckOf, useUpdateChecks } from "./updateChecks.ts";
 
 const NO_PENDING_SURFACES: ReadonlySet<string> = new Set();
 
@@ -390,11 +390,12 @@ export function GoatAppsTabBar({
           const tabApp = installedById.get(tabId);
           if (!tabApp) return null;
           const active = activeTabId === tabId;
-          const hasDeviation = goatAppHasDeviation(tabApp, checks);
+          const hasDeviation = goatAppHasDeviation(tabApp, checks), check = updateCheckOf(tabApp, checks);
           const deviationDescription = hasDeviation
             ? [
                 tabApp.remix?.active ? t("goatApps.remix.badge") : null,
                 offeredUpdate(tabApp, checks) ? t("browser.saveLogin.update") : null,
+                check?.state === "digest_changed_warning" && check.release ? t("goatApps.update.digestChanged", { tag: check.release.tag }) : null,
                 tabApp.permissions.network ? t("goatApps.permissions.network.label") : null,
                 (tabApp.notGranted && tabApp.notGranted.length > 0) ||
                 (tabApp.manifest.level === 2 && tabApp.sidecarConsentAccepted === false)

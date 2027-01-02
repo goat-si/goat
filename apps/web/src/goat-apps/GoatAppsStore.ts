@@ -304,7 +304,7 @@ class GoatAppsStore {
     if (!input.bundleId || input.bundleId !== app.bundleId) {
       return { ok: false, code: "bundle_changed", message: webT("rail.more.sidebar.error") };
     }
-    return this.approveSidecarConsent(app.manifest.id, input.bundleId, false, transport);
+    return generation === this.owner ? this.approveSidecarConsent(app.manifest.id, input.bundleId, false, transport) : stale;
   }
 
   approveSidecarConsent(appId: string, bundleId: string | undefined, agreed: boolean, transport?: AppsHttpTransport | null) {
@@ -316,8 +316,8 @@ class GoatAppsStore {
   }
 
   /** The person agreed to this preview. */
-  updateRelease(appId: string, preview: ReleasePreview) {
-    return this.update(appId, updateReleaseApp(appId, preview), false, true);
+  updateRelease(appId: string, preview: ReleasePreview, transport?: AppsHttpTransport | null) {
+    return this.update(appId, updateReleaseApp(appId, preview, transport), false, true);
   }
 
   /** Shows on the Apps page why something did not begin. */

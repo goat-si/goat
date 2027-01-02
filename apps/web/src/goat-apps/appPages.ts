@@ -333,9 +333,18 @@ async function finishWindow(): Promise<void> {
   useAppPages.setState({ isSaving: false });
 }
 
+let session = goatAppsStore.generation;
+// A change on the host before does not hold the pages of this one.
+goatAppsStore.subscribe(() => {
+  if (session === goatAppsStore.generation) return;
+  session = goatAppsStore.generation;
+  useAppPages.setState({ changing: {} });
+});
+
 /** A change of an app that loads its pages again. They store first what was done in them last, and get no calls and no input until it is over. */
 export async function storesBeforeChange<T>(appId: string, change: (isAllStored: boolean) => Promise<T>): Promise<T> {
   const counts = (by: number) => useAppPages.setState(({ changing }) => ({ changing: { ...changing, [appId]: (changing[appId] ?? 0) + by } }));
+  const { generation } = goatAppsStore;
   counts(1);
   settle();
   try {
@@ -344,7 +353,7 @@ export async function storesBeforeChange<T>(appId: string, change: (isAllStored:
     for (let left = neededBy(pagesOf(appId)); left > 0 && Date.now() < until; left = neededBy(pagesOf(appId))) await waits(left);
     return await change(pagesOf(appId).every((use) => isStored(use, Date.now())));
   } finally {
-    counts(-1);
+    if (generation === goatAppsStore.generation) counts(-1);
     settle();
   }
 }

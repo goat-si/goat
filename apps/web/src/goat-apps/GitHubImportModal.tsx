@@ -4,7 +4,7 @@ import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { previewGitHubApp, previewLocalApp, type LocalImportPreview } from "./appsApi.ts";
+import { previewGitHubApp, previewLocalApp, resolveAppsHttpTransport, type LocalImportPreview } from "./appsApi.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { CloseGlyph, GitBranchIcon, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
 import { previewReleaseApp, type ReleasePreview } from "./releaseApi.ts";
@@ -38,7 +38,7 @@ function ImportForm(props: ImportProps) {
     clearPreview, chooseFolder, fetchPreview, attachModalLifecycle, sidecarSpec, handleInstall,
     onInputKeyDown, changeMode, setRepoUrl, setSidecarConsent } = useImportSource(props);
   const local = mode === "local_dir", { hint, field, label, example } = MODES[mode];
-  const isUpdate = preview !== null && "updateDiff" in preview && preview.updateDiff !== undefined;
+  const isUpdate = preview !== null && "isInstalled" in preview && preview.isInstalled === true;
   return (
     <div className="goat-app-modal-backdrop" role="presentation" onClick={props.onClose}>
       <div
@@ -384,20 +384,26 @@ function useImportSource(props: ImportProps) {
 
 /** Installs what was previewed, or updates the app to it when it is installed from there. Null: the person did not want that after all. */
 async function takePreview(preview: Preview, acceptSidecarConsent: boolean) {
-  const { id } = preview.manifest;
-  const diff = "updateDiff" in preview ? preview.updateDiff : undefined;
+  const { id } = preview.manifest, { generation } = goatAppsStore, transport = resolveAppsHttpTransport();
   const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === id);
   // It was removed since the preview. Nobody agreed to install it anew.
-  if (diff && !app) return { ok: false, code: "app_changed", message: "" } as const;
+  const isInstalled = "isInstalled" in preview && preview.isInstalled === true;
+  if (isInstalled && !app) return { ok: false, code: "app_changed", message: "" } as const;
+  const diff = "updateDiff" in preview ? preview.updateDiff : undefined;
+  // An older host replaces the app of a folder without a word about it.
+  const isReplaced = isInstalled || ("path" in preview && !preview.isNew && app?.source.kind === "local_dir");
   const take = async () => {
-    if (!diff || !("assetSha256" in preview)) {
-      return goatAppsStore.install({ ...preview, acceptSidecarConsent, ...(diff && { updateDiffId: diff.id }) }, undefined, diff !== undefined);
+    // Also when another window removed it and this one did not hear of it: an update installs nothing anew.
+    if (!isInstalled || !("assetSha256" in preview)) {
+      return goatAppsStore.install({ ...preview, acceptSidecarConsent, ...(diff && { updateDiffId: diff.id }) }, transport, isReplaced);
     }
-    const updated = await goatAppsStore.updateRelease(id, preview);
-    return updated.ok && acceptSidecarConsent ? goatAppsStore.approveSidecarConsent(id, preview.bundleId, true) : updated;
+    const updated = await goatAppsStore.updateRelease(id, preview, transport);
+    if (!updated.ok || !acceptSidecarConsent) return updated;
+    if (generation !== goatAppsStore.generation) return null;
+    return goatAppsStore.approveSidecarConsent(id, preview.bundleId, true, transport);
   };
-  // Only the very same version again changes no open page. The same code from another release does.
-  const isSame = app?.bundleId === preview.bundleId && (!("assetSha256" in preview) ||
-    (app?.source.releaseTag === preview.tag && app.source.assetName === preview.assetName && app.source.assetSha256 === preview.assetSha256));
-  return diff && app && !isSame ? updateFromPreview(app, diff, take) : take();
+  if (!app || !isReplaced) return take();
+  // The person just allowed the program of this version, which then does not pause.
+  const asked = diff && acceptSidecarConsent ? { ...diff, sidecarChanged: false, pausedGrants: diff.pausedGrants.filter((grant) => grant !== "sidecar") } : diff;
+  return updateFromPreview(app, asked, take);
 }

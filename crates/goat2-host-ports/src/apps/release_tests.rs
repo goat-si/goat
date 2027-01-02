@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio covers manage.rs, source.rs and requests.rs of the same previews too
 // discipline-allow: test-bloat-ratio the releases an author can change between preview and install need a source of their own
 //! Apps from the files of GitHub releases.
 

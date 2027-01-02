@@ -25,6 +25,8 @@ export interface LocalImportPreview {
   readonly updateDiff?: AppUpdateDiff | undefined;
   /** It is not installed from there. An older host does not say so, and refuses to hear it. */
   readonly isNew?: boolean | undefined;
+  /** The host compared it with the installed app. An older one does not say enough for `updateDiff`. */
+  readonly isInstalled?: boolean | undefined;
 }
 
 export interface AppsHttpTransport {
@@ -164,7 +166,7 @@ export function previewDetails(json: Record<string, unknown>) {
   }
   return {
     candidate,
-    details: { manifest, bundleId: bundle, bundleBytes: typeof bundleBytes === "number" ? bundleBytes : undefined, updateDiff: readUpdateDiff(candidate) },
+    details: { manifest, bundleId: bundle, bundleBytes: typeof bundleBytes === "number" ? bundleBytes : undefined, updateDiff: readUpdateDiff(candidate), isInstalled: Boolean(candidate.updateDiff) },
   };
 }
 

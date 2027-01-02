@@ -70,8 +70,8 @@ export function offeredUpdate(app: InstalledGoatApp, checks: UpdateChecksState):
     // GOAT knows the file of its own entry. Only a later release goes before it.
     return own?.kind === "release" && !isLater(check.release.tag, own.tag) ? own : { kind: "release", ...check.release };
   }
-  // Without an answer the catalog is right. A commit of the catalog can also be newer than the last release.
-  return !check || check.state === "unknown" || (check.state === "current" && own?.kind === "commit_sha") ? own : null;
+  // Without a later release the catalog is right: its entry is newer than each commit it offers it for. A warning or a skip stands.
+  return !check || check.state === "unknown" || check.state === "current" ? own : null;
 }
 
 export function goatAppHasDeviation(app: InstalledGoatApp, checks: UpdateChecksState): boolean {
@@ -106,10 +106,12 @@ export async function checkForUpdates({ appIds, force }: { readonly appIds?: rea
     const of = sources.get(update.appId);
     return of === undefined ? [] : [[update.appId, { ...update, of, isAskedFor: force }] as const];
   });
+  // A repository without a release is an answer too.
+  const hasFailed = !res.ok || news.some(([, { state, error }]) => state === "unknown" && error !== "release_not_found");
   useUpdateChecks.setState(({ results, checking, outcome }) => ({
     results: new Map([...results, ...news]),
     ...(force && { checking: changed(checking, ids, false) }),
-    outcome: force ? (res.ok ? "found" : "failed") : outcome,
+    outcome: force ? (hasFailed ? "failed" : "found") : outcome,
   }));
   return news.map(([, result]) => result);
 }

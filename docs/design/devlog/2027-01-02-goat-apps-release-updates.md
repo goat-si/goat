@@ -39,7 +39,8 @@ Baseline `1775cca9437` (2027-01-02). GOAT 1 has no apps, so there is no v1 behav
 | A result belongs to one host session and to the exact source of the app it was asked for | An answer for the version before, or for another account, offers nothing |
 | A folder that is imported again goes through the same questions as an update | It replaces the app and its open pages too |
 | The preview of a folder that is not installed says `isNew`, and the window sends it back. The host refuses when the app came or went meanwhile | Nobody agreed to replace an app, or to install one anew. An older host does not say it, so it is never sent a field that it refuses |
-| The same code from another release asks the open pages to store first, like any update | The source changes, and with it the pages load again |
+| An import that replaces an installed app asks the open pages to store first, like any update, also for the same code or the same release, and for a folder on an older host | The source or the consent changes, and with it the pages load again. A page of the version before can still be open |
+| Once a preview compared the release with an installed app, the window only ever sends an update | An update installs nothing anew when the app was removed meanwhile, on an older host either |
 | What a person agreed to ends with the session of the host it was asked about. It is compared again right before the change | The window can move to another host while a question is open |
 | A tag that no preview takes, for example with build metadata, is never offered | The offer would only lead to a refusal |
 | One lock per repository. Whoever waits for it takes the answer that came meanwhile. The time GitHub names, for the web and for the API, goes along with the error | Two windows, or a forced and a quiet check, make one request |
@@ -70,6 +71,10 @@ Baseline `1775cca9437` (2027-01-02). GOAT 1 has no apps, so there is no v1 behav
   pending after an update turned it off. The update dialog names it.
 - The quiet check is asked for while the Apps page renders, and a microtask runs it once. A page that stays open and
   never renders again does not ask by itself. The ceilings for effects and intervals leave no room for a timer.
+- For the account of this machine the shared GitHub client shortens a pause to five minutes before the apps hear of it.
+- The import dialog does not keep the keyboard focus inside. It did not before either.
+- `install_local` answers with the app as it is when exactly the previewed files are installed already, whatever else was
+  sent with them. So a request that is sent again after a lost answer succeeds.
 
 ## Verification
 
@@ -78,6 +83,12 @@ host while a question is open, the same code from another release, a folder whos
 the catalog's own version, the pause GitHub asks for, tags with build metadata, the commit button on apps from a
 release, and a limit for each change that holds the pages. The sixth is the quiet check: it now repeats per version,
 sooner after an error, and the rest of it is the gap above.
+
+A second review, of `69f8cc483fde`, found three P1 in the import dialog, all fixed: the consent for a program could go to
+another host, the same release again could load an open page without asking, and an older host got an install where its
+preview had said update. Of its P2 and P3, these are fixed: pages held by a change on the host before, a program called
+paused that the person just allowed, the catalog's release hidden behind an older one on GitHub, a failed check shown as
+no updates, and a warning that the app's tab did not name. The others are gaps above.
 
 Against a scratch host with the published Canvas release, in Light and Dark:
 
