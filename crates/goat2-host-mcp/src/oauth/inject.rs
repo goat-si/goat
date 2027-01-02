@@ -344,17 +344,16 @@ mod secret_ref_caller_tests {
 
         fn project_mcp_overrides(
             &self,
-            thread_id: &str,
+            tid: &str,
         ) -> BTreeMap<String, goat2_contracts::ProjectMcpServerEntry> {
-            (thread_id == "thr_tombstone")
-                .then(|| {
-                    (
-                        "bound-tool".into(),
-                        goat2_contracts::ProjectMcpServerEntry::Disabled,
-                    )
-                })
-                .into_iter()
-                .collect()
+            let mut m = BTreeMap::new();
+            if tid == "thr_tombstone" {
+                m.insert(
+                    "bound-tool".into(),
+                    goat2_contracts::ProjectMcpServerEntry::Disabled,
+                );
+            }
+            m
         }
     }
 
@@ -472,6 +471,21 @@ mod secret_ref_caller_tests {
             }
             other => panic!("expected stdio, got {other:?}"),
         }
+        let gs = GatewaySession {
+            thread_id: "thr_tombstone",
+            mcp_url: "http://127.0.0.1:41234/mcp",
+        };
+        let sup = broker
+            .resolve_session(
+                &bot_store,
+                "claudeAgent",
+                &settings.get(),
+                None,
+                &approvals,
+                gs,
+            )
+            .await;
+        assert!(sup.servers.is_empty() && sup.skipped.is_empty());
 
         // Wrong bot id fails closed.
         broker.set_scope(Arc::new(ScopeFixture {
@@ -495,24 +509,5 @@ mod secret_ref_caller_tests {
             denied_bot.skipped[0].reason,
             SkipReason::SecretRefUnavailable
         );
-
-        broker.set_scope(Arc::new(ScopeFixture {
-            bot: Some("bot_alpha".into()),
-        }));
-        let gs = GatewaySession {
-            thread_id: "thr_tombstone",
-            mcp_url: "http://127.0.0.1:41234/mcp",
-        };
-        let sup = broker
-            .resolve_session(
-                &bot_store,
-                "claudeAgent",
-                &settings.get(),
-                None,
-                &approvals,
-                gs,
-            )
-            .await;
-        assert!(sup.servers.is_empty() && sup.skipped.is_empty());
     }
 }
