@@ -107,7 +107,7 @@ impl Config {
         if !validated.protocol.is_supported_by_host_worker() {
             return Err(OtlpConfigError::UnsupportedProtocol(validated.protocol));
         }
-        if !validated.signals.any_worker_signal_enabled() {
+        if validated.signals.logs || !validated.signals.any_worker_signal_enabled() {
             return Err(OtlpConfigError::UnsupportedSignal("logs"));
         }
         let parsed_headers =

@@ -510,8 +510,9 @@ async fn run_probe(
     Ok(out)
 }
 
-/// Read the latest HEAD reflog subject (`%gs`) for provenance verification.
-pub async fn read_head_reflog_action(
+/// Read the latest HEAD reflog subject (`%gs`) for provenance verification in tests.
+#[cfg(test)]
+async fn read_head_reflog_action(
     git: &Git,
     repo_root: &Path,
 ) -> Result<Option<String>, SafeSyncError> {
