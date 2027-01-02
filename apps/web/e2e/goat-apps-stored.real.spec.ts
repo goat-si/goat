@@ -343,7 +343,7 @@ const question = (page: Page) => page.getByRole("alertdialog").or(page.getByRole
 const answers = (page: Page, name: RegExp) => question(page).getByRole("button", { name }).click();
 const isVersion = (page: Page, { commitSha }: { commitSha: string }) => expect(page.locator('[data-installed-app="goat-canvas"]')).toContainText(commitSha.slice(0, 10));
 const toThread = async (page: Page, title: string) => { await page.getByRole("button", { name: "Threads" }).first().click(); await show(page, title); };
-for (const colorScheme of inElectron ? [] : ["light", "dark"] as const) {
+for (const colorScheme of ["light", "dark"] as const) {
   test("an earlier GOAT Canvas is offered the update, which takes nothing that is not stored without a word, " + colorScheme, async ({ page, rig }) => {
     await page.emulateMedia({ colorScheme });
     const { first, second, layer } = await twoThreads(page, rig, "on screen", FORMER);
@@ -376,7 +376,7 @@ for (const colorScheme of inElectron ? [] : ["light", "dark"] as const) {
   });
 }
 
-if (!inElectron) test("an update that fails leaves the page as it is, and one that works leaves every design as it was", async ({ page, rig }) => {
+test("an update that fails leaves the page as it is, and one that works leaves every design as it was", async ({ page, rig }) => {
   const { first, second, layer } = await twoThreads(page, rig, "on screen", FORMER);
   await storedDesign(page, rig, second, layer);
   const before = new Map(designsOf(rig));
@@ -392,7 +392,7 @@ if (!inElectron) test("an update that fails leaves the page as it is, and one th
   await page.locator("[data-rail-apps]").click();
   await offer(page).click();
   await answers(page, /^(ok|continue|confirm)/i);
-  // While the new version is on its way nobody can type into the page, where it would be lost, and the call of an agent waits.
+  // While the new version is on its way nobody can type into the page, where it would be lost, and the call of an agent waits. The host hears that again for a session that is renewed meanwhile.
   await toThread(page, SECOND);
   await expect(page.locator("[data-goat-app-page]:not([inert])").getByRole("status")).toHaveText("Updating...");
   await expect(page.locator("[data-goat-app-page]:not([inert]) > .goat-app-page-body")).toHaveAttribute("inert", "");
@@ -400,6 +400,7 @@ if (!inElectron) test("an update that fails leaves the page as it is, and one th
   const at = (await text.boundingBox())!;
   await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
   await page.keyboard.type("Typed too late");
+  await Promise.all([page.waitForRequest((sent) => sent.url().endsWith("/rpc/finish") && sent.postDataJSON().finishing === true), rig.rpc("update_sha", { appId: CANVAS.id, commitSha: FORMER.commitSha })]);
   const call = rig.tell(first, [find("Stored before")]);
   await page.locator("[data-rail-apps]").click();
   await expect(offer(page)).toBeDisabled();
