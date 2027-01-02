@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{ClientFrame, MachineRef, ThreadId};
 
+use super::guards::{TerminalKey, TerminalKeyRef};
 use crate::ws::{Tx, WsHost, error};
 
 /// Maximum concurrent standalone remote terminal fallback workers per UI connection.
@@ -29,12 +30,12 @@ pub(super) struct FallbackTerminalEntry {
     abort: Option<tokio::task::AbortHandle>,
 }
 
-pub(super) type FallbackTerminalMap = Arc<Mutex<HashMap<(String, String), FallbackTerminalEntry>>>;
+pub(super) type FallbackTerminalMap = Arc<Mutex<HashMap<TerminalKey, FallbackTerminalEntry>>>;
 
 struct WorkerCleanupGuard {
     worker_id: tokio::task::Id,
     map: FallbackTerminalMap,
-    key: (String, String),
+    key: TerminalKey,
 }
 
 impl Drop for WorkerCleanupGuard {
@@ -55,9 +56,9 @@ impl Drop for WorkerCleanupGuard {
     }
 }
 
-pub(super) fn clear_for_terminal(map: &FallbackTerminalMap, key: &(String, String)) {
+pub(super) fn clear_for_terminal(map: &FallbackTerminalMap, node_id: &str, terminal_id: &str) {
     let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = guard.remove(key)
+    if let Some(entry) = guard.remove(&(node_id, terminal_id) as &dyn TerminalKeyRef)
         && let Some(abort) = entry.abort
     {
         abort.abort();
@@ -83,7 +84,7 @@ pub(super) struct FallbackTarget<'a> {
 
 struct WorkerSpec {
     map: FallbackTerminalMap,
-    key: (String, String),
+    key: TerminalKey,
     state: Arc<Mutex<FallbackTerminalState>>,
     host: Arc<dyn WsHost>,
     tx: Tx,
@@ -99,10 +100,11 @@ pub(super) fn enqueue_input(map: &FallbackTerminalMap, target: FallbackTarget<'_
         terminal_id,
         thread_id,
     } = target;
-    let key = (machine.node_id.clone(), terminal_id.clone());
     // Lock order is always map -> state.
     let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = guard.get(&key) {
+    if let Some(entry) =
+        guard.get(&(machine.node_id.as_str(), terminal_id.as_str()) as &dyn TerminalKeyRef)
+    {
         let mut state = entry.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.stopped {
             return;
@@ -139,6 +141,7 @@ pub(super) fn enqueue_input(map: &FallbackTerminalMap, target: FallbackTarget<'_
 
     if data.len() > MAX_FALLBACK_INPUT_BYTES {
         if guard.len() < MAX_FALLBACK_TERMINAL_WORKERS {
+            let key = TerminalKey::new(&machine.node_id, &terminal_id);
             guard.insert(
                 key,
                 FallbackTerminalEntry {
@@ -174,6 +177,7 @@ pub(super) fn enqueue_input(map: &FallbackTerminalMap, target: FallbackTarget<'_
         return;
     }
 
+    let key = TerminalKey::new(&machine.node_id, &terminal_id);
     let state = Arc::new(Mutex::new(FallbackTerminalState {
         pending_input: Some((thread_id, data)),
         pending_resize: None,
@@ -181,10 +185,10 @@ pub(super) fn enqueue_input(map: &FallbackTerminalMap, target: FallbackTarget<'_
         running: true,
     }));
     let abort = spawn_worker(WorkerSpec {
-        map: map.clone(),
+        map: Arc::clone(map),
         key: key.clone(),
-        state: state.clone(),
-        host: host.clone(),
+        state: Arc::clone(&state),
+        host: Arc::clone(host),
         tx: tx.clone(),
         machine,
         terminal_id,
@@ -211,22 +215,24 @@ pub(super) fn enqueue_resize(
         terminal_id,
         thread_id,
     } = target;
-    let key = (machine.node_id.clone(), terminal_id.clone());
     // Lock order is always map -> state.
     let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = guard.get(&key) {
+    if let Some(entry) =
+        guard.get(&(machine.node_id.as_str(), terminal_id.as_str()) as &dyn TerminalKeyRef)
+    {
         let mut state = entry.state.lock().unwrap_or_else(|p| p.into_inner());
         state.pending_resize = Some((thread_id, cols, rows));
         if !state.running {
             // Worker already exited leaving a stopped tombstone; respawn so resize still lands.
             state.running = true;
-            let state_arc = entry.state.clone();
+            let state_arc = Arc::clone(&entry.state);
             drop(state);
+            let key = TerminalKey::new(&machine.node_id, &terminal_id);
             let abort = spawn_worker(WorkerSpec {
-                map: map.clone(),
+                map: Arc::clone(map),
                 key: key.clone(),
                 state: state_arc,
-                host: host.clone(),
+                host: Arc::clone(host),
                 tx: tx.clone(),
                 machine,
                 terminal_id,
@@ -251,6 +257,7 @@ pub(super) fn enqueue_resize(
         return;
     }
 
+    let key = TerminalKey::new(&machine.node_id, &terminal_id);
     let state = Arc::new(Mutex::new(FallbackTerminalState {
         pending_input: None,
         pending_resize: Some((thread_id, cols, rows)),
@@ -258,10 +265,10 @@ pub(super) fn enqueue_resize(
         running: true,
     }));
     let abort = spawn_worker(WorkerSpec {
-        map: map.clone(),
+        map: Arc::clone(map),
         key: key.clone(),
-        state: state.clone(),
-        host: host.clone(),
+        state: Arc::clone(&state),
+        host: Arc::clone(host),
         tx: tx.clone(),
         machine,
         terminal_id,
@@ -347,7 +354,7 @@ mod tests {
     #[tokio::test]
     async fn retiring_worker_leaves_a_restarted_resize_worker_running() {
         let map = FallbackTerminalMap::default();
-        let key = ("node".to_owned(), "terminal".to_owned());
+        let key = TerminalKey::new("node", "terminal");
         let state = Arc::new(Mutex::new(FallbackTerminalState {
             stopped: true,
             ..Default::default()
