@@ -157,11 +157,13 @@ pub(crate) async fn dispatch(
         LIST | MANAGE => for_owner(host, caller, path, args).await,
         _ => match hub(host) {
             Ok(apps) => {
-                let mut done = call(host, &apps, caller, path, args.clone()).await;
+                // An outside client may have no run at all, so only one that ends meanwhile counts.
+                let in_run = host.caller_live(caller);
+                let mut done = call(host, &apps, caller, in_run, path, args.clone()).await;
                 // Nothing has happened yet: the page of the app went before it saw the call, or the owner bound the
                 // app's first secret, and now it counts who has a part in the run.
                 if done.as_ref().is_err_and(|refused| refused.retryable) {
-                    done = call(host, &apps, caller, path, args).await;
+                    done = call(host, &apps, caller, in_run, path, args).await;
                 }
                 Ok(done.unwrap_or_else(|refused| (*refused).into()))
             }
@@ -172,11 +174,13 @@ pub(crate) async fn dispatch(
 }
 
 /// One try of a call of an app. Who calls is looked at again after a wait for the page, in which somebody from outside can
-/// have got a part in the run, and the owner can have bound a secret.
+/// have got a part in the run, and the owner can have bound a secret. A call that came `in_run` does not reach the app
+/// once that run was stopped.
 async fn call(
     host: &Host,
     apps: &Arc<AppsHub>,
     caller: &Caller,
+    in_run: bool,
     path: &str,
     args: Value,
 ) -> Result<SurfaceResult, Box<SurfaceError>> {
@@ -184,6 +188,10 @@ async fn call(
     let mut user = user_of(host, apps, caller, path, &args).await;
     if apps.prepare(user.caller, thread, path, &args).await? {
         user = user_of(host, apps, caller, path, &args).await;
+    }
+    if in_run && !host.caller_live(caller) {
+        let why = "The run ended before the app got this call, so the app did nothing.";
+        return Err(refusal(ErrorCode::FailedPrecondition, "no_active_run", why));
     }
     let (value, images) = apps.dispatch(user, thread, path, args).await?;
     Ok(SurfaceResult::Ok {
