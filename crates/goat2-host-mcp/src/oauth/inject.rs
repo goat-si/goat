@@ -320,7 +320,7 @@ pub async fn resolve_session(
 mod secret_ref_caller_tests {
     use super::*;
     use crate::oauth::McpOAuthScope;
-    use goat2_contracts::{McpSecretInput, McpServerInput};
+    use goat2_contracts::{McpSecretInput, McpServerInput, ProjectMcpServerEntry};
     use goat2_host_gateway::mcp_servers::SkipReason;
     use goat2_host_kit::settings::SettingsStore;
     use goat2_host_secrets::mcp_env_ref::{
@@ -342,18 +342,11 @@ mod secret_ref_caller_tests {
             self.bot.clone()
         }
 
-        fn project_mcp_overrides(
-            &self,
-            tid: &str,
-        ) -> BTreeMap<String, goat2_contracts::ProjectMcpServerEntry> {
-            let mut m = BTreeMap::new();
-            if tid == "thr_tombstone" {
-                m.insert(
-                    "bound-tool".into(),
-                    goat2_contracts::ProjectMcpServerEntry::Disabled,
-                );
-            }
-            m
+        fn project_mcp_overrides(&self, tid: &str) -> BTreeMap<String, ProjectMcpServerEntry> {
+            (tid == "thr_tombstone")
+                .then(|| ("bound-tool".into(), ProjectMcpServerEntry::Disabled))
+                .into_iter()
+                .collect()
         }
     }
 
@@ -475,15 +468,9 @@ mod secret_ref_caller_tests {
             thread_id: "thr_tombstone",
             mcp_url: "http://127.0.0.1:41234/mcp",
         };
+        let s = settings.get();
         let sup = broker
-            .resolve_session(
-                &bot_store,
-                "claudeAgent",
-                &settings.get(),
-                None,
-                &approvals,
-                gs,
-            )
+            .resolve_session(&bot_store, "claudeAgent", &s, None, &approvals, gs)
             .await;
         assert!(sup.servers.is_empty() && sup.skipped.is_empty());
 
