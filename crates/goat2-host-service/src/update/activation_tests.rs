@@ -787,3 +787,16 @@ fn gc_definitions_read_every_folder_the_running_manager_lists() {
         "a unit folder the manager lists was not read: {found}"
     );
 }
+
+#[test]
+fn recover_for_bin_clears_journal_when_recorded_bin_is_gone_and_includes_pen_rust() {
+    assert!(LAUNCHERS.contains(&"goat2-pen-rust"));
+    let root = tempfile::tempdir().unwrap();
+    let (p, b) = (root.path().join("p"), root.path().join("b"));
+    fs::create_dir_all(p.join("versions")).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let body = serde_json::json!({"pid":999999,"startedMs":1,"onCrash":"restore","target":p.join("v2"),"previous":{"bin":root.path().join("gone"),"entries":[]}});
+    fs::write(journal_path(&p), body.to_string()).unwrap();
+    let r = recover_for_bin(&p, &b, None, 10_000, |_| false, |_| Ok(())).unwrap();
+    assert!(r.is_some() && !journal_path(&p).exists());
+}

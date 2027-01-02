@@ -84,13 +84,27 @@ export function findStaleCrashpadPids(
   return pids;
 }
 
+function readPosixProcessTable(platform: NodeJS.Platform): string | null {
+  const args = platform === "darwin" ? ["-axwwo", "pid=,command="] : ["-ww", "-eo", "pid=,args="];
+  try {
+    return execFileSync("/bin/ps", args, {
+      encoding: "utf8",
+      timeout: CRASHPAD_PS_TIMEOUT_MS,
+      maxBuffer: CRASHPAD_PS_MAX_BUFFER,
+      windowsHide: true,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export function sweepStaleMacCrashpadHandlers(
   dataDir: string | undefined,
   currentVersion: string,
   log: (line: string) => void,
   platform: NodeJS.Platform = process.platform,
 ): number {
-  if (platform !== "darwin" || !dataDir || currentVersion.trim().length === 0) return 0;
+  if ((platform !== "darwin" && platform !== "linux") || !dataDir || currentVersion.trim().length === 0) return 0;
   const crashDir = join(dataDir, "crashes");
   const dirs = new Set<string>([crashDir]);
   try {
@@ -99,17 +113,8 @@ export function sweepStaleMacCrashpadHandlers(
   } catch {
     // Directory may not exist yet; keep the literal path.
   }
-  let psOutput: string;
-  try {
-    psOutput = execFileSync("/bin/ps", ["-axwwo", "pid=,command="], {
-      encoding: "utf8",
-      timeout: CRASHPAD_PS_TIMEOUT_MS,
-      maxBuffer: CRASHPAD_PS_MAX_BUFFER,
-      windowsHide: true,
-    });
-  } catch {
-    return 0;
-  }
+  const psOutput = readPosixProcessTable(platform);
+  if (psOutput === null) return 0;
   const pids = findStaleCrashpadPids(psOutput, [...dirs], currentVersion, process.pid);
   let stopped = 0;
   for (const pid of pids) {
@@ -124,9 +129,13 @@ export function sweepStaleMacCrashpadHandlers(
   return stopped;
 }
 
-// Detached children inherit Mach exception ports through posix_spawn, keeping old Crashpad
-// handlers alive after an update or a quit that leaves the host running.
-function stopMacCrashpadHandlers(dataDir: string | undefined, log: (line: string) => void): void {
+// Detached children inherit Mach exception ports on macOS (or crashpad handlers stay alive after
+// crashes/updates on Linux), keeping old Crashpad handlers alive after an update or quit.
+function stopMacCrashpadHandlers(
+  dataDir: string | undefined,
+  log: (line: string) => void,
+  platform: NodeJS.Platform = process.platform,
+): void {
   if (!dataDir) return;
   const crashDir = join(dataDir, "crashes");
   const dirs = new Set<string>([crashDir]);
@@ -136,17 +145,8 @@ function stopMacCrashpadHandlers(dataDir: string | undefined, log: (line: string
   } catch {
     // Directory may not exist yet; keep the literal path.
   }
-  let psOutput: string;
-  try {
-    psOutput = execFileSync("/bin/ps", ["-axwwo", "pid=,command="], {
-      encoding: "utf8",
-      timeout: CRASHPAD_PS_TIMEOUT_MS,
-      maxBuffer: CRASHPAD_PS_MAX_BUFFER,
-      windowsHide: true,
-    });
-  } catch {
-    return;
-  }
+  const psOutput = readPosixProcessTable(platform);
+  if (psOutput === null) return;
   const pids = findMatchingCrashpadPids(psOutput, [...dirs], process.pid);
   let stopped = 0;
   for (const pid of pids) {
@@ -210,7 +210,7 @@ export interface MainQuitContext {
 function cleanupCrashpadOf(ctx: MainQuitContext, platform: NodeJS.Platform): void {
   try {
     if (ctx.cleanupCrashpad) ctx.cleanupCrashpad();
-    else if (platform === "darwin") stopMacCrashpadHandlers(ctx.dataDir, ctx.log);
+    else if (platform === "darwin" || platform === "linux") stopMacCrashpadHandlers(ctx.dataDir, ctx.log, platform);
   } catch {
     // Never let best-effort crashpad cleanup block app exit.
   }

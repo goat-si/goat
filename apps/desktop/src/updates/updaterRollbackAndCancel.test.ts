@@ -400,13 +400,13 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
       inPlaceUpdateDeps: {
         ...baseInPlace,
         isProcessAlive: (pid) => {
-          if (pid !== 777777) return false;
+          if (pid !== process.pid) return false;
           aliveChecks += 1;
           return aliveChecks <= 2;
         },
         spawnDetached: async (file, args, env) => {
           await baseInPlace.spawnDetached(file, args, env);
-          return 777777;
+          return process.pid;
         },
       },
       processId: 4242,

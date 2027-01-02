@@ -128,6 +128,11 @@ impl ControlTimings {
             // Cap AppendEntries batch size: 128 x 96 KiB (MAX_ENTRY_BYTES) = 12 MiB, safely
             // below wire::MAX_FRAME (24 MiB) including JSON envelope overhead.
             max_payload_entries: 128,
+            // Bound DiskLogStore in-memory log entries and avoid 1-entry full-file log.jsonl
+            // rewrites (openraft defaults are 5000 / 1000 / 1).
+            snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(500),
+            max_in_snapshot_log_to_keep: 128,
+            purge_batch_size: 128,
             ..Default::default()
         }
     }

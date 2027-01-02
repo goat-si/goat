@@ -145,6 +145,12 @@ pub trait Dialer: Send + Sync + 'static {
         target: NodeId,
         addr: &str,
     ) -> impl Future<Output = io::Result<Self::Stream>> + Send;
+
+    /// Fast-fail synchronously when the peer is already known to be offline within its bounded
+    /// probe window, avoiding spawning a dial task on every heartbeat.
+    fn fast_fail_offline(&self, _target: NodeId, _addr: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A dial this machine did not make: no transport, no route, or the peer is not allowed. It says
