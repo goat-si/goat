@@ -199,88 +199,100 @@ fn text_and_tools_start_a_new_count() {
     }
 }
 
-#[test]
-fn streaming_echo_loop_terminates_only_the_response_strips_echoes_and_keeps_session_usable() {
-    let mut t = translator();
-    let send =
-        |t: &mut Translator, s: &str, turn: &str| t.translate(&update("text_delta", s), turn);
-    t.start_turn();
-    send(&mut t, "Opening answer.\n", "t1");
-    for n in 1..=2 {
-        send(&mut t, &format!("<goat_memory>{n}</goat_memory>\n"), "t1");
-        assert!(!t.take_echo_loop_stop());
-    }
-    assert!(send(&mut t, "<goat_memory>3</goat_memory>\n", "t1").is_empty());
-    assert!(t.take_echo_loop_stop() && !t.take_echo_loop_stop());
-    assert!(send(&mut t, "runaway echo\n", "t1").is_empty());
-
-    let mut events = t.translate(
-        &json!({"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}),
-        "t1",
-    );
-    events.extend(t.translate(&json!({"type":"agent_settled","aborted":true}), "t1"));
-
-    let texts: Vec<&str> = events
+fn body_text(events: &[EngineEvent]) -> Vec<String> {
+    events
         .iter()
         .filter_map(|e| match e {
             EngineEvent::ItemCompleted { item, .. } => match &item.body {
-                TurnItemBody::AssistantMessage { text, .. } => Some(text.as_str()),
+                TurnItemBody::AssistantMessage { text, .. } => Some(text.clone()),
+                TurnItemBody::Compaction { summary, .. } => summary.clone(),
                 _ => None,
             },
             _ => None,
         })
-        .collect();
-    assert_eq!(texts, vec!["Opening answer.\n"]);
-    let expected = echo_loop_failure("Pi");
-    assert_eq!(expected.code.as_deref(), Some(ECHO_LOOP_BROKEN));
-    assert_eq!(failures(&events), std::slice::from_ref(&expected));
-    assert_eq!(
-        outcome(&events),
-        TurnOutcome::Failed {
-            reason: expected.message
-        }
-    );
+        .collect()
+}
 
-    let compact = t.translate(
-        &json!({"type":"compaction_end","result":{"summary":"Kept.\n<goat_memory>x</goat_memory>\n```xml\n<goat_memory>f</goat_memory>\n```\n","tokensBefore":5000,"estimatedTokensAfter":1200}}),
-        "t1",
-    );
-    let summary = compact
+#[test]
+fn streaming_echo_loop_terminates_only_the_response_strips_echoes_and_keeps_session_usable() {
+    use goat2_engine_api::PolicyRefusalRecoveryConfig;
+    let mut t = translator().with_policy_refusal_recovery(PolicyRefusalRecoveryConfig::opt_in());
+    let tx = |t: &mut Translator, s: &str, id: &str| t.translate(&update("text_delta", s), id);
+    t.start_turn();
+    t.record_user_prompt("t1", "in-1", "status");
+    for n in 1..=2 {
+        tx(&mut t, &format!("<goat_memory>{n}</goat_memory>\n"), "t1");
+        assert!(!t.take_echo_loop_stop());
+    }
+    let trig = tx(&mut t, "Opening.\n<goat_memory>3</goat_memory>\nrun", "t1");
+    let has_prefix = trig
         .iter()
-        .find_map(|e| match e {
-            EngineEvent::ItemCompleted { item, .. } => match &item.body {
-                TurnItemBody::Compaction { summary, .. } => summary.as_deref(),
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("compaction summary");
+        .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "Opening.\n"));
+    assert!(has_prefix && t.take_echo_loop_stop() && !t.take_echo_loop_stop());
+    assert!(t.had_echo_loop_in_session() && tx(&mut t, "more echo\n", "t1").is_empty());
+
+    let aborted =
+        json!({"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}});
+    let mut ev = t.translate(&aborted, "t1");
+    ev.extend(t.translate(&json!({"type":"agent_settled","aborted":true}), "t1"));
+    assert_eq!(body_text(&ev), vec!["Opening.\n"]);
+    let exp = echo_loop_failure("Pi");
+    assert_eq!(exp.code.as_deref(), Some(ECHO_LOOP_BROKEN));
+    assert_eq!(failures(&ev), std::slice::from_ref(&exp));
+    let reason = exp.message;
+    assert_eq!(outcome(&ev), TurnOutcome::Failed { reason });
+
+    let c = json!({"type":"compaction_end","result":{"summary":"Kept.\n<goat_memory>x</goat_memory>\n```xml\n<goat_memory>f</goat_memory>\n```\n","tokensBefore":5000,"estimatedTokensAfter":1200}});
+    let summary = &body_text(&t.translate(&c, "t1"))[0];
     assert!(summary.contains("Kept.") && !summary.contains("<goat_memory>x</goat_memory>"));
     assert!(summary.contains("```xml\n<goat_memory>f</goat_memory>\n```"));
 
-    // Next turn on the same live session starts clean and succeeds.
     t.start_turn();
-    assert!(!send(&mut t, "Recovered next turn.", "t2").is_empty());
-    assert!(!t.take_echo_loop_stop());
-    let settled = t.translate(&json!({"type":"agent_settled"}), "t2");
+    t.record_user_prompt("t2", "in-2", "write and summarize");
+    let ts = json!({"type":"tool_execution_start","toolCallId":"cw","toolName":"write","args":{}});
+    let te = json!({"type":"tool_execution_end","toolCallId":"cw","toolName":"write","result":{"content":"ok"}});
+    let rf = json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","rawStopReason":"refusal"}});
+    for rec in [&ts, &te, &rf] {
+        t.translate(rec, "t2");
+    }
+    t.stage_policy_refusal_recovery("t2").expect("stage");
+    let done = t.commit_policy_refusal_recovery().expect("commit");
+    assert!(done.non_rerun_call_ids.contains("cw") && !t.may_execute_tool_call("cw"));
+    assert!(t.translate(&ts, "t3").is_empty());
+
+    t.start_turn();
+    assert!(!tx(&mut t, "Recovered next turn.", "t3").is_empty());
+    let settled = t.translate(&json!({"type":"agent_settled"}), "t3");
     assert_eq!(outcome(&settled), TurnOutcome::Done);
 }
 
 #[test]
-fn fenced_code_blocks_never_trigger_streaming_echo_loop_breaker() {
+fn fenced_code_blocks_never_trigger_and_unterminated_fourth_line_triggers_at_message_end() {
     let mut t = translator();
     t.start_turn();
     let long = "    assert_eq!(status, Ok(StreamStatus::HealthyAndUninterrupted));\n";
     let body = format!(
-        "Example:\n```xml\n<goat_memory>1</goat_memory>\n<goat_memory>2</goat_memory>\n<goat_memory>3</goat_memory>\n{long}{long}{long}{long}```\nDone.\n"
+        "Ex:\n```xml\n<goat_memory>1</goat_memory>\n<goat_memory>2</goat_memory>\n<goat_memory>3</goat_memory>\n{long}{long}{long}{long}```\nDone.\n"
     );
     for chunk in body.split_inclusive('\n') {
         assert!(!t.translate(&update("text_delta", chunk), "tf").is_empty());
         assert!(!t.take_echo_loop_stop());
     }
-    let end = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop"}});
-    t.translate(&end, "tf");
-    let events = t.translate(&json!({"type":"agent_settled"}), "tf");
-    assert_eq!(outcome(&events), TurnOutcome::Done);
-    assert!(failures(&events).is_empty());
+    let stop = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop"}});
+    t.translate(&stop, "tf");
+    let done = t.translate(&json!({"type":"agent_settled"}), "tf");
+    assert_eq!(outcome(&done), TurnOutcome::Done);
+
+    t.start_turn();
+    let rep = "Repeated non-fenced line exceeding the minimum character length threshold.";
+    for n in 0..4 {
+        let s = if n < 3 {
+            format!("{rep}\n")
+        } else {
+            rep.to_owned()
+        };
+        t.translate(&update("text_delta", &s), "tm");
+    }
+    let ev = t.translate(&stop, "tm");
+    assert!(t.take_echo_loop_stop() && body_text(&ev)[0].matches(rep).count() == 1);
 }

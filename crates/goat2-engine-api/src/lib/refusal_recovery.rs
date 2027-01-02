@@ -7,12 +7,14 @@
 //!
 //! 1. Callers stage a recovery plan via [PolicyRefusalRecoverySession::stage_recovery] without
 //!    mutating live session history.
-//! 2. The staged plan strips **only** the refused turn's prompt/delivery, refused/partial
-//!    assistant output, and any unexecuted tool calls, while preserving:
-//!    - Every prior and unrelated turn verbatim.
-//!    - Every executed or dispatched tool receipt as an immutable [ExecutedToolReceipt] (so
-//!      side-effecting tools that already ran before a mid-turn refusal are never re-executed and
-//!      no unpaired `tool_use` entry is left behind).
+//! 2. The staged plan strips **only** the refused turn's prompt/delivery, refused assistant
+//!    output (`refused: true`), and unexecuted tool calls, while preserving:
+//!    - Every prior and unrelated turn verbatim (including cross-turn tool results that complete a
+//!      prior turn's `ToolCall`, so no prior `tool_use` is ever left dangling).
+//!    - Completed non-refused assistant output (`refused: false`).
+//!    - Every executed or dispatched tool receipt across both prior turns and the refused turn as
+//!      immutable [ExecutedToolReceipt] records (so side-effecting tools that already ran before a
+//!      mid-turn refusal are never re-executed and no unpaired `tool_use` is left behind).
 //! 3. Callers explicitly [PolicyRefusalRecoverySession::commit] (recording non-rerun call ids) or
 //!    [PolicyRefusalRecoverySession::rollback] to leave live state untouched.
 
@@ -88,7 +90,7 @@ pub struct ExecutedToolReceipt {
 pub enum ContextEntryKind {
     /// User prompt or delivered input for a turn.
     UserPrompt { input_id: String, text: String },
-    /// Assistant output (normal or refused/partial).
+    /// Assistant output (normal or refused).
     AssistantReply { text: String, refused: bool },
     /// Tool call issued during a turn.
     ToolCall {
@@ -330,9 +332,10 @@ pub fn render_preserved_tool_receipts_note(receipts: &[ExecutedToolReceipt]) -> 
     Some(lines.join("\n"))
 }
 
-struct ToolRecord {
+struct GlobalToolFact {
     tool_name: String,
-    turn_id: String,
+    origin_turn_id: String,
+    origin_in_non_refused_turn: bool,
     disposition: ToolExecutionDisposition,
     succeeded: bool,
     summary: String,
@@ -349,30 +352,33 @@ fn build_staged_plan(
         });
     }
 
-    // Collect tool call/result facts across the refused turn first so executed and dispatched
-    // calls become immutable receipts while unexecuted calls are stripped cleanly.
-    let mut refused_turn_tools: BTreeMap<String, ToolRecord> = BTreeMap::new();
-    let mut refused_turn_tool_order: Vec<String> = Vec::new();
-    for entry in entries.iter().filter(|e| e.turn_id == refused_turn_id) {
+    // Index tool calls and results globally across all turns so cross-turn pairs (e.g., a prior
+    // turn's ToolCall whose ToolResult arrived during the refused turn) remain paired verbatim,
+    // and standalone prior ToolResults are also guarded against re-execution.
+    let mut global_tools: BTreeMap<String, GlobalToolFact> = BTreeMap::new();
+    for entry in entries {
+        let non_refused = entry.turn_id != refused_turn_id;
         match &entry.kind {
             ContextEntryKind::ToolCall {
                 call_id,
                 tool_name,
                 disposition,
             } => {
-                if !refused_turn_tools.contains_key(call_id) {
-                    refused_turn_tool_order.push(call_id.clone());
-                }
-                refused_turn_tools
+                global_tools
                     .entry(call_id.clone())
-                    .and_modify(|record| {
+                    .and_modify(|fact| {
+                        if non_refused {
+                            fact.origin_in_non_refused_turn = true;
+                            fact.origin_turn_id = entry.turn_id.clone();
+                        }
                         if disposition.must_retain_receipt() {
-                            record.disposition = *disposition;
+                            fact.disposition = *disposition;
                         }
                     })
-                    .or_insert_with(|| ToolRecord {
+                    .or_insert_with(|| GlobalToolFact {
                         tool_name: tool_name.clone(),
-                        turn_id: entry.turn_id.clone(),
+                        origin_turn_id: entry.turn_id.clone(),
+                        origin_in_non_refused_turn: non_refused,
                         disposition: *disposition,
                         succeeded: false,
                         summary: String::new(),
@@ -385,20 +391,18 @@ fn build_staged_plan(
                 succeeded,
                 summary,
             } => {
-                if !refused_turn_tools.contains_key(call_id) {
-                    refused_turn_tool_order.push(call_id.clone());
-                }
-                refused_turn_tools
+                global_tools
                     .entry(call_id.clone())
-                    .and_modify(|record| {
-                        record.disposition = ToolExecutionDisposition::Executed;
-                        record.succeeded = *succeeded;
-                        record.summary = summary.clone();
-                        record.has_result = true;
+                    .and_modify(|fact| {
+                        fact.disposition = ToolExecutionDisposition::Executed;
+                        fact.succeeded = *succeeded;
+                        fact.summary = summary.clone();
+                        fact.has_result = true;
                     })
-                    .or_insert_with(|| ToolRecord {
+                    .or_insert_with(|| GlobalToolFact {
                         tool_name: tool_name.clone(),
-                        turn_id: entry.turn_id.clone(),
+                        origin_turn_id: entry.turn_id.clone(),
+                        origin_in_non_refused_turn: non_refused,
                         disposition: ToolExecutionDisposition::Executed,
                         succeeded: *succeeded,
                         summary: summary.clone(),
@@ -413,48 +417,31 @@ fn build_staged_plan(
     let mut stripped_entry_ids = Vec::new();
     let mut preserved_tool_receipts = Vec::new();
     let mut non_rerun_call_ids = BTreeSet::new();
-    let mut emitted_refused_receipts = BTreeSet::new();
-
-    // Track prior-turn tool outcomes so `preserved_tool_receipts` reflects every executed tool
-    // surviving in the recovered session.
-    let mut prior_results: BTreeMap<String, (bool, String)> = BTreeMap::new();
-    for entry in entries.iter().filter(|e| e.turn_id != refused_turn_id) {
-        if let ContextEntryKind::ToolResult {
-            call_id,
-            succeeded,
-            summary,
-            ..
-        } = &entry.kind
-        {
-            prior_results.insert(call_id.clone(), (*succeeded, summary.clone()));
-        }
-    }
+    let mut recorded_receipt_ids = BTreeSet::new();
+    let mut emitted_refused_notes = BTreeSet::new();
 
     for entry in entries {
         if entry.turn_id != refused_turn_id {
             match &entry.kind {
-                ContextEntryKind::ToolCall {
-                    call_id,
-                    tool_name,
-                    disposition,
-                } => {
-                    let result = prior_results.get(call_id);
-                    if disposition.must_retain_receipt() || result.is_some() {
-                        let effective = if result.is_some() {
+                ContextEntryKind::ToolCall { call_id, .. }
+                | ContextEntryKind::ToolResult { call_id, .. } => {
+                    if let Some(fact) = global_tools.get(call_id)
+                        && (fact.disposition.must_retain_receipt() || fact.has_result)
+                        && recorded_receipt_ids.insert(call_id.clone())
+                    {
+                        let effective = if fact.has_result {
                             ToolExecutionDisposition::Executed
                         } else {
-                            *disposition
+                            fact.disposition
                         };
-                        let (succeeded, summary) =
-                            result.cloned().unwrap_or_else(|| (false, String::new()));
                         non_rerun_call_ids.insert(call_id.clone());
                         preserved_tool_receipts.push(ExecutedToolReceipt {
                             call_id: call_id.clone(),
-                            tool_name: tool_name.clone(),
-                            turn_id: entry.turn_id.clone(),
+                            tool_name: fact.tool_name.clone(),
+                            turn_id: fact.origin_turn_id.clone(),
                             disposition: effective,
-                            succeeded,
-                            summary,
+                            succeeded: fact.succeeded,
+                            summary: fact.summary.clone(),
                         });
                     }
                 }
@@ -462,7 +449,9 @@ fn build_staged_plan(
                     if receipt.disposition.must_retain_receipt() {
                         non_rerun_call_ids.insert(receipt.call_id.clone());
                     }
-                    preserved_tool_receipts.push(receipt.clone());
+                    if recorded_receipt_ids.insert(receipt.call_id.clone()) {
+                        preserved_tool_receipts.push(receipt.clone());
+                    }
                 }
                 _ => {}
             }
@@ -472,37 +461,58 @@ fn build_staged_plan(
 
         // Entries belonging to the refused turn.
         match &entry.kind {
-            ContextEntryKind::UserPrompt { .. } | ContextEntryKind::AssistantReply { .. } => {
+            ContextEntryKind::UserPrompt { .. }
+            | ContextEntryKind::AssistantReply { refused: true, .. } => {
                 stripped_entry_ids.push(entry.entry_id.clone());
+            }
+            ContextEntryKind::AssistantReply { refused: false, .. }
+            | ContextEntryKind::SystemNotice { .. } => {
+                recovered_entries.push(entry.clone());
             }
             ContextEntryKind::ToolCall { call_id, .. }
             | ContextEntryKind::ToolResult { call_id, .. } => {
-                let retain = refused_turn_tools
-                    .get(call_id)
-                    .is_some_and(|rec| rec.disposition.must_retain_receipt() || rec.has_result);
-                if !retain {
+                let Some(fact) = global_tools.get(call_id) else {
+                    stripped_entry_ids.push(entry.entry_id.clone());
+                    continue;
+                };
+                // A ToolResult completing a prior turn's ToolCall must stay verbatim so the prior
+                // turn's tool_use is never left dangling.
+                if fact.origin_in_non_refused_turn {
+                    non_rerun_call_ids.insert(call_id.clone());
+                    if recorded_receipt_ids.insert(call_id.clone()) {
+                        preserved_tool_receipts.push(ExecutedToolReceipt {
+                            call_id: call_id.clone(),
+                            tool_name: fact.tool_name.clone(),
+                            turn_id: fact.origin_turn_id.clone(),
+                            disposition: ToolExecutionDisposition::Executed,
+                            succeeded: fact.succeeded,
+                            summary: fact.summary.clone(),
+                        });
+                    }
+                    recovered_entries.push(entry.clone());
+                    continue;
+                }
+                if !(fact.disposition.must_retain_receipt() || fact.has_result) {
                     stripped_entry_ids.push(entry.entry_id.clone());
                     continue;
                 }
-                // Replace the refused turn's tool call/result pair with a single immutable receipt
-                // note so no unpaired tool_use remains after stripping the refused prompt.
-                if emitted_refused_receipts.insert(call_id.clone())
-                    && let Some(rec) = refused_turn_tools.get(call_id)
-                {
+                if emitted_refused_notes.insert(call_id.clone()) {
                     let receipt = ExecutedToolReceipt {
                         call_id: call_id.clone(),
-                        tool_name: rec.tool_name.clone(),
-                        turn_id: rec.turn_id.clone(),
-                        disposition: if rec.has_result {
+                        tool_name: fact.tool_name.clone(),
+                        turn_id: fact.origin_turn_id.clone(),
+                        disposition: if fact.has_result {
                             ToolExecutionDisposition::Executed
                         } else {
-                            rec.disposition
+                            fact.disposition
                         },
-                        succeeded: rec.succeeded,
-                        summary: rec.summary.clone(),
+                        succeeded: fact.succeeded,
+                        summary: fact.summary.clone(),
                     };
                     non_rerun_call_ids.insert(call_id.clone());
-                    preserved_tool_receipts.push(receipt.clone());
+                    if recorded_receipt_ids.insert(call_id.clone()) {
+                        preserved_tool_receipts.push(receipt.clone());
+                    }
                     recovered_entries.push(ContextEntry {
                         entry_id: format!("receipt:{refused_turn_id}:{call_id}"),
                         turn_id: refused_turn_id.to_owned(),
@@ -514,18 +524,13 @@ fn build_staged_plan(
                 if receipt.disposition.must_retain_receipt() {
                     non_rerun_call_ids.insert(receipt.call_id.clone());
                 }
-                preserved_tool_receipts.push(receipt.clone());
-                recovered_entries.push(entry.clone());
-            }
-            ContextEntryKind::SystemNotice { .. } => {
+                if recorded_receipt_ids.insert(receipt.call_id.clone()) {
+                    preserved_tool_receipts.push(receipt.clone());
+                }
                 recovered_entries.push(entry.clone());
             }
         }
     }
-
-    // Preserve deterministic order of receipt discovery if any tool appeared without a matching
-    // entry pass above (defensive no-op in normal traces).
-    let _ = refused_turn_tool_order;
 
     if stripped_entry_ids.is_empty() {
         return Err(RefusalRecoveryError::TurnNotFound {

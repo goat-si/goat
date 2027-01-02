@@ -5,14 +5,24 @@
 //! model repeatedly echoes internal context tags (such as `<goat_memory>`, `<recalled_memories>`,
 //! `<goat_context>`, or `<USER_REQUEST>`) or long identical non-fenced lines. When triggered, the
 //! caller terminates only that degenerate response while keeping the session open, and strips any
-//! echoed blocks prior to compaction via [strip_echoed_blocks_for_compaction].
+//! echoed blocks prior to compaction via [strip_echoed_blocks_for_compaction] or
+//! [EchoLoopBreaker::sanitize_for_compaction].
 //!
-//! CommonMark fenced code blocks (`` ``` `` or `~~~`, up to 3 leading spaces, matching closing
-//! fence of at least the opening length) are tracked strictly so fenced code never false-triggers
-//! detection and is preserved byte-for-byte during compaction stripping.
+//! CommonMark fenced code blocks (`` ``` `` or `~~~`, including inside blockquotes `>` and list
+//! items `-`/`*`/`+`/`1.`, with 0..=3 leading spaces and matching closing fence of at least the
+//! opening length) are tracked strictly in O(1) memory per line so fenced code never
+//! false-triggers detection and is preserved byte-for-byte during compaction stripping.
+
+#[path = "echo_loop_fence.rs"]
+mod fence;
 
 use std::collections::{HashMap, VecDeque};
 
+use fence::{
+    FenceState, LineFingerprint, MAX_LINE_PREFIX_BYTES, MAX_TAG_TOKEN_BYTES, StreamingFenceLine,
+    StreamingLineFingerprint, clamp_char_boundary, scan_internal_tags, split_line_ending,
+    split_lines_preserving_endings,
+};
 use goat2_contracts::{ProviderFailure, ProviderFailureClass};
 
 /// Typed failure code emitted when a degenerate response is stopped for an echo loop.
@@ -31,17 +41,6 @@ pub const DEFAULT_MIN_IDENTICAL_LINE_CHARS: usize = 48;
 
 /// Maximum number of recent long non-fenced lines tracked in the sliding window.
 pub const DEFAULT_LINE_WINDOW: usize = 64;
-
-/// Maximum in-progress line bytes buffered before scanning incrementally without a newline.
-const MAX_LINE_BUFFER_BYTES: usize = 8192;
-
-/// Tail bytes retained when compacting an oversized single line without newlines so a split
-/// context tag at the chunk boundary is still detected.
-const OVERSIZED_LINE_TAG_TAIL_BYTES: usize = 128;
-
-/// Prefix bytes stored alongside the full-line hash to prevent accidental hash collisions without
-/// storing unbounded line text in the sliding window.
-const FINGERPRINT_PREFIX_BYTES: usize = 96;
 
 /// Built-in internal context and prompt-envelope tag names (ASCII case-insensitive) that a normal
 /// assistant reply should not repeatedly echo outside fenced code blocks.
@@ -172,204 +171,25 @@ pub fn echo_loop_failure(engine: &str) -> ProviderFailure {
     }
 }
 
-/// CommonMark fenced code block tracker (`` ``` `` and `~~~`, 0..=3 leading spaces).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct FenceState {
-    open: Option<(char, usize)>,
-}
-
-impl FenceState {
-    fn is_open(&self) -> bool {
-        self.open.is_some()
-    }
-
-    /// Processes one complete line (without trailing `\n` or `\r`). Returns `true` when the line
-    /// is part of a fenced code block (the opening fence, an interior line, or the closing fence)
-    /// and must therefore never trigger echo detection or compaction stripping.
-    fn advance_line(&mut self, line: &str) -> bool {
-        let Some((ch, count, rest)) = parse_fence_prefix(line) else {
-            return self.is_open();
-        };
-        match self.open {
-            Some((open_ch, open_len)) => {
-                if ch == open_ch
-                    && count >= open_len
-                    && rest.bytes().all(|b| b == b' ' || b == b'\t')
-                {
-                    self.open = None;
-                }
-                true
-            }
-            None => {
-                if ch == '`' && rest.contains('`') {
-                    return false;
-                }
-                self.open = Some((ch, count));
-                true
-            }
-        }
-    }
-}
-
-/// Parses a CommonMark fence prefix (`0..=3` ASCII spaces followed by `>= 3` `` ` `` or `~`).
-fn parse_fence_prefix(line: &str) -> Option<(char, usize, &str)> {
-    let bytes = line.as_bytes();
-    let mut spaces = 0usize;
-    while spaces < bytes.len() && bytes[spaces] == b' ' {
-        spaces += 1;
-        if spaces > 3 {
-            return None;
-        }
-    }
-    let after_spaces = &line[spaces..];
-    let fence_ch = after_spaces
-        .chars()
-        .next()
-        .filter(|c| matches!(c, '`' | '~'))?;
-    let count = after_spaces.chars().take_while(|c| *c == fence_ch).count();
-    if count < 3 {
-        return None;
-    }
-    let rest = &after_spaces[count * fence_ch.len_utf8()..];
-    Some((fence_ch, count, rest))
-}
-
-/// Returns `true` when an unfinished line might still turn into a CommonMark opening fence once
-/// more characters arrive.
-fn may_become_opening_fence(partial: &str) -> bool {
-    let bytes = partial.as_bytes();
-    let mut spaces = 0usize;
-    while spaces < bytes.len() && bytes[spaces] == b' ' {
-        spaces += 1;
-        if spaces > 3 {
-            return false;
-        }
-    }
-    let after_spaces = &partial[spaces..];
-    if after_spaces.is_empty() {
-        return true;
-    }
-    let Some(first) = after_spaces.chars().next() else {
-        return true;
-    };
-    if !matches!(first, '`' | '~') {
-        return false;
-    }
-    let run = after_spaces.chars().take_while(|c| *c == first).count();
-    if run == after_spaces.chars().count() {
-        return true;
-    }
-    run >= 3 && !(first == '`' && after_spaces[run..].contains('`'))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct LineFingerprint {
-    hash: u64,
-    byte_len: usize,
-    prefix: String,
-}
-
-impl LineFingerprint {
-    fn from_trimmed(trimmed: &str) -> Self {
-        let mut end = trimmed.len().min(FINGERPRINT_PREFIX_BYTES);
-        while end > 0 && !trimmed.is_char_boundary(end) {
-            end -= 1;
-        }
-        Self {
-            hash: fnv1a_64(trimmed.as_bytes()),
-            byte_len: trimmed.len(),
-            prefix: trimmed[..end].to_owned(),
-        }
-    }
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut hash = OFFSET_BASIS;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(PRIME);
-    }
-    hash
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TagMatch {
-    start: usize,
-    end: usize,
-    closing: bool,
-    tag_index: usize,
-}
-
-/// Scans `text` for complete `<tag...>` or `</tag>` tokens matching `tags`, returning all matches
-/// and the byte offset safe to advance an incremental scan cursor to (stopping before any unclosed
-/// `<` at the tail).
-fn scan_internal_tags(text: &str, tags: &[String]) -> (Vec<TagMatch>, usize) {
-    let mut matches = Vec::new();
-    let mut pos = 0usize;
-    let mut safe_end = text.len();
-    while let Some(rel) = text[pos..].find('<') {
-        let start = pos + rel;
-        let rest = &text[start + 1..];
-        let Some(gt_rel) = rest.find('>') else {
-            safe_end = start;
-            break;
-        };
-        let end = start + 1 + gt_rel + 1;
-        let inside = &rest[..gt_rel];
-        if let Some((closing, tag_index)) = match_tag_inside(inside, tags) {
-            matches.push(TagMatch {
-                start,
-                end,
-                closing,
-                tag_index,
-            });
-            pos = end;
-        } else {
-            pos = start + 1;
-        }
-    }
-    (matches, safe_end)
-}
-
-fn match_tag_inside(inside: &str, tags: &[String]) -> Option<(bool, usize)> {
-    let (closing, after_slash) = match inside.strip_prefix('/') {
-        Some(rest) => (true, rest.trim_start()),
-        None => (false, inside),
-    };
-    if after_slash.is_empty() {
-        return None;
-    }
-    let name_end = after_slash
-        .find(|c: char| c.is_ascii_whitespace() || c == '/')
-        .unwrap_or(after_slash.len());
-    let name = &after_slash[..name_end];
-    let trailing = &after_slash[name_end..];
-    if closing && !trailing.trim().is_empty() {
-        return None;
-    }
-    tags.iter()
-        .enumerate()
-        .find(|(_, candidate)| name.eq_ignore_ascii_case(candidate))
-        .map(|(idx, _)| (closing, idx))
-}
-
 /// Streaming per-response echo-loop detector.
 ///
 /// Create one per turn (or call [Self::reset] between turns on the same live session) and feed
-/// every streamed assistant text delta through [Self::feed_delta].
+/// every streamed assistant text delta through [Self::feed_delta] or
+/// [Self::feed_delta_with_prefix].
 #[derive(Debug, Clone)]
 pub struct EchoLoopBreaker {
+    config: EchoLoopConfig,
     tags: Vec<String>,
     internal_tag_threshold: usize,
     repeated_line_threshold: usize,
     min_identical_line_chars: usize,
     line_window: usize,
     fence: FenceState,
-    pending_line: String,
-    pending_scanned_bytes: usize,
-    pending_truncated: bool,
+    fence_line: StreamingFenceLine,
+    line_fp: StreamingLineFingerprint,
+    tag_tail: String,
+    deferred_fence_prefix: String,
+    line_has_bytes: bool,
     pending_cr: bool,
     open_tag_depths: Vec<usize>,
     tag_counts: Vec<usize>,
@@ -389,16 +209,23 @@ impl EchoLoopBreaker {
     pub fn new(config: EchoLoopConfig) -> Self {
         let tags = config.normalized_tags();
         let tag_len = tags.len();
+        let internal_tag_threshold = config.normalized_internal_tag_threshold();
+        let repeated_line_threshold = config.normalized_repeated_line_threshold();
+        let min_identical_line_chars = config.normalized_min_identical_line_chars();
+        let line_window = config.normalized_line_window();
         Self {
+            config,
             tags,
-            internal_tag_threshold: config.normalized_internal_tag_threshold(),
-            repeated_line_threshold: config.normalized_repeated_line_threshold(),
-            min_identical_line_chars: config.normalized_min_identical_line_chars(),
-            line_window: config.normalized_line_window(),
+            internal_tag_threshold,
+            repeated_line_threshold,
+            min_identical_line_chars,
+            line_window,
             fence: FenceState::default(),
-            pending_line: String::new(),
-            pending_scanned_bytes: 0,
-            pending_truncated: false,
+            fence_line: StreamingFenceLine::default(),
+            line_fp: StreamingLineFingerprint::default(),
+            tag_tail: String::new(),
+            deferred_fence_prefix: String::new(),
+            line_has_bytes: false,
             pending_cr: false,
             open_tag_depths: vec![0; tag_len],
             tag_counts: vec![0; tag_len],
@@ -412,9 +239,11 @@ impl EchoLoopBreaker {
     /// session.
     pub fn reset(&mut self) {
         self.fence = FenceState::default();
-        self.pending_line.clear();
-        self.pending_scanned_bytes = 0;
-        self.pending_truncated = false;
+        self.fence_line.reset();
+        self.line_fp.reset();
+        self.tag_tail.clear();
+        self.deferred_fence_prefix.clear();
+        self.line_has_bytes = false;
         self.pending_cr = false;
         self.open_tag_depths.fill(0);
         self.tag_counts.fill(0);
@@ -440,52 +269,72 @@ impl EchoLoopBreaker {
 
     /// Feeds one streamed assistant text chunk into the detector.
     pub fn feed_delta(&mut self, chunk: &str) -> EchoLoopDecision {
+        self.feed_delta_with_prefix(chunk).0
+    }
+
+    /// Feeds one streamed assistant text chunk and returns `(decision, safe_prefix_bytes)`.
+    ///
+    /// When `decision` is [EchoLoopDecision::TerminateResponse], `safe_prefix_bytes` is the exact
+    /// UTF-8 byte boundary within `chunk` before the triggering line or tag so callers can emit
+    /// any healthy leading prefix while suppressing the degenerate echo suffix.
+    pub fn feed_delta_with_prefix(&mut self, chunk: &str) -> (EchoLoopDecision, usize) {
         if self.terminated.is_some() {
-            return EchoLoopDecision::AlreadyTerminated;
+            return (EchoLoopDecision::AlreadyTerminated, 0);
         }
         if chunk.is_empty() {
-            return EchoLoopDecision::Continue;
+            return (EchoLoopDecision::Continue, 0);
         }
 
-        let mut rest = chunk;
+        let mut offset = 0usize;
         if self.pending_cr {
             self.pending_cr = false;
-            if let Some(after_lf) = rest.strip_prefix('\n') {
-                rest = after_lf;
+            if chunk.starts_with('\n') {
+                offset = 1;
             }
         }
 
-        while !rest.is_empty() {
-            if let Some(pos) = rest.find(['\n', '\r']) {
-                let piece = &rest[..pos];
-                let delim = rest.as_bytes()[pos];
-                rest = &rest[pos + 1..];
+        while offset < chunk.len() {
+            let line_chunk_start = offset;
+            let rest = &chunk[offset..];
+            if let Some(rel) = rest.find(['\n', '\r']) {
+                let piece = &rest[..rel];
+                let delim = rest.as_bytes()[rel];
+                let mut next_offset = offset + rel + 1;
                 if delim == b'\r' {
-                    if let Some(after_lf) = rest.strip_prefix('\n') {
-                        rest = after_lf;
-                    } else if rest.is_empty() {
+                    if chunk[next_offset..].starts_with('\n') {
+                        next_offset += 1;
+                    } else if next_offset == chunk.len() {
                         self.pending_cr = true;
                     }
                 }
-                self.pending_line.push_str(piece);
-                let line = std::mem::take(&mut self.pending_line);
-                let scanned = std::mem::take(&mut self.pending_scanned_bytes);
-                let truncated = std::mem::take(&mut self.pending_truncated);
-                if let Some(reason) = self.process_complete_line(&line, scanned, truncated) {
-                    self.terminated = Some(reason.clone());
-                    return EchoLoopDecision::TerminateResponse(reason);
+                if !piece.is_empty() {
+                    self.line_has_bytes = true;
                 }
+                self.fence_line.push(piece);
+                self.line_fp.push(piece);
+                if let Some((reason, rel_trigger_byte)) = self.finish_current_line(piece) {
+                    let safe_end = (line_chunk_start + rel_trigger_byte).min(chunk.len());
+                    self.terminated = Some(reason.clone());
+                    return (EchoLoopDecision::TerminateResponse(reason), safe_end);
+                }
+                offset = next_offset;
             } else {
-                self.pending_line.push_str(rest);
-                rest = "";
-                if let Some(reason) = self.scan_pending_line_incremental() {
-                    self.terminated = Some(reason.clone());
-                    return EchoLoopDecision::TerminateResponse(reason);
+                let piece = rest;
+                if !piece.is_empty() {
+                    self.line_has_bytes = true;
                 }
+                self.fence_line.push(piece);
+                self.line_fp.push(piece);
+                if let Some((reason, rel_trigger_byte)) = self.scan_in_progress_piece(piece) {
+                    let safe_end = (line_chunk_start + rel_trigger_byte).min(chunk.len());
+                    self.terminated = Some(reason.clone());
+                    return (EchoLoopDecision::TerminateResponse(reason), safe_end);
+                }
+                offset = chunk.len();
             }
         }
 
-        EchoLoopDecision::Continue
+        (EchoLoopDecision::Continue, chunk.len())
     }
 
     /// Evaluates any trailing non-newline-terminated line at the end of a response.
@@ -494,46 +343,93 @@ impl EchoLoopBreaker {
             return EchoLoopDecision::AlreadyTerminated;
         }
         self.pending_cr = false;
-        if self.pending_line.is_empty() {
+        if !self.line_has_bytes {
             return EchoLoopDecision::Continue;
         }
-        let line = std::mem::take(&mut self.pending_line);
-        let scanned = std::mem::take(&mut self.pending_scanned_bytes);
-        let truncated = std::mem::take(&mut self.pending_truncated);
-        if let Some(reason) = self.process_complete_line(&line, scanned, truncated) {
+        if let Some((reason, _)) = self.finish_current_line("") {
             self.terminated = Some(reason.clone());
             return EchoLoopDecision::TerminateResponse(reason);
         }
         EchoLoopDecision::Continue
     }
 
-    fn process_complete_line(
-        &mut self,
-        line: &str,
-        already_scanned: usize,
-        truncated: bool,
-    ) -> Option<EchoLoopReason> {
-        if !truncated && self.fence.advance_line(line) {
-            return None;
+    /// Strips echoed blocks from `text` prior to compaction using this breaker's configuration.
+    ///
+    /// When this breaker already terminated on [EchoLoopReason::IdenticalLineEcho], any buffered
+    /// duplicate copies of long non-fenced lines that accumulated before the triggering copy are
+    /// collapsed down to a single occurrence as well.
+    pub fn sanitize_for_compaction(&self, text: &str) -> CompactionSanitizeResult {
+        let mut config = self.config.clone();
+        if matches!(
+            self.terminated,
+            Some(EchoLoopReason::IdenticalLineEcho { .. })
+        ) {
+            config.repeated_line_threshold = 2;
         }
+        strip_echoed_blocks_for_compaction(text, &config)
+    }
+
+    fn scan_in_progress_piece(&mut self, piece: &str) -> Option<(EchoLoopReason, usize)> {
         if self.fence.is_open() {
+            self.tag_tail.clear();
+            self.deferred_fence_prefix.clear();
+            return None;
+        }
+        if self.fence_line.may_become_opening_fence() {
+            if self.deferred_fence_prefix.len() + piece.len() <= MAX_LINE_PREFIX_BYTES * 2 {
+                self.deferred_fence_prefix.push_str(piece);
+            }
+            return None;
+        }
+        let deferred_len = self.deferred_fence_prefix.len();
+        let prior_tail_len = self.tag_tail.len();
+        if deferred_len > 0 {
+            let deferred = std::mem::take(&mut self.deferred_fence_prefix);
+            self.tag_tail.push_str(&deferred);
+        }
+        self.tag_tail.push_str(piece);
+        let (matches, safe_end) = scan_internal_tags(&self.tag_tail, &self.tags);
+        for m in matches {
+            if let Some(reason) = self.record_tag_match(m.tag_index, m.closing) {
+                let prefix_in_piece = m.start.saturating_sub(prior_tail_len + deferred_len);
+                let safe_in_piece = clamp_char_boundary(piece, prefix_in_piece);
+                return Some((reason, safe_in_piece));
+            }
+        }
+        self.trim_tag_tail(safe_end);
+        None
+    }
+
+    fn finish_current_line(&mut self, last_piece: &str) -> Option<(EchoLoopReason, usize)> {
+        let in_fence = self.fence_line.finish_into(&mut self.fence);
+        let (fp, char_len) = self.line_fp.finish();
+        let deferred = std::mem::take(&mut self.deferred_fence_prefix);
+        let prior_tail = std::mem::take(&mut self.tag_tail);
+        self.fence_line.reset();
+        self.line_fp.reset();
+        self.line_has_bytes = false;
+
+        if in_fence {
             return None;
         }
 
-        let tail_start = already_scanned.min(line.len());
-        if let Some(reason) = self.record_tags_in_slice(&line[tail_start..]) {
-            return Some(reason);
+        let prefix_offset = prior_tail.len() + deferred.len();
+        let mut combined = String::with_capacity(prefix_offset + last_piece.len());
+        combined.push_str(&prior_tail);
+        combined.push_str(&deferred);
+        combined.push_str(last_piece);
+        let (matches, _) = scan_internal_tags(&combined, &self.tags);
+        for m in matches {
+            if let Some(reason) = self.record_tag_match(m.tag_index, m.closing) {
+                let safe_in_piece =
+                    clamp_char_boundary(last_piece, m.start.saturating_sub(prefix_offset));
+                return Some((reason, safe_in_piece));
+            }
         }
 
-        if truncated {
-            return None;
-        }
-        let trimmed = line.trim();
-        let char_len = trimmed.chars().count();
         if char_len < self.min_identical_line_chars {
             return None;
         }
-        let fp = LineFingerprint::from_trimmed(trimmed);
         if self.recent_lines.len() >= self.line_window
             && let Some(evicted) = self.recent_lines.pop_front()
             && let Some(count) = self.line_counts.get_mut(&evicted)
@@ -547,69 +443,26 @@ impl EchoLoopBreaker {
         let entry = self.line_counts.entry(fp).or_insert(0);
         *entry = entry.saturating_add(1);
         let count = *entry;
-        (count >= self.repeated_line_threshold).then_some(EchoLoopReason::IdenticalLineEcho {
-            count,
-            line_chars: char_len,
-        })
+        (count >= self.repeated_line_threshold).then_some((
+            EchoLoopReason::IdenticalLineEcho {
+                count,
+                line_chars: char_len,
+            },
+            0,
+        ))
     }
 
-    fn scan_pending_line_incremental(&mut self) -> Option<EchoLoopReason> {
-        if self.fence.is_open() {
-            if self.pending_line.len() > MAX_LINE_BUFFER_BYTES {
-                // Inside a fence, a line this long cannot be a closing fence unless it only had
-                // fence characters and whitespace; keep memory bounded without altering fence state.
-                self.pending_line.clear();
-                self.pending_scanned_bytes = 0;
-                self.pending_truncated = true;
-            }
-            return None;
+    fn trim_tag_tail(&mut self, safe_end: usize) {
+        let mut drain_to = safe_end.min(self.tag_tail.len());
+        if self.tag_tail.len() - drain_to > MAX_TAG_TOKEN_BYTES {
+            drain_to = self.tag_tail.len() - MAX_TAG_TOKEN_BYTES;
         }
-        if !self.pending_truncated && may_become_opening_fence(&self.pending_line) {
-            return None;
+        while drain_to < self.tag_tail.len() && !self.tag_tail.is_char_boundary(drain_to) {
+            drain_to += 1;
         }
-        let start = self.pending_scanned_bytes.min(self.pending_line.len());
-        let (matches, rel_safe_end) = scan_internal_tags(&self.pending_line[start..], &self.tags);
-        let mut trigger = None;
-        for m in matches {
-            if let Some(reason) = self.record_tag_match(m.tag_index, m.closing) {
-                trigger = Some(reason);
-                break;
-            }
+        if drain_to > 0 {
+            self.tag_tail.drain(..drain_to);
         }
-        self.pending_scanned_bytes = start + rel_safe_end;
-        if trigger.is_some() {
-            return trigger;
-        }
-
-        if self.pending_line.len() > MAX_LINE_BUFFER_BYTES {
-            let keep_from = self
-                .pending_line
-                .len()
-                .saturating_sub(OVERSIZED_LINE_TAG_TAIL_BYTES)
-                .min(self.pending_scanned_bytes);
-            let mut drain_to = keep_from;
-            while drain_to < self.pending_line.len()
-                && !self.pending_line.is_char_boundary(drain_to)
-            {
-                drain_to += 1;
-            }
-            self.pending_line.drain(..drain_to);
-            self.pending_scanned_bytes = self.pending_scanned_bytes.saturating_sub(drain_to);
-            self.pending_truncated = true;
-        }
-        None
-    }
-
-    fn record_tags_in_slice(&mut self, slice: &str) -> Option<EchoLoopReason> {
-        let (matches, _) = scan_internal_tags(slice, &self.tags);
-        let mut trigger = None;
-        for m in matches {
-            if let Some(reason) = self.record_tag_match(m.tag_index, m.closing) {
-                trigger = Some(reason);
-                break;
-            }
-        }
-        trigger
     }
 
     fn record_tag_match(&mut self, tag_index: usize, closing: bool) -> Option<EchoLoopReason> {
@@ -647,7 +500,9 @@ pub struct CompactionSanitizeResult {
 /// assistant text prior to compaction.
 ///
 /// Guarantees:
-/// - Fenced code blocks (`` ``` `` / `~~~`, including nested fences) are preserved byte-for-byte.
+/// - Fenced code blocks (`` ``` `` / `~~~`, including quoted, list, and nested fences) are
+///   preserved byte-for-byte, even when an earlier internal tag block was left unclosed.
+/// - Linear O(n) scan time per line.
 /// - Idempotent: running this function twice yields identical text with `modified == false` on the
 ///   second call.
 pub fn strip_echoed_blocks_for_compaction(
@@ -673,6 +528,24 @@ pub fn strip_echoed_blocks_for_compaction(
     }
 }
 
+/// Batch helper that applies [strip_echoed_blocks_for_compaction] across every message prepared
+/// for compaction, returning sanitized texts and aggregate counts.
+pub fn sanitize_messages_for_compaction<'a>(
+    messages: impl IntoIterator<Item = &'a str>,
+    config: &EchoLoopConfig,
+) -> (Vec<String>, usize, usize) {
+    let mut out = Vec::new();
+    let mut total_tags = 0usize;
+    let mut total_lines = 0usize;
+    for msg in messages {
+        let res = strip_echoed_blocks_for_compaction(msg, config);
+        total_tags += res.stripped_tag_blocks;
+        total_lines += res.stripped_repeated_lines;
+        out.push(res.text);
+    }
+    (out, total_tags, total_lines)
+}
+
 fn strip_tag_blocks_pass(text: &str, tags: &[String]) -> (String, usize) {
     let mut fence = FenceState::default();
     let mut open_tag: Option<usize> = None;
@@ -681,48 +554,51 @@ fn strip_tag_blocks_pass(text: &str, tags: &[String]) -> (String, usize) {
 
     for raw_line in split_lines_preserving_endings(text) {
         let (body, ending) = split_line_ending(raw_line);
-        if open_tag.is_none() && fence.advance_line(body) {
+        if fence.is_open() {
+            fence.advance_line(body);
             out.push_str(raw_line);
             continue;
         }
+        // A CommonMark fence opener always preserves its fenced block even if an earlier echoed
+        // internal tag was left unclosed before the code block.
+        if fence.try_open_fence(body) {
+            open_tag = None;
+            out.push_str(raw_line);
+            continue;
+        }
+
+        let (matches, _) = scan_internal_tags(body, tags);
+        if matches.is_empty() {
+            if open_tag.is_none() {
+                out.push_str(raw_line);
+            }
+            continue;
+        }
+
         let mut cursor = 0usize;
         let mut kept = String::new();
-        let mut line_touched = false;
-
-        while cursor < body.len() {
-            if let Some(tag_idx) = open_tag {
-                let (matches, _) = scan_internal_tags(&body[cursor..], tags);
-                if let Some(close) = matches
-                    .into_iter()
-                    .find(|m| m.closing && m.tag_index == tag_idx)
-                {
+        for m in matches {
+            if let Some(active) = open_tag {
+                if m.closing && m.tag_index == active {
                     open_tag = None;
-                    cursor += close.end;
-                    line_touched = true;
-                } else {
-                    cursor = body.len();
-                    line_touched = true;
+                    cursor = m.end;
                 }
                 continue;
             }
-
-            let (matches, _) = scan_internal_tags(&body[cursor..], tags);
-            let Some(first) = matches.into_iter().next() else {
-                kept.push_str(&body[cursor..]);
-                break;
-            };
-            kept.push_str(&body[cursor..cursor + first.start]);
+            if m.start > cursor {
+                kept.push_str(&body[cursor..m.start]);
+            }
             stripped += 1;
-            line_touched = true;
-            cursor += first.end;
-            if !first.closing {
-                open_tag = Some(first.tag_index);
+            cursor = m.end;
+            if !m.closing {
+                open_tag = Some(m.tag_index);
             }
         }
+        if open_tag.is_none() && cursor < body.len() {
+            kept.push_str(&body[cursor..]);
+        }
 
-        if !line_touched {
-            out.push_str(raw_line);
-        } else if !kept.trim().is_empty() {
+        if !kept.trim().is_empty() {
             out.push_str(kept.trim_end());
             out.push_str(ending);
         }
@@ -775,48 +651,6 @@ fn strip_repeated_lines_pass(
     }
 
     (out, stripped)
-}
-
-fn split_lines_preserving_endings(text: &str) -> Vec<&str> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let mut lines = Vec::new();
-    let mut start = 0usize;
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            lines.push(&text[start..=i]);
-            start = i + 1;
-        } else if bytes[i] == b'\r' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                lines.push(&text[start..=i + 1]);
-                i += 1;
-                start = i + 1;
-            } else {
-                lines.push(&text[start..=i]);
-                start = i + 1;
-            }
-        }
-        i += 1;
-    }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
-}
-
-fn split_line_ending(raw_line: &str) -> (&str, &str) {
-    if let Some(body) = raw_line.strip_suffix("\r\n") {
-        (body, "\r\n")
-    } else if let Some(body) = raw_line.strip_suffix('\n') {
-        (body, "\n")
-    } else if let Some(body) = raw_line.strip_suffix('\r') {
-        (body, "\r")
-    } else {
-        (raw_line, "")
-    }
 }
 
 #[cfg(test)]

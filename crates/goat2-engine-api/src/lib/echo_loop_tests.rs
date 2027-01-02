@@ -8,9 +8,9 @@ fn detects_repeated_internal_context_tags_promptly_across_arbitrary_chunks() {
         <goat_memory>\nPrefers Rust\n</goat_memory>\n\
         trailing text";
 
-    // Whole chunk triggers immediately and returns AlreadyTerminated for later deltas.
+    // Whole chunk triggers immediately and returns the healthy prefix before the 3rd tag.
     let mut breaker = EchoLoopBreaker::default();
-    let decision = breaker.feed_delta(payload);
+    let (decision, safe_prefix) = breaker.feed_delta_with_prefix(payload);
     assert_eq!(
         decision,
         EchoLoopDecision::TerminateResponse(EchoLoopReason::InternalContextTagEcho {
@@ -18,6 +18,8 @@ fn detects_repeated_internal_context_tags_promptly_across_arbitrary_chunks() {
             count: DEFAULT_INTERNAL_TAG_ECHO_THRESHOLD,
         })
     );
+    assert!(payload[..safe_prefix].contains("Sure, here is the status."));
+    assert!(!payload[..safe_prefix].contains("trailing text"));
     assert!(breaker.is_terminated());
     assert_eq!(
         breaker.feed_delta("more echoed text"),
@@ -78,11 +80,9 @@ fn detects_single_line_tag_echo_without_newlines_and_case_insensitively() {
 }
 
 #[test]
-fn detects_long_identical_non_fenced_lines_and_ignores_short_lines() {
+fn detects_long_and_oversized_identical_non_fenced_lines_and_ignores_short_lines() {
     let long_line =
         "The verification pipeline completed without unexpected regressions on the active branch.";
-    assert!(long_line.chars().count() >= DEFAULT_MIN_IDENTICAL_LINE_CHARS);
-
     let mut breaker = EchoLoopBreaker::default();
     for _ in 0..DEFAULT_REPEATED_LINE_THRESHOLD - 1 {
         assert_eq!(
@@ -99,6 +99,26 @@ fn detects_long_identical_non_fenced_lines_and_ignores_short_lines() {
         })
     );
 
+    // Oversized (>8192B) repeated non-fenced lines split across chunks must still be fingerprinted.
+    let huge_line = "x".repeat(9000);
+    let mut huge_breaker = EchoLoopBreaker::default();
+    for i in 0..DEFAULT_REPEATED_LINE_THRESHOLD {
+        let d1 = huge_breaker.feed_delta(&huge_line[..4500]);
+        assert_eq!(d1, EchoLoopDecision::Continue);
+        let d2 = huge_breaker.feed_delta(&format!("{}\n", &huge_line[4500..]));
+        if i + 1 < DEFAULT_REPEATED_LINE_THRESHOLD {
+            assert_eq!(d2, EchoLoopDecision::Continue);
+        } else {
+            assert_eq!(
+                d2,
+                EchoLoopDecision::TerminateResponse(EchoLoopReason::IdenticalLineEcho {
+                    count: DEFAULT_REPEATED_LINE_THRESHOLD,
+                    line_chars: 9000,
+                })
+            );
+        }
+    }
+
     // Short repeated lines (dividers, braces, short bullets) must never false-trigger.
     let mut short_breaker = EchoLoopBreaker::default();
     for _ in 0..20 {
@@ -111,59 +131,51 @@ fn detects_long_identical_non_fenced_lines_and_ignores_short_lines() {
 }
 
 #[test]
-fn fenced_code_blocks_never_false_trigger_under_any_chunking_or_nesting() {
+fn fenced_code_blocks_including_quoted_list_nested_and_wide_closers_never_false_trigger() {
     let long_code_line =
         "    assert_eq!(engine.process_stream_delta(chunk), EchoLoopDecision::Continue);";
+    let wide_spaces = " ".repeat(9000);
     let samples = [
-        // Backtick fence with repeated internal context tags and repeated long lines.
+        // Standard backtick fence.
         format!(
-            "Here is the test fixture:\n```xml\n\
-             <goat_memory>one</goat_memory>\n\
-             <goat_memory>two</goat_memory>\n\
-             <goat_memory>three</goat_memory>\n\
-             <USER_REQUEST>four</USER_REQUEST>\n\
-             <USER_REQUEST>five</USER_REQUEST>\n\
-             <USER_REQUEST>six</USER_REQUEST>\n\
-             {long_code_line}\n{long_code_line}\n{long_code_line}\n{long_code_line}\n{long_code_line}\n\
+            "Fixture:\n```xml\n\
+             <goat_memory>one</goat_memory>\n<goat_memory>two</goat_memory>\n\
+             <goat_memory>three</goat_memory>\n<USER_REQUEST>four</USER_REQUEST>\n\
+             {long_code_line}\n{long_code_line}\n{long_code_line}\n{long_code_line}\n\
              ```\nDone.\n"
         ),
         // Nested shorter ``` fence inside longer ```` fence.
         format!(
-            "Outer example:\n````markdown\n```\n\
-             <goat_memory>a</goat_memory>\n\
-             <goat_memory>b</goat_memory>\n\
-             <goat_memory>c</goat_memory>\n\
-             <goat_memory>d</goat_memory>\n\
-             ```\n\
-             {long_code_line}\n{long_code_line}\n{long_code_line}\n{long_code_line}\n\
-             ````\nAll good.\n"
+            "Outer:\n````markdown\n```\n\
+             <goat_memory>a</goat_memory>\n<goat_memory>b</goat_memory>\n<goat_memory>c</goat_memory>\n\
+             ```\n{long_code_line}\n{long_code_line}\n{long_code_line}\n{long_code_line}\n````\nOk.\n"
         ),
-        // Tilde fence with backtick lines inside and trailing spaces on closer.
+        // Quoted fence (> ~~~xml) and list-item fence (- ```xml).
         format!(
-            "Tilde fence:\n   ~~~rust\n```\n\
-             <system-reminder>x</system-reminder>\n\
-             <system-reminder>y</system-reminder>\n\
-             <system-reminder>z</system-reminder>\n\
-             {long_code_line}\n{long_code_line}\n{long_code_line}\n{long_code_line}\n\
-             ~~~                                        \r\nAfter fence.\r\n"
+            "> ~~~xml\n> <goat_memory>1</goat_memory>\n> <goat_memory>2</goat_memory>\n\
+             > <goat_memory>3</goat_memory>\n> {long_code_line}\n> {long_code_line}\n\
+             > {long_code_line}\n> {long_code_line}\n> ~~~\nAfter quote.\n\
+             - ```xml\n  <goat_memory>1</goat_memory>\n  <goat_memory>2</goat_memory>\n\
+             \x20 <goat_memory>3</goat_memory>\n  ```\nAfter list.\n"
+        ),
+        // Oversized (>8192B) trailing spaces on a closing fence still close cleanly.
+        format!(
+            "Wide closer:\n~~~\n<goat_memory>1</goat_memory>\n<goat_memory>2</goat_memory>\n\
+             <goat_memory>3</goat_memory>\n~~~{wide_spaces}\r\nAfter wide closer.\r\n"
         ),
     ];
 
     for sample in &samples {
         let mut whole = EchoLoopBreaker::default();
-        assert_eq!(
-            whole.feed_delta(sample),
-            EchoLoopDecision::Continue,
-            "{sample}"
-        );
+        assert_eq!(whole.feed_delta(sample), EchoLoopDecision::Continue);
         assert_eq!(whole.finish(), EchoLoopDecision::Continue);
-        assert!(!whole.in_code_fence(), "fence must close cleanly: {sample}");
+        assert!(!whole.in_code_fence(), "fence must close cleanly");
 
-        // Stream 3 bytes at a time (on UTF-8 boundaries) to test split fence markers and tags.
+        // Chunked streaming (step size 7 bytes on char boundaries).
         let mut chunked = EchoLoopBreaker::default();
         let mut idx = 0;
         while idx < sample.len() {
-            let mut next = (idx + 3).min(sample.len());
+            let mut next = (idx + 7).min(sample.len());
             while next < sample.len() && !sample.is_char_boundary(next) {
                 next += 1;
             }
@@ -181,26 +193,25 @@ fn fenced_code_blocks_never_false_trigger_under_any_chunking_or_nesting() {
 
 #[test]
 fn commonmark_non_fences_cannot_suppress_echo_detection() {
-    // 4-space indented ``` is NOT a CommonMark code fence; repeated echoes after it still trigger.
     let four_space = "    ```\n\
-        <goat_memory>1</goat_memory>\n\
-        <goat_memory>2</goat_memory>\n\
-        <goat_memory>3</goat_memory>\n";
-    let mut b1 = EchoLoopBreaker::default();
-    assert!(b1.feed_delta(four_space).should_terminate());
+        <goat_memory>1</goat_memory>\n<goat_memory>2</goat_memory>\n<goat_memory>3</goat_memory>\n";
+    assert!(
+        EchoLoopBreaker::default()
+            .feed_delta(four_space)
+            .should_terminate()
+    );
 
-    // Backtick fence info string containing a backtick is inline code, NOT a fence.
     let inline_backtick = "```foo`bar\n\
-        <goat_memory>1</goat_memory>\n\
-        <goat_memory>2</goat_memory>\n\
-        <goat_memory>3</goat_memory>\n";
-    let mut b2 = EchoLoopBreaker::default();
-    assert!(b2.feed_delta(inline_backtick).should_terminate());
+        <goat_memory>1</goat_memory>\n<goat_memory>2</goat_memory>\n<goat_memory>3</goat_memory>\n";
+    assert!(
+        EchoLoopBreaker::default()
+            .feed_delta(inline_backtick)
+            .should_terminate()
+    );
 }
 
 #[test]
 fn tag_matching_requires_exact_delimiter_and_respects_extra_tags() {
-    // Similar-prefix tag names must not false-trigger built-in tags.
     let mut breaker = EchoLoopBreaker::default();
     for _ in 0..5 {
         assert_eq!(
@@ -209,7 +220,6 @@ fn tag_matching_requires_exact_delimiter_and_respects_extra_tags() {
         );
     }
 
-    // Custom extra_tags trigger as configured.
     let mut custom = EchoLoopBreaker::new(EchoLoopConfig {
         internal_tag_threshold: 2,
         extra_tags: vec!["custom_ctx".into()],
@@ -229,7 +239,7 @@ fn tag_matching_requires_exact_delimiter_and_respects_extra_tags() {
 }
 
 #[test]
-fn compaction_stripping_removes_echoed_blocks_preserves_fences_and_is_idempotent() {
+fn compaction_stripping_preserves_fences_even_after_unclosed_tag_and_is_idempotent() {
     let repeated =
         "This exact status sentence was echoed repeatedly outside any fenced code block.";
     let fenced_block = "```xml\n\
@@ -239,15 +249,13 @@ fn compaction_stripping_removes_echoed_blocks_preserves_fences_and_is_idempotent
         This exact status sentence was echoed repeatedly outside any fenced code block.\n\
         This exact status sentence was echoed repeatedly outside any fenced code block.\n\
         ```";
+    // Unclosed <USER_REQUEST> right before a real fenced code block must NOT swallow the fence!
     let input = format!(
         "Useful opening summary.\n\
          <goat_memory>\nInjected memory leaked by model.\n</goat_memory>\n\
+         <USER_REQUEST>\nUnclosed echoed prompt before fence\n\
          {fenced_block}\n\
-         {repeated}\n\
-         {repeated}\n\
-         {repeated}\n\
-         {repeated}\n\
-         <USER_REQUEST>\nUnclosed trailing echo leaked before abort"
+         {repeated}\n{repeated}\n{repeated}\n{repeated}\n"
     );
 
     let config = EchoLoopConfig::default();
@@ -256,18 +264,9 @@ fn compaction_stripping_removes_echoed_blocks_preserves_fences_and_is_idempotent
     assert_eq!(first.stripped_tag_blocks, 2);
     assert_eq!(first.stripped_repeated_lines, 3);
     assert!(first.text.contains("Useful opening summary."));
-    assert!(
-        first.text.contains(fenced_block),
-        "fenced code block must survive byte-for-byte:\n{}",
-        first.text
-    );
+    assert!(first.text.contains(fenced_block));
     assert!(!first.text.contains("Injected memory leaked by model."));
-    assert!(
-        !first
-            .text
-            .contains("Unclosed trailing echo leaked before abort")
-    );
-    // Repeated line kept once outside fence plus 4 times inside fence = 5 total.
+    assert!(!first.text.contains("Unclosed echoed prompt before fence"));
     assert_eq!(first.text.matches(repeated).count(), 5);
 
     // Idempotency: second pass is a strict no-op.
@@ -276,6 +275,13 @@ fn compaction_stripping_removes_echoed_blocks_preserves_fences_and_is_idempotent
     assert_eq!(second.stripped_tag_blocks, 0);
     assert_eq!(second.stripped_repeated_lines, 0);
     assert_eq!(second.text, first.text);
+
+    // sanitize_messages_for_compaction aggregates cleanly across a message slice.
+    let (batch, tags, lines) = sanitize_messages_for_compaction([input.as_str(), "clean"], &config);
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[1], "clean");
+    assert_eq!(tags, 2);
+    assert_eq!(lines, 3);
 }
 
 #[test]

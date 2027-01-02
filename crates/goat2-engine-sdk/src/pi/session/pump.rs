@@ -675,16 +675,20 @@ pub(super) async fn pump(
                         let _ = tx.send(event);
                     }
                     let loop_stop = if state.translator.take_thinking_stop() {
-                        Some(
+                        Some((
                             goat2_engine_api::empty_thinking_failure(state.translator.name())
                                 .message,
-                        )
+                            thinking_stop::LoopStopPolicy::KillIfStuck,
+                        ))
                     } else if state.translator.take_echo_loop_stop() {
-                        Some(goat2_engine_api::echo_loop_failure(state.translator.name()).message)
+                        Some((
+                            goat2_engine_api::echo_loop_failure(state.translator.name()).message,
+                            thinking_stop::LoopStopPolicy::ResponseOnly,
+                        ))
                     } else {
                         None
                     };
-                    if let Some(fallback_reason) = loop_stop
+                    if let Some((fallback_reason, policy)) = loop_stop
                         && let Some(turn) = state.turn.clone()
                     {
                         // The turn stays open until the queue is cleared too.
@@ -693,6 +697,7 @@ pub(super) async fn pump(
                         thinking_stop::stop_loop_turn(
                             turn,
                             fallback_reason,
+                            policy,
                             shared.clone(),
                             client.clone(),
                             tx.clone(),

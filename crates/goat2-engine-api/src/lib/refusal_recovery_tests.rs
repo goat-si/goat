@@ -34,7 +34,6 @@ fn recovery_is_strictly_opt_in_and_rejects_non_policy_failures() {
         ),
     ];
 
-    // Default config has enabled == false.
     let mut disabled = PolicyRefusalRecoverySession::default();
     assert!(!disabled.config().enabled);
     assert_eq!(
@@ -43,7 +42,6 @@ fn recovery_is_strictly_opt_in_and_rejects_non_policy_failures() {
     );
     assert_eq!(disabled.stage(), &RefusalRecoveryStage::Idle);
 
-    // Even when opted in, non-policy failures are refused.
     let mut enabled = PolicyRefusalRecoverySession::new(PolicyRefusalRecoveryConfig::opt_in());
     assert_eq!(
         enabled.stage_recovery(&entries, "t1", &echo_loop_failure("Pi")),
@@ -90,13 +88,20 @@ fn strips_only_refused_turn_and_preserves_prior_turns_and_executed_tool_receipts
                 refused: false,
             },
         ),
-        // Mid-session refusal turn (t2) that ran a side-effecting tool before step 2 refused.
         entry(
             "t2-u",
             "t2",
             ContextEntryKind::UserPrompt {
                 input_id: "in-2".into(),
                 text: "apply migration and summarize".into(),
+            },
+        ),
+        entry(
+            "t2-commentary",
+            "t2",
+            ContextEntryKind::AssistantReply {
+                text: "Applying migration now.".into(),
+                refused: false,
             },
         ),
         entry(
@@ -151,18 +156,17 @@ fn strips_only_refused_turn_and_preserves_prior_turns_and_executed_tool_receipts
         .stage_recovery(&entries, "t2", &refusal_failure())
         .expect("opt-in recovery stages cleanly");
 
-    // Only t2 prompt, unexecuted tool call, and refused assistant reply are stripped.
+    // Only t2 prompt, unexecuted tool call, and refused assistant reply are stripped; non-refused
+    // commentary and all prior turn entries stay intact.
     assert_eq!(
         staged.stripped_entry_ids,
         vec!["t2-u", "t2-tc-unrun", "t2-a"]
     );
-    // Earlier turn t1 stays completely intact verbatim.
     assert_eq!(&staged.recovered_entries[..4], &entries[..4]);
-    // Executed and dispatched-unknown tools from t2 are retained as immutable receipt notes with
-    // zero dangling unpaired ToolCall entries in the refused turn.
-    assert_eq!(staged.recovered_entries.len(), 6);
+    assert_eq!(staged.recovered_entries[4].entry_id, "t2-commentary");
+    assert_eq!(staged.recovered_entries.len(), 7);
     assert!(matches!(
-        &staged.recovered_entries[4].kind,
+        &staged.recovered_entries[5].kind,
         ContextEntryKind::ExecutedToolReceiptNote(r)
             if r.call_id == "call-write"
                 && r.disposition == ToolExecutionDisposition::Executed
@@ -170,29 +174,24 @@ fn strips_only_refused_turn_and_preserves_prior_turns_and_executed_tool_receipts
                 && r.summary == "updated schema.sql"
     ));
     assert!(matches!(
-        &staged.recovered_entries[5].kind,
+        &staged.recovered_entries[6].kind,
         ContextEntryKind::ExecutedToolReceiptNote(r)
             if r.call_id == "call-deploy"
                 && r.disposition == ToolExecutionDisposition::DispatchedUnknown
                 && !r.succeeded
     ));
-    // Every executed/dispatched call across t1 and t2 is guarded against re-execution; unexecuted
-    // call is not blocked.
     assert!(staged.non_rerun_call_ids.contains("call-1"));
     assert!(staged.non_rerun_call_ids.contains("call-write"));
     assert!(staged.non_rerun_call_ids.contains("call-deploy"));
     assert!(!staged.non_rerun_call_ids.contains("call-unrun"));
-    // Before commit, live session guard and budget have NOT changed.
     assert_eq!(session.recoveries_used(), 0);
     assert!(session.may_execute_tool_call("call-write"));
 
-    // Overlapping stage is rejected while pending.
     assert_eq!(
         session.stage_recovery(&entries, "t2", &refusal_failure()),
         Err(RefusalRecoveryError::AlreadyStaged)
     );
 
-    // Commit locks in non-rerun guards and consumes one recovery slot.
     let committed = session.commit().expect("commit succeeds");
     assert_eq!(committed.refused_turn_id, "t2");
     assert_eq!(committed.recoveries_used, 1);
@@ -208,6 +207,76 @@ fn strips_only_refused_turn_and_preserves_prior_turns_and_executed_tool_receipts
     assert!(note.contains("call-write"));
     assert!(note.contains("updated schema.sql"));
     assert!(note.contains("dispatched_unknown_state"));
+}
+
+#[test]
+fn preserves_cross_turn_tool_result_pairs_and_guards_standalone_prior_results() {
+    let entries = vec![
+        // Standalone prior ToolResult (e.g. after earlier compaction) must still be guarded.
+        entry(
+            "t0-tr",
+            "t0",
+            ContextEntryKind::ToolResult {
+                call_id: "call-prior-standalone".into(),
+                tool_name: "migrate".into(),
+                succeeded: true,
+                summary: "migrated v1".into(),
+            },
+        ),
+        // Prior turn ToolCall whose ToolResult arrives during refused turn t2.
+        entry(
+            "t1-tc",
+            "t1",
+            ContextEntryKind::ToolCall {
+                call_id: "call-cross-turn".into(),
+                tool_name: "build".into(),
+                disposition: ToolExecutionDisposition::DispatchedUnknown,
+            },
+        ),
+        entry(
+            "t2-u",
+            "t2",
+            ContextEntryKind::UserPrompt {
+                input_id: "in-2".into(),
+                text: "refused follow-up".into(),
+            },
+        ),
+        entry(
+            "t2-tr-cross",
+            "t2",
+            ContextEntryKind::ToolResult {
+                call_id: "call-cross-turn".into(),
+                tool_name: "build".into(),
+                succeeded: true,
+                summary: "build passed".into(),
+            },
+        ),
+        entry(
+            "t2-a",
+            "t2",
+            ContextEntryKind::AssistantReply {
+                text: String::new(),
+                refused: true,
+            },
+        ),
+    ];
+
+    let mut session = PolicyRefusalRecoverySession::new(PolicyRefusalRecoveryConfig::opt_in());
+    let staged = session
+        .stage_recovery(&entries, "t2", &refusal_failure())
+        .expect("stage");
+
+    assert_eq!(staged.stripped_entry_ids, vec!["t2-u", "t2-a"]);
+    // Cross-turn ToolResult stays verbatim so t1's ToolCall is never left dangling.
+    assert!(staged
+        .recovered_entries
+        .iter()
+        .any(|e| e.entry_id == "t2-tr-cross"
+            && matches!(&e.kind, ContextEntryKind::ToolResult { call_id, .. } if call_id == "call-cross-turn")));
+    let committed = session.commit().expect("commit");
+    assert!(!session.may_execute_tool_call("call-prior-standalone"));
+    assert!(!session.may_execute_tool_call("call-cross-turn"));
+    assert_eq!(committed.preserved_tool_receipts.len(), 2);
 }
 
 #[test]
@@ -261,7 +330,6 @@ fn rollback_leaves_budget_and_guards_untouched_and_budget_bounds_recoveries() {
     assert_eq!(session.recoveries_used(), 0);
     assert!(session.may_execute_tool_call("call-side-effect"));
 
-    // Can re-stage and commit after rollback, then budget of 1 is exhausted.
     session
         .stage_recovery(&entries, "t2", &refusal_failure())
         .expect("re-stage");
