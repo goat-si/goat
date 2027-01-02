@@ -227,11 +227,11 @@ export function getGoatApp(appId: string, transport?: AppsHttpTransport | null) 
 }
 
 /** The apps, the revision of the last change of any app, and whether the host knows the threads of pages. */
-export function listGoatApps(transport?: AppsHttpTransport | null) {
+export function listGoatApps(transport?: AppsHttpTransport | null, signal?: AbortSignal) {
   return callAppsRpc("list", {}, json =>
     Array.isArray(json.apps) && json.apps.every(app => readApp({ app }))
       ? { apps: json.apps as InstalledGoatApp[], revision: readRevision(json), threads: json.threads === true } : undefined,
-    { transport });
+    { transport, signal });
 }
 
 export async function installGitHubApp(

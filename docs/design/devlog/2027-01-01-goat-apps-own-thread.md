@@ -116,6 +116,9 @@ browser tab gets its place on the page back and an app does not.
   reach the app. The agent hears `no_active_run`. A page that was on its way stays. An outside client has no run here and is
   not judged by this.
 - The host ends the pages of a thread that has been archived or deleted for 90 seconds, in case no window did.
+- The window gives the list of apps ten seconds to arrive. Requests for a page wait for that list, so one that never came
+  held them back for good, also after the connection was back. When somebody asked for the list again meanwhile, or the window
+  never had one, it asks the host once more. Otherwise it keeps the apps it has and says that the host did not answer.
 
 ### Several agents in one document
 
