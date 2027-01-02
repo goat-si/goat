@@ -14,23 +14,45 @@
     var root = el.getRootNode();
     return el.parentElement || (root && root.host) || null;
   }
-  // The field a widget puts its token into stands beside its frame or container. A field that may be another widget's proves nothing.
-  function answered(node, fieldSelector, peerSelector, isSolved) {
-    var solved = isSolved || function (field) { return Boolean(field.value); };
-    for (var up = node, hops = 0; up && hops < 3; up = outside(up), hops += 1) {
-      var fields = up.querySelectorAll(fieldSelector);
-      if (!fields.length) continue;
-      var peers = Array.prototype.filter.call(up.querySelectorAll(peerSelector), function (peer) {
-        return !hasOuter(peer, peerSelector);
-      });
-      return peers.length <= fields.length && Array.prototype.every.call(fields, solved);
+  // The field a widget puts its token into stands inside or beside it. Fields inside another peer widget never count for this one.
+  function insideOtherPeer(field, self, peers, stopAt) {
+    for (var cur = field; cur && cur !== stopAt; cur = outside(cur)) {
+      if (cur !== self && peers.indexOf(cur) !== -1) return true;
     }
     return false;
   }
+  function answeredByName(node, fieldName, peerSelector, isSolved) {
+    var solved = isSolved || function (field) { return Boolean(field.value); };
+    var sel = '[name="' + fieldName + '"]';
+    if (typeof node.querySelectorAll === "function") {
+      var own = node.querySelectorAll(sel);
+      if (own.length > 0) return Array.prototype.every.call(own, solved);
+    }
+    for (var up = outside(node), hops = 1; up && hops < 3; up = outside(up), hops += 1) {
+      var peers = Array.prototype.filter.call(up.querySelectorAll(peerSelector), function (peer) {
+        return !hasOuter(peer, peerSelector);
+      });
+      var fields = Array.prototype.filter.call(up.querySelectorAll(sel), function (field) {
+        return !insideOtherPeer(field, node, peers, up);
+      });
+      if (!fields.length) continue;
+      var unownedPeers = peers.filter(function (peer) {
+        return peer === node || typeof peer.querySelectorAll !== "function" || peer.querySelectorAll(sel).length === 0;
+      });
+      return unownedPeers.length <= fields.length && fields.every(solved);
+    }
+    return false;
+  }
+  function answered(node, fieldNames, peerSelector, isSolved) {
+    for (var i = 0; i < fieldNames.length; i += 1) {
+      if (answeredByName(node, fieldNames[i], peerSelector, isSolved)) return true;
+    }
+    return false;
+  }
+  // FriendlyCaptcha puts dot-prefixed status sentinels (.UNSTARTED, .SOLVING, .EXPIRED) in its field until solved.
+  // Reads only non-emptiness and whether byte 0 is '.' (charCode 46), never copying or returning the token.
   function frcSolved(field) {
-    var v = typeof field.value === "string" ? field.value.trim() : "";
-    // FriendlyCaptcha writes dot-prefixed status sentinels (.UNSTARTED, .SOLVING, .EXPIRED, ...) until solved.
-    return v.length > 0 && v.charAt(0) !== ".";
+    return typeof field.value === "string" && field.value.length > 0 && field.value.charCodeAt(0) !== 46;
   }
   function ofFrame(frame) {
     var url;
@@ -39,15 +61,15 @@
     var host = url.hostname, path = url.pathname, idle = /(?:^|[?&#])size=invisible(?:&|$)/.test(url.search + url.hash);
     var recaptcha = (under(host, "google.com") || under(host, "recaptcha.net")) && /^\/recaptcha\/(?:api2|enterprise)\/(anchor|bframe)$/.exec(path);
     // An open puzzle is a challenge also when its widget is an invisible one.
-    if (recaptcha) return recaptcha[1] === "bframe" || !(idle || answered(frame, '[name="g-recaptcha-response"]', 'iframe[src*="/anchor"]')) ? "recaptcha" : null;
-    if (under(host, "hcaptcha.com")) return /[#&]frame=challenge(?:&|$)/.test(url.hash) || !(idle || answered(frame, '[name="h-captcha-response"]', 'iframe[src*="hcaptcha.com"]')) ? "hcaptcha" : null;
+    if (recaptcha) return recaptcha[1] === "bframe" || !(idle || answered(frame, ["g-recaptcha-response"], 'iframe[src*="/anchor"]')) ? "recaptcha" : null;
+    if (under(host, "hcaptcha.com")) return /[#&]frame=challenge(?:&|$)/.test(url.hash) || !(idle || answered(frame, ["h-captcha-response"], 'iframe[src*="hcaptcha.com"]')) ? "hcaptcha" : null;
     if (host === "challenges.cloudflare.com") return "turnstile";
     if (under(host, "captcha-delivery.com")) return "datadome";
     if (under(host, "arkoselabs.com") || under(host, "funcaptcha.com")) return "arkose";
     if (under(host, "awswaf.com")) return "awswaf";
     if (under(host, "geetest.com")) return "geetest";
     if (under(host, "friendlycaptcha.com") || under(host, "frcapi.com")) {
-      return answered(frame, 'input[name="frc-captcha-solution"], input[name="frc-captcha-response"]', 'iframe[src*="friendlycaptcha.com"], iframe[src*="frcapi.com"], .frc-captcha', frcSolved) ? null : "friendlycaptcha";
+      return answered(frame, ["frc-captcha-solution", "frc-captcha-response"], 'iframe[src*="friendlycaptcha.com"], iframe[src*="frcapi.com"], .frc-captcha', frcSolved) ? null : "friendlycaptcha";
     }
     return null;
   }
@@ -56,8 +78,8 @@
   var TOKEN = '[id^="cf-chl-widget-"][id$="_response"]';
   var GEETEST_BOX = ".geetest_panel_box, .geetest_popup_box, .geetest_box";
   var GEETEST_ROOT = ".geetest_holder, .geetest_captcha, .geetest_widget";
-  var GEETEST_TOKEN = 'input[name="geetest_validate"], input[name="captcha_output"]';
-  var FRC_TOKEN = 'input[name="frc-captcha-solution"], input[name="frc-captcha-response"]';
+  var GEETEST_NAMES = ["geetest_validate", "captcha_output"];
+  var FRC_NAMES = ["frc-captcha-solution", "frc-captcha-response"];
   var AWS_WIDGET = "awswaf-captcha, #amzn-captcha-verify-button, .amzn-captcha-modal, #aws-waf-captcha-container";
   function is(el, selector) { return Element.prototype.matches.call(el, selector); }
   function hasOuter(el, selector) {
@@ -74,9 +96,10 @@
     if (is(el, GEETEST_BOX)) return "geetest";
     if (is(el, GEETEST_ROOT)) {
       if (hasOuter(el, GEETEST_ROOT)) return null;
-      return answered(el, GEETEST_TOKEN, GEETEST_ROOT) ? null : "geetest";
+      return answered(el, GEETEST_NAMES, GEETEST_ROOT) ? null : "geetest";
     }
-    if (is(el, ".frc-captcha")) return answered(el, FRC_TOKEN, ".frc-captcha", frcSolved) ? null : "friendlycaptcha";
+    if (is(el, ".frc-captcha")) return answered(el, FRC_NAMES, ".frc-captcha", frcSolved) ? null : "friendlycaptcha";
+    if (is(el, "#sec-if-cpt-container, iframe#sec-cpt-if")) return "akamai";
     if (is(el, "#sec-overlay") && el.querySelector('#sec-text-container, #sec-cpt-if, #sec-if-cpt-container, [id^="sec-cpt"]')) return "akamai";
     return null;
   }
@@ -84,6 +107,16 @@
     var url;
     try { url = new URL(raw, base); } catch (e) { return false; }
     return /^https?:$/.test(url.protocol) && under(url.hostname, domain) && (!pathRe || pathRe.test(url.pathname));
+  }
+  function hasAkamaiInterstitial(doc) {
+    if (doc.querySelector("form#sec-cpt-form")) return true;
+    var scripts = doc.querySelectorAll("script[src]");
+    for (var s = 0; s < scripts.length; s += 1) {
+      var url;
+      try { url = new URL(scripts[s].getAttribute("src") || "", doc.baseURI); } catch (e) { continue; }
+      if (/^https?:$/.test(url.protocol) && /^\/_sec\/(?:cp_challenge\/|verify(?:\/|$))/i.test(url.pathname)) return true;
+    }
+    return false;
   }
   function hasAwsWafInterstitial(doc) {
     var scripts = doc.querySelectorAll("script[src]");
@@ -102,7 +135,7 @@
   }
   function interstitial(doc) {
     if (doc.querySelector('script[src*="/cdn-cgi/challenge-platform/"][src*="/orchestrate/"], form[action*="__cf_chl_"]')) return "cloudflare";
-    if (doc.querySelector('script[src*="/_sec/cp_challenge/"], script[src*="/_sec/verify"], form#sec-cpt-form, #sec-if-cpt-container, iframe#sec-cpt-if')) return "akamai";
+    if (hasAkamaiInterstitial(doc)) return "akamai";
     if (hasAwsWafInterstitial(doc)) return "awswaf";
     return null;
   }
@@ -114,7 +147,7 @@
     for (var el = walker.nextNode(); el; el = walker.nextNode()) {
       // A form answers with its field of that name.
       if (el.shadowRoot && el.shadowRoot.nodeType === 11) roots.push(el.shadowRoot);
-      var frame = el.tagName === "IFRAME", vendor = frame ? ofFrame(el) : ofElement(el);
+      var frame = el.tagName === "IFRAME", vendor = frame ? (ofFrame(el) || ofElement(el)) : ofElement(el);
       if (vendor && seen(is(el, TOKEN) ? el.parentElement || el : el)) return { vendor: vendor, kind: "widget" };
       // A same-origin frame that shows can hold one too.
       if (frame && el.contentDocument && el.contentDocument.documentElement && seen(el)) roots.push(el.contentDocument);

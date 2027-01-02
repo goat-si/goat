@@ -1,21 +1,24 @@
-// Push-based popup snapshot subscription over chrome.runtime.connect with bounded reconnect and safe fallback.
+// Push-based popup snapshot subscription over chrome.runtime.connect with bounded reconnect,
+// safe one-shot fallback, and targeted pause-persistence retry only while agentPauseSaved is false.
 
 import { isRecord, POPUP_PORT_NAME, type BridgeUiSnapshot } from "../protocol.ts";
 
 const RECONNECT_BASE_MS = 250;
 const RECONNECT_MAX_MS = 4_000;
 const MAX_RECONNECT_ATTEMPTS = 5;
+const PAUSE_RETRY_MS = 1_500;
 
 export interface PopupSubscriptionOptions {
   readonly api: ChromeGlobalApi | null;
   readonly onSnapshot: (snapshot: BridgeUiSnapshot | null) => void;
-  readonly fetchSnapshot: () => Promise<void>;
+  readonly fetchSnapshot: () => Promise<BridgeUiSnapshot | null>;
   readonly setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   readonly clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
 }
 
 export interface PopupSubscription {
   start(): void;
+  syncPauseRetry(snapshot: BridgeUiSnapshot | null): void;
   dispose(): void;
 }
 
@@ -31,6 +34,7 @@ export function createPopupSubscription(options: PopupSubscriptionOptions): Popu
   const clearTimer = options.clearTimer ?? ((id) => clearTimeout(id));
   let port: chrome.runtime.Port | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let pauseRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
   let receivedPush = false;
   let reconnectAttempts = 0;
@@ -42,6 +46,32 @@ export function createPopupSubscription(options: PopupSubscriptionOptions): Popu
     }
   };
 
+  const cancelPauseRetry = (): void => {
+    if (pauseRetryTimer !== null) {
+      clearTimer(pauseRetryTimer);
+      pauseRetryTimer = null;
+    }
+  };
+
+  /** Retries goat.ui.get_status only while a pause failed to persist; zero timers in normal operation. */
+  const syncPauseRetry = (snapshot: BridgeUiSnapshot | null): void => {
+    cancelPauseRetry();
+    if (disposed || !snapshot || !snapshot.agentPaused || snapshot.agentPauseSaved) return;
+    pauseRetryTimer = setTimer(() => {
+      pauseRetryTimer = null;
+      if (disposed) return;
+      void options.fetchSnapshot().then((next) => {
+        if (!disposed) syncPauseRetry(next);
+      });
+    }, PAUSE_RETRY_MS);
+  };
+
+  const fetchOnce = (): void => {
+    void options.fetchSnapshot().then((next) => {
+      if (!disposed) syncPauseRetry(next);
+    });
+  };
+
   const onMessage = (message: unknown): void => {
     if (disposed) return;
     const snapshot = parsePushSnapshot(message);
@@ -50,6 +80,7 @@ export function createPopupSubscription(options: PopupSubscriptionOptions): Popu
     reconnectAttempts = 0;
     cancelReconnect();
     options.onSnapshot(snapshot);
+    syncPauseRetry(snapshot);
   };
 
   const detachPort = (disconnect: boolean): void => {
@@ -71,12 +102,8 @@ export function createPopupSubscription(options: PopupSubscriptionOptions): Popu
     detachPort(false);
     if (disposed) return;
     // If the runtime closed the port before any push (unsupported listener), fall back once without looping.
-    if (!receivedPush) {
-      void options.fetchSnapshot();
-      return;
-    }
-    if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-      void options.fetchSnapshot();
+    if (!receivedPush || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      fetchOnce();
       return;
     }
     const delayMs = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** reconnectAttempts);
@@ -92,7 +119,7 @@ export function createPopupSubscription(options: PopupSubscriptionOptions): Popu
     if (disposed || port !== null) return;
     const connectFn = options.api?.runtime.connect;
     if (typeof connectFn !== "function") {
-      void options.fetchSnapshot();
+      fetchOnce();
       return;
     }
     try {
@@ -101,7 +128,7 @@ export function createPopupSubscription(options: PopupSubscriptionOptions): Popu
       next.onMessage.addListener(onMessage);
       next.onDisconnect.addListener(onDisconnect);
     } catch {
-      void options.fetchSnapshot();
+      fetchOnce();
     }
   };
 
@@ -110,10 +137,12 @@ export function createPopupSubscription(options: PopupSubscriptionOptions): Popu
       if (disposed) return;
       connect();
     },
+    syncPauseRetry,
     dispose(): void {
       if (disposed) return;
       disposed = true;
       cancelReconnect();
+      cancelPauseRetry();
       detachPort(true);
     },
   };

@@ -913,6 +913,82 @@ pub(crate) fn scope_is_open(handle: &TabHandle, scope: &FrameScope) -> Result<()
     }
 }
 
+/// Admitted cross-origin child frame with its tab-viewport placement for in-page waits.
+pub(crate) struct AdmittedWaitFrame {
+    pub(crate) frame_id: String,
+    pub(crate) handle: TabHandle,
+    pub(crate) origin: String,
+    pub(crate) offset_x: f64,
+    pub(crate) offset_y: f64,
+    pub(crate) scale: f64,
+    pub(crate) clip: Option<[f64; 4]>,
+}
+
+/// Admitted cross-origin child frames policy-checked via `FrameMap::admit` for `ops_wait`.
+pub(crate) async fn admitted_wait_frames(handle: &TabHandle) -> Vec<AdmittedWaitFrame> {
+    if handle.with_tab(|t| t.frame_sessions.is_empty()).unwrap_or(true) {
+        return Vec::new();
+    }
+    let until = handle.deadline.min(Instant::now() + TREE_BUDGET);
+    let Ok(Some(map)) = tokio::time::timeout_at(until, FrameMap::read(handle)).await else {
+        return Vec::new();
+    };
+    let blocked_hosts = (handle.browser.policy)().blocked_hosts;
+    let mut out = Vec::new();
+    for frame_id in map.sessions.keys() {
+        if out.len() >= MAX_FRAMES {
+            break;
+        }
+        let Some(scope) = map.admit(frame_id, &blocked_hosts) else {
+            continue;
+        };
+        let Some(parsed) = map.nodes.get(frame_id).and_then(|n| url::Url::parse(&n.url).ok()) else {
+            continue;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            continue;
+        }
+        let Some(bid) = handle
+            .cdp("DOM.getFrameOwner", json!({"frameId": frame_id}))
+            .await
+            .ok()
+            .and_then(|v| v["backendNodeId"].as_u64())
+        else {
+            continue;
+        };
+        let Ok(model) = handle
+            .cdp("DOM.getBoxModel", json!({"backendNodeId": bid}))
+            .await
+        else {
+            continue;
+        };
+        let Some(q) = model["model"]["content"].as_array().filter(|q| q.len() >= 8) else {
+            continue;
+        };
+        let xs: Vec<f64> = [0, 2, 4, 6].iter().filter_map(|&i| q[i].as_f64()).collect();
+        let ys: Vec<f64> = [1, 3, 5, 7].iter().filter_map(|&i| q[i].as_f64()).collect();
+        if xs.len() != 4 || ys.len() != 4 {
+            continue;
+        }
+        let (l, r) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        let (t, b) = (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        if r - l < MIN_EDGE || b - t < MIN_EDGE {
+            continue;
+        }
+        let scale = model["model"]["width"].as_f64().filter(|&w| w > 0.0).map_or(1.0, |w| (r - l) / w);
+        out.push(AdmittedWaitFrame {
+            frame_id: frame_id.clone(),
+            handle: handle.scoped(scope),
+            origin: parsed.origin().ascii_serialization(),
+            offset_x: l,
+            offset_y: t,
+            scale,
+            clip: Some([l, t, r, b]),
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 #[path = "oopif_tests.rs"]
 mod tests;

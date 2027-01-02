@@ -323,6 +323,7 @@ describe("challenge_probe detect-only signatures", () => {
     expect(probe([{ tag: "div", cls: ["geetest_captcha"], children: [{ tag: "input", attrs: { name: "captcha_output" }, value: "v4" }] }])).toBe(false);
     expect(probe([{ tag: "div", children: [{ tag: "div", cls: ["geetest_panel_box"] }, { tag: "input", attrs: { name: "captcha_output" }, value: "v4" }] }])).toEqual({ vendor: "geetest", kind: "widget" });
     expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "input", attrs: { name: "geetest_validate" }, value: "tok" }] }, { tag: "div", cls: ["geetest_holder"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
+    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "input", attrs: { name: "geetest_validate" }, value: "tok1" }, { tag: "input", attrs: { name: "captcha_output" }, value: "tok2" }] }, { tag: "div", cls: ["geetest_holder"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
     expect(probe([{ tag: "iframe", attrs: { src: "https://geetest.com.evil.test/load" } }])).toBe(false);
 
     // FriendlyCaptcha v1/v2 widgets, dot-prefixed sentinels, solved tokens, neighbor isolation, and iframe.
@@ -335,11 +336,13 @@ describe("challenge_probe detect-only signatures", () => {
     expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: "ok" }] }, { tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: ".UNSTARTED" }] }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
     expect(probe([{ tag: "iframe", attrs: { src: "https://global.frcapi.com/widget" } }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
 
-    // Akamai Bot Manager interstitials, visible overlays, and negatives (hidden, unrelated, passive sensor).
+    // Akamai Bot Manager interstitials, visible overlays, and negatives (hidden, query-string path, unrelated, passive sensor).
     expect(probe([{ tag: "script", attrs: { src: "/_sec/cp_challenge/sec-cpt.js" } }])).toEqual({ vendor: "akamai", kind: "page" });
     expect(probe([{ tag: "form", id: "sec-cpt-form" }])).toEqual({ vendor: "akamai", kind: "page" });
-    expect(probe([{ tag: "div", id: "sec-if-cpt-container" }])).toEqual({ vendor: "akamai", kind: "page" });
-    expect(probe([{ tag: "iframe", id: "sec-cpt-if" }])).toEqual({ vendor: "akamai", kind: "page" });
+    expect(probe([{ tag: "div", id: "sec-if-cpt-container" }])).toEqual({ vendor: "akamai", kind: "widget" });
+    expect(probe([{ tag: "iframe", id: "sec-cpt-if" }])).toEqual({ vendor: "akamai", kind: "widget" });
+    expect(probe([{ tag: "iframe", id: "sec-cpt-if", visible: false }])).toBe(false);
+    expect(probe([{ tag: "script", attrs: { src: "https://example.test/app.js?next=/_sec/verify" } }])).toBe(false);
     expect(probe([{ tag: "div", id: "sec-overlay", children: [{ tag: "div", id: "sec-text-container" }] }])).toEqual({ vendor: "akamai", kind: "widget" });
     expect(probe([{ tag: "div", id: "sec-overlay", visible: false, children: [{ tag: "div", id: "sec-text-container" }] }])).toBe(false);
     expect(probe([{ tag: "div", id: "sec-overlay", children: [{ tag: "p" }] }])).toBe(false);
@@ -400,9 +403,12 @@ describe("page_wait admitted cross-origin OOPIF support", () => {
     const mainDoc = makeDoc("https://app.example", "https://app.example/", h("body", {}, [h("p", {}, ["Outer"]), blocked, frame]), null, 800, 600);
     frame.getBoundingClientRect = () => rect(20, 40, 300, 200);
     Object.defineProperty(blocked, "contentDocument", { get() { throw new Error("SecurityError"); } });
+    const otpInput = h("input", { type: "text", "aria-label": "One-time code" }, []);
+    otpInput.value = "998877";
     frame.contentDocument = makeDoc("https://widget.other.example", "https://widget.other.example/panel", h("body", {}, [
       h("button", { id: "confirm", "aria-label": "Confirm partner" }, ["Partner ready"]),
       h("div", { role: "textbox", "aria-label": "password" }, ["secret-in-frame"]),
+      otpInput,
     ]), frame, 300, 200);
 
     expect(await runWait(mainDoc, { selector: "#confirm" })).toMatchObject({ met: false, reason: "selector_not_found" });
@@ -412,7 +418,13 @@ describe("page_wait admitted cross-origin OOPIF support", () => {
     expect(await runWait(mainDoc, { ...admitted, text: "Partner ready" })).toMatchObject({ met: true });
     expect(await runWait(mainDoc, { ...admitted, text: "Confirm partner" })).toMatchObject({ met: true });
     expect(await runWait(mainDoc, { ...admitted, text: "secret-in-frame" })).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(mainDoc, { ...admitted, text: "998877" })).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(mainDoc, { ...admitted, text: "One-time code" })).toMatchObject({ met: false, reason: "text_not_found" });
     expect(await runWait(mainDoc, { admittedFrames: [{ origin: "https://widget.other.example", id: "partner" }], text: "Partner ready" })).toMatchObject({ met: true });
+    // Scaled iframe (2x): local y=10 maps to top=580+20=600 (outside 600px viewport).
+    Object.assign(frame, { offsetWidth: 300, offsetHeight: 200, clientLeft: 0, clientTop: 0 });
+    frame.getBoundingClientRect = () => rect(20, 580, 600, 400);
+    expect(await runWait(mainDoc, { ...admitted, text: "Partner ready" })).toMatchObject({ met: false, reason: "text_offscreen" });
     frame.getBoundingClientRect = () => rect(20, 1200, 300, 200);
     expect(await runWait(mainDoc, { ...admitted, text: "Partner ready" })).toMatchObject({ met: false, reason: "text_offscreen" });
 

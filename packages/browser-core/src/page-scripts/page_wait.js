@@ -143,13 +143,22 @@
     return el.tagName === "DETAILS" && !/^(none)?$/.test(securityOf(styleOf(el, "::details-content")));
   }
   // A masked or credential-labelled editable region's text never counts (observe() omits it too).
+  var SENSITIVE_AUTOCOMPLETE = /^(?:current-password|new-password|one-time-code|cc-(?:number|csc|exp|exp-month|exp-year))$/i;
+  var BUTTON_INPUT_TYPE = /^(?:submit|button|reset)$/i;
   function sensitiveEl(el) {
     if (sensitiveCache.has(el)) return sensitiveCache.get(el);
     var st = styleOf(el);
     var sec = securityOf(st);
-    var editable = el.isContentEditable === true || attr(el, "role") === "textbox";
+    var inputType = el.tagName === "INPUT" ? String(attr(el, "type") || "text").trim().toLowerCase() : "";
+    var ac = String(attr(el, "autocomplete") || "").trim().toLowerCase();
+    var isSecretField = inputType === "password" || (ac !== "" && SENSITIVE_AUTOCOMPLETE.test(ac));
+    var editable =
+      el.isContentEditable === true ||
+      attr(el, "role") === "textbox" ||
+      el.tagName === "TEXTAREA" ||
+      (el.tagName === "INPUT" && !/^(?:submit|button|reset|checkbox|radio|hidden)$/i.test(inputType));
     var hints = [el.id || "", attr(el, "name") || "", attr(el, "aria-label") || "", attr(el, "placeholder") || "", attr(el, "title") || ""].join(" ");
-    var out = (sec !== "" && sec !== "none") || (editable && hintRe.test(hints));
+    var out = isSecretField || (sec !== "" && sec !== "none") || (editable && hintRe.test(hints));
     var up = flatUp(el);
     if (!out && up) out = sensitiveEl(up);
     sensitiveCache.set(el, out);
@@ -225,35 +234,53 @@
     if (win) return typeof win.innerWidth === "number" && win.innerWidth > 0 && typeof win.innerHeight === "number" && win.innerHeight > 0;
     return typeof innerWidth === "number" && innerWidth > 0 && innerHeight > 0;
   }
+  function mapFrameBox(box, frame) {
+    var fr = frame.getBoundingClientRect();
+    if (typeof fr.left !== "number" || typeof fr.top !== "number") return null;
+    var fstyle = styleOf(frame);
+    var sx = typeof frame.offsetWidth === "number" && frame.offsetWidth > 0 ? fr.width / frame.offsetWidth : 1;
+    var sy = typeof frame.offsetHeight === "number" && frame.offsetHeight > 0 ? fr.height / frame.offsetHeight : 1;
+    var padL = parseFloat(fstyle.paddingLeft) || 0, padT = parseFloat(fstyle.paddingTop) || 0;
+    var padR = parseFloat(fstyle.paddingRight) || 0, padB = parseFloat(fstyle.paddingBottom) || 0;
+    var ox = fr.left + ((typeof frame.clientLeft === "number" ? frame.clientLeft : 0) + padL) * sx;
+    var oy = fr.top + ((typeof frame.clientTop === "number" ? frame.clientTop : 0) + padT) * sy;
+    var out = { left: ox + box.left * sx, top: oy + box.top * sy, right: ox + box.right * sx, bottom: oy + box.bottom * sy };
+    if (typeof frame.clientWidth === "number" && frame.clientWidth > 0 && typeof frame.clientHeight === "number" && frame.clientHeight > 0) {
+      out.left = Math.max(out.left, ox);
+      out.top = Math.max(out.top, oy);
+      out.right = Math.min(out.right, ox + (frame.clientWidth - padL - padR) * sx);
+      out.bottom = Math.min(out.bottom, oy + (frame.clientHeight - padT - padB) * sy);
+    }
+    return out;
+  }
   // Maps a rect from a document's viewport into top-window coordinates (or OOPIF clip space) and tests intersection.
   function boxInView(r, doc) {
     if (r === null) return true;
-    var left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    var box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
     var curDoc = doc || document;
     for (var depth = 0; curDoc && curDoc !== document && depth < 8; depth += 1) {
       var win = curDoc.defaultView;
       if (win && typeof win.innerWidth === "number" && win.innerWidth > 0 && typeof win.innerHeight === "number" && win.innerHeight > 0) {
-        left = Math.max(left, 0); top = Math.max(top, 0);
-        right = Math.min(right, win.innerWidth); bottom = Math.min(bottom, win.innerHeight);
-        if (right <= left || bottom <= top) return false;
+        box.left = Math.max(box.left, 0); box.top = Math.max(box.top, 0);
+        box.right = Math.min(box.right, win.innerWidth); box.bottom = Math.min(box.bottom, win.innerHeight);
+        if (box.right <= box.left || box.bottom <= box.top) return false;
       }
       var frame = null;
       try { frame = win ? win.frameElement : null; } catch (e) { frame = null; }
       if (!frame) break;
-      var fr = frame.getBoundingClientRect();
-      if (typeof fr.left !== "number" || typeof fr.top !== "number") break;
-      var ox = fr.left + (typeof frame.clientLeft === "number" ? frame.clientLeft : 0);
-      var oy = fr.top + (typeof frame.clientTop === "number" ? frame.clientTop : 0);
-      left += ox; right += ox; top += oy; bottom += oy;
+      var mapped = mapFrameBox(box, frame);
+      if (!mapped) break;
+      if (mapped.right <= mapped.left || mapped.bottom <= mapped.top) return false;
+      box = mapped;
       curDoc = frame.ownerDocument;
     }
     if (oopifClip) {
-      var sl = oopifOffsetX + left * oopifScale, sr = oopifOffsetX + right * oopifScale;
-      var st = oopifOffsetY + top * oopifScale, sb = oopifOffsetY + bottom * oopifScale;
+      var sl = oopifOffsetX + box.left * oopifScale, sr = oopifOffsetX + box.right * oopifScale;
+      var st = oopifOffsetY + box.top * oopifScale, sb = oopifOffsetY + box.bottom * oopifScale;
       return sr > oopifClip.left && sb > oopifClip.top && sl < oopifClip.right && st < oopifClip.bottom;
     }
     if (!(typeof innerWidth === "number" && innerWidth > 0 && innerHeight > 0)) return true;
-    return right > 0 && bottom > 0 && left < innerWidth && top < innerHeight;
+    return box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
   }
   // Whether an element is inside the viewport, by the rule observe() uses for "offscreen". A page that reports no viewport
   // or no geometry cannot be judged, so everything counts as inside.
@@ -383,8 +410,10 @@
       var named = roots[r].root.querySelectorAll("[aria-label],input[type=submit],input[type=button],input[type=reset],img[alt]");
       for (var i = 0; i < named.length && seen < 5000; i += 1, seen += 1) {
         var el = named[i];
-        var label = el.tagName === "INPUT" ? el.value : el.tagName === "IMG" ? attr(el, "alt") : attr(el, "aria-label");
-        if (label && norm(label).indexOf(needle) !== -1 && shows(el) && !sensitiveEl(el)) {
+        if (!shows(el) || sensitiveEl(el)) continue;
+        var isButtonInput = el.tagName === "INPUT" && BUTTON_INPUT_TYPE.test(attr(el, "type") || "");
+        var label = isButtonInput ? el.value : el.tagName === "IMG" ? attr(el, "alt") : attr(el, "aria-label");
+        if (label && norm(label).indexOf(needle) !== -1) {
           if (inView(el)) return "yes";
           place = "offscreen";
         }

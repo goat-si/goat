@@ -2,7 +2,7 @@ import { detectBrowserFamilyAndVersion } from "../auth.ts";
 import { getBrowserApi } from "../browserRuntime.ts";
 import type { BridgeUiSnapshot, ControlledTabUiInfo, UiMessage } from "../protocol.ts";
 import { getEl, sendUiMessage } from "../ui/bridgeUi.ts";
-import { createPopupSubscription } from "./popupSubscription.ts";
+import { createPopupSubscription, type PopupSubscription } from "./popupSubscription.ts";
 import { buildPopupView, type PopupView } from "./popupView.ts";
 
 const BROWSER_NAMES: Readonly<Record<string, string>> = {
@@ -32,6 +32,7 @@ let controlledTabs: readonly ControlledTabUiInfo[] = [];
 let action: PopupView["action"] = "reconnect";
 let pending = 0;
 let acting = false;
+let subscription: PopupSubscription | null = null;
 /** What went wrong with the person's last action, until they do something else. */
 let notice = "";
 
@@ -109,7 +110,7 @@ function render(snapshot: BridgeUiSnapshot | null): void {
 }
 
 /** Sends the message, then shows the state after it: an older answer must not undo a newer one. */
-async function run(message?: UiMessage): Promise<void> {
+async function run(message?: UiMessage): Promise<BridgeUiSnapshot | null> {
   pending += 1;
   let snapshot: BridgeUiSnapshot | null;
   if (message) {
@@ -120,7 +121,11 @@ async function run(message?: UiMessage): Promise<void> {
     snapshot = await sendUiMessage({ type: "goat.ui.get_status" });
   }
   pending -= 1;
-  if (pending === 0) render(snapshot);
+  if (pending === 0) {
+    render(snapshot);
+    subscription?.syncPauseRetry(snapshot);
+  }
+  return snapshot;
 }
 
 /** One action at a time, and never on the second half of a double click: the button may mean the opposite by then. */
@@ -152,19 +157,17 @@ function initPopup(): void {
     void api?.tabs.create({ url: `chrome://extensions/?id=${extensionId}` });
   });
 
-  const subscription = createPopupSubscription({
+  subscription = createPopupSubscription({
     api,
     onSnapshot: (snapshot) => {
       if (pending === 0) render(snapshot);
     },
-    fetchSnapshot: async () => {
-      if (pending === 0) await run();
-    },
+    fetchSnapshot: async () => (pending === 0 ? run() : null),
   });
   subscription.start();
 
   const cleanup = (): void => {
-    subscription.dispose();
+    subscription?.dispose();
   };
   window.addEventListener("pagehide", cleanup, { once: true });
   window.addEventListener("unload", cleanup, { once: true });

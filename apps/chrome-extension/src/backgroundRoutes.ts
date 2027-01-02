@@ -353,8 +353,9 @@ export async function handleUiMessageHelper(
   deps: BridgeRoutesDeps,
   message: UiMessage,
 ): Promise<BridgeUiSnapshot> {
+  const wasPauseSaved = deps.humanYield.isAgentPauseSaved;
   const snapshot = await runUiMessage(deps, message);
-  if (message.type !== "goat.ui.get_status" && deps.api) {
+  if ((message.type !== "goat.ui.get_status" || wasPauseSaved !== deps.humanYield.isAgentPauseSaved) && deps.api) {
     broadcastPopupSnapshot(deps.api, snapshot);
   }
   return snapshot;

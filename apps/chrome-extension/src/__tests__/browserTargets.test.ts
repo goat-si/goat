@@ -10,6 +10,7 @@ import { handleLifecycleReqHelper, withCatalogScript } from "../backgroundRoutes
 import { computeAdvertisedCapabilities, detectRuntimeCapabilities } from "../browserRuntime.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import { createPopupSubscription } from "../popup/popupSubscription.ts";
+import { attachPopupPortHub, broadcastPopupSnapshot } from "../popupPortHub.ts";
 import { POPUP_PORT_NAME, type BridgeUiSnapshot, type PopupPushMessage } from "../protocol.ts";
 import {
   BROWSER_TARGETS,
@@ -474,7 +475,7 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
 
   it("subscribes popup via runtime.connect with bounded reconnect, fallback, and zero polling timers", async () => {
     const snapshots: Array<BridgeUiSnapshot | null> = [];
-    const fetchSnapshot = vi.fn(async () => {});
+    const fetchSnapshot = vi.fn(async (): Promise<BridgeUiSnapshot | null> => null);
     const scheduled: Array<{ fn: () => void; ms: number }> = [];
     const clearTimer = vi.fn();
     const ports: Array<{
@@ -541,8 +542,32 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
       sub.dispose();
       expect(clearTimer).toHaveBeenCalledTimes(1);
 
+      // Pause persistence retry runs ONLY while agentPaused && !agentPauseSaved and cancels once saved.
+      const retryScheduled: Array<{ fn: () => void; ms: number }> = [];
+      const retryCleared = vi.fn();
+      const retryFetch = vi.fn(async (): Promise<BridgeUiSnapshot | null> => null);
+      const retrySub = createPopupSubscription({
+        api,
+        onSnapshot: () => {},
+        fetchSnapshot: retryFetch,
+        setTimer: (fn, ms) => {
+          retryScheduled.push({ fn, ms });
+          return retryScheduled.length as unknown as ReturnType<typeof setTimeout>;
+        },
+        clearTimer: retryCleared,
+      });
+      retrySub.syncPauseRetry({ status: "on", agentPaused: false, agentPauseSaved: true } as unknown as BridgeUiSnapshot);
+      expect(retryScheduled).toHaveLength(0);
+      retrySub.syncPauseRetry({ status: "on", agentPaused: true, agentPauseSaved: false } as unknown as BridgeUiSnapshot);
+      expect(retryScheduled.map((s) => s.ms)).toEqual([1500]);
+      retryScheduled.shift()?.fn();
+      expect(retryFetch).toHaveBeenCalledTimes(1);
+      retrySub.syncPauseRetry({ status: "on", agentPaused: true, agentPauseSaved: true } as unknown as BridgeUiSnapshot);
+      expect(retryScheduled).toHaveLength(0);
+      retrySub.dispose();
+
       // When runtime.connect is unavailable, falls back once to fetchSnapshot with zero polling.
-      const fallbackFetch = vi.fn(async () => {});
+      const fallbackFetch = vi.fn(async (): Promise<BridgeUiSnapshot | null> => null);
       const fallbackSub = createPopupSubscription({
         api: bareBrowserApi("f".repeat(32)),
         onSnapshot: () => {},
@@ -552,6 +577,35 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
       expect(fallbackFetch).toHaveBeenCalledTimes(1);
       expect(setIntervalSpy).not.toHaveBeenCalled();
       fallbackSub.dispose();
+
+      // Monotonic snapshot ordering: slower in-flight buildSnapshot cannot overwrite a newer broadcastPopupSnapshot.
+      const orderListeners: Array<(port: chrome.runtime.Port) => void> = [];
+      const orderBase = bareBrowserApi("g".repeat(32));
+      const orderApi: ChromeGlobalApi = {
+        ...orderBase,
+        runtime: {
+          ...orderBase.runtime,
+          onConnect: { addListener: (cb) => { orderListeners.push(cb); }, removeListener: () => {} },
+        },
+      };
+      let resolveSlow!: (s: BridgeUiSnapshot) => void;
+      attachPopupPortHub(orderApi, Promise.resolve(), () => new Promise<BridgeUiSnapshot>((r) => { resolveSlow = r; }));
+      const delivered: PopupPushMessage[] = [];
+      orderListeners[0]?.({
+        name: POPUP_PORT_NAME,
+        sender: { id: "g".repeat(32) },
+        postMessage: (m) => { delivered.push(m as PopupPushMessage); },
+        disconnect: vi.fn(),
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+        onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
+      });
+      await Promise.resolve();
+      const newer = { status: "on", agentPaused: true } as unknown as BridgeUiSnapshot;
+      const stale = { status: "on", agentPaused: false } as unknown as BridgeUiSnapshot;
+      broadcastPopupSnapshot(orderApi, newer);
+      resolveSlow(stale);
+      await new Promise(setImmediate);
+      expect(delivered.map((m) => m.snapshot)).toEqual([newer]);
     } finally {
       setIntervalSpy.mockRestore();
     }

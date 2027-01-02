@@ -13,17 +13,26 @@ Base: `926123a41db` (`origin/goat2`).
 3. **Semi-structured HTML table & bulletin extraction** (`crates/goat2-screen-cell/src/extract_page.js`):
    - Added cached HTML5 2D logical table grid resolution (`colspan`, `rowspan`, `rowspan="0"` within `thead`/`tbody`/`tfoot` row groups) for positional cell selectors (`td`, `th`, `td + td`, `nth-child`, `nth-of-type`, `first/last-child`) and whole-row reads.
    - Added label-value bulletin formatting for `<th>`/`<td>` bulletin tables (multi-pair, `colspan`, `rowspan`-carried headers) and `<dl>` `<dt>`/`<dd>` containers while preserving editor masking (`false`) and host secret-redaction witness text (`pieces`/`marks`) across carried-in `rowspan` cells.
-   - Kept stripped `extract_page.js` at 15,655 chars (729 chars headroom under the 16,384-char evaluate cap) and verified `checkBlockedEvaluateExpression` returns `{ blocked: false }`.
-4. **Admitted cross-origin OOPIFs in in-page waits** (`packages/browser-core/src/page-scripts/page_wait.js`):
-   - Extended selector waits (`matchesOf`), text waits (`textPlace`), and `MutationObserver` registration to enter accessible child frames when same-origin or explicitly admitted via `args.admittedOrigins` / `args.admittedFrames` while keeping unadmitted frames fenced and catching `SecurityError` on cross-process OOPIFs.
-   - Added cross-frame `hostFrame` rect translation for viewport checks and optional `args.clip`/`offsetX`/`offsetY`/`scale` geometry for direct execution inside an admitted OOPIF isolated world.
+   - Kept stripped `extract_page.js` at 13,615 chars (1,758 chars headroom on a worst-case 12-column `collect()` continuation under the 16,384-char evaluate cap) and verified `checkBlockedEvaluateExpression` returns `{ blocked: false }`.
+4. **Admitted cross-origin OOPIFs in in-page waits** (`packages/browser-core/src/page-scripts/page_wait.js`, `packages/secret-redaction/src/pageWitness.ts`, `crates/goat2-host-screen/src/direct_cdp/{scripts.rs,oopif.rs,ops_wait.rs}`):
+   - Extended selector waits (`matchesOf`), text waits (`textPlace`), and `MutationObserver` registration to enter accessible child frames when same-origin or explicitly admitted via `args.admittedOrigins` / `args.admittedFrames` while keeping unadmitted frames fenced, blocking sensitive `<input>`/`<textarea>` values and labels, applying scaled-frame viewport translation, and catching `SecurityError` on cross-process OOPIFs.
+   - Wired production `ops_wait.rs` + `oopif.rs` (`admitted_wait_frames`, `probe_admitted_oopifs`) to supply policy-checked `admitted_origins` and probe admitted OOPIF isolated worlds with `DOM.getFrameOwner`/`DOM.getBoxModel` clip+scale geometry, `sweep_secrets`, `text_overlaps_secret`, and `sees_all_dots` guards.
+
+## Round 1 independent review fixes (`c9dae97a17` -> HEAD)
+
+Addressed all 6 P1 and 5 P2 findings from independent review:
+- **Redaction context in `extract_page.js`**: switched data-row join to `\t` (preserving whitespace-based Bearer/Basic/CLI rules), bulletin join to `\n` (preserving line-start header rules), skipped `:` after auth/flag/`=` keys (`noCol`), added carried-in `rowspan` origin `<tr>` text to witness `forms`, withheld whole-row reads carrying cells from secret-cued origin rows, tightened CSS `cellIn` (`:is(td|th)` only; bare `td <tail>` scans cells in order), and reduced stripped script size to 13,615 chars.
+- **Sensitive inputs & scaled frames in `page_wait.js`**: excluded `<input>`/`<textarea>` text/labels from frame `textPlace` scans (reading `.value` only on `submit|button|reset`) and applied frame scale + border/padding + content-box clipping in `boxInView`.
+- **Production OOPIF wait admission**: added `admitted_origins`/`offset_x`/`offset_y`/`scale`/`clip` to `PageWaitArgs` (`pageWitness.ts`, `scripts.rs`), `admitted_wait_frames` in `oopif.rs`, and `probe_admitted_oopifs` in `ops_wait.rs`, verified in real Chromium (`oopif_tests.rs`).
+- **Pause persistence retry & monotonic snapshots**: added targeted `syncPauseRetry` (1,500ms retry only while `agentPaused && !agentPauseSaved`), broadcast snapshot when `isAgentPauseSaved` flips in `backgroundRoutes.ts`, and monotonic `generation` guarding in `popupPortHub.ts`.
+- **Challenge probe isolation & zero token reads**: checked `frcSolved` via `charCodeAt(0) !== 46` without copying/trimming token text, isolated per-widget `answeredByName` across peer widgets and separate token names, restricted Akamai `/_sec/` detection to `url.pathname`, and gated `#sec-if-cpt-container` / `iframe#sec-cpt-if` through visible `ofElement`.
 
 ## Verification
 
 - `pnpm --filter @goat2/browser-core test` (151 passed) and `pnpm --filter @goat2/browser-core typecheck`.
-- `pnpm --filter @goat2/secret-redaction test` (661 passed).
+- `pnpm --filter @goat2/secret-redaction test` (661 passed) and `pnpm --filter @goat2/secret-redaction typecheck`.
 - `pnpm --filter @goat2/chrome-extension test` (195 passed), `typecheck`, `build`, and `node apps/chrome-extension/scripts/lint-bundle.mjs`.
 - `cargo test --locked -p goat2-screen-cell --test evaluation --test review_regressions` (11 + 62 passed).
-- `cargo test --locked --lib -p goat2-host-screen scripts::tests` (7 passed) and `capabilities_ax_download` (4 passed).
+- `cargo test --locked --lib -p goat2-host-screen direct_cdp::scripts::tests` (7 passed), `direct_cdp::oopif` (8 passed, including real-Chromium OOPIF `wait_for`), `direct_cdp::ops_wait` (13 passed), and `capabilities_ax_download` (4 passed); `0` `.dSYM` bundles.
 - `pnpm check:ratchets` and `node scripts/check-discipline.ts origin/goat2`.
 - NOT RUN: full workspace Rust test suite, live Chromium E2E against external vendor CAPTCHA endpoints, and packaged Desktop app build.

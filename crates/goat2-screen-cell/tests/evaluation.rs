@@ -314,7 +314,7 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
         const h = (tag, attrs, text, ...kids) => new El(tag, attrs, text).append(...kids);
         const dataTable = h('table', {{}}, '',
           h('tbody', {{}}, '',
-            h('tr', {{}}, '', h('td', {{ rowspan: 2 }}, 'Engineering'), h('td', {{}}, 'Alice'), h('td', {{}}, '95')),
+            h('tr', {{}}, '', h('td', {{ rowspan: 2 }}, 'Engineering'), h('td', {{}}, '', h('a', {{ href: 'https://example.test/alice' }}, 'Alice')), h('td', {{}}, '95')),
             h('tr', {{}}, '', h('td', {{}}, 'Bob'), h('td', {{}}, '88')),
             h('tr', {{}}, '', h('td', {{ colspan: 2 }}, 'Total'), h('td', {{}}, '183')),
           ),
@@ -324,27 +324,36 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
             h('tr', {{}}, '', h('th', {{}}, 'Title'), h('td', {{ colspan: 3 }}, 'Q4 Release')),
             h('tr', {{}}, '', h('th', {{}}, 'Author'), h('td', {{}}, 'Alice'), h('th', {{}}, 'Date'), h('td', {{}}, '2027-01-02')),
             h('tr', {{}}, '', h('th', {{}}, 'Draft'), h('td', {{ contenteditable: 'true' }}, 'typed secret')),
+            h('tr', {{}}, '', h('th', {{}}, 'Bearer'), h('td', {{}}, 'tok1234567890abcdef')),
             h('tr', {{}}, '', h('th', {{ rowspan: 0 }}, 'Attachments'), h('td', {{}}, 'spec.pdf')),
             h('tr', {{}}, '', h('td', {{}}, 'slides.pdf')),
+          ),
+        );
+        const carriedSecretTable = h('table', {{}}, '',
+          h('tbody', {{}}, '',
+            h('tr', {{}}, '', h('td', {{}}, 'Bearer'), h('td', {{ rowspan: 2 }}, 'tok1234567890abcdef')),
+            h('tr', {{}}, '', h('td', {{}}, 'Next')),
           ),
         );
         const bulletinDl = h('dl', {{}}, '',
           h('dt', {{}}, 'Owner'), h('dd', {{}}, 'Core Team'),
           h('dt', {{}}, 'Tags'), h('dd', {{}}, 'browser'), h('dd', {{}}, 'tables'),
         );
-        const root = h('body', {{}}, '', dataTable, bulletinTable, bulletinDl);
+        const root = h('body', {{}}, '', dataTable, bulletinTable, carriedSecretTable, bulletinDl);
         globalThis.TextEncoder = class {{ encode(s) {{ return {{ length: s.length }}; }} }};
         globalThis.document = {{
           createRange: () => ({{ selectNodeContents() {{}}, getClientRects: () => [{{ width: 10, height: 10 }}] }}),
           querySelector: (s) => {{
             if (s === 'table.data tr') return dataTable.tBodies[0].rows[0];
             if (s === 'table.bulletin tr') return bulletinTable.tBodies[0].rows[0];
+            if (s === 'table.secret tr') return carriedSecretTable.tBodies[0].rows[0];
             if (s === 'dl') return bulletinDl;
             return root.querySelector(s);
           }},
           querySelectorAll: (s) => {{
             if (s === 'table.data tr') return dataTable.tBodies[0].rows;
             if (s === 'table.bulletin tr') return bulletinTable.tBodies[0].rows;
+            if (s === 'table.secret tr') return carriedSecretTable.tBodies[0].rows;
             if (s === 'dl') return [bulletinDl];
             return root.querySelectorAll(s);
           }},
@@ -355,6 +364,7 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
             {{ selector: 'td:nth-child(1)', get: 'text' }},
             {{ selector: 'td + td', get: 'text' }},
             {{ selector: 'td:nth-child(3)', get: 'text' }},
+            {{ selector: 'td a', get: 'text' }},
           ],
         }});
         const dataWhole = extract({{
@@ -365,6 +375,14 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
           rows: 'table.bulletin tr', maxRows: 10, maxChars: 10000,
           fields: [{{ get: 'text' }}],
         }});
+        const carriedPos = extract({{
+          rows: 'table.secret tr', maxRows: 10, maxChars: 10000,
+          fields: [{{ selector: 'td + td', get: 'text' }}],
+        }});
+        const carriedWhole = extract({{
+          rows: 'table.secret tr', maxRows: 10, maxChars: 10000,
+          fields: [{{ get: 'text' }}],
+        }});
         const dl = extract({{
           rows: 'dl', maxRows: 10, maxChars: 10000,
           fields: [{{ get: 'text' }}],
@@ -372,6 +390,8 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
         return {{
           cols: cols[3].map((r) => r[1]),
           row2WitnessHasCarried: cols[3][1][0].some((p) => p.includes('Engineering')) && cols[3][1][2].split(' ')[0] !== 'a',
+          carriedOriginWitness: carriedPos[3][1][0].some((p) => p.includes('Bearer') && p.includes('tok1234567890abcdef')),
+          carriedRow2Whole: carriedWhole[3][1][1][0],
           dataWhole: dataWhole[3].map((r) => r[1][0]),
           bulletin: bulletin[3].map((r) => r[1][0]),
           dl: dl[3].map((r) => r[1][0]),
@@ -379,31 +399,41 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
         }})()"##,
         extract = raw
     );
+    // Keep stripped extract_page.js small enough for a 12-column collect() continuation under 16384 chars.
+    let stripped_len: usize = raw[raw.find("(function").expect("iife")..]
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| line.trim_start().len() + 1)
+        .sum();
+    assert!(stripped_len <= 15_000, "stripped extract_page.js grew too large: {stripped_len}");
     let eval = run(&mut cell, &script);
     assert_eq!(eval.status, Status::Completed, "{eval:?}");
     assert_eq!(
         eval.value,
         Some(json!({
             "cols": [
-                ["Engineering", "Alice", "95"],
-                ["Engineering", "Bob", "88"],
-                ["Total", "Total", "183"],
+                ["Engineering", "Alice", "95", "Alice"],
+                ["Engineering", "Bob", "88", null],
+                ["Total", "Total", "183", null],
             ],
             "row2WitnessHasCarried": true,
+            "carriedOriginWitness": true,
+            "carriedRow2Whole": false,
             "dataWhole": [
-                "Engineering | Alice | 95",
-                "Engineering | Bob | 88",
-                "Total | 183",
+                "Engineering\tAlice\t95",
+                "Engineering\tBob\t88",
+                "Total\t183",
             ],
             "bulletin": [
                 "Title: Q4 Release",
-                "Author: Alice | Date: 2027-01-02",
+                "Author: Alice\nDate: 2027-01-02",
                 false,
+                "Bearer tok1234567890abcdef",
                 "Attachments: spec.pdf",
                 "Attachments: slides.pdf",
             ],
             "dl": [
-                "Owner: Core Team | Tags: browser, tables",
+                "Owner: Core Team\nTags: browser, tables",
             ],
         }))
     );

@@ -10,6 +10,8 @@ interface PopupHub {
   readonly ports: Set<chrome.runtime.Port>;
   pushInFlight: boolean;
   pushQueued: boolean;
+  /** Monotonic snapshot generation; prevents slower in-flight builds from overwriting a newer broadcast. */
+  generation: number;
 }
 
 const hubs = new WeakMap<ChromeGlobalApi, PopupHub>();
@@ -44,9 +46,11 @@ async function flushPush(hub: PopupHub): Promise<void> {
     do {
       hub.pushQueued = false;
       if (hub.ports.size === 0) return;
+      const gen = (hub.generation += 1);
       await hub.ready;
-      if (hub.ports.size === 0) return;
+      if (hub.ports.size === 0 || gen !== hub.generation) continue;
       const snapshot = await hub.buildSnapshot();
+      if (gen !== hub.generation) continue;
       deliverSnapshot(hub, snapshot);
     } while (hub.pushQueued && hub.ports.size > 0);
   } catch {
@@ -75,6 +79,7 @@ export function attachPopupPortHub(
     ports: new Set(),
     pushInFlight: false,
     pushQueued: false,
+    generation: 0,
   };
   hubs.set(api, hub);
 
@@ -99,9 +104,10 @@ export function notifyPopupPorts(api: ChromeGlobalApi): void {
   void flushPush(hub);
 }
 
-/** Immediately pushes a freshly built snapshot to every connected popup port. */
+/** Immediately pushes a freshly built snapshot and supersedes any older in-flight snapshot build. */
 export function broadcastPopupSnapshot(api: ChromeGlobalApi, snapshot: BridgeUiSnapshot): void {
   const hub = hubs.get(api);
   if (!hub || hub.ports.size === 0) return;
+  hub.generation += 1;
   deliverSnapshot(hub, snapshot);
 }

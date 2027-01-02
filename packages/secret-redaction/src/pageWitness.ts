@@ -2,6 +2,13 @@
 // page_witness.js). Both run in an isolated world and hand back booleans, counters and non-reversible hashes only:
 // they never return page text, and never read the value of a password or other sensitive field.
 
+export interface PageWaitClip {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
 /** A DOM wait checked inside the page (MutationObserver + animation frame, immediate first check). */
 export interface PageWaitArgs {
   readonly selector?: string;
@@ -10,6 +17,11 @@ export interface PageWaitArgs {
   readonly enabled?: boolean;
   readonly checked?: boolean;
   readonly selected?: boolean;
+  readonly admittedOrigins?: ReadonlyArray<string>;
+  readonly offsetX?: number;
+  readonly offsetY?: number;
+  readonly scale?: number;
+  readonly clip?: PageWaitClip;
   readonly timeoutMs: number;
 }
 
