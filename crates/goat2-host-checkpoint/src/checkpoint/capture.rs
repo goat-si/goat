@@ -57,7 +57,7 @@ pub struct Captured {
     pub head: Option<String>,
 }
 
-fn strings(v: &[&str]) -> Vec<String> {
+pub(super) fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
 }
 
@@ -85,7 +85,7 @@ pub fn durable_write() -> Vec<String> {
 }
 
 /// Scratch index writes must never expire the real index's files.
-fn index_config() -> Vec<String> {
+pub(super) fn index_config() -> Vec<String> {
     let mut v = long_paths();
     v.extend(strings(&[
         "-c",
@@ -100,7 +100,7 @@ fn index_config() -> Vec<String> {
     v
 }
 
-fn cat(parts: &[&[String]], tail: &[&str]) -> Vec<String> {
+pub(super) fn cat(parts: &[&[String]], tail: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = parts.iter().flat_map(|p| p.iter().cloned()).collect();
     v.extend(tail.iter().map(|s| (*s).to_owned()));
     v
@@ -163,7 +163,7 @@ pub async fn is_work_tree(cwd: &Path) -> bool {
 }
 
 /// The last blocking step removes the private index and any leftover lock.
-struct TempIndex(PathBuf);
+pub(super) struct TempIndex(pub(super) PathBuf);
 
 impl Drop for TempIndex {
     fn drop(&mut self) {
@@ -404,7 +404,7 @@ pub async fn review_snapshots(
 }
 
 /// Reuse the real index's stat data to avoid rehashing clean files when possible.
-async fn reuse_index(
+pub(super) async fn reuse_index(
     cwd: &Path,
     index_path: &Path,
     temp: &Arc<TempIndex>,
@@ -470,7 +470,7 @@ async fn reuse_index(
 }
 
 /// Stage disk contents privately, recovering from unborn embedded repositories.
-async fn stage_folder_into_temp_index(
+pub(super) async fn stage_folder_into_temp_index(
     cwd: &Path,
     head: Option<&str>,
     index_cfg: &[String],

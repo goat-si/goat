@@ -25,13 +25,22 @@ fn user_initiated_qos() {
 /// Tokio's default (10 s) interacts with glibc futex FIFO wakeups on Linux so a light background
 /// trickle (~1-2 blocking ops/s) rotates through every parked thread and pins ~16+ idle blocking
 /// threads indefinitely. Keeping `max_blocking_threads` at Tokio's default (512) preserves
-/// `fs_gate::PROBES_IN_FLIGHT = 256` and nested `probe_blocking` headroom, while a 3 s keep-alive
+/// `fs_gate::PROBES_IN_FLIGHT = 256` and nested `probe_blocking` headroom, while a 1 s keep-alive
 /// lets transient bursts drain promptly when activity subsides.
-const HOST_BLOCKING_THREAD_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(3);
+const HOST_BLOCKING_THREAD_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Async worker threads for the I/O-bound host orchestrator (engine work runs in child processes).
+/// Capping to `4..=8` avoids spawning 16-24+ idle async workers on high-core macOS/Linux machines
+/// and cuts per-thread allocator arena RSS.
+fn host_worker_threads(parallelism: usize) -> usize {
+    parallelism.clamp(4, 8)
+}
 
 fn host_runtime_builder() -> tokio::runtime::Builder {
+    let workers = host_worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get()));
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder
+        .worker_threads(workers)
         .enable_all()
         .thread_keep_alive(HOST_BLOCKING_THREAD_KEEP_ALIVE)
         .on_thread_start(user_initiated_qos);
@@ -362,4 +371,14 @@ fn main() {
         }
     });
     runtime.shutdown_timeout(std::time::Duration::from_millis(500));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn host_worker_threads_clamps_to_bounded_range() {
+        for (n, want) in [(1, 4), (4, 4), (8, 8), (16, 8), (64, 8)] {
+            assert_eq!(super::host_worker_threads(n), want);
+        }
+    }
 }

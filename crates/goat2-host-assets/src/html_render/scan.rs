@@ -225,18 +225,6 @@ fn raw_close(s: &str, from: usize, name: &[u8]) -> Option<usize> {
     None
 }
 
-/// Byte offset of the first units UTF-16 code units of s.
-fn utf16_prefix(s: &str, units: usize) -> usize {
-    let mut count = 0;
-    for (i, c) in s.char_indices() {
-        if count + c.len_utf16() > units {
-            return i;
-        }
-        count += c.len_utf16();
-    }
-    s.len()
-}
-
 /// The first `<` or `>` at or after from, else the end.
 fn find_end_of_run(b: &[u8], from: usize) -> usize {
     b[from..]
@@ -247,7 +235,7 @@ fn find_end_of_run(b: &[u8], from: usize) -> usize {
 
 /// v1 htmlRender.ts:429: `/<meta\s[^<>]*charset/i` over the first 4096 units.
 fn has_charset(scan: &str) -> bool {
-    let region = &scan[..utf16_prefix(scan, 4096)];
+    let region = &scan[..goat2_host_kit::primitives::utf16_prefix_byte_len(scan, 4096)];
     let b = region.as_bytes();
     let mut i = 0;
     while let Some(p) = find(b, i, b"<") {

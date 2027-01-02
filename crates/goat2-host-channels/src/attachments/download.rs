@@ -14,9 +14,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, 
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use super::fs_safety::{
-    TempFileGuard, check_staging_dir, create_private_staging_file, format_sha256_hex,
-};
+use super::fs_safety::{TempFileGuard, check_staging_dir, create_private_staging_file};
 use super::sniff::{
     file_extension_lower, is_blocked_extension, is_blocked_mime, normalize_mime,
     sanitize_attachment_filename, sniff_and_validate_mime,
@@ -349,7 +347,7 @@ pub(super) async fn download_channel_attachment_impl(
             filename,
             mime_type: sniff_and_validate_mime(&sniff_buf, &response_mime, &declared_mime)?,
             size_bytes: received,
-            sha256_hex: format_sha256_hex(&hasher.finalize()),
+            sha256_hex: goat2_host_kit::primitives::hex_encode(&hasher.finalize()),
             temp_path,
         };
         return sink.stage_file(&staged).await;

@@ -282,19 +282,30 @@ impl ForgeHost {
         };
         let operation = ForgeOperation::PullRequestActivity;
         let read = if service.is_scoped() {
-            let (source, _) = self
-                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
-                .await?;
-            service
-                .read_fresh_scoped(
-                    request,
-                    ExecutionContext {
-                        execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
-                        operation,
-                    },
-                    source,
-                )
-                .await
+            let mut attempt = 0u8;
+            loop {
+                let (source, _) = self
+                    .resolve_credential_source(
+                        Some(&request.host),
+                        Some(request.repository.as_str()),
+                    )
+                    .await?;
+                let res = service
+                    .read_fresh_scoped(
+                        request.clone(),
+                        ExecutionContext {
+                            execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
+                            operation,
+                        },
+                        source,
+                    )
+                    .await;
+                if matches!(res, Err(ForgeError::Invalidated)) && attempt == 0 {
+                    attempt = 1;
+                    continue;
+                }
+                break res;
+            }
         } else {
             service.read_fresh(request, operation).await
         };
@@ -332,9 +343,6 @@ impl ForgeHost {
             number: pr.number,
         };
         if service.is_scoped() {
-            let (source, _) = self
-                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
-                .await?;
             let operation = if include_detail {
                 ForgeOperation::PullRequestDetail
             } else {
@@ -345,8 +353,25 @@ impl ForgeHost {
                 operation,
             };
             if refresh {
-                service.invalidate(&request);
-                match service.read_fresh_scoped(request, ctx, source).await {
+                service.evict_cache(&request);
+                let mut attempt = 0u8;
+                let read = loop {
+                    let (source, _) = self
+                        .resolve_credential_source(
+                            Some(&request.host),
+                            Some(request.repository.as_str()),
+                        )
+                        .await?;
+                    let res = service
+                        .read_fresh_scoped(request.clone(), ctx.clone(), source)
+                        .await;
+                    if matches!(res, Err(ForgeError::Invalidated)) && attempt == 0 {
+                        attempt = 1;
+                        continue;
+                    }
+                    break res;
+                };
+                match read {
                     Ok(ForgeRead::Detail(d)) => {
                         let detail: PullRequestDetail = d.into();
                         let summary = detail.summary.clone();
@@ -364,6 +389,12 @@ impl ForgeHost {
                     Err(err) => Err(err.into()),
                 }
             } else {
+                let (source, _) = self
+                    .resolve_credential_source(
+                        Some(&request.host),
+                        Some(request.repository.as_str()),
+                    )
+                    .await?;
                 let id = service.open_scoped_surface(request, ctx, source)?;
                 let res = if include_detail {
                     service.read_contract_detail(id).await.map(|detail| {
@@ -378,7 +409,7 @@ impl ForgeHost {
             }
         } else if include_detail {
             let detail: PullRequestDetail = if refresh {
-                service.invalidate(&request);
+                service.evict_cache(&request);
                 match service
                     .read_fresh(request.clone(), ForgeOperation::PullRequestDetail)
                     .await
@@ -400,7 +431,7 @@ impl ForgeHost {
             Ok((summary, Some(detail)))
         } else {
             let summary = if refresh {
-                service.invalidate(&request);
+                service.evict_cache(&request);
                 match service
                     .read_fresh(request, ForgeOperation::PullRequestSummary)
                     .await
@@ -421,5 +452,53 @@ impl ForgeHost {
             };
             Ok((summary, None))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forge::protocol::PullRequestDetail as Proto;
+    use crate::forge::{ForgeBackend as B, ForgeBackendError as E, ForgeService};
+    use tokio::sync::Semaphore;
+
+    struct Gate(Arc<Semaphore>);
+    #[async_trait::async_trait]
+    impl B for Gate {
+        async fn read_pull_request(&self, r: &PullRequestRef) -> Result<PullRequestSummary, E> {
+            Ok(sum(r, "summary-ok"))
+        }
+        async fn read_detail(&self, r: &PullRequestRef) -> Result<Proto, E> {
+            let _ = self.0.acquire().await.unwrap();
+            Ok(crate::forge::tests::empty_detail(sum(r, "detail-ok")))
+        }
+    }
+    fn sum(r: &PullRequestRef, t: &str) -> PullRequestSummary {
+        let j = serde_json::json!({"host":r.host,"repository":r.repository,"number":r.number,"title":t,"url":"https://github.com/o/r/pull/42","state":"open","headBranch":"h","baseBranch":"b","isDraft":false,"syncedAt":"2026-11-29T00:00:00Z"});
+        serde_json::from_value(j).unwrap()
+    }
+
+    #[tokio::test]
+    async fn refresh_read_does_not_invalidate_concurrent_in_flight_pr_detail_read() {
+        let (dir, g) = (tempfile::tempdir().unwrap(), Arc::new(Semaphore::new(0)));
+        let svc = Some(ForgeService::new(Arc::new(Gate(g.clone()))));
+        let cfg = Some(ForgeHostConfig {
+            service: svc,
+            ..Default::default()
+        });
+        let (p, forge) = (
+            dir.path().to_path_buf(),
+            ForgeHost::open(dir.path().into(), cfg, None),
+        );
+        let pr: goat2_contracts::PullRequestRef =
+            serde_json::from_str(r#"{"host":"github.com","repository":"owner/repo","number":42}"#)
+                .unwrap();
+        let mut fut = Box::pin(forge.pull_request_get(p.clone(), pr.clone(), true, true));
+        assert!(futures_util::poll!(fut.as_mut()).is_pending());
+        let (s, d) = forge.pull_request_get(p, pr, false, true).await.unwrap();
+        assert_eq!((s.title.as_str(), d.is_none()), ("summary-ok", true));
+        g.add_permits(1);
+        let (ds, dd) = fut.await.expect("detail must not be invalidated");
+        assert_eq!((ds.title.as_str(), dd.is_some()), ("detail-ok", true));
     }
 }

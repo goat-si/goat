@@ -10,6 +10,7 @@ use crate::domains::bot_session::types::{
 use crate::mobile_ui_contracts::{
     derive_bot_face, is_no_reply_suppressed, validate_bot_avatar_path,
 };
+use crate::text_util::non_empty_json_string as non_empty_str;
 
 /// Canonical all-environments scope key matching RN/iOS `BotRosterDiskCache`.
 pub const ALL_ENVIRONMENTS_SCOPE: &str = "__all__";
@@ -27,13 +28,6 @@ pub fn normalize_scope_key(raw: &str) -> String {
     } else {
         trimmed.to_owned()
     }
-}
-
-fn non_empty_str(val: Option<&Value>) -> Option<String> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 fn sanitize_image_crop(raw: Option<&str>) -> Option<String> {

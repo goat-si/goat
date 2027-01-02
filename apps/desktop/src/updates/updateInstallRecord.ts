@@ -9,7 +9,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
 import type { AppliedDesktopUpdateInfo, ConfirmUpdateWorkspaceResult } from "./updateMachine.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
-import { acquireSwapLock, releaseSwapLock, updateSwapLockHelper, SWAP_LOCK_FILENAME, withSwapLockMutex } from "./swapBootGuard.ts";
+import { acquireSwapLock, hasActiveSwapLockLocked, releaseSwapLock, updateSwapLockHelper, withSwapLockMutex } from "./swapBootGuard.ts";
 import { isWindowsHelperLockHeld, WINDOWS_HELPER_LOCK_FILENAME } from "./windowsUpdateInstaller.ts";
 import { BLOCKED_UPDATE_VERSION_FILENAME, INSTALL_RECORD_FILE } from "./updaterRollbackAndCancel.ts";
 import { writeFileAtomic } from "./writeFileAtomic.ts";
@@ -187,10 +187,7 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
   // Install attempts write their record before handoff. Only boot confirmation can
   // clear it while a helper owns the target or an install on quit awaits its first mount.
   const change = (work: () => Promise<void>, recoverVersion?: string) => withSwapLockMutex(directory, Date.now, async () => {
-    const locked = await lstat(join(directory, SWAP_LOCK_FILENAME)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
+    const locked = await hasActiveSwapLockLocked(directory);
     if (locked || (process.platform === "win32" && await isWindowsHelperLockHeld(join(directory, WINDOWS_HELPER_LOCK_FILENAME)))) {
       throw new UpdateDiagnostic("updateDiagnostic40");
     }
