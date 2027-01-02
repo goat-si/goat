@@ -385,6 +385,13 @@ impl McpSurface {
         if let Err(refusal) = workspace_root_answers(&root).await {
             return refusal;
         }
+        pre_program_checkpoint::snapshot_before_tool(
+            self,
+            caller,
+            "workspace.write",
+            &[PathBuf::from(&root)],
+        )
+        .await;
         let internal_dir = self.options().data_dir.clone();
         // Captured here: the blocking thread below does not see this task's call deadline.
         let brain_deadline = goat2_host_ports::brain_deadline::call_brain_deadline();

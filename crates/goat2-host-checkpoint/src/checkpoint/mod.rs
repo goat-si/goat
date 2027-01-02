@@ -22,6 +22,7 @@ mod lists;
 mod local_commits;
 mod patches;
 mod pr_scope;
+pub mod pre_program;
 pub mod restore;
 mod restore_apply;
 mod restore_diff;
@@ -38,6 +39,12 @@ mod viewer_lock;
 pub use lists::ListCaller;
 pub use patches::{serve_diff_file_contents_in_cwd, serve_patch_in_cwd};
 pub use pr_scope::{LinkedPullRequestBranches, LinkedPullRequests};
+pub use pre_program::{
+    DEFAULT_PRE_PROGRAM_TIMEOUT, PRE_PROGRAM_FALLBACK_TOOL, PRE_PROGRAM_REF_PREFIX,
+    PRE_PROGRAM_RETENTION_MAX_COUNT, PRE_PROGRAM_RETENTION_MS, PRE_PROGRAM_TOOL_TRAILER,
+    PreProgramCaptureReport, PreProgramCaptureRequest, PreProgramSnapshot, RepoSnapshotOutcome,
+    RestoredPreProgramSnapshot, sanitize_tool_label,
+};
 pub use restore::{RestoreCheckpointError, RestoredCheckpoint};
 pub use restore_plan::CheckpointPlanError;
 pub use restore_plan_ops::{CheckpointRestoreApplied, stale_plan_refusal};
