@@ -236,9 +236,22 @@ mod tests {
     async fn bounded_frame_reader_rejects_newline_less_oversized_stream() {
         let exact = format!("{}\n", "a".repeat(32));
         let mut r = tokio::io::BufReader::with_capacity(8, exact.as_bytes());
-        assert_eq!(read_frame_bounded(&mut r, 32, 128).await.unwrap().unwrap().len(), 33);
+        assert_eq!(
+            read_frame_bounded(&mut r, 32, 128)
+                .await
+                .unwrap()
+                .unwrap()
+                .len(),
+            33
+        );
         let overflow = "x".repeat(33);
         let mut r = tokio::io::BufReader::with_capacity(8, overflow.as_bytes());
-        assert_eq!(read_frame_bounded(&mut r, 32, 128).await.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            read_frame_bounded(&mut r, 32, 128)
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
     }
 }

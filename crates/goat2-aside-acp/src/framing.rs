@@ -55,11 +55,21 @@ mod tests {
     async fn rejects_newline_less_oversized_stdin_frames() {
         let exact = format!("{}\n", "a".repeat(32));
         let mut r = tokio::io::BufReader::with_capacity(8, exact.as_bytes());
-        assert_eq!(read_bounded_line_with_cap(&mut r, 32).await.unwrap().unwrap().len(), 32);
+        assert_eq!(
+            read_bounded_line_with_cap(&mut r, 32)
+                .await
+                .unwrap()
+                .unwrap()
+                .len(),
+            32
+        );
         let overflow = "x".repeat(33);
         let mut r = tokio::io::BufReader::with_capacity(8, overflow.as_bytes());
         assert_eq!(
-            read_bounded_line_with_cap(&mut r, 32).await.unwrap_err().kind(),
+            read_bounded_line_with_cap(&mut r, 32)
+                .await
+                .unwrap_err()
+                .kind(),
             std::io::ErrorKind::InvalidData
         );
     }

@@ -269,7 +269,10 @@ mod tests {
     fn payload_free_auth_probes_and_benign_summaries_are_detected() {
         assert!(is_payload_free_auth_probe("authenticate", &Value::Null));
         assert!(is_payload_free_auth_probe("authenticate", &json!({})));
-        assert!(is_payload_free_auth_probe("auth/login", &json!({"methodId": null})));
+        assert!(is_payload_free_auth_probe(
+            "auth/login",
+            &json!({"methodId": null})
+        ));
         assert!(!is_payload_free_auth_probe(
             "authenticate",
             &json!({"methodId": "oauth"})
@@ -278,36 +281,68 @@ mod tests {
 
         assert!(is_benign_internal_summary("post_turn_summary"));
         assert!(is_benign_internal_summary("task_summary"));
-        assert!(is_benign_summary_log_line("WARN failed to write post_turn_summary"));
-        assert!(is_benign_summary_log_line("task_summary skipped: empty turn"));
+        assert!(is_benign_summary_log_line(
+            "WARN failed to write post_turn_summary"
+        ));
+        assert!(is_benign_summary_log_line(
+            "task_summary skipped: empty turn"
+        ));
         assert!(!is_benign_summary_log_line("fatal transport error"));
     }
 
     #[tokio::test]
     async fn generalized_quota_status_idempotent_updates_minus_32003_probes_and_benign_summaries() {
-        use futures::StreamExt;
         use super::super::test_support::*;
-        let (shared, _events) = test_shared_with(None, Some(InitializeInfo { protocol_version: 2, quota: true, ..Default::default() }));
+        use futures::StreamExt;
+        let (shared, _events) = test_shared_with(
+            None,
+            Some(InitializeInfo {
+                protocol_version: 2,
+                quota: true,
+                ..Default::default()
+            }),
+        );
         let (conn, _driver) = super::super::rewind::tests::mock_conn(|method, _| async move {
-            Ok(if method == "quota/status" { json!({"pools": [{"poolId": "plan", "label": "Plan"}]}) } else { json!({}) })
-        }).await;
+            Ok(if method == "quota/status" {
+                json!({"pools": [{"poolId": "plan", "label": "Plan"}]})
+            } else {
+                json!({})
+            })
+        })
+        .await;
         let _ = shared.conn.set(conn);
-        let session = AcpSession { shared: Arc::clone(&shared) };
+        let session = AcpSession {
+            shared: Arc::clone(&shared),
+        };
         let snap = session.quota_status().await.unwrap().expect("snapshot");
         assert_eq!(snap.pools.len(), 1);
-        assert!(!shared.apply_quota_snapshot(&json!({"pools": [{"poolId": "plan", "label": "Plan"}]})));
-        assert!(shared.apply_quota_snapshot(&json!({"pools": [{"poolId": "plan", "label": "Updated"}]})));
-        assert_eq!(session.quota_snapshot().unwrap().pools[0]["label"], "Updated");
+        assert!(
+            !shared.apply_quota_snapshot(&json!({"pools": [{"poolId": "plan", "label": "Plan"}]}))
+        );
+        assert!(
+            shared
+                .apply_quota_snapshot(&json!({"pools": [{"poolId": "plan", "label": "Updated"}]}))
+        );
+        assert_eq!(
+            session.quota_snapshot().unwrap().pools[0]["label"],
+            "Updated"
+        );
 
         let err = PromptError {
             code: crate::usage_limit::ACP_QUOTA_EXCEEDED_CODE,
             message: "Quota exceeded".into(),
             data: Some(json!({"poolId": "plan", "resetsAt": "2027-01-02T00:00:00Z"})),
         };
-        let limit = crate::usage_limit::classify_prompt_usage_limit("ACP agent", &err, &[]).expect("-32003");
+        let limit = crate::usage_limit::classify_prompt_usage_limit("ACP agent", &err, &[])
+            .expect("-32003");
         assert_eq!(limit.1.as_deref(), Some("2027-01-02T00:00:00Z"));
-        let signal = crate::usage_limit::prompt_account_signal("acpRegistry", &err, false, Some(&limit), 0).expect("signal");
-        assert_eq!(signal.code, Some(goat2_engine_api::AccountErrorCode::UsageLimit));
+        let signal =
+            crate::usage_limit::prompt_account_signal("acpRegistry", &err, false, Some(&limit), 0)
+                .expect("signal");
+        assert_eq!(
+            signal.code,
+            Some(goat2_engine_api::AccountErrorCode::UsageLimit)
+        );
 
         for method in ["authenticate", "auth/login"] {
             let (responder, mut lines) = test_responder(method, json!({})).await;
@@ -317,10 +352,14 @@ mod tests {
         }
 
         let mut tail = crate::stderr::StderrTail::default();
-        tail.push(b"ERROR failed to write post_turn_summary\nERROR task_summary skipped\nreal error\n");
+        tail.push(
+            b"ERROR failed to write post_turn_summary\nERROR task_summary skipped\nreal error\n",
+        );
         assert_eq!(tail.text(), "real error");
         assert_eq!(
-            crate::agents::antigravity_recovery::classify_stderr_line("E0101 00:00:00 1 rpc.cc:1] post_turn_summary stream failed"),
+            crate::agents::antigravity_recovery::classify_stderr_line(
+                "E0101 00:00:00 1 rpc.cc:1] post_turn_summary stream failed"
+            ),
             StderrLine::Ignore
         );
     }

@@ -226,9 +226,10 @@ impl super::Shared {
     /// Deliver one live `session/update` through `call_records`, flavor normalization, and
     /// projection (shared by live notifications and FIFO v2 resume drain).
     pub(super) fn deliver_live_session_update(self: &Arc<Self>, params: Value) {
-        if let (Some(session), Some(update)) =
-            (super::text_field(&params, "sessionId"), params.get("update"))
-        {
+        if let (Some(session), Some(update)) = (
+            super::text_field(&params, "sessionId"),
+            params.get("update"),
+        ) {
             let flavor = Arc::clone(&self.flavor);
             let extra_goat_tools = self.strict_mcp_only_tools.as_deref().unwrap_or(&[]);
             self.state().call_records.observe_with_extra_goat_tools(
@@ -345,13 +346,16 @@ impl super::Shared {
             && let Some(cursor_id) = super::text_field(update, "cursorId")
                 .or_else(|| super::text_field(params, "cursorId"))
         {
-            state.cursor_sequences.entry(cursor_id).or_insert(update_seq);
+            state
+                .cursor_sequences
+                .entry(cursor_id)
+                .or_insert(update_seq);
         }
         if kind == "subagent_update"
             && let Some(child_id) = super::text_field(update, "sessionId")
         {
-            let parent_id = super::text_field(update, "parentSessionId")
-                .or_else(|| session.map(str::to_owned));
+            let parent_id =
+                super::text_field(update, "parentSessionId").or_else(|| session.map(str::to_owned));
             state
                 .subagents
                 .note_child_first_update(&child_id, parent_id.as_deref(), update_seq);
@@ -407,18 +411,40 @@ mod tests {
     fn replay_complete_alone_never_activates_and_full_replay_drops_pre_marker_history() {
         let mut state = V2ResumeState::default();
         state.begin("s1".into(), false);
-        assert_eq!(state.on_update(&text_update("old")), ResumeUpdateAction::DropReplay);
-        assert_eq!(state.on_update(&json!({"sessionId": "s1", "update": {"sessionUpdate": "replay_complete"}})), ResumeUpdateAction::ReplayMarker);
+        assert_eq!(
+            state.on_update(&text_update("old")),
+            ResumeUpdateAction::DropReplay
+        );
+        assert_eq!(
+            state.on_update(
+                &json!({"sessionId": "s1", "update": {"sessionUpdate": "replay_complete"}})
+            ),
+            ResumeUpdateAction::ReplayMarker
+        );
         assert!(!state.is_activated() && state.replay_complete_seen());
-        assert_eq!(state.on_update(&text_update("live-1")), ResumeUpdateAction::Held);
+        assert_eq!(
+            state.on_update(&text_update("live-1")),
+            ResumeUpdateAction::Held
+        );
         assert_eq!(state.on_success(), vec![text_update("live-1")]);
         assert!(state.is_activated());
 
         // Full replay on an active session drops unmarked pre-marker history and holds post-marker live.
         state.begin_full_replay("s1".into(), true);
-        assert_eq!(state.on_update(&text_update("history")), ResumeUpdateAction::DropReplay);
-        assert_eq!(state.on_update(&json!({"sessionId": "s1", "update": {"sessionUpdate": "replay_complete"}})), ResumeUpdateAction::ReplayMarker);
-        assert_eq!(state.on_update(&text_update("after")), ResumeUpdateAction::Held);
+        assert_eq!(
+            state.on_update(&text_update("history")),
+            ResumeUpdateAction::DropReplay
+        );
+        assert_eq!(
+            state.on_update(
+                &json!({"sessionId": "s1", "update": {"sessionUpdate": "replay_complete"}})
+            ),
+            ResumeUpdateAction::ReplayMarker
+        );
+        assert_eq!(
+            state.on_update(&text_update("after")),
+            ResumeUpdateAction::Held
+        );
         assert_eq!(state.on_success(), vec![text_update("after")]);
     }
 
@@ -426,32 +452,78 @@ mod tests {
     async fn request_session_resume_failure_and_drop_never_deadlock_or_wedge() {
         use super::super::{EngineEvent, InitializeInfo, Pending, test_support::*};
         // 1. Inactive failure through request_session_resume: no deadlock, cancels pending, discards held.
-        let (shared, mut events) = test_shared_with(None, Some(InitializeInfo { protocol_version: 2, session_resume: true, ..Default::default() }));
+        let (shared, mut events) = test_shared_with(
+            None,
+            Some(InitializeInfo {
+                protocol_version: 2,
+                session_resume: true,
+                ..Default::default()
+            }),
+        );
         let (conn, _driver) = super::super::rewind::tests::mock_conn(|_, _| async {
-            Err(agent_client_protocol::Error::new(-32002, "session not found"))
-        }).await;
+            Err(agent_client_protocol::Error::new(
+                -32002,
+                "session not found",
+            ))
+        })
+        .await;
         let _ = shared.conn.set(conn);
         let (responder, _lines) = test_responder("session/request_permission", json!({})).await;
-        shared.state().pending.insert("perm:1".into(), Pending::Permission {
-            responder: responder.into(), options: vec![], identity: None,
-            shown_command: None, suppress_session: false, execute_turn: None, computer: None,
-        });
-        let err = shared.request_session_resume("session/resume", json!({"sessionId": "sess-1"}), std::time::Duration::from_secs(2), None, true, "sess-1").await;
-        assert!(err.is_err() && !shared.state().v2_resume.is_activated() && !shared.state().v2_resume.is_in_flight());
+        shared.state().pending.insert(
+            "perm:1".into(),
+            Pending::Permission {
+                responder: responder.into(),
+                options: vec![],
+                identity: None,
+                shown_command: None,
+                suppress_session: false,
+                execute_turn: None,
+                computer: None,
+            },
+        );
+        let err = shared
+            .request_session_resume(
+                "session/resume",
+                json!({"sessionId": "sess-1"}),
+                std::time::Duration::from_secs(2),
+                None,
+                true,
+                "sess-1",
+            )
+            .await;
+        assert!(
+            err.is_err()
+                && !shared.state().v2_resume.is_activated()
+                && !shared.state().v2_resume.is_in_flight()
+        );
         let closed: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-        assert!(closed.iter().any(|e| matches!(e, EngineEvent::RequestClosed { key } if key == "perm:1")));
+        assert!(
+            closed
+                .iter()
+                .any(|e| matches!(e, EngineEvent::RequestClosed { key } if key == "perm:1"))
+        );
 
         // 2. Active failure through request_session_resume: flushes held live updates in FIFO order.
-        let (shared, mut events) = test_shared_with(None, Some(InitializeInfo { protocol_version: 2, session_resume: true, ..Default::default() }));
+        let (shared, mut events) = test_shared_with(
+            None,
+            Some(InitializeInfo {
+                protocol_version: 2,
+                session_resume: true,
+                ..Default::default()
+            }),
+        );
         let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
         let gate_rx = Arc::new(tokio::sync::Mutex::new(Some(gate_rx)));
         let (conn, _driver) = super::super::rewind::tests::mock_conn(move |_, _| {
             let gate_rx = Arc::clone(&gate_rx);
             async move {
-                if let Some(rx) = gate_rx.lock().await.take() { let _ = rx.await; }
+                if let Some(rx) = gate_rx.lock().await.take() {
+                    let _ = rx.await;
+                }
                 Err(agent_client_protocol::Error::new(-32002, "resume failed"))
             }
-        }).await;
+        })
+        .await;
         let _ = shared.conn.set(conn);
         {
             let mut st = shared.state();
@@ -460,9 +532,20 @@ mod tests {
         }
         let shared_req = Arc::clone(&shared);
         let req = tokio::spawn(async move {
-            shared_req.request_session_resume("session/resume", json!({"sessionId": "sess-1"}), std::time::Duration::from_secs(2), None, true, "sess-1").await
+            shared_req
+                .request_session_resume(
+                    "session/resume",
+                    json!({"sessionId": "sess-1"}),
+                    std::time::Duration::from_secs(2),
+                    None,
+                    true,
+                    "sess-1",
+                )
+                .await
         });
-        while !shared.state().v2_resume.is_in_flight() { tokio::task::yield_now().await; }
+        while !shared.state().v2_resume.is_in_flight() {
+            tokio::task::yield_now().await;
+        }
         for chunk in ["first-", "second"] {
             shared.on_notification("session/update", json!({"sessionId": "sess-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}}}));
         }
@@ -470,20 +553,39 @@ mod tests {
         let _ = gate_tx.send(());
         assert!(req.await.unwrap().is_err());
         let deltas: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
-            .filter_map(|e| match e { EngineEvent::TextDelta { text, .. } => Some(text), _ => None })
+            .filter_map(|e| match e {
+                EngineEvent::TextDelta { text, .. } => Some(text),
+                _ => None,
+            })
             .collect();
         assert_eq!(deltas, vec!["first-", "second"]);
 
         // 3. Dropped/timed-out request_session_resume clears in_flight via drop guard.
-        let (shared, _events) = test_shared_with(None, Some(InitializeInfo { protocol_version: 2, session_resume: true, ..Default::default() }));
+        let (shared, _events) = test_shared_with(
+            None,
+            Some(InitializeInfo {
+                protocol_version: 2,
+                session_resume: true,
+                ..Default::default()
+            }),
+        );
         let (conn, _driver) = super::super::rewind::tests::mock_conn(|_, _| async {
             std::future::pending::<Result<Value, agent_client_protocol::Error>>().await
-        }).await;
+        })
+        .await;
         let _ = shared.conn.set(conn);
         let timed = tokio::time::timeout(
             std::time::Duration::from_millis(20),
-            shared.request_session_resume("session/resume", json!({"sessionId": "sess-1"}), std::time::Duration::from_secs(5), None, true, "sess-1"),
-        ).await;
+            shared.request_session_resume(
+                "session/resume",
+                json!({"sessionId": "sess-1"}),
+                std::time::Duration::from_secs(5),
+                None,
+                true,
+                "sess-1",
+            ),
+        )
+        .await;
         assert!(timed.is_err());
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
@@ -497,6 +599,9 @@ mod tests {
         assert!(!turn.consumes_echoed_prompt("user_message", &json!({"sessionUpdate": "user_message", "messageId": "msg-other", "content": [{"type": "text", "text": "hello"}]})));
         turn.accept_fresh_message_id = true;
         assert!(turn.consumes_echoed_prompt("user_message", &json!({"sessionUpdate": "user_message", "messageId": "msg-fresh", "content": [{"type": "text", "text": "hello"}]})));
-        assert_eq!(turn.consumed_prompt_message_id.as_deref(), Some("msg-fresh"));
+        assert_eq!(
+            turn.consumed_prompt_message_id.as_deref(),
+            Some("msg-fresh")
+        );
     }
 }

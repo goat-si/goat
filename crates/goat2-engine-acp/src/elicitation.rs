@@ -7,7 +7,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use goat2_contracts::{UserInputOption, UserInputQuestion};
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
+
+#[path = "elicitation_numbers.rs"]
+mod numbers;
 
 /// Synthetic question ID for zero-field form elicitations rendered as Allow/Deny.
 pub const ZERO_FIELD_CONFIRM_ID: &str = "__confirm";
@@ -250,124 +253,6 @@ fn required_ids(schema: Option<&Map<String, Value>>) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Parse a strict decimal number or integer string (no hex/octal/binary prefixes, no
-/// non-ASCII/underscore separators, and no fractional notation or rounding for integers).
-fn parse_strict_decimal_str(raw: &str, integer: bool) -> Option<Number> {
-    let text = raw.trim();
-    let unsigned_part = text.strip_prefix('-').unwrap_or(text);
-    if unsigned_part.is_empty()
-        || unsigned_part.starts_with('+')
-        || matches!(unsigned_part.get(..2), Some("0x" | "0X" | "0o" | "0O" | "0b" | "0B"))
-    {
-        return None;
-    }
-    if integer {
-        if unsigned_part.bytes().all(|b| b.is_ascii_digit()) {
-            return text.parse::<i64>().map(Number::from).ok().or_else(|| text.parse::<u64>().map(Number::from).ok());
-        }
-        let (mantissa, exp) = unsigned_part.split_once(['e', 'E'])?;
-        let exp = exp.strip_prefix('+').unwrap_or(exp);
-        if mantissa.is_empty() || exp.is_empty() || !mantissa.bytes().all(|b| b.is_ascii_digit()) || !exp.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let exp_u32: u32 = exp.parse().ok()?;
-        let trimmed = mantissa.trim_start_matches('0');
-        if trimmed.is_empty() {
-            return Some(Number::from(0));
-        }
-        if exp_u32 == 0 {
-            let signed = if text.starts_with('-') { format!("-{trimmed}") } else { trimmed.to_owned() };
-            return signed.parse::<i64>().map(Number::from).ok()
-                .or_else(|| (!text.starts_with('-')).then(|| trimmed.parse::<u64>().map(Number::from).ok()).flatten());
-        }
-        if trimmed.trim_end_matches('0').parse::<u64>().ok()? > 9_007_199_254_740_991 {
-            return None;
-        }
-        let parsed = text.parse::<f64>().ok()?;
-        if !parsed.is_finite() || parsed.fract() != 0.0 {
-            return None;
-        }
-        return if parsed >= i64::MIN as f64 && parsed < i64::MAX as f64 {
-            Some(Number::from(parsed as i64))
-        } else {
-            Number::from_f64(parsed)
-        };
-    }
-
-    // Strict decimal floating-point grammar: `^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`.
-    let (mantissa, exp_part) = match unsigned_part
-        .find(['e', 'E'])
-        .map(|idx| (&unsigned_part[..idx], Some(&unsigned_part[idx + 1..])))
-    {
-        Some((m, e)) => (m, e),
-        None => (unsigned_part, None),
-    };
-    let mantissa_ok = match mantissa.split_once('.') {
-        Some((whole, frac)) => {
-            !whole.is_empty()
-                && !frac.is_empty()
-                && whole.bytes().all(|b| b.is_ascii_digit())
-                && frac.bytes().all(|b| b.is_ascii_digit())
-        }
-        None => !mantissa.is_empty() && mantissa.bytes().all(|b| b.is_ascii_digit()),
-    };
-    if !mantissa_ok {
-        return None;
-    }
-    if let Some(exp) = exp_part {
-        let exp_digits = exp
-            .strip_prefix('+')
-            .or_else(|| exp.strip_prefix('-'))
-            .unwrap_or(exp);
-        if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-    }
-    if !text.contains(['.', 'e', 'E']) {
-        if let Ok(value) = text.parse::<i64>() {
-            return Some(Number::from(value));
-        }
-        if let Ok(value) = text.parse::<u64>() {
-            return Some(Number::from(value));
-        }
-    }
-    let parsed = text.parse::<f64>().ok()?;
-    parsed
-        .is_finite()
-        .then(|| Number::from_f64(parsed))
-        .flatten()
-}
-
-/// v1 `typedAnswer` for numbers (elicitationForm.ts:153-161): a strict decimal finite number,
-/// and for integer fields only an exact whole integer with no hex/octal/binary prefixes or
-/// fractional rounding.
-fn number_answer(answer: &Value, integer: bool) -> Option<Number> {
-    match answer {
-        Value::Number(number) => {
-            if number.is_i64() || number.is_u64() {
-                return Some(number.clone());
-            }
-            let parsed = number.as_f64()?;
-            if !parsed.is_finite() {
-                return None;
-            }
-            if integer {
-                // Only accept whole scientific-magnitude floats outside 64-bit integer range
-                // (e.g. `1e20`); reject fractional JSON floats like `1.5` or `1.0`.
-                if parsed.fract() == 0.0
-                    && (parsed > u64::MAX as f64 || parsed < i64::MIN as f64)
-                {
-                    return Number::from_f64(parsed);
-                }
-                return None;
-            }
-            Number::from_f64(parsed)
-        }
-        Value::String(text) => parse_strict_decimal_str(text, integer),
-        _ => None,
-    }
-}
-
 fn typed_answer(field: &Field, answer: &Value) -> Option<Value> {
     match field {
         Field::Text {
@@ -389,7 +274,7 @@ fn typed_answer(field: &Field, answer: &Value) -> Option<Value> {
             Value::String(s) if s == "false" => Some(Value::Bool(false)),
             _ => None,
         },
-        Field::Number { integer } => number_answer(answer, *integer).map(Value::Number),
+        Field::Number { integer } => numbers::number_answer(answer, *integer).map(Value::Number),
         Field::Choice { values } => answer
             .as_str()
             .filter(|s| values.contains(*s))
@@ -940,14 +825,47 @@ mod tests {
     #[test]
     fn strict_elicitation_zero_field_unicode_scalar_decimal_and_blank_optional() {
         use goat2_contracts::RequestOutcome;
-        let zero = parse_elicitation_form(&json!({"type": "object", "properties": {}}), "Approve?", false).expect("zero");
-        assert!(zero.is_zero_field() && zero.questions[0].options[0].label == "Allow" && zero.questions[0].options[1].label == "Deny");
-        assert_eq!(zero.resolve_response(RequestOutcome::Accept, None), json!({"action": "accept", "content": {}}));
-        assert_eq!(zero.resolve_response(RequestOutcome::Answered, json!({"__confirm": "allow"}).as_object()), json!({"action": "accept", "content": {}}));
-        assert_eq!(zero.resolve_response(RequestOutcome::Answered, json!({"__confirm": "deny"}).as_object()), json!({"action": "decline"}));
-        assert_eq!(zero.resolve_response(RequestOutcome::Answered, None), json!({"action": "cancel"}));
-        assert_eq!(zero.resolve_response(RequestOutcome::Decline, None), json!({"action": "decline"}));
-        assert_eq!(zero.resolve_response(RequestOutcome::Cancel, None), json!({"action": "cancel"}));
+        let zero = parse_elicitation_form(
+            &json!({"type": "object", "properties": {}}),
+            "Approve?",
+            false,
+        )
+        .expect("zero");
+        assert!(
+            zero.is_zero_field()
+                && zero.questions[0].options[0].label == "Allow"
+                && zero.questions[0].options[1].label == "Deny"
+        );
+        assert_eq!(
+            zero.resolve_response(RequestOutcome::Accept, None),
+            json!({"action": "accept", "content": {}})
+        );
+        assert_eq!(
+            zero.resolve_response(
+                RequestOutcome::Answered,
+                json!({"__confirm": "allow"}).as_object()
+            ),
+            json!({"action": "accept", "content": {}})
+        );
+        assert_eq!(
+            zero.resolve_response(
+                RequestOutcome::Answered,
+                json!({"__confirm": "deny"}).as_object()
+            ),
+            json!({"action": "decline"})
+        );
+        assert_eq!(
+            zero.resolve_response(RequestOutcome::Answered, None),
+            json!({"action": "cancel"})
+        );
+        assert_eq!(
+            zero.resolve_response(RequestOutcome::Decline, None),
+            json!({"action": "decline"})
+        );
+        assert_eq!(
+            zero.resolve_response(RequestOutcome::Cancel, None),
+            json!({"action": "cancel"})
+        );
 
         let form = parse_elicitation_form(
             &json!({"type": "object", "properties": {
@@ -958,19 +876,56 @@ mod tests {
             }, "required": ["tag", "count"]}),
             "Fill",
             false,
-        ).expect("form");
-        let ok = form.content(json!({"tag": "🔥🎉", "note": "  ", "count": "42", "ratio": "2.75"}).as_object().unwrap()).expect("ok");
+        )
+        .expect("form");
+        let ok = form
+            .content(
+                json!({"tag": "🔥🎉", "note": "  ", "count": "42", "ratio": "2.75"})
+                    .as_object()
+                    .unwrap(),
+            )
+            .expect("ok");
         assert_eq!(ok.get("tag"), Some(&json!("🔥🎉")));
         assert!(ok.get("note").is_none());
         assert_eq!(ok.get("count"), Some(&json!(42)));
         assert_eq!(ok.get("ratio"), Some(&json!(2.75)));
-        assert!(form.content(json!({"tag": "🔥🎉✨", "count": "1"}).as_object().unwrap()).is_none());
-        assert!(form.content(json!({"tag": "ab", "note": "hi", "count": "1"}).as_object().unwrap()).is_none());
-        for bad_int in ["0x10", "0o10", "0b10", "1.0", "1.5", "1.00000000000000001", "9007199254740993e1"] {
-            assert!(form.content(json!({"tag": "ab", "count": bad_int}).as_object().unwrap()).is_none(), "{bad_int}");
+        assert!(
+            form.content(json!({"tag": "🔥🎉✨", "count": "1"}).as_object().unwrap())
+                .is_none()
+        );
+        assert!(
+            form.content(
+                json!({"tag": "ab", "note": "hi", "count": "1"})
+                    .as_object()
+                    .unwrap()
+            )
+            .is_none()
+        );
+        for bad_int in [
+            "0x10",
+            "0o10",
+            "0b10",
+            "1.0",
+            "1.5",
+            "1.00000000000000001",
+            "9007199254740993e1",
+        ] {
+            assert!(
+                form.content(json!({"tag": "ab", "count": bad_int}).as_object().unwrap())
+                    .is_none(),
+                "{bad_int}"
+            );
         }
         for bad_num in ["0x10", "0o77", "0b101", "NaN", "Infinity"] {
-            assert!(form.content(json!({"tag": "ab", "count": "1", "ratio": bad_num}).as_object().unwrap()).is_none(), "{bad_num}");
+            assert!(
+                form.content(
+                    json!({"tag": "ab", "count": "1", "ratio": bad_num})
+                        .as_object()
+                        .unwrap()
+                )
+                .is_none(),
+                "{bad_num}"
+            );
         }
     }
 }

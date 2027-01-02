@@ -967,25 +967,31 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_flushes_queued_messages_and_sends_explicit_ws_close_1000_or_1011() {
-        for (status, want_code) in [("completed", CloseCode::Normal), ("failed", CloseCode::Error)] {
+        for (status, want) in [
+            ("completed", CloseCode::Normal),
+            ("failed", CloseCode::Error),
+        ] {
             let sent = Arc::new(std::sync::Mutex::new(Vec::<Message>::new()));
-            let sink = Box::pin(futures_util::sink::unfold(Arc::clone(&sent), |sent, msg: Message| async move {
-                sent.lock().unwrap().push(msg);
-                Ok::<_, WsError>(sent)
-            }));
-            let turn_end = Message::Text(
-                json!({"t": "event", "event": {"kind": "turnEnd", "status": status, "reason": "boom"}})
-                    .to_string()
-                    .into(),
-            );
+            let sink = Box::pin(futures_util::sink::unfold(
+                Arc::clone(&sent),
+                |sent, msg: Message| async move {
+                    sent.lock().unwrap().push(msg);
+                    Ok::<_, WsError>(sent)
+                },
+            ));
+            let end = json!({"t": "event", "event": {"kind": "turnEnd", "status": status, "reason": "boom"}});
+            let stream =
+                futures_util::stream::iter(vec![Ok(Message::Text(end.to_string().into()))]);
             let (_cancel, cancel_rx) = watch::channel(false);
             let res = client(DEFAULT_ASIDE_API_URL.to_owned())
-                .follow_turn(request(cancel_rx), sink, futures_util::stream::iter(vec![Ok(turn_end)]))
+                .follow_turn(request(cancel_rx), sink, stream)
                 .await;
             assert_eq!(res.is_ok(), status == "completed");
             let frames = sent.lock().unwrap();
-            assert!(frames.len() >= 3 && matches!(frames[0], Message::Text(_)) && matches!(frames[1], Message::Text(_)));
-            assert!(matches!(frames.last(), Some(Message::Close(Some(c))) if c.code == want_code));
+            assert!(
+                frames.len() >= 3 && matches!(&frames[..2], [Message::Text(_), Message::Text(_)])
+            );
+            assert!(matches!(frames.last(), Some(Message::Close(Some(c))) if c.code == want));
         }
     }
 }

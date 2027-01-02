@@ -157,19 +157,27 @@ mod tests {
     #[test]
     fn rejects_unsafe_numeric_ids_and_preserves_number_vs_string_distinction() {
         assert_eq!(
-            check_inbound_v2_request_id(r#"{"jsonrpc":"2.0","id":9007199254740991,"method":"ping"}"#),
+            check_inbound_v2_request_id(
+                r#"{"jsonrpc":"2.0","id":9007199254740991,"method":"ping"}"#
+            ),
             RequestIdCheck::Valid
         );
         assert_eq!(
-            check_inbound_v2_request_id(r#"{"jsonrpc":"2.0","id":-9007199254740991,"method":"ping"}"#),
+            check_inbound_v2_request_id(
+                r#"{"jsonrpc":"2.0","id":-9007199254740991,"method":"ping"}"#
+            ),
             RequestIdCheck::Valid
         );
         assert_eq!(
-            check_inbound_v2_request_id(r#"{"jsonrpc":"2.0","id":9007199254740992,"method":"ping"}"#),
+            check_inbound_v2_request_id(
+                r#"{"jsonrpc":"2.0","id":9007199254740992,"method":"ping"}"#
+            ),
             RequestIdCheck::UnsafeNumericId
         );
         assert_eq!(
-            check_inbound_v2_request_id(r#"{"jsonrpc":"2.0","id":-9007199254740992,"method":"ping"}"#),
+            check_inbound_v2_request_id(
+                r#"{"jsonrpc":"2.0","id":-9007199254740992,"method":"ping"}"#
+            ),
             RequestIdCheck::UnsafeNumericId
         );
         assert_eq!(
@@ -177,7 +185,9 @@ mod tests {
             RequestIdCheck::UnsafeNumericId
         );
         assert_eq!(
-            check_inbound_v2_request_id(r#"{"jsonrpc":"2.0","id":"9007199254740992","method":"ping"}"#),
+            check_inbound_v2_request_id(
+                r#"{"jsonrpc":"2.0","id":"9007199254740992","method":"ping"}"#
+            ),
             RequestIdCheck::Valid
         );
         let num = TypedJsonRpcId::from_value(&json!(1), true).unwrap();
@@ -198,10 +208,8 @@ mod tests {
         assert!(validate_mcp_server_entry(&json!({"type": "stdio", "command": "x"})).is_ok());
 
         assert!(
-            validate_config_option_entry(
-                &json!({"id": "v", "type": "_slider", "currentValue": 3})
-            )
-            .is_ok()
+            validate_config_option_entry(&json!({"id": "v", "type": "_slider", "currentValue": 3}))
+                .is_ok()
         );
         assert!(validate_config_option_entry(&json!({"id": "v", "type": "_slider"})).is_err());
         assert!(
@@ -230,9 +238,17 @@ mod tests {
             None,
         )
         .expect("setup");
-        let ids: Vec<&str> = setup.config_options.iter().filter_map(crate::wire::config_option_id).collect();
+        let ids: Vec<&str> = setup
+            .config_options
+            .iter()
+            .filter_map(crate::wire::config_option_id)
+            .collect();
         assert_eq!(ids, vec!["good", "model"]);
-        let mcp_names: Vec<&str> = setup.mcp_servers.iter().filter_map(|s| s.get("name").and_then(Value::as_str)).collect();
+        let mcp_names: Vec<&str> = setup
+            .mcp_servers
+            .iter()
+            .filter_map(|s| s.get("name").and_then(Value::as_str))
+            .collect();
         assert_eq!(mcp_names, vec!["valid-custom", "local"]);
 
         let (shared, _events) = super::super::test_support::test_shared();
@@ -240,7 +256,12 @@ mod tests {
             "session/update",
             json!({"sessionId": "sess-1", "update": {"sessionUpdate": "config_option_update", "configOptions": [{"id": "bad", "type": "_custom"}, {"id": "ok", "type": "_custom", "currentValue": "x"}]}}),
         );
-        let kept: Vec<String> = shared.state().config_options.iter().filter_map(|o| crate::wire::config_option_id(o).map(str::to_owned)).collect();
+        let kept: Vec<String> = shared
+            .state()
+            .config_options
+            .iter()
+            .filter_map(|o| crate::wire::config_option_id(o).map(str::to_owned))
+            .collect();
         assert_eq!(kept, vec!["ok"]);
     }
 }

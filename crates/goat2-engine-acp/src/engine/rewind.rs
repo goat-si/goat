@@ -83,7 +83,8 @@ pub(crate) fn is_mcp_command_path_refusal(error: &agent_client_protocol::Error) 
         None => error.message.clone(),
     }
     .to_ascii_lowercase();
-    let mentions_mcp = text.contains("mcp") || text.contains("mcpservers") || text.contains("command");
+    let mentions_mcp =
+        text.contains("mcp") || text.contains("mcpservers") || text.contains("command");
     let mentions_path_issue = text.contains("absolute path")
         || text.contains("must be absolute")
         || text.contains("not absolute")
@@ -258,9 +259,7 @@ impl Shared {
                     active_background_work: self.active_background_work(),
                 })
             }
-            Err(error)
-                if error.code == agent_client_protocol::ErrorCode::INVALID_PARAMS =>
-            {
+            Err(error) if error.code == agent_client_protocol::ErrorCode::INVALID_PARAMS => {
                 self.resume_with_full_replay(&session_id).await?;
                 Ok(RewindOutcome::ReplayedFromStart {
                     session_id,
@@ -409,10 +408,12 @@ pub(crate) fn parse_thread_read_metadata(response: &Value) -> (Option<String>, O
 pub(super) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::*;
     use super::super::test_support::*;
+    use super::*;
 
-    pub(in crate::engine) async fn mock_conn<F, Fut>(handler: F) -> (Conn, tokio::task::JoinHandle<()>)
+    pub(in crate::engine) async fn mock_conn<F, Fut>(
+        handler: F,
+    ) -> (Conn, tokio::task::JoinHandle<()>)
     where
         F: Fn(String, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Value, agent_client_protocol::Error>> + Send + 'static,
@@ -423,9 +424,17 @@ pub(super) mod tests {
         let handler = Arc::new(handler);
         let server = tokio::spawn(async move {
             while let Some(line) = c2s_rx.next().await {
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-                let Some(id) = msg.get("id").cloned() else { continue };
-                let method = msg.get("method").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let Some(id) = msg.get("id").cloned() else {
+                    continue;
+                };
+                let method = msg
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
                 let reply = match handler(method, params).await {
                     Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -435,7 +444,8 @@ pub(super) mod tests {
             }
         });
         let incoming = s2c_rx.map(Ok::<String, std::io::Error>);
-        let outgoing = c2s_tx.sink_map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        let outgoing =
+            c2s_tx.sink_map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe));
         let transport = Lines::new(Box::pin(outgoing), Box::pin(incoming));
         let (conn_tx, conn_rx) = oneshot::channel();
         tokio::spawn(async move {
@@ -451,15 +461,25 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn rewind_prunes_post_cursor_children_and_descendants_allows_reuse_and_handles_invalid_cursor() {
-        let (shared, _events) = test_shared_with(None, Some(InitializeInfo { protocol_version: 2, session_rewind: true, ..Default::default() }));
+    async fn rewind_prunes_post_cursor_children_and_descendants_allows_reuse_and_handles_invalid_cursor()
+     {
+        let (shared, _events) = test_shared_with(
+            None,
+            Some(InitializeInfo {
+                protocol_version: 2,
+                session_rewind: true,
+                ..Default::default()
+            }),
+        );
         let resume_params = Arc::new(Mutex::new(None::<Value>));
         let resume_params_seen = Arc::clone(&resume_params);
         let (conn, _driver) = mock_conn(move |method, params| {
             let resume_params = Arc::clone(&resume_params_seen);
             async move {
                 match method.as_str() {
-                    "session/rewind" if params["cursorId"] == "bad-cursor" => Err(agent_client_protocol::Error::invalid_params()),
+                    "session/rewind" if params["cursorId"] == "bad-cursor" => {
+                        Err(agent_client_protocol::Error::invalid_params())
+                    }
                     "session/resume" => {
                         *resume_params.lock().unwrap() = Some(params);
                         Ok(json!({"sessionId": "sess-1"}))
@@ -467,9 +487,11 @@ pub(super) mod tests {
                     _ => Ok(json!({})),
                 }
             }
-        }).await;
+        })
+        .await;
         let _ = shared.conn.set(conn);
-        *shared.setup_mcp_servers.lock().unwrap() = vec![McpServer::Stdio(McpServerStdio::new("goat", "/bin/bridge"))];
+        *shared.setup_mcp_servers.lock().unwrap() =
+            vec![McpServer::Stdio(McpServerStdio::new("goat", "/bin/bridge"))];
         *shared.setup_additional_directories.lock().unwrap() = vec![PathBuf::from("/extra/dir")];
         {
             let mut state = shared.state();
@@ -485,27 +507,79 @@ pub(super) mod tests {
         shared.on_notification("session/update", json!({"sessionId": "sess-1", "cursorId": "c-1", "update": {"sessionUpdate": "cursor_update"}}));
         shared.on_notification("session/update", json!({"sessionId": "sess-1", "update": {"sessionUpdate": "session_info_update", "background": [{"id": "bg-1", "kind": "command", "label": "cargo test"}]}}));
 
-        let keep_seq = shared.state().subagents.child_first_update_seq("child-keep").expect("keep");
-        let pruned_seq = shared.state().subagents.child_first_update_seq("child-prune").expect("prune");
-        let session = AcpSession { shared: Arc::clone(&shared) };
-        let RewindOutcome::Rewound { pruned_children, active_background_work } = session.rewind_session("c-1").await.expect("rewind") else {
+        let keep_seq = shared
+            .state()
+            .subagents
+            .child_first_update_seq("child-keep")
+            .expect("keep");
+        let pruned_seq = shared
+            .state()
+            .subagents
+            .child_first_update_seq("child-prune")
+            .expect("prune");
+        let session = AcpSession {
+            shared: Arc::clone(&shared),
+        };
+        let RewindOutcome::Rewound {
+            pruned_children,
+            active_background_work,
+        } = session.rewind_session("c-1").await.expect("rewind")
+        else {
             panic!("expected Rewound");
         };
         assert_eq!(pruned_children, vec!["child-prune", "grandchild-prune"]);
         assert!(active_background_work.iter().any(|w| w.id == "bg-1"));
-        assert_eq!(shared.state().subagents.child_first_update_seq("child-keep"), Some(keep_seq));
-        assert_eq!(shared.state().subagents.child_first_update_seq("child-prune"), None);
-        assert_eq!(shared.state().subagents.child_first_update_seq("grandchild-prune"), None);
+        assert_eq!(
+            shared
+                .state()
+                .subagents
+                .child_first_update_seq("child-keep"),
+            Some(keep_seq)
+        );
+        assert_eq!(
+            shared
+                .state()
+                .subagents
+                .child_first_update_seq("child-prune"),
+            None
+        );
+        assert_eq!(
+            shared
+                .state()
+                .subagents
+                .child_first_update_seq("grandchild-prune"),
+            None
+        );
 
         shared.on_notification("session/update", json!({"sessionId": "sess-1", "update": {"sessionUpdate": "subagent_update", "sessionId": "child-prune", "title": "Reused", "state": {"state": "running"}}}));
-        assert!(shared.state().subagents.child_first_update_seq("child-prune").unwrap() > pruned_seq);
+        assert!(
+            shared
+                .state()
+                .subagents
+                .child_first_update_seq("child-prune")
+                .unwrap()
+                > pruned_seq
+        );
         // Inbound `session_rewound` notification prunes immediately.
         shared.on_notification("session/update", json!({"sessionId": "sess-1", "update": {"sessionUpdate": "session_rewound", "cursorId": "c-1"}}));
-        assert_eq!(shared.state().subagents.child_first_update_seq("child-prune"), None);
+        assert_eq!(
+            shared
+                .state()
+                .subagents
+                .child_first_update_seq("child-prune"),
+            None
+        );
 
-        let replayed = session.rewind_session("bad-cursor").await.expect("full replay");
+        let replayed = session
+            .rewind_session("bad-cursor")
+            .await
+            .expect("full replay");
         assert!(matches!(replayed, RewindOutcome::ReplayedFromStart { .. }));
-        let sent = resume_params.lock().unwrap().clone().expect("resume params");
+        let sent = resume_params
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("resume params");
         assert_eq!(sent["replayFrom"], json!({"type": "start"}));
         assert_eq!(sent["mcpServers"][0]["name"], json!("goat"));
         assert_eq!(sent["additionalDirectories"][0], json!("/extra/dir"));
@@ -514,7 +588,14 @@ pub(super) mod tests {
     #[tokio::test]
     async fn graceful_teardown_sends_session_close_when_supported_and_force_stop_skips_it() {
         for force in [false, true] {
-            let (shared, _events) = test_shared_with(None, Some(InitializeInfo { protocol_version: 2, session_close: true, ..Default::default() }));
+            let (shared, _events) = test_shared_with(
+                None,
+                Some(InitializeInfo {
+                    protocol_version: 2,
+                    session_close: true,
+                    ..Default::default()
+                }),
+            );
             let closed = Arc::new(AtomicUsize::new(0));
             let closed_seen = Arc::clone(&closed);
             let (conn, _driver) = mock_conn(move |method, params| {
@@ -525,7 +606,8 @@ pub(super) mod tests {
                     }
                     Ok(json!({}))
                 }
-            }).await;
+            })
+            .await;
             let _ = shared.conn.set(conn);
             if force {
                 shared.force_stop("force".into()).await;
@@ -536,41 +618,76 @@ pub(super) mod tests {
             }
         }
         // Concurrent Force stop interrupts a wedged `session/close` drain immediately.
-        let (shared, _events) = test_shared_with(None, Some(InitializeInfo { protocol_version: 2, session_close: true, ..Default::default() }));
+        let (shared, _events) = test_shared_with(
+            None,
+            Some(InitializeInfo {
+                protocol_version: 2,
+                session_close: true,
+                ..Default::default()
+            }),
+        );
         let (entered_tx, entered_rx) = oneshot::channel();
         let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
         let (conn, _driver) = mock_conn(move |method, _| {
             let entered_tx = Arc::clone(&entered_tx);
             async move {
                 if method == "session/close" {
-                    if let Some(tx) = entered_tx.lock().unwrap().take() { let _ = tx.send(()); }
+                    if let Some(tx) = entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
                     std::future::pending::<Result<Value, agent_client_protocol::Error>>().await
                 } else {
                     Ok(json!({}))
                 }
             }
-        }).await;
+        })
+        .await;
         let _ = shared.conn.set(conn);
         let s1 = Arc::clone(&shared);
         let graceful = tokio::spawn(async move { s1.stop("shutdown".into()).await });
         entered_rx.await.expect("close started");
-        tokio::time::timeout(Duration::from_millis(250), shared.force_stop("force".into()))
-            .await
-            .expect("force_stop must interrupt wedged session/close immediately");
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            shared.force_stop("force".into()),
+        )
+        .await
+        .expect("force_stop must interrupt wedged session/close immediately");
         graceful.await.expect("graceful exited");
     }
 
     #[tokio::test]
     async fn custom_agent_interop_mcp_fallback_session_busy_exit_code_and_thread_read_backfill() {
-        assert!(is_mcp_command_path_refusal(&agent_client_protocol::Error::new(-32602, "Invalid mcpServers command: executable path must be an absolute path")));
-        assert!(!is_mcp_command_path_refusal(&agent_client_protocol::Error::new(quota::GATEWAY_INCOMPATIBLE_MODEL_CODE, "mcpServers command absolute path")));
-        let resolved = resolve_bare_mcp_server_commands_with(&[McpServer::Stdio(McpServerStdio::new("fs", "npx").args(vec!["-y".into()]))], |cmd| {
-            (cmd == "npx").then(|| PathBuf::from("/usr/local/bin/npx"))
-        }).expect("resolved");
-        let McpServer::Stdio(stdio) = &resolved[0] else { panic!("expected stdio") };
+        assert!(is_mcp_command_path_refusal(
+            &agent_client_protocol::Error::new(
+                -32602,
+                "Invalid mcpServers command: executable path must be an absolute path"
+            )
+        ));
+        assert!(!is_mcp_command_path_refusal(
+            &agent_client_protocol::Error::new(
+                quota::GATEWAY_INCOMPATIBLE_MODEL_CODE,
+                "mcpServers command absolute path"
+            )
+        ));
+        let resolved = resolve_bare_mcp_server_commands_with(
+            &[McpServer::Stdio(
+                McpServerStdio::new("fs", "npx").args(vec!["-y".into()]),
+            )],
+            |cmd| (cmd == "npx").then(|| PathBuf::from("/usr/local/bin/npx")),
+        )
+        .expect("resolved");
+        let McpServer::Stdio(stdio) = &resolved[0] else {
+            panic!("expected stdio")
+        };
         assert_eq!(stdio.command, PathBuf::from("/usr/local/bin/npx"));
 
-        let (shared, _events) = test_shared_with(None, Some(InitializeInfo { protocol_version: 2, ..Default::default() }));
+        let (shared, _events) = test_shared_with(
+            None,
+            Some(InitializeInfo {
+                protocol_version: 2,
+                ..Default::default()
+            }),
+        );
         let attempts = Arc::new(AtomicUsize::new(0));
         let attempts_seen = Arc::clone(&attempts);
         let (conn, _driver) = mock_conn(move |method, _| {
@@ -586,15 +703,46 @@ pub(super) mod tests {
             }
         }).await;
         let _ = shared.conn.set(conn);
-        shared.request_option_write("session/set_config_option", json!({"sessionId": "sess-1", "configId": "mode", "value": "code"}), Duration::from_secs(5)).await.expect("retried");
+        shared
+            .request_option_write(
+                "session/set_config_option",
+                json!({"sessionId": "sess-1", "configId": "mode", "value": "code"}),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("retried");
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        assert_eq!(crate::items::command_exit_code(Some(&json!({"metadata": {"exit": 42}}))), Some(42));
-        assert_eq!(crate::items::command_exit_code(Some(&json!({"exitCode": 0, "metadata": {"exit": 9}}))), Some(0));
+        assert_eq!(
+            crate::items::command_exit_code(Some(&json!({"metadata": {"exit": 42}}))),
+            Some(42)
+        );
+        assert_eq!(
+            crate::items::command_exit_code(Some(&json!({"exitCode": 0, "metadata": {"exit": 9}}))),
+            Some(0)
+        );
 
-        shared.state().subagents.set_subagent_reasoning_effort("child-1", "high");
-        let session = AcpSession { shared: Arc::clone(&shared) };
-        assert_eq!(session.backfill_subagent_cwd("child-1").await.unwrap().as_deref(), Some("/workspace/sub"));
-        assert_eq!(shared.state().subagents.subagent_reasoning_effort("child-1"), Some("high"));
+        shared
+            .state()
+            .subagents
+            .set_subagent_reasoning_effort("child-1", "high");
+        let session = AcpSession {
+            shared: Arc::clone(&shared),
+        };
+        assert_eq!(
+            session
+                .backfill_subagent_cwd("child-1")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("/workspace/sub")
+        );
+        assert_eq!(
+            shared
+                .state()
+                .subagents
+                .subagent_reasoning_effort("child-1"),
+            Some("high")
+        );
 
         // Per-prompt_seq idempotencyKey: retry reuses key, steer gets a distinct key.
         let turn = active_turn(2, "first");
