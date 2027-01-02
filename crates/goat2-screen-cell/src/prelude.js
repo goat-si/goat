@@ -592,18 +592,8 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
       throw new ScreenError('invalid_argument', 'waitForFunction takes an expression string (not a function); nothing was sent.', true);
     return call('tab_wait_for_function', { expression, ...(typeof options === 'number' ? { timeoutMs: options } : __only('waitForFunction options', options, ['timeoutMs', 'pollingMs'])) });
   },
-  // Waits for the next non-executable download started by this tab and returns a sanitized receipt.
-  waitForDownload: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'waitForDownload is only available on tabs.', true);
-    const opts = typeof options === 'number'
-      ? { timeoutMs: options }
-      : __only('waitForDownload options', options, ['timeoutMs', 'filenameGlob', 'filename', 'urlIncludes', 'url']);
-    return call('tab_wait_for_download', opts);
-  },
-  pdf: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'PDF printing is only available on tabs.', true);
-    return call('tab_pdf', __only('pdf options', options, ['landscape', 'printBackground', 'scale', 'paper', 'pageRanges']));
-  },
+  waitForDownload: (options) => __waitForDownload(tab, call, options),
+  pdf: (options = {}) => { if (!tab) throw new ScreenError('unsupported', 'PDF printing is only available on tabs.', true); return call('tab_pdf', __only('pdf options', options, ['landscape', 'printBackground', 'scale', 'paper', 'pageRanges'])); },
   exportHar: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'HAR export is only available on tabs.', true);
     return call('tab_export_har', __only('exportHar options', options, ['url', 'limit']));

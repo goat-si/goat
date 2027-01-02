@@ -25,8 +25,12 @@ pub use crate::direct_cdp::state_handoff::{
 pub const MAX_STATE_HANDOFF_TTL_MS: u64 = 15 * 60 * 1_000;
 /// Default consent lifetime when omitted by the UI caller (5 minutes).
 pub const DEFAULT_STATE_HANDOFF_TTL_MS: u64 = 5 * 60 * 1_000;
-/// Maximum opaque sealed handles retained in memory at once.
+/// Maximum opaque sealed handles retained in memory at once across all threads.
 const MAX_SEALED_HANDLES: usize = 64;
+/// Maximum opaque sealed handles retained per thread so one thread cannot evict others.
+const MAX_SEALED_HANDLES_PER_THREAD: usize = 8;
+/// Maximum total ciphertext bytes retained across all handles in memory (32 MiB).
+const MAX_SEALED_STORE_BYTES: usize = 32 * 1024 * 1024;
 /// Lifetime of an exported opaque sealed handle (15 minutes).
 const SEALED_HANDLE_TTL_MS: i64 = 15 * 60 * 1_000;
 
@@ -69,6 +73,10 @@ pub enum BrowserStateHandoffError {
     #[error("{0}")]
     TabNotFound(String),
     #[error("{0}")]
+    BotChallenge(String),
+    #[error("{0}")]
+    OutcomeUnknown(String),
+    #[error("{0}")]
     Unavailable(String),
 }
 
@@ -81,6 +89,8 @@ impl BrowserStateHandoffError {
             Self::OriginRevoked(_) => crate::direct_cdp::origin_grants::ORIGIN_GRANT_REVOKED_CODE,
             Self::InvalidParams(_) => "params_not_allowed",
             Self::TabNotFound(_) => "tab_closed",
+            Self::BotChallenge(_) => "bot_challenge",
+            Self::OutcomeUnknown(_) => "outcome_unknown",
             Self::Unavailable(_) => "unavailable",
         }
     }
@@ -99,9 +109,11 @@ impl From<StateHandoffError> for BrowserStateHandoffError {
 
 struct StoredSealedState {
     thread_key: String,
+    consent_id: String,
     origins: Vec<String>,
     envelope: SealedBrowserStateEnvelope,
     source_seal_key: Option<Arc<StateSealKey>>,
+    byte_len: usize,
     expires_at_ms: i64,
 }
 
@@ -115,33 +127,73 @@ impl SealedStateHandleStore {
     pub(crate) fn insert(
         &self,
         thread_key: String,
+        consent_id: String,
         origins: Vec<String>,
         envelope: SealedBrowserStateEnvelope,
         source_seal_key: Option<Arc<StateSealKey>>,
         now_ms: i64,
     ) -> String {
         let handle = generate_state_handle();
+        let byte_len = envelope.ciphertext_b64.len() + envelope.nonce_b64.len();
         let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         guard.retain(|_, entry| entry.expires_at_ms > now_ms);
-        if guard.len() >= MAX_SEALED_HANDLES
-            && let Some(oldest) = guard
+        // Enforce per-thread handle cap first so one thread never crowds out other threads.
+        while guard
+            .values()
+            .filter(|e| e.thread_key == thread_key)
+            .count()
+            >= MAX_SEALED_HANDLES_PER_THREAD
+        {
+            let Some(oldest_same_thread) = guard
+                .iter()
+                .filter(|(_, e)| e.thread_key == thread_key)
+                .min_by_key(|(_, e)| e.expires_at_ms)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            guard.remove(&oldest_same_thread);
+        }
+        // Enforce global handle count and total memory budget.
+        while guard.len() >= MAX_SEALED_HANDLES
+            || (guard.values().map(|e| e.byte_len).sum::<usize>() + byte_len
+                > MAX_SEALED_STORE_BYTES
+                && !guard.is_empty())
+        {
+            let Some(oldest) = guard
                 .iter()
                 .min_by_key(|(_, e)| e.expires_at_ms)
                 .map(|(k, _)| k.clone())
-        {
+            else {
+                break;
+            };
             guard.remove(&oldest);
         }
         guard.insert(
             handle.clone(),
             StoredSealedState {
                 thread_key,
+                consent_id,
                 origins,
                 envelope,
                 source_seal_key,
+                byte_len,
                 expires_at_ms: now_ms.saturating_add(SEALED_HANDLE_TTL_MS),
             },
         );
         handle
+    }
+
+    /// Removes all handles minted under `consent_id` immediately upon consent revocation.
+    pub(crate) fn revoke_by_consent_id(&self, consent_id: &str) {
+        let trimmed = consent_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, entry| entry.consent_id != trimmed);
     }
 
     pub(crate) fn resolve(
@@ -186,13 +238,12 @@ impl SealedStateHandleStore {
             && src.key_id() != dst.key_id()
             && envelope.key_id == src.key_id()
         {
-            let payload = open_browser_state(src, thread_key, &expected_vec, &envelope).map_err(
-                |_| {
+            let payload =
+                open_browser_state(src, thread_key, &expected_vec, &envelope).map_err(|_| {
                     BrowserStateHandoffError::InvalidParams(
                         "Sealed browser state failed AEAD authentication.".into(),
                     )
-                },
-            )?;
+                })?;
             return seal_browser_state(dst, thread_key, &expected_vec, &payload).map_err(|_| {
                 BrowserStateHandoffError::Unavailable(
                     "Failed to re-seal browser state for target engine.".into(),
@@ -253,9 +304,20 @@ pub(crate) fn build_state_handoff_consent(
     }
     let mut canonical = BTreeSet::new();
     for raw in origins {
-        let Some(norm) = normalize_secret_origin(raw) else {
+        let trimmed = raw.trim();
+        let Ok(parsed) = url::Url::parse(trimmed) else {
             return Err(BrowserStateHandoffError::InvalidParams(
-                "Every origin must be a valid http(s) origin.".into(),
+                "Every origin must be a valid https:// or loopback http:// origin.".into(),
+            ));
+        };
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(BrowserStateHandoffError::InvalidParams(
+                "Origins must not contain embedded credentials.".into(),
+            ));
+        }
+        let Some(norm) = normalize_secret_origin(trimmed) else {
+            return Err(BrowserStateHandoffError::InvalidParams(
+                "Every origin must be a valid https:// or loopback http:// origin.".into(),
             ));
         };
         canonical.insert(norm);

@@ -77,8 +77,7 @@ fn rule(path: &str) -> Option<Rule> {
         ("goat_apps", _) => Refuse(APPS),
         (
             "appearance" | "artifact" | "attachment" | "board" | "browser" | "code" | "decision"
-            | "discord"
-            | "goal" | "handoff" | "html" | "media" | "memory" | "operation" | "origin"
+            | "discord" | "goal" | "handoff" | "html" | "media" | "memory" | "operation" | "origin"
             | "pending_request" | "process" | "project" | "pull_request" | "request"
             | "review_findings" | "screen" | "secret" | "slack" | "storage" | "surface" | "task"
             | "telegram" | "user" | "workspace" | "worktree",

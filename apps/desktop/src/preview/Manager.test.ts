@@ -2,6 +2,7 @@
 // line of each v1 case in brackets) on node:test with the fakes of test-fixtures/previewTestkit.ts. Cases for
 // recording, screenshots, picture-in-picture, annotation and the server relay belong to later slices.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path";
 import { describe, it, mock } from "node:test";
 import { HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS } from "./Input.ts";
 import { createPreviewManager, type PreviewTabState } from "./Manager.ts";
@@ -816,13 +817,14 @@ describe("PreviewManager", () => {
     assert.equal(manager.agentDownloadThreadId(501), "thr_dl_handoff");
 
     // Download attributed to the agent tab resolves waitForDownload with path, filename, and bytes.
+    const dlDir = mkdtempSync(join(tmpdir(), "goat2-mgr-dl-")), reportPath = join(dlDir, "report.csv"); writeFileSync(reportPath, "a".repeat(64), "utf8");
     const startedAt = Date.now();
     downloads.push({
       id: "dl-agent-1",
       url: "https://example.com/files/report.csv",
       filename: "report.csv",
       mimeType: "text/csv",
-      savePath: "/tmp/goat2-data/agent-downloads/t-thr_dl_handoff-000000000000/report.csv",
+      savePath: reportPath,
       totalBytes: 64,
       receivedBytes: 64,
       state: "completed",
@@ -835,10 +837,7 @@ describe("PreviewManager", () => {
     assert.equal(waited.value.met, true);
     assert.equal(waited.value.download?.filename, "report.csv");
     assert.equal(waited.value.download?.bytes, 64);
-    assert.equal(
-      waited.value.download?.path,
-      "/tmp/goat2-data/agent-downloads/t-thr_dl_handoff-000000000000/report.csv",
-    );
+    assert.equal(waited.value.download?.path, reportPath);
 
     // Visible popup opened by the agent tab still auto-saves into the opener's thread bucket and
     // attributes its download to the opener tab even after the blank download popup auto-closes.
@@ -871,13 +870,14 @@ describe("PreviewManager", () => {
     assert.equal(manager.agentDownloadThreadId(503), "thr_dl_handoff");
 
     // Simulate a download started on the popup before the popup closes immediately.
+    const popupPath = join(dlDir, "popup-export.csv"); writeFileSync(popupPath, "b".repeat(99), "utf8");
     const popupDlStarted = Date.now();
     downloads.push({
       id: "dl-popup-1",
       url: "https://example.com/files/popup-export.csv",
       filename: "popup-export.csv",
       mimeType: "text/csv",
-      savePath: "/tmp/goat2-data/agent-downloads/t-thr_dl_handoff-000000000000/popup-export.csv",
+      savePath: popupPath,
       totalBytes: 99,
       receivedBytes: 99,
       state: "completed",
@@ -887,7 +887,7 @@ describe("PreviewManager", () => {
     });
     popupWindow.close();
     assert.equal(manager.listPopups(opened.tabId).length, 0, "download popup closed");
-    const popupWaited = await port.waitForDownload?.(opened, { filename: "popup-export.csv", timeoutMs: 500 });
+    const popupWaited = await port.waitForDownload?.(opened, { filename: "popup-export.csv", timeoutMs: 500 }); rmSync(dlDir, { recursive: true, force: true });
     assert.ok(popupWaited && !("kind" in popupWaited), `closed-popup download must still resolve: ${JSON.stringify(popupWaited)}`);
     assert.equal(popupWaited.value.met, true);
     assert.equal(popupWaited.value.download?.filename, "popup-export.csv");

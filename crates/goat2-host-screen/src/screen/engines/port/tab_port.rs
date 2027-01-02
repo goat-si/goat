@@ -239,25 +239,11 @@ impl TabPort for RoutingTabPort {
             .as_ref()
             .map_or(BrowserEngine::Builtin, |r| r.engine.clone());
         let sent = if engine != BrowserEngine::Builtin {
-            // A tab the CLI of Aside opened by name carries the consent it was opened with.
-            if engine == BrowserEngine::Chrome
-                || route.as_ref().is_some_and(|r| r.chrome_auth.is_some())
+            if self
+                .authorize_chrome_route(thread, own_tab, &engine, route.as_ref())
+                .is_err()
             {
-                let Some(prior) = route.as_ref().and_then(|r| r.chrome_auth.as_ref()) else {
-                    return chrome_refused();
-                };
-                let Some(current) = self.chrome_context(
-                    thread,
-                    prior.profile.as_deref(),
-                    ChromeAction::UseClaimedTab,
-                ) else {
-                    return chrome_refused();
-                };
-                if let Some(key) = own_tab
-                    && let Some(route) = self.lock().tabs.get_mut(key)
-                {
-                    route.chrome_auth = Some(current);
-                }
+                return chrome_refused();
             }
             // A tab of an external engine stays there; GOAT browser never takes it over.
             let Some(external) = self.external(&engine) else {

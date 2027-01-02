@@ -220,12 +220,12 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   `tab.waitForFunction('document.querySelector("#total") !== null')`. Cookie reads are refused before anything
   runs, and the value is masked. Like `evaluate`, it is refused after a secret fill on the page, and a fill on a page
   it read is refused afterwards.
-- `await tab.waitFor({ download: { filename: ".csv" } }, { timeoutMs: 60000 })` after the click that starts a download
-  answers that download (`filename`, `path`, `bytes`, `mimeType`, `state`); each download answers one wait. Only
-  `state: "completed"` has a file. The headless browser never keeps programs (`.exe`, `.sh`, `.dmg`, ...) or files over
-  100 MiB, answers those with `state: "blocked_executable"` or `"too_large"` and removes its files when the tab
+- `await tab.waitForDownload({ filenameGlob: "*.csv", timeoutMs: 60000 })` (or `await tab.waitFor({ download: { filename: ".csv" } }, { timeoutMs: 60000 })`) after the click that starts a download
+  answers that download (`suggestedFilename`, `filename`, `path`, `bytes`, `mimeType`, `sha256`, `state`, `blockedReason?`); each download answers one wait. `filenameGlob` supports case-insensitive `*`/`?` globs or plain substrings. Only
+  `state: "completed"` returns a verified `path` and `sha256`; symlinks, unreadable files, programs (`.exe`, `.sh`, `.dmg`, ...), and files over
+  100 MiB are blocked (`blockedReason: "blocked_executable" | "too_large" | "verification_failed"`) with an empty `path`. The headless browser removes its files when the tab
   closes, so copy what you need first. In an attached Chrome tab the file is the person's own and stays where Chrome
-  saved it (a program is answered without its path), and the download is only seen while a wait runs: start the wait
+  saved it (a blocked download is answered without its path), and the download is only seen while a wait runs: start the wait
   together with the click (`Promise.all`).
 - `await screen.openTab({ url, profileId: "work" })` opens the tab in a browser profile the person already set up;
   `{ url, incognito: true }` opens a throwaway in-memory profile of that tab alone: two incognito tabs share no cookie

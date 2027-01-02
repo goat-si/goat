@@ -246,7 +246,7 @@ pub trait TabPort: Send + Sync {
         TabSend::Unavailable
     }
     /// Registers an explicit human-approved origin-scoped browser state handoff consent.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- mirrors StateHandoffConsent fields directly
     fn register_state_handoff_consent(
         &self,
         _thread: &ThreadId,

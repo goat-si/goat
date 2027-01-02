@@ -96,7 +96,7 @@ impl Supervisor {
             .and_then(|port| port.chrome_bridge_broker())
     }
     /// Registers an explicit human-approved origin-scoped browser state handoff consent.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- mirrors StateHandoffConsent fields directly
     pub fn register_state_handoff_consent(
         &self,
         thread: &goat2_contracts::ThreadId,

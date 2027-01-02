@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio security & wire harness requires fake TabPort and host setup
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -191,9 +192,39 @@ fn caller(thread_id: &str) -> Caller {
 
 #[tokio::test]
 async fn mcp_browser_state_dispatch_enforces_consent_rejects_tampering_and_never_leaks_plaintext() {
-    let (host, _engine, _tmp) = make_host_with_desk_and_engine(None, None).await;
-    let caller_a = caller("thr-state-a");
-    let caller_b = caller("thr-state-b");
+    let (host, engine, tmp) = make_host_with_desk_and_engine(None, None).await;
+    let cwd = tmp.path().to_string_lossy().into_owned();
+    let (_tid_host_a, caller_a) = crate::mcp::extra_dispatch::test_support::start_thread_with_mode(
+        &host,
+        &engine,
+        "thr-state-a",
+        &cwd,
+        goat2_contracts::RuntimeMode::FullAccess,
+    )
+    .await;
+    let (_tid_host_b, caller_b) = crate::mcp::extra_dispatch::test_support::start_thread_with_mode(
+        &host,
+        &engine,
+        "thr-state-b",
+        &cwd,
+        goat2_contracts::RuntimeMode::FullAccess,
+    )
+    .await;
+
+    // 0. Unregistered / non-local-owner caller is refused before touching browser state.
+    let unknown_caller = caller("thr-unregistered");
+    let denied = extra_dispatch::handle_host(
+        &host,
+        &unknown_caller,
+        "browser.export_state",
+        json!({ "tabId": "tab-1", "consentId": "forged-consent-id" }),
+    )
+    .await
+    .expect("handled");
+    match denied {
+        SurfaceResult::Error { error } => assert_eq!(error.reason, "not_allowed"),
+        other => panic!("expected not_allowed for unregistered caller, got {other:?}"),
+    }
 
     // 1. Unconsented export via MCP dispatch fails closed.
     let res = extra_dispatch::handle_host(
@@ -359,5 +390,73 @@ async fn mcp_browser_state_dispatch_enforces_consent_rejects_tampering_and_never
     match bad_import {
         SurfaceResult::Error { error } => assert_eq!(error.reason, "params_not_allowed"),
         other => panic!("expected invalid_request, got {other:?}"),
+    }
+
+    // 4. Missing both consentId and origins fails closed with state_handoff_consent_required.
+    let missing_scope = extra_dispatch::handle_host(
+        &host,
+        &caller_b,
+        "browser.export_state",
+        json!({
+            "tabId": "tab-src"
+        }),
+    )
+    .await
+    .expect("handled");
+    match missing_scope {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.reason, "state_handoff_consent_required")
+        }
+        other => panic!("expected consent refusal, got {other:?}"),
+    }
+
+    // 5. Passing explicit `origins` on an approval-required thread opens a GOAT human approval card
+    //    displaying normalized origins, direction, and target tab/engine (never leaking plaintext).
+    let (approval_host, _approval_codex, approval_tmp) =
+        make_host_with_desk_and_engine(None, None).await;
+    let (_approval_tid, approval_caller) =
+        crate::mcp::extra_dispatch::test_support::start_thread_with_mode(
+            &approval_host,
+            &_approval_codex,
+            "approval-browser-state",
+            &approval_tmp.path().to_string_lossy(),
+            goat2_contracts::RuntimeMode::ApprovalRequired,
+        )
+        .await;
+    let needs_approval = extra_dispatch::handle_host(
+        &approval_host,
+        &approval_caller,
+        "browser.export_state",
+        json!({
+            "tabId": "tab-src",
+            "origins": ["https://APP.EXAMPLE.TEST/dashboard"],
+            "includeCookies": true,
+            "includeStorage": false
+        }),
+    )
+    .await
+    .expect("handled");
+    match needs_approval {
+        SurfaceResult::NeedsHuman { handoff, .. } => {
+            assert_eq!(handoff.kind, "approval");
+            assert!(
+                handoff.title.contains("https://app.example.test"),
+                "approval card must display normalized origin: {:?}",
+                handoff.title
+            );
+            assert!(
+                handoff.title.contains("export"),
+                "approval card must display direction: {:?}",
+                handoff.title
+            );
+            assert!(
+                handoff.title.contains("tab-src"),
+                "approval card must display target tab: {:?}",
+                handoff.title
+            );
+        }
+        other => {
+            panic!("expected NeedsHuman approval card in ApprovalRequired mode, got {other:?}")
+        }
     }
 }

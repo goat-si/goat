@@ -6,7 +6,9 @@
 //!
 //! Security invariants:
 //! - Constant-time Bearer `ui_token` verification and `HttpGuard` Origin check run BEFORE reading
-//!   any request body. Agents never hold `ui_token`, so only the human UI can register consents.
+//!   any request body. MCP tools never receive `ui_token` and instead route consent through the
+//!   host's approval-card flow; note that on the local machine `ui_token` is stored in `host.json`
+//!   under the local OS user's permissions.
 //! - Every response carries `Cache-Control: no-store`, `Pragma: no-cache`, and
 //!   `X-Content-Type-Options: nosniff`.
 //! - Zero raw cookie or storage values appear in responses, errors, or logs.
@@ -131,7 +133,12 @@ pub fn router(host: Arc<dyn WsHost>, ui_token: String, http_guard: HttpGuard) ->
 }
 
 async fn allow_post(State(state): State<BrowserStateHttpState>, headers: HeaderMap) -> Response {
-    preflight(&state, &headers, "POST, OPTIONS", "authorization, content-type")
+    preflight(
+        &state,
+        &headers,
+        "POST, OPTIONS",
+        "authorization, content-type",
+    )
 }
 
 fn handoff_error_status(err: &BrowserStateHandoffError) -> StatusCode {
@@ -142,6 +149,8 @@ fn handoff_error_status(err: &BrowserStateHandoffError) -> StatusCode {
         | BrowserStateHandoffError::OriginRevoked(_) => StatusCode::FORBIDDEN,
         BrowserStateHandoffError::InvalidParams(_) => StatusCode::BAD_REQUEST,
         BrowserStateHandoffError::TabNotFound(_) => StatusCode::NOT_FOUND,
+        BrowserStateHandoffError::BotChallenge(_) => StatusCode::CONFLICT,
+        BrowserStateHandoffError::OutcomeUnknown(_) => StatusCode::BAD_GATEWAY,
         BrowserStateHandoffError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
@@ -176,14 +185,14 @@ async fn parse_json_body<T: serde::de::DeserializeOwned>(
     let bytes = read_bounded_body(headers, body, MAX_BODY_BYTES)
         .await
         .map_err(|_| {
-        error_json(
-            state,
-            headers,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
-            "Request body exceeded maximum size.",
-        )
-    })?;
+            error_json(
+                state,
+                headers,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "Request body exceeded maximum size.",
+            )
+        })?;
     serde_json::from_slice::<T>(&bytes).map_err(|_| {
         error_json(
             state,

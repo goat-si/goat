@@ -3,32 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdir as fsMkdir, readFile as fsReadFile, rename as fsRename, rm as fsRm, writeFile as fsWriteFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AsyncLock } from "./asyncLock.ts";
-import {
-  exportBrowserSessionState,
-  importBrowserSessionState,
-  type BrowserSessionStorageAdapter,
-  type BrowserStateConsentScope,
-  type BrowserStateImportReceipt,
-  type BrowserStatePayload,
-} from "./BrowserSessionStateHandoff.ts";
+import { createSessionStateMethods, type BrowserSessionStorageAdapter, type BrowserStateConsentScope, type BrowserStateImportReceipt, type BrowserStatePayload } from "./StateHandoff.ts";
 import type { GuestCookieDetailInput } from "./guestCookiePolicy.ts";
 import { GOAT2_BROWSER_PARTITION } from "./previewContracts.ts";
-
-export {
-  BrowserStateConsentError,
-  cookieMatchesConsentedOrigins,
-  exportBrowserSessionState,
-  importBrowserSessionState,
-  normalizeBrowserStateOrigin,
-  validateBrowserStateConsent,
-  type BrowserOriginStorageRecord,
-  type BrowserSessionStorageAdapter,
-  type BrowserStateConsentScope,
-  type BrowserStateCookieRecord,
-  type BrowserStateErrorCode,
-  type BrowserStateImportReceipt,
-  type BrowserStatePayload,
-} from "./BrowserSessionStateHandoff.ts";
 
 export const DEFAULT_BROWSER_PROFILE_ID = "default";
 export const INCOGNITO_BROWSER_PROFILE_ID = "incognito";
@@ -36,20 +13,9 @@ export const GOAT2_BROWSER_PROFILE_PARTITION_PREFIX = "persist:goat2-browser-pro
 export const GOAT2_BROWSER_EPHEMERAL_PARTITION_PREFIX = "goat2-browser-ephemeral-";
 export const CERTIFICATE_APPROVALS_FILE = "goat-certificate-approvals.json";
 
-export type ClearableStorageType =
-  | "cookies"
-  | "localstorage"
-  | "indexdb"
-  | "serviceworkers"
-  | "cachestorage";
+export type ClearableStorageType = "cookies" | "localstorage" | "indexdb" | "serviceworkers" | "cachestorage";
 
-export const CLEARABLE_STORAGE_TYPES: ReadonlyArray<ClearableStorageType> = [
-  "cookies",
-  "localstorage",
-  "indexdb",
-  "serviceworkers",
-  "cachestorage",
-];
+export const CLEARABLE_STORAGE_TYPES: ReadonlyArray<ClearableStorageType> = ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage"];
 
 export const OVERRIDABLE_CERTIFICATE_ERRORS: ReadonlyMap<string, string> = new Map([
   ["net::ERR_CERT_AUTHORITY_INVALID", DESKTOP_TEXT_EN.certAuthority],
@@ -72,34 +38,8 @@ export interface BrowserSessionScopeInput {
 }
 
 export interface BrowserSessionCookiesLike {
-  get?(filter: {
-    readonly url?: string;
-    readonly name?: string;
-    readonly domain?: string;
-    readonly path?: string;
-    readonly secure?: boolean;
-    readonly session?: boolean;
-  }): Promise<ReadonlyArray<{
-    readonly name: string;
-    readonly value: string;
-    readonly domain?: string;
-    readonly path?: string;
-    readonly secure?: boolean;
-    readonly httpOnly?: boolean;
-    readonly expirationDate?: number;
-    readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict";
-  }>>;
-  set?(details: {
-    readonly url: string;
-    readonly name?: string;
-    readonly value?: string;
-    readonly domain?: string;
-    readonly path?: string;
-    readonly secure?: boolean;
-    readonly httpOnly?: boolean;
-    readonly expirationDate?: number;
-    readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict";
-  }): Promise<void>;
+  get?(filter: { readonly url?: string; readonly name?: string; readonly domain?: string; readonly path?: string; readonly secure?: boolean; readonly session?: boolean }): Promise<ReadonlyArray<{ readonly name: string; readonly value: string; readonly domain?: string; readonly path?: string; readonly secure?: boolean; readonly httpOnly?: boolean; readonly expirationDate?: number; readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict" }>>;
+  set?(details: { readonly url: string; readonly name?: string; readonly value?: string; readonly domain?: string; readonly path?: string; readonly secure?: boolean; readonly httpOnly?: boolean; readonly expirationDate?: number; readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict" }): Promise<void>;
   remove?(url: string, name: string): Promise<void>;
   flushStore?(): Promise<void>;
 }
@@ -870,32 +810,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
   };
 
   const flushCookies = async (partition: string): Promise<void> => {
-    const entry = sessions.get(partition);
-    if (!entry || typeof entry.session.cookies?.flushStore !== "function") return;
-    await entry.session.cookies.flushStore();
-  };
-
-  const exportState = async (
-    partition: string,
-    consent: BrowserStateConsentScope,
-    storageAdapter?: BrowserSessionStorageAdapter,
-  ): Promise<BrowserStatePayload> => {
-    if (!isBrowserPartition(partition)) throw new Error(`Invalid browser session partition: ${partition}`);
-    const entry = sessions.get(partition);
-    if (!entry) throw new Error(`Unknown browser session partition: ${partition}`);
-    return exportBrowserSessionState(entry.session, consent, (deps.now ?? Date.now)(), storageAdapter);
-  };
-
-  const importState = async (
-    partition: string,
-    consent: BrowserStateConsentScope,
-    payload: BrowserStatePayload,
-    storageAdapter?: BrowserSessionStorageAdapter,
-  ): Promise<BrowserStateImportReceipt> => {
-    if (!isBrowserPartition(partition)) throw new Error(`Invalid browser session partition: ${partition}`);
-    const entry = sessions.get(partition);
-    if (!entry) throw new Error(`Unknown browser session partition: ${partition}`);
-    return importBrowserSessionState(entry.session, consent, (deps.now ?? Date.now)(), payload, storageAdapter);
+    await sessions.get(partition)?.session.cookies?.flushStore?.();
   };
 
   return {
@@ -918,8 +833,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     clearCookies,
     setCookies,
     flushCookies,
-    exportState,
-    importState,
+    ...createSessionStateMethods(sessions, isBrowserPartition, deps.now),
     cookiesCleared,
     clearCache,
     listCertificateApprovals,

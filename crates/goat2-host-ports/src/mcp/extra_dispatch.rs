@@ -184,7 +184,14 @@ pub struct ComputerUseUpdateArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowserExportStateArgs {
     pub tab_id: String,
-    pub consent_id: String,
+    #[serde(default)]
+    pub consent_id: Option<String>,
+    #[serde(default)]
+    pub origins: Option<Vec<String>>,
+    #[serde(default)]
+    pub include_cookies: Option<bool>,
+    #[serde(default)]
+    pub include_storage: Option<bool>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
 }
@@ -205,7 +212,14 @@ pub struct BrowserSealedStateEnvelopeArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowserImportStateArgs {
     pub tab_id: String,
-    pub consent_id: String,
+    #[serde(default)]
+    pub consent_id: Option<String>,
+    #[serde(default)]
+    pub origins: Option<Vec<String>>,
+    #[serde(default)]
+    pub include_cookies: Option<bool>,
+    #[serde(default)]
+    pub include_storage: Option<bool>,
     #[serde(default)]
     pub state_handle: Option<String>,
     #[serde(default)]

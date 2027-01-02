@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { rawFsSync } from "../updates/rawFs.ts";
 const { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } = rawFsSync;
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
+import { buildFinalizedDownloadRecord } from "./DownloadVerify.ts";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewDownloadState } from "./previewContracts.ts";
 import { stripPreviewUrlUserinfo } from "./previewUrl.ts";
 
@@ -249,64 +249,6 @@ const savedExtension = (rawFilename: string): string => extname(sanitizeDownload
 
 export const isBlockedAutoSaveExecutable = (filename: string): boolean =>
   BLOCKED_AUTO_SAVE_EXTENSIONS.has(savedExtension(filename));
-
-export const matchesDownloadFilename = (filename: string, pattern: string): boolean => {
-  const text = filename.toLowerCase();
-  const pat = pattern.toLowerCase();
-  if (!pat.includes("*") && !pat.includes("?")) return text.includes(pat);
-  let ti = 0;
-  let pi = 0;
-  let starPi = -1;
-  let starTi = 0;
-  while (ti < text.length) {
-    if (pi < pat.length && (pat[pi] === "?" || pat[pi] === text[ti])) {
-      ti += 1;
-      pi += 1;
-    } else if (pi < pat.length && pat[pi] === "*") {
-      starPi = pi;
-      pi += 1;
-      starTi = ti;
-    } else if (starPi !== -1) {
-      pi = starPi + 1;
-      starTi += 1;
-      ti = starTi;
-    } else {
-      return false;
-    }
-  }
-  while (pi < pat.length && pat[pi] === "*") pi += 1;
-  return pi === pat.length;
-};
-
-export const computeDownloadSha256 = async (
-  filePath: string,
-  maxBytes: number = DEFAULT_MAX_AUTO_SAVE_BYTES,
-): Promise<string | undefined> => {
-  if (filePath.length === 0) return undefined;
-  try {
-    const stat = lstatSync(filePath);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) return undefined;
-  } catch {
-    return undefined;
-  }
-  return new Promise<string | undefined>((resolve) => {
-    const hash = createHash("sha256");
-    let seen = 0;
-    const stream = createReadStream(filePath);
-    stream.on("data", (chunk: Buffer | string) => {
-      const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      seen += buf.length;
-      if (seen > maxBytes) {
-        stream.destroy();
-        resolve(undefined);
-        return;
-      }
-      hash.update(buf);
-    });
-    stream.on("end", () => resolve(hash.digest("hex")));
-    stream.on("error", () => resolve(undefined));
-  });
-};
 
 const baseMimeType = (raw: string): string => (raw.split(";")[0] ?? "").trim().toLowerCase();
 
@@ -555,6 +497,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
   const finalizeDownload = (
     id: string,
     terminalState: "completed" | "cancelled" | "interrupted",
+    refusedReason?: DesktopPreviewDownloadRecord["refusedReason"],
   ): DesktopPreviewDownloadRecord | undefined => {
     const active = activeDownloads.get(id);
     if (active !== undefined) {
@@ -564,14 +507,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
     }
     const current = records.get(id);
     if (current === undefined) return undefined;
-    const updated: DesktopPreviewDownloadRecord = {
-      ...current,
-      receivedBytes: active ? active.item.getReceivedBytes() : current.receivedBytes,
-      totalBytes: active ? active.item.getTotalBytes() : current.totalBytes,
-      savePath: (active ? active.item.getSavePath() : "") || current.savePath,
-      state: terminalState,
-      completedAt: now(),
-    };
+    const updated = buildFinalizedDownloadRecord(current, terminalState, active?.item, now(), refusedReason);
     records.set(id, updated);
     pruneCompletedHistory();
     emit(updated);
@@ -701,7 +637,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
         const totalBytes = item.getTotalBytes();
         if (isAutoSave && (receivedBytes > maxAutoSaveBytes || totalBytes > maxAutoSaveBytes)) {
           deps.log?.(`download cancelled mid-stream: exceeded auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
-          cancelDownload(id);
+          cancelDownload(id, "too_large");
           return;
         }
         const nextState = state === "interrupted" ? "interrupted" : "progressing";
@@ -732,7 +668,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
           deps.log?.(`download cancelled on completion: exceeded auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
           const writtenPath = item.getSavePath() || savePath;
           if (writtenPath.length > 0) removeFile?.(writtenPath);
-          finalizeDownload(id, "cancelled");
+          finalizeDownload(id, "cancelled", "too_large");
           return;
         }
         finalizeDownload(id, state);
@@ -755,17 +691,13 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
     });
   };
 
-  const cancelDownload = (id: string): boolean => {
+  const cancelDownload = (id: string, refusedReason?: DesktopPreviewDownloadRecord["refusedReason"]): boolean => {
     const active = activeDownloads.get(id);
     const current = records.get(id);
-    if (active === undefined || current === undefined || current.state !== "progressing") {
-      return false;
-    }
+    if (active === undefined || current === undefined || current.state !== "progressing") return false;
+    records.set(id, refusedReason !== undefined ? { ...current, refusedReason, savePath: "" } : current);
     active.item.cancel();
-    // If `item.cancel()` did not synchronously trigger `"done"`, finalize immediately and detach listeners.
-    if (activeDownloads.has(id)) {
-      finalizeDownload(id, "cancelled");
-    }
+    if (activeDownloads.has(id)) finalizeDownload(id, "cancelled", refusedReason);
     return true;
   };
 

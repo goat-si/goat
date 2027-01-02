@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::direct_cdp::ops_download::{
-    MAX_DOWNLOAD_BYTES, compute_file_sha256, is_blocked_program,
+    DownloadVerifyError, MAX_DOWNLOAD_BYTES, is_blocked_program, verify_and_hash_download_file,
 };
 use goat2_contracts::screen_relay::ScreenTabDownloadWaitMs;
 
@@ -102,9 +102,7 @@ fn classify_blocked_reason(
     {
         return Some("too_large".to_owned());
     }
-    raw_reason
-        .filter(|r| !r.is_empty())
-        .map(str::to_owned)
+    raw_reason.filter(|r| !r.is_empty()).map(str::to_owned)
 }
 
 /// Normalizes a backend `WaitForDownload` reply into a sanitized non-executable receipt:
@@ -128,7 +126,7 @@ pub(super) async fn finalize_wait_for_download_reply(value: Value) -> Value {
     } else {
         crate::direct_cdp::download_filename::sanitize_download_filename(raw_name)
     };
-    let bytes = dl.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+    let mut bytes = dl.get("bytes").and_then(Value::as_u64).unwrap_or(0);
     let mime_type = dl
         .get("mimeType")
         .and_then(Value::as_str)
@@ -149,7 +147,8 @@ pub(super) async fn finalize_wait_for_download_reply(value: Value) -> Value {
         .or_else(|| dl.get("reason"))
         .and_then(Value::as_str);
 
-    let blocked_reason = classify_blocked_reason(&suggested_filename, bytes, &raw_state, raw_reason);
+    let mut blocked_reason =
+        classify_blocked_reason(&suggested_filename, bytes, &raw_state, raw_reason);
     let (state, path, sha256) = if let Some(ref blocked) = blocked_reason {
         let normalized_state = match blocked.as_str() {
             "blocked_executable" => "blocked_executable".to_owned(),
@@ -159,34 +158,48 @@ pub(super) async fn finalize_wait_for_download_reply(value: Value) -> Value {
         };
         (normalized_state, String::new(), String::new())
     } else {
-        let path = dl
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let existing_sha = dl
-            .get("sha256")
-            .and_then(Value::as_str)
-            .filter(|s| is_valid_sha256_hex(s))
-            .map(str::to_ascii_lowercase);
-        let sha256 = if let Some(sha) = existing_sha {
-            sha
-        } else if raw_state == "completed" && !path.is_empty() {
-            let hash_path = std::path::PathBuf::from(&path);
-            tokio::task::spawn_blocking(move || compute_file_sha256(&hash_path).ok())
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
         let normalized_state = if raw_state.is_empty() {
             "completed".to_owned()
         } else {
             raw_state
         };
-        (normalized_state, path, sha256)
+        if normalized_state != "completed" {
+            (normalized_state, String::new(), String::new())
+        } else {
+            let raw_path = dl
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let existing_sha = dl
+                .get("sha256")
+                .and_then(Value::as_str)
+                .filter(|s| is_valid_sha256_hex(s))
+                .map(str::to_ascii_lowercase);
+            if let Some(sha) = existing_sha {
+                (normalized_state, raw_path, sha)
+            } else if !raw_path.is_empty() {
+                let hash_path = std::path::PathBuf::from(&raw_path);
+                match tokio::task::spawn_blocking(move || verify_and_hash_download_file(&hash_path))
+                    .await
+                {
+                    Ok(Ok((disk_bytes, sha))) => {
+                        bytes = bytes.max(disk_bytes);
+                        (normalized_state, raw_path, sha)
+                    }
+                    Ok(Err(DownloadVerifyError::TooLarge)) => {
+                        blocked_reason = Some("too_large".to_owned());
+                        ("too_large".to_owned(), String::new(), String::new())
+                    }
+                    _ => {
+                        blocked_reason = Some("verification_failed".to_owned());
+                        ("interrupted".to_owned(), String::new(), String::new())
+                    }
+                }
+            } else {
+                (normalized_state, String::new(), String::new())
+            }
+        }
     };
 
     let mut receipt = json!({

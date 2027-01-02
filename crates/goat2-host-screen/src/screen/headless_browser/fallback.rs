@@ -203,6 +203,9 @@ pub struct FallbackTabPort {
     /// The last policy handed to both browsers, with its generation (grows by one per change).
     pub(super) sent_policy:
         tokio::sync::Mutex<Option<goat2_contracts::screen_relay::ScreenBrowserPolicy>>,
+    /// Fallback consent registry and AEAD sealing key used when Desktop runs without headless.
+    pub(super) desktop_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry,
+    pub(super) desktop_seal_key: Option<Arc<goat2_host_secrets::state_seal::StateSealKey>>,
 }
 
 impl std::fmt::Debug for FallbackTabPort {
@@ -222,6 +225,10 @@ impl FallbackTabPort {
             tab_owners: Mutex::new(TabOwners::default()),
             browser_policy: OnceLock::new(),
             sent_policy: tokio::sync::Mutex::new(None),
+            desktop_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry::new(),
+            desktop_seal_key: goat2_host_secrets::state_seal::StateSealKey::generate()
+                .ok()
+                .map(Arc::new),
         }
     }
 

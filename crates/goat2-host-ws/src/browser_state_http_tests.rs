@@ -1,14 +1,15 @@
 use std::path::PathBuf;
+// discipline-allow: test-bloat-ratio HTTP auth & origin-isolation security test requires FakeWsHost harness
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use goat2_contracts::{BotProfile, MachineRef, ThreadId};
 use goat2_contracts::screen_relay::{
     ScreenRelayThreadKey, ScreenRelayValue, ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason,
     ScreenTabRequest,
 };
+use goat2_contracts::{BotProfile, MachineRef, ThreadId};
 use goat2_host_screen::direct_cdp::state_handoff::{
     StateHandoffConsentRegistry, StateHandoffOp, StateHandoffReceipt, open_consented_state,
     seal_consented_state,
@@ -119,10 +120,12 @@ impl TabPort for FakeStateTabPort {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64;
-        let Ok((consent, _)) =
-            self.consents
-                .verify(consent_id, thread_key.as_str(), StateHandoffOp::Export, now_ms)
-        else {
+        let Ok((consent, _)) = self.consents.verify(
+            consent_id,
+            thread_key.as_str(),
+            StateHandoffOp::Export,
+            now_ms,
+        ) else {
             return TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::Unknown(
                     goat2_host_screen::direct_cdp::state_handoff::STATE_HANDOFF_CONSENT_REQUIRED_CODE
@@ -136,9 +139,13 @@ impl TabPort for FakeStateTabPort {
             cookies: self.source_cookies.lock().unwrap().clone(),
             storage: self.source_storage.lock().unwrap().clone(),
         };
-        let Ok(receipt) =
-            seal_consented_state(&self.seal_key, thread_key.as_str(), &consent, now_ms, &payload)
-        else {
+        let Ok(receipt) = seal_consented_state(
+            &self.seal_key,
+            thread_key.as_str(),
+            &consent,
+            now_ms,
+            &payload,
+        ) else {
             return TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::ParamsNotAllowed,
                 receipt: None,
@@ -170,10 +177,12 @@ impl TabPort for FakeStateTabPort {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64;
-        let Ok((consent, _)) =
-            self.consents
-                .verify(consent_id, thread_key.as_str(), StateHandoffOp::Import, now_ms)
-        else {
+        let Ok((consent, _)) = self.consents.verify(
+            consent_id,
+            thread_key.as_str(),
+            StateHandoffOp::Import,
+            now_ms,
+        ) else {
             return TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::Unknown(
                     goat2_host_screen::direct_cdp::state_handoff::STATE_HANDOFF_CONSENT_REQUIRED_CODE
@@ -290,7 +299,8 @@ async fn post_json(
 }
 
 #[tokio::test]
-async fn browser_state_http_enforces_consent_origin_isolation_tamper_resistance_and_zero_plaintext() {
+async fn browser_state_http_enforces_consent_origin_isolation_tamper_resistance_and_zero_plaintext()
+{
     let tmp = tempfile::tempdir().unwrap();
     let (store, _) = goat2_host_store::LaneAStore::open(tmp.path()).unwrap();
     let fake_port = Arc::new(FakeStateTabPort::new());
@@ -301,8 +311,7 @@ async fn browser_state_http_enforces_consent_origin_isolation_tamper_resistance_
         "test-machine",
     ));
     let supervisor = Arc::new(
-        Supervisor::new(tmp.path().join("screen-cells"))
-            .with_tab_port(Some(router_port.clone())),
+        Supervisor::new(tmp.path().join("screen-cells")).with_tab_port(Some(router_port.clone())),
     );
     let host: Arc<dyn WsHost> = Arc::new(FakeWsHost {
         data_dir: tmp.path().to_path_buf(),
@@ -383,7 +392,10 @@ async fn browser_state_http_enforces_consent_origin_isolation_tamper_resistance_
     .await;
     assert_eq!(status, StatusCode::OK, "{export_body}");
     assert!(!export_raw.contains(CANARY_COOKIE), "cookie value leaked!");
-    assert!(!export_raw.contains(CANARY_STORAGE), "storage value leaked!");
+    assert!(
+        !export_raw.contains(CANARY_STORAGE),
+        "storage value leaked!"
+    );
     assert!(!export_raw.contains("UNCONSENTED_BANK_SECRET"));
     assert_eq!(export_body["cookieCount"], 1);
     assert_eq!(export_body["storageEntryCount"], 1);

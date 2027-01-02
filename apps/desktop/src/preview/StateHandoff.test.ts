@@ -5,12 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  BrowserStateConsentError,
   createBrowserSessionManager,
   type BrowserSessionCookiesLike,
   type BrowserSessionLike,
 } from "./BrowserSession.ts";
-import { computeDownloadSha256, isBlockedAutoSaveExecutable, matchesDownloadFilename } from "./Downloads.ts";
+import { isBlockedAutoSaveExecutable } from "./Downloads.ts";
+import { matchesDownloadFilename, verifyAndHashDownloadFile } from "./DownloadVerify.ts";
+import {
+  BrowserStateConsentError,
+  createTabCdpStorageAdapter,
+  normalizeBrowserStateOrigin,
+} from "./StateHandoff.ts";
 
 interface StoredCookie {
   name: string;
@@ -103,7 +108,7 @@ test("BrowserSession exportState/importState enforces consent, origin isolation,
                   name: "sid",
                   value: CANARY,
                   domain: "app.example.test",
-                  path: "/",
+                  path: "/app",
                   secure: true,
                   httpOnly: true,
                   sameSite: "lax",
@@ -132,7 +137,6 @@ test("BrowserSession exportState/importState enforces consent, origin isolation,
   await manager.getSession({ environmentId: "env-1" });
   const dstSession = await manager.getSession({ environmentId: "env-1", profileId: "target" });
 
-  // 1. Missing or expired consent fails closed.
   await assert.rejects(
     () =>
       manager.exportState(srcScope.partition, {
@@ -156,7 +160,6 @@ test("BrowserSession exportState/importState enforces consent, origin isolation,
     (err: unknown) => err instanceof BrowserStateConsentError && err.code === "state_handoff_consent_required",
   );
 
-  // 2. Consented export captures ONLY consented origin cookies + storage.
   const exported = await manager.exportState(
     srcScope.partition,
     {
@@ -176,11 +179,11 @@ test("BrowserSession exportState/importState enforces consent, origin isolation,
   );
   assert.equal(exported.cookies.length, 1);
   assert.equal(exported.cookies[0]?.domain, "app.example.test");
+  assert.equal(exported.cookies[0]?.path, "/app");
   assert.equal(exported.cookies[0]?.value, CANARY);
   assert.equal(exported.storage.length, 1);
   assert.equal(exported.storage[0]?.origin, "https://app.example.test");
 
-  // 3. Cross-origin tampering on import is rejected BEFORE any mutation.
   await assert.rejects(
     () =>
       manager.importState(
@@ -199,7 +202,6 @@ test("BrowserSession exportState/importState enforces consent, origin isolation,
   );
   assert.equal(dstSession.cookiesStore.length, 0, "rejected import must not mutate cookies");
 
-  // 4. Consented import transfers cookies & storage and returns a non-secret receipt.
   const writtenStorage: Array<readonly [string, string]> = [];
   const receipt = await manager.importState(
     dstScope.partition,
@@ -246,14 +248,71 @@ test("Downloads glob matcher, executable blocklist, and SHA-256 verifier enforce
     const content = "col1,col2\n1,2\n";
     writeFileSync(safePath, content, "utf8");
     const expected = createHash("sha256").update(content, "utf8").digest("hex");
-    assert.equal(await computeDownloadSha256(safePath), expected);
-    // Size cap rejects files exceeding maxBytes.
-    assert.equal(await computeDownloadSha256(safePath, 4), undefined);
-    // Symlinks are refused fail-closed.
+    assert.deepEqual(await verifyAndHashDownloadFile(safePath), {
+      ok: true,
+      bytes: Buffer.byteLength(content, "utf8"),
+      sha256: expected,
+    });
+    assert.deepEqual(await verifyAndHashDownloadFile(safePath, 4), { ok: false, reason: "too_large" });
     const linkPath = join(dir, "link.csv");
     symlinkSync(safePath, linkPath);
-    assert.equal(await computeDownloadSha256(linkPath), undefined);
+    assert.deepEqual(await verifyAndHashDownloadFile(linkPath), { ok: false, reason: "verification_failed" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("createTabCdpStorageAdapter executes only in a CDP-verified isolated world and enforces origin parity", async () => {
+  assert.equal(normalizeBrowserStateOrigin("https://App.Example.Test/path"), "https://app.example.test");
+  assert.equal(normalizeBrowserStateOrigin("http://127.0.0.1:8080/a"), "http://127.0.0.1:8080");
+  assert.equal(normalizeBrowserStateOrigin("http://localhost:3000"), "http://localhost:3000");
+  assert.equal(normalizeBrowserStateOrigin("http://example.com/a"), null);
+  assert.equal(normalizeBrowserStateOrigin("https://user:pass@app.example.test"), null);
+
+  const hostileCalls: string[] = [];
+  const hostileAdapter = createTabCdpStorageAdapter({
+    sendCommand: async (method) => {
+      hostileCalls.push(method);
+      if (method === "Page.getFrameTree") {
+        return { frameTree: { frame: { id: "F1", securityOrigin: "https://evil.example.test" } } };
+      }
+      throw new Error(`unexpected CDP call: ${method}`);
+    },
+  });
+  assert.equal(await hostileAdapter.readOriginStorage?.("https://app.example.test"), null);
+  assert.equal(
+    await hostileAdapter.applyOriginStorage?.({
+      origin: "https://app.example.test",
+      localStorage: [["token", "SECRET_VALUE"]],
+      sessionStorage: [],
+    }),
+    -1,
+  );
+  assert.deepEqual(hostileCalls, ["Page.getFrameTree", "Page.getFrameTree"]);
+
+  const verifiedCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+  const verifiedAdapter = createTabCdpStorageAdapter({
+    sendCommand: async (method, params) => {
+      verifiedCalls.push({ method, ...(params ? { params } : {}) });
+      if (method === "Page.getFrameTree") {
+        return { frameTree: { frame: { id: "F1", securityOrigin: "https://app.example.test" } } };
+      }
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 42 };
+      if (method === "Runtime.evaluate") {
+        assert.equal(params?.["contextId"], 42, "Runtime.evaluate must execute in the isolated world contextId");
+        return { result: { value: 2 } };
+      }
+      return {};
+    },
+  });
+  const written = await verifiedAdapter.applyOriginStorage?.({
+    origin: "https://app.example.test",
+    localStorage: [["a", "1"]],
+    sessionStorage: [["b", "2"]],
+  });
+  assert.equal(written, 2);
+  assert.deepEqual(
+    verifiedCalls.map((c) => c.method),
+    ["Page.getFrameTree", "Page.createIsolatedWorld", "Page.getFrameTree", "Runtime.evaluate"],
+  );
 });

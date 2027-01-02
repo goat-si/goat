@@ -535,33 +535,14 @@ fn registry_schema_fields_match_structs() {
                 json!({"providerId":"devinCloud","providerInstanceId":"d","prompt":"p","repos":[],"title":"t","model":"m",
                     "effort":"high","vmPreset":"v","operatingSystem":"linux","maxCostCents":1,"clientRequestId":"k"}),
             ),
-            "cloud.sleep" | "cloud.stop" => {
-                fields::<goat2_host_ports::mcp::cloud::CloudSessionArgs>(e)
-            }
+            "cloud.sleep" | "cloud.stop" => fields::<goat2_host_ports::mcp::cloud::CloudSessionArgs>(e),
             "cloud.wake" => fields::<goat2_host_ports::mcp::cloud::CloudWakeArgs>(e),
             "cloud.keep_awake" => fields::<goat2_host_ports::mcp::cloud::CloudKeepAwakeArgs>(e),
             "cloud.raise_budget" => fields::<goat2_host_ports::mcp::cloud::CloudRaiseBudgetArgs>(e),
             "computer_use.request" => fields::<extra_dispatch::ComputerUseRequestArgs>(e),
             "computer_use.update" => fields::<extra_dispatch::ComputerUseUpdateArgs>(e),
             "browser.export_state" => fields::<extra_dispatch::BrowserExportStateArgs>(e),
-            "browser.import_state" => fields_of::<extra_dispatch::BrowserImportStateArgs>(
-                e,
-                json!({
-                    "tabId": "tab-2",
-                    "consentId": "bsc_abcdef0123456789abcdef01",
-                    "stateHandle": "bsh_0123456789abcdef0123456789abcdef",
-                    "sealedState": {
-                        "schemaVersion": 1,
-                        "keyId": "0123456789abcdef",
-                        "origins": ["https://app.example.com"],
-                        "nonceB64": "AAAAAAAAAAAAAAAA",
-                        "ciphertextB64": "AAAA"
-                    },
-                    "navigateUrl": "https://app.example.com/dashboard",
-                    "timeoutMs": 15000,
-                    "clientRequestId": "browser-import-1"
-                }),
-            ),
+            "browser.import_state" => fields_of::<extra_dispatch::BrowserImportStateArgs>(e, json!({"tabId":"t","consentId":"c","origins":["https://a.test"],"includeCookies":true,"includeStorage":false,"stateHandle":"h","sealedState":{"schemaVersion":1,"keyId":"k","origins":["https://a.test"],"nonceB64":"AA","ciphertextB64":"AA"},"navigateUrl":"https://a.test/","timeoutMs":15000,"clientRequestId":"k"})),
             "queue.list" => fields_host::<extra_dispatch::QueueListArgs>(e),
             "queue.read" => fields_host::<extra_dispatch::QueueReadArgs>(e),
             "queue.hold" => fields_host::<extra_dispatch::QueueHoldArgs>(e),

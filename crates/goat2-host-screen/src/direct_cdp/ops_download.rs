@@ -51,33 +51,65 @@ pub(crate) fn is_blocked_program(filename: &str) -> bool {
     })
 }
 
-/// Computes the lowercase hex SHA-256 digest of a regular, symlink-free file up to
-/// [`MAX_DOWNLOAD_BYTES`]. Streams in bounded 64 KiB chunks so large downloads never spike memory.
-pub(crate) fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
+/// Failure reason when verifying and hashing a completed download file on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DownloadVerifyError {
+    TooLarge,
+    UnsafeFile,
+    Io,
+}
+
+/// Opens a regular download file without following symlinks (where supported by the OS),
+/// enforces [`MAX_DOWNLOAD_BYTES`], and streams its SHA-256 digest in 64 KiB chunks.
+/// Returns `(verified_bytes, lowercase_hex_sha256)`.
+pub(crate) fn verify_and_hash_download_file(
+    path: &Path,
+) -> Result<(u64, String), DownloadVerifyError> {
     use sha2::{Digest as _, Sha256};
     use std::io::Read as _;
-    let meta = std::fs::symlink_metadata(path)?;
-    if !meta.is_file() || meta.len() > MAX_DOWNLOAD_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "not a bounded regular file",
-        ));
+
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|err| {
+                if err.raw_os_error() == Some(libc::ELOOP) {
+                    DownloadVerifyError::UnsafeFile
+                } else {
+                    DownloadVerifyError::Io
+                }
+            })?
+    };
+    #[cfg(not(unix))]
+    let mut file = {
+        let link_meta = std::fs::symlink_metadata(path).map_err(|_| DownloadVerifyError::Io)?;
+        if !link_meta.is_file() {
+            return Err(DownloadVerifyError::UnsafeFile);
+        }
+        std::fs::File::open(path).map_err(|_| DownloadVerifyError::Io)?
+    };
+
+    let meta = file.metadata().map_err(|_| DownloadVerifyError::Io)?;
+    if !meta.is_file() {
+        return Err(DownloadVerifyError::UnsafeFile);
     }
-    let mut file = std::fs::File::open(path)?;
+    if meta.len() > MAX_DOWNLOAD_BYTES {
+        return Err(DownloadVerifyError::TooLarge);
+    }
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
-        let n = file.read(&mut buf)?;
+        let n = file.read(&mut buf).map_err(|_| DownloadVerifyError::Io)?;
         if n == 0 {
             break;
         }
         total = total.saturating_add(n as u64);
         if total > MAX_DOWNLOAD_BYTES {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "download exceeded size cap",
-            ));
+            return Err(DownloadVerifyError::TooLarge);
         }
         hasher.update(&buf[..n]);
     }
@@ -87,7 +119,22 @@ pub(crate) fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
         use std::fmt::Write as _;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    Ok(hex)
+    Ok((total, hex))
+}
+
+/// Computes the lowercase hex SHA-256 digest of a regular, symlink-free file up to
+/// [`MAX_DOWNLOAD_BYTES`].
+pub(crate) fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
+    verify_and_hash_download_file(path)
+        .map(|(_, sha)| sha)
+        .map_err(|err| {
+            let kind = match err {
+                DownloadVerifyError::TooLarge => std::io::ErrorKind::InvalidData,
+                DownloadVerifyError::UnsafeFile => std::io::ErrorKind::InvalidInput,
+                DownloadVerifyError::Io => std::io::ErrorKind::Other,
+            };
+            std::io::Error::new(kind, "download file verification failed")
+        })
 }
 
 /// Case-insensitive download filename matcher: `*`/`?` patterns match as a linear-time full glob;
@@ -752,40 +799,52 @@ async fn answer(handle: &TabHandle, download: Download, mask: &ReplyMask) -> Opt
     } else if shown_name != download.filename {
         path = None;
     }
-    let blocked_reason = match download.state {
+    let mut blocked_reason = match download.state {
         DownloadState::BlockedExecutable => Some("blocked_executable"),
         DownloadState::TooLarge => Some("too_large"),
         _ => None,
     };
-    let (path, sha256) = if blocked_reason.is_some() {
+    let mut state_wire = download.state.wire();
+    let mut bytes = download.bytes;
+    let (path, sha256) = if blocked_reason.is_some() || download.state != DownloadState::Completed {
         (String::new(), String::new())
-    } else {
-        let sha = match download.sha256 {
-            Some(sha) => sha,
-            None if download.state == DownloadState::Completed => match path.clone() {
-                Some(p) => tokio::task::spawn_blocking(move || compute_file_sha256(&p).ok())
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                None => String::new(),
-            },
-            None => String::new(),
-        };
+    } else if let Some(sha) = download.sha256 {
         (
             path.map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             sha,
         )
+    } else if let Some(p) = path.clone() {
+        let p_for_hash = p.clone();
+        match tokio::task::spawn_blocking(move || verify_and_hash_download_file(&p_for_hash)).await {
+            Ok(Ok((disk_bytes, sha))) => {
+                bytes = bytes.max(disk_bytes);
+                (p.to_string_lossy().into_owned(), sha)
+            }
+            Ok(Err(DownloadVerifyError::TooLarge)) => {
+                blocked_reason = Some("too_large");
+                state_wire = DownloadState::TooLarge.wire();
+                (String::new(), String::new())
+            }
+            _ => {
+                blocked_reason = Some("verification_failed");
+                state_wire = DownloadState::Interrupted.wire();
+                (String::new(), String::new())
+            }
+        }
+    } else {
+        blocked_reason = Some("verification_failed");
+        state_wire = DownloadState::Interrupted.wire();
+        (String::new(), String::new())
     };
     let mut dl = json!({
         "filename": shown_name,
         "suggestedFilename": shown_name,
         "path": path,
-        "bytes": download.bytes,
+        "bytes": bytes,
         "mimeType": mask.text(&download.mime),
         "sha256": sha256,
-        "state": download.state.wire(),
+        "state": state_wire,
         "url": mask.text(&download.url),
     });
     if let Some(reason) = blocked_reason {
