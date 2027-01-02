@@ -49,13 +49,122 @@ fn is_loader_key(key: &std::ffi::OsStr) -> bool {
     key.starts_with(b"LD_") || key.starts_with(b"DYLD_") || key == b"GLIBC_TUNABLES"
 }
 
-/// Remove inherited and explicit loader variables after all other launcher environment changes.
+/// Sentinel D-Bus session bus address recognized by libdbus and GLib/GDBus to disable
+/// `dbus-launch --autolaunch` without unsetting `DISPLAY`.
+pub const DISABLED_DBUS_SESSION_BUS_ADDRESS: &str = "disabled:";
+
+/// Whether a `DBUS_SESSION_BUS_ADDRESS` value requests autolaunch or points to an unusable socket.
+fn is_usable_dbus_address(
+    value: &std::ffi::OsStr,
+    path_exists: &dyn Fn(&std::path::Path) -> bool,
+) -> bool {
+    let Some(text) = value.to_str() else {
+        return false;
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case(DISABLED_DBUS_SESSION_BUS_ADDRESS) {
+        return true;
+    }
+    let mut any_entry = false;
+    for entry in trimmed.split(';') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        any_entry = true;
+        if entry
+            .get(..11)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("autolaunch:"))
+        {
+            return false;
+        }
+        if let Some(params) = entry
+            .get(..5)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("unix:"))
+            .map(|_| &entry[5..])
+        {
+            for param in params.split(',') {
+                if let Some(path) = param.strip_prefix("path=")
+                    && (path.is_empty() || !path_exists(std::path::Path::new(path)))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    any_entry
+}
+
+/// Apply Linux headless D-Bus autolaunch suppression to `command` using injectable host env and
+/// socket existence probes (kept deterministic so macOS and Linux unit tests cover every branch).
+///
+/// Preserves any live, usable session bus address (including a systemd user bus without `DISPLAY`,
+/// which never triggers `dbus-launch --autolaunch`), and sets `DBUS_SESSION_BUS_ADDRESS=disabled:`
+/// plus clears `DBUS_STARTER_*` whenever the effective bus address is absent, empty, `autolaunch:`,
+/// or points to a missing `unix:path=` socket.
+fn apply_linux_dbus_autolaunch_guard(
+    command: &mut std::process::Command,
+    is_linux: bool,
+    inherited: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    path_exists: &dyn Fn(&std::path::Path) -> bool,
+) {
+    if !is_linux {
+        return;
+    }
+    let mut explicit_bus: Option<Option<std::ffi::OsString>> = None;
+    for (key, val) in command.get_envs() {
+        if key == "DBUS_SESSION_BUS_ADDRESS" {
+            explicit_bus = Some(val.map(std::ffi::OsStr::to_os_string));
+        }
+    }
+    let effective_bus = match explicit_bus {
+        Some(v) => v,
+        None => inherited("DBUS_SESSION_BUS_ADDRESS"),
+    };
+    if let Some(ref bus) = effective_bus
+        && is_usable_dbus_address(bus, path_exists)
+    {
+        if bus.to_str().is_some_and(|s| {
+            s.trim()
+                .eq_ignore_ascii_case(DISABLED_DBUS_SESSION_BUS_ADDRESS)
+        }) {
+            command.env_remove("DBUS_STARTER_ADDRESS");
+            command.env_remove("DBUS_STARTER_BUS_TYPE");
+        }
+        return;
+    }
+    command.env(
+        "DBUS_SESSION_BUS_ADDRESS",
+        DISABLED_DBUS_SESSION_BUS_ADDRESS,
+    );
+    command.env_remove("DBUS_STARTER_ADDRESS");
+    command.env_remove("DBUS_STARTER_BUS_TYPE");
+}
+
+/// Suppress Linux `dbus-daemon` autolaunch for headless routine/engine subprocesses when no live
+/// session bus is available (or when `DBUS_SESSION_BUS_ADDRESS` is empty/autolaunch/dead).
+/// No-op on non-Linux Unix hosts.
+pub fn suppress_linux_dbus_autolaunch(command: &mut std::process::Command) {
+    apply_linux_dbus_autolaunch_guard(
+        command,
+        cfg!(target_os = "linux"),
+        &|key| std::env::var_os(key),
+        &|path| path.exists(),
+    );
+}
+
+/// Remove inherited and explicit loader variables after all other launcher environment changes,
+/// and suppress headless Linux `dbus-daemon` autolaunch.
 pub fn scrub_loader_env(command: &mut std::process::Command) {
     let set = command.get_envs().map(|(key, _)| key.to_os_string());
     let keys: Vec<_> = set.chain(std::env::vars_os().map(|(key, _)| key)).collect();
     for key in keys.iter().filter(|key| is_loader_key(key)) {
         command.env_remove(key);
     }
+    suppress_linux_dbus_autolaunch(command);
 }
 
 /// Strip inherited `AGY_LLM_GATEWAY_*`, Antigravity auth/domain/CA overrides, and (when telemetry
@@ -258,6 +367,86 @@ mod tests {
         assert_eq!(
             envs.get("GIT_EDITOR").and_then(Option::as_deref),
             Some("true")
+        );
+    }
+
+    #[test]
+    fn headless_linux_spawn_suppresses_dbus_autolaunch_and_clears_starter_vars() {
+        let mut command = std::process::Command::new("/usr/bin/env");
+        command.env("DBUS_STARTER_ADDRESS", "unix:path=/tmp/stale");
+        command.env("DBUS_STARTER_BUS_TYPE", "session");
+        super::apply_linux_dbus_autolaunch_guard(&mut command, true, &|_| None, &|_| false);
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(std::ffi::OsStr::to_os_string)))
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("DBUS_SESSION_BUS_ADDRESS")),
+            Some(&Some(std::ffi::OsString::from("disabled:")))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("DBUS_STARTER_ADDRESS")),
+            Some(&None)
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("DBUS_STARTER_BUS_TYPE")),
+            Some(&None)
+        );
+    }
+
+    #[test]
+    fn linux_dbus_guard_suppresses_autolaunch_and_dead_socket_even_with_display() {
+        for bad_bus in [
+            None,
+            Some(""),
+            Some("autolaunch:"),
+            Some("unix:path=/run/user/1000/missing-bus"),
+        ] {
+            let mut command = std::process::Command::new("/usr/bin/env");
+            super::apply_linux_dbus_autolaunch_guard(
+                &mut command,
+                true,
+                &|key| match key {
+                    "DISPLAY" => Some(":99".into()),
+                    "DBUS_SESSION_BUS_ADDRESS" => bad_bus.map(Into::into),
+                    _ => None,
+                },
+                &|_| false,
+            );
+            let bus = command
+                .get_envs()
+                .find(|(k, _)| *k == "DBUS_SESSION_BUS_ADDRESS")
+                .and_then(|(_, v)| v.and_then(|s| s.to_str()));
+            assert_eq!(bus, Some("disabled:"), "bad_bus={bad_bus:?}");
+        }
+    }
+
+    #[test]
+    fn linux_dbus_guard_preserves_live_session_bus_even_without_display_and_is_noop_off_linux() {
+        let mut systemd_user_cmd = std::process::Command::new("/usr/bin/env");
+        super::apply_linux_dbus_autolaunch_guard(
+            &mut systemd_user_cmd,
+            true,
+            &|key| match key {
+                "DBUS_SESSION_BUS_ADDRESS" => Some("unix:path=/run/user/1000/bus".into()),
+                _ => None,
+            },
+            &|p| p == std::path::Path::new("/run/user/1000/bus"),
+        );
+        assert!(
+            systemd_user_cmd
+                .get_envs()
+                .all(|(k, _)| k != "DBUS_SESSION_BUS_ADDRESS"),
+            "live systemd user bus without DISPLAY should remain inherited"
+        );
+
+        let mut mac_cmd = std::process::Command::new("/usr/bin/env");
+        super::apply_linux_dbus_autolaunch_guard(&mut mac_cmd, false, &|_| None, &|_| false);
+        assert!(
+            mac_cmd
+                .get_envs()
+                .all(|(k, _)| k != "DBUS_SESSION_BUS_ADDRESS"),
+            "non-Linux host should not inject DBUS_SESSION_BUS_ADDRESS"
         );
     }
 }

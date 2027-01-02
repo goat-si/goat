@@ -142,7 +142,7 @@ human child follow-ups register with the parent again, and a torn child result i
 when the parent completed. Optional request, producer, report and registration fields leave old
 log records readable; no new log event kind or version is needed. V1's matching
 message-mode projection and dismissal behavior are in
-`packages/v1/client-runtime/src/state/threadRequests.ts:459-480`.
+`packages/client-runtime/src/state/threadRequests.ts:459-480`.
 
 OBSERVED — recovered_question_answer_is_single_use_and_starts_a_new_run,
 recovered_question_dismiss_closes_without_starting_a_run,
@@ -164,22 +164,22 @@ pre-admission crash, including stale report clearing and per-round input-count r
 report_result_append_failure_is_not_acknowledged covers the write failure. Producer tests cover
 Codex raw-empty/native exclusion and textual ACP/Claude/Pi questions.
 
-OBSERVED: Part 1 has 15 planned log events: 14 currently in `goat2/crates/goat2-contracts/src/log.rs:62-94`, plus owner-approved `input.changed` (`goat2-design/prd-src/decisions.md:73`). This durable log is distinct from the semantic trace below.
+OBSERVED: the log events Part 1 planned are in `goat2/crates/goat2-contracts/src/log.rs:62-94`, including the owner-approved `input.changed` (`goat2-design/prd-src/decisions.md:73`). This durable log is distinct from the semantic trace below.
 
 | v1 rule | v1 observable | Part 1 status (same / deliberate difference / deferred / pending) | GOAT 2 evidence (log event or command/MCP reply) | coverage (scenario name or source-only) |
 |---|---|---|---|---|
 | R1–R3 | OBSERVED cancelled, server_restart and notice | deliberate difference | INFERRED from `goat2-design/prd-src/part1/runtime.md:98-105`: `run.finished` interrupted with acceptance or items, unknown otherwise; no automatic resend | accepted_turn_restart_settlement |
 | R4–R8 | OBSERVED eligible unaccepted inputs re-held; restricted resend exceptions | deliberate difference | INFERRED not-yet-started queued inputs remain queued; a run with only `run.started` and no acceptance or item is settled as unknown and blocks until human choice; no automatic resend of uncertain run (`goat2-design/prd-src/decisions.md:69`; `goat2-design/prd-src/part1/runtime.md:100-105`) | unstarted_and_waiting_queue_restart |
-| R9–R10 | OBSERVED unread steer recovered or cancelled on explicit Stop | pending | `input.changed` queue mutation; delivery evidence and recovery policy pending | unread_steer_after_restart |
+| R9–R10 | OBSERVED unread steer recovered or cancelled on explicit Stop | deliberate difference | an accepted unread steer is held for an explicit resend decision (Lane O1 above) | unread_steer_after_restart |
 | R11–R12 | OBSERVED background cancellation note, conditional continuation | pending | Local work ends on exit; GOAT 2 policies for background cancellation notes and conditional continuation need separate evidence (`goat2-design/prd-src/part1/runtime.md:98-109`) | source-only |
 | R13 | OBSERVED separate child settlement and recovery scan | deliberate difference | `child.reported` interrupted_by_restart, followed by parent input; transition evidence required (`goat2-design/prd-src/part1/runtime.md:83-94`, `goat2-design/prd-src/part1/runtime.md:104-105`) | delegated_child_recovery_wakes_parent |
 | R14–R16 | OBSERVED survivor adoption and separate idle session resume | deliberate difference / pending | Survivor adoption of an in-flight local turn is excluded; subsequent session resume of an ended provider thread needs separate policy and evidence (`goat2-design/prd-src/part1/runtime.md:98-109`) | surviving_codex_turn_then_queue; resume_completed_provider_thread |
-| R17 | OBSERVED request handling depends on callback kind | pending | `request.opened`, `request.resolved`; recovery policy pending | source-only |
+| R17 | OBSERVED request handling depends on callback kind | implemented | `request.opened`, `request.resolved`; a textual question stays answerable, callback-only requests close (Lane O1 above) | source-only |
 | R18 | OBSERVED specific run/attempt and thread fences | deliberate difference | INFERRED generation fencing (`goat2-design/prd-src/part1/runtime.md:107-107`) | source-only |
 
 ## Parity scenarios
 
-INFERRED test expectations below use the 020 semantic trace, not the durable log. Aliases T/P/C, i1–i3, r1–r3 and w1 denote distinct identities. Optional text is shown where relevant. V1 and GOAT 2 outcomes remain distinct; the scenarios are proposed, not executed.
+INFERRED test expectations below use the 020 semantic trace, not the durable log. Aliases T/P/C, i1–i3, r1–r3 and w1 denote distinct identities. Optional text is shown where relevant. V1 and GOAT 2 outcomes remain distinct; the scenarios are proposed. `restart_active_run_settles` and `restart_idle_resume` in `crates/goat2-parity/scenarios` now run the first and the last of them on both targets.
 
 ### `accepted_turn_restart_settlement`
 
@@ -191,7 +191,7 @@ OBSERVED v1 re-holds eligible unaccepted and queued inputs (`apps/server/src/orc
 
 ### `unread_steer_after_restart`
 
-OBSERVED v1 re-dispatches saved unread steer unless an interrupt was requested (`apps/server/src/orchestration-v2/UnreadSteerRecovery.ts:58-106`, `apps/server/src/orchestration-v2/UnreadSteerRecovery.ts:108-155`). With active r1, unread i2, queued i3, and no interrupt, expect `run.started {thread: T, run: r1, inputs: [i1]}`, `input.accepted {thread: T, input: i2, from: user, mode: steer}`, `input.accepted {thread: T, input: i3, from: user, mode: queue}`, `queue.changed {thread: T, input: i3, op: enqueued}`, `host.restarted {thread: T}`, v1 `run.finished {thread: T, run: r1, status: cancelled, cause: server_restart}`, and `queue.changed {thread: T, input: i2, op: enqueued}` at the saved boundary. GOAT 2 recovery of unread steers and observation of `queue.changed op: enqueued` are pending; do not assert `steer.applied` without evidence. Stop variant cancels the unread steer in v1; Stop holds the queue and does not demote interrupt (`goat2-design/prd-src/part1/runtime.md:67-69`).
+OBSERVED v1 re-dispatches saved unread steer unless an interrupt was requested (`apps/server/src/orchestration-v2/UnreadSteerRecovery.ts:58-106`, `apps/server/src/orchestration-v2/UnreadSteerRecovery.ts:108-155`). With active r1, unread i2, queued i3, and no interrupt, expect `run.started {thread: T, run: r1, inputs: [i1]}`, `input.accepted {thread: T, input: i2, from: user, mode: steer}`, `input.accepted {thread: T, input: i3, from: user, mode: queue}`, `queue.changed {thread: T, input: i3, op: enqueued}`, `host.restarted {thread: T}`, v1 `run.finished {thread: T, run: r1, status: cancelled, cause: server_restart}`, and `queue.changed {thread: T, input: i2, op: enqueued}` at the saved boundary. GOAT 2 holds an accepted unread steer for an explicit resend decision, and observation of `queue.changed op: enqueued` is pending; do not assert `steer.applied` without evidence. Stop variant cancels the unread steer in v1; Stop holds the queue and does not demote interrupt (`goat2-design/prd-src/part1/runtime.md:67-69`).
 
 ### `delegated_child_recovery_wakes_parent`
 

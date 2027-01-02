@@ -9,7 +9,7 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
         (
             "text/html".to_owned(),
             vec![("Set-Cookie".to_owned(), "session=Zq81vXw2Lk9pRt5s; Path=/; HttpOnly".to_owned())],
-            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li><input type=password value='cafe&#x301; horse battery'><li aria-labelledby='q w'>cafe&#x301; horse battery</li><p id=q>Request</p><p id=w>Cookie: c=d</p><a href='/b#c'>B</a><a href='/x'><svg><title>Delete</title></svg></a><a href='/c'>C</a></body></html>".to_owned(),
+            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li><input type=password value='cafe&#x301; horse battery'><li aria-labelledby='q w'>cafe&#x301; horse battery</li><p id=q>Request</p><p id=w>Cookie: c=d</p><a href='/b#c'>B</a><a href='/x'><svg><title>Delete</title></svg></a><a href='/c'>C</a><div style='margin-top:3000px;height:50px;overflow:auto'><p style='height:90px'><p id=low style='height:80px'>Low</p></div></body></html>".to_owned(),
         )
     }))
     .await;
@@ -48,6 +48,14 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
         several["candidates"][2]["name"][0], "Request\nCookie: [REDACTED]",
         "{several}"
     );
+    // The place of an element for its screenshot: below the window, and too tall for the list it scrolls in.
+    let place = include_str!("../../../goat2-screen-cell/src/element_box.js");
+    let place = &place[place.find("async (").unwrap()..place.rfind(';').unwrap()];
+    let low = json!({"mode": "box", "steps": [{"kind": "css", "selector": "#low"}]});
+    let low = result(&format!("{locate}({low}, null, {place})")).await["box"].take();
+    assert_eq!(low["height"], 50, "{low}");
+    assert_eq!(low["whole"], false, "{low}");
+    assert_ne!(result("scrollY").await, 0);
     // The rows of tab.extract come with the masked text around them, a row without a box included.
     let extract = page_fn(include_str!(
         "../../../goat2-screen-cell/src/extract_page.js"

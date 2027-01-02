@@ -39,5 +39,3 @@ are random, so the harness counts a frame with those values replaced by fixed on
   scenario without that line.
 - A new GET route: add it to `ROUTES` in `route_wire_classification.rs` as `Snapshot` (behind
   `http_wire::snapshot`), `NoStore`, `Stream`, `Media` or `Exempt("reason")`.
-
-Baseline, targets and decisions: `docs/design/devlog/2026-12-12-p14-1-report-wire.md`.

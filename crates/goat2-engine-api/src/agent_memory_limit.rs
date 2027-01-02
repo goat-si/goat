@@ -19,7 +19,8 @@
 //! spawn and the agent's own exec and nothing on the start path waits for systemd, so pid, process
 //! group, stdio, spawn errors, start time and stop handling stay what they were; a failure only
 //! leaves that agent without a limit. Dropping the owning [Placement] (the child's
-//! `ChildProcess`) stops the scope, which ends detached descendants too. When the host is its own user
+//! `ChildProcess`) stops the scope, which ends detached descendants too. Before a stop that only saves
+//! memory, [keep_detached] gives those a scope of their own. When the host is its own user
 //! service the scopes are bound to it (they stop after it, also when it crashes and restarts), and
 //! each check stops scopes left behind by hosts that are gone.
 //!
@@ -266,6 +267,17 @@ pub fn place(pid: u32, limit: &MemoryLimit) -> Placement {
     }
 }
 
+/// Before the idle agent `pid` is stopped to save memory (goat-si/goat#8154): what its commands left running on
+/// their own (`nohup`, `setsid`, a daemon) moves out of the agent's scope into one of its own, with
+/// the same limits, which goes with the host as the agent's own does. The end of the agent's scope does
+/// not reach it from then on, as where there are no scopes. What descends from the agent stays and ends
+/// with it. Returns the new scope, when there was something to move. An error, within ten seconds: some
+/// of it is still in the agent's scope, so a stop would end it, or the agent ended meanwhile.
+pub async fn keep_detached(pid: u32) -> Result<Option<AgentScope>, String> {
+    let moved = tokio::task::spawn_blocking(move || imp::keep_detached(pid)).await;
+    moved.unwrap_or_else(|error| Err(error.to_string()))
+}
+
 #[cfg(not(target_os = "linux"))]
 mod imp {
     use super::{AgentScope, LimitState, LimitStatus, MemoryLimit, Shared};
@@ -297,6 +309,10 @@ mod imp {
     }
 
     pub(super) fn stop_in_background(_scope: AgentScope) {}
+
+    pub(super) fn keep_detached(_agent: u32) -> Result<Option<AgentScope>, String> {
+        Ok(None)
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]

@@ -43,6 +43,36 @@ impl AcpSession {
         self.shared.state().available_commands.clone()
     }
 
+    /// Rewind an ACP v2 session to `cursor_id`, pruning post-cursor children/descendants or
+    /// triggering full replay (`replayFrom: { type: "start" }`) on `-32602`.
+    pub async fn rewind_session(&self, cursor_id: &str) -> Result<RewindOutcome, EngineError> {
+        self.shared.rewind_session(cursor_id).await
+    }
+
+    /// Active background work items tracked on this session.
+    pub fn active_background_work(&self) -> Vec<BackgroundWorkItem> {
+        self.shared.active_background_work()
+    }
+
+    /// Fetch the current ACP quota snapshot via `quota/status` when advertised.
+    pub async fn quota_status(&self) -> Result<Option<QuotaSnapshot>, EngineError> {
+        self.shared.fetch_quota_status().await
+    }
+
+    /// Latest cached ACP quota snapshot from `quota/status` or `quota/status_update`.
+    pub fn quota_snapshot(&self) -> Option<QuotaSnapshot> {
+        self.shared.state().quota_snapshot.clone()
+    }
+
+    /// Backfill a subagent's working directory from `thread/read` without clobbering
+    /// `reasoning_effort`.
+    pub async fn backfill_subagent_cwd(
+        &self,
+        child_session_id: &str,
+    ) -> Result<Option<String>, EngineError> {
+        self.shared.backfill_subagent_cwd(child_session_id).await
+    }
+
     /// Live advertised Aside-native skills so the host skips redundant `<goat_skill>` body
     /// injection for them while still injecting non-Aside skills normally.
     pub(super) async fn native_skill_snapshot(
@@ -406,6 +436,8 @@ impl AcpSession {
                 outgoing_prompt,
                 consumed_prompt_message_id: None,
                 consumed_prompt_without_id: false,
+                prompt_idempotency_key: None,
+                accept_fresh_message_id: false,
                 schedule_tool_calls: HashSet::new(),
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),

@@ -393,13 +393,31 @@ pub fn search_entries_excluding(
     input: &ProjectSearchEntriesInput,
     internal: Option<&Path>,
 ) -> Result<ProjectSearchEntriesResult, SearchFailure> {
+    let suppressor = super::timeout_guard::TimedOutPathSuppressor::shared();
+    search_entries_bounded(
+        cache,
+        input,
+        internal,
+        &suppressor,
+        super::timeout_guard::DEFAULT_SEARCH_TIMEOUT,
+    )
+}
+
+pub use super::timeout_guard::search_entries_bounded;
+
+pub(super) fn search_entries_direct(
+    cache: &IgnoreCache,
+    input: &ProjectSearchEntriesInput,
+    internal: Option<&Path>,
+    timeout: Duration,
+) -> Result<ProjectSearchEntriesResult, SearchFailure> {
     let root = root_of(input.cwd.as_str())?;
     let excluded = excluded_dir(internal, &root)?;
     let (walked, walk_truncated) = walk(
         &|folder| list::list_held(cache, input.cwd.as_str(), folder, None).ok(),
         &root,
         excluded.as_ref(),
-        Instant::now() + SCAN_TIMEOUT,
+        Instant::now() + timeout.min(SCAN_TIMEOUT),
     )?;
     Ok(rank_entries(&walked, walk_truncated, input))
 }
@@ -726,8 +744,18 @@ pub fn search_contents_cancellable(
     internal: Option<&Path>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<ProjectSearchContentsResult, SearchFailure> {
-    search_contents_in(cache, input, internal, cancel, None)
+    let suppressor = super::timeout_guard::TimedOutPathSuppressor::shared();
+    search_contents_bounded(
+        cache,
+        input,
+        internal,
+        cancel,
+        &suppressor,
+        super::timeout_guard::DEFAULT_SEARCH_TIMEOUT,
+    )
 }
+
+pub use super::timeout_guard::search_contents_bounded;
 
 /// [search_contents] for an agent behind the Vault fence.
 pub(super) fn search_contents_fenced(
@@ -735,15 +763,22 @@ pub(super) fn search_contents_fenced(
     input: &ProjectSearchContentsInput,
     work: &FencedFolder,
 ) -> Result<ProjectSearchContentsResult, SearchFailure> {
-    search_contents_in(cache, input, None, None, Some(work))
+    let suppressor = super::timeout_guard::TimedOutPathSuppressor::shared();
+    if suppressor.is_suppressed(work.path()) {
+        return Err(SearchFailure::ScanTimedOut);
+    }
+    let snapshot = suppressor.snapshot();
+    search_contents_in_with_snapshot(cache, input, None, None, Some(work), Some(&snapshot), None)
 }
 
-fn search_contents_in(
+pub(super) fn search_contents_in_with_snapshot(
     cache: &IgnoreCache,
     input: &ProjectSearchContentsInput,
     internal: Option<&Path>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     fenced: Option<&FencedFolder>,
+    suppressed: Option<&std::collections::HashSet<PathBuf>>,
+    active_path: Option<&std::sync::Mutex<Option<PathBuf>>>,
 ) -> Result<ProjectSearchContentsResult, SearchFailure> {
     let started = Instant::now();
     // The root held once for the whole search, before anything else touches it (reviews on
@@ -814,6 +849,15 @@ fn search_contents_in(
         let Ok(file_path) = goat2_contracts::ProjectText::parse(&file.path) else {
             continue;
         };
+        if suppressed.is_some_and(|set| {
+            super::timeout_guard::path_matches_suppressed_set(&file.absolute, set)
+        }) {
+            stopped_early = true;
+            continue;
+        }
+        if let Some(slot) = active_path {
+            *lock(slot) = Some(file.absolute.clone());
+        }
         let mut staged = Vec::new();
         let mut staged_budget = budget.clone();
         let mut in_file = 0usize;
@@ -864,6 +908,9 @@ fn search_contents_in(
                 LineControl::Continue
             },
         );
+        if let Some(slot) = active_path {
+            *lock(slot) = None;
+        }
         match outcome {
             StreamFileOutcome::Scanned {
                 truncated,

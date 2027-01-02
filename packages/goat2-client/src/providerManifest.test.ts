@@ -1,10 +1,20 @@
+// discipline-allow: test-bloat-ratio covers both providerManifest.ts and src/runtime/modelTraits.ts unified trait engine
 import { describe, expect, it } from "vitest";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import {
+  formatContextWindowTokens,
   knownProviderDisplayLabel,
   resolveCatalogFreshness,
   resolveProviderLoginState,
+  summarizeModelCapabilities,
 } from "./providerManifest.ts";
+import {
+  findReasoningDescriptor,
+  modelSelectionsEqual,
+  resolveEffortStepIndex,
+  selectableProviderOptionChoices,
+  withImplicitFastModeDefault,
+} from "./runtime/modelTraits.ts";
 import {
   sanitizeCatalogFreshness,
   sanitizeProviderAuthFields,
@@ -111,5 +121,95 @@ describe("providerManifest", () => {
     expect(knownProviderDisplayLabel("constructor")).toBeNull();
     expect(knownProviderDisplayLabel("toString")).toBeNull();
     expect(knownProviderDisplayLabel("__proto__")).toBeNull();
+  });
+
+  it("projects normalized capability summaries, lifecycle hints, and exact effort options", () => {
+    expect(formatContextWindowTokens(1_048_576)).toBe("1M");
+    expect(formatContextWindowTokens(65_536)).toBe("64K");
+    expect(formatContextWindowTokens(200_000)).toBe("200K");
+    expect(formatContextWindowTokens(1_500_000)).toBe("1.5M");
+    expect(formatContextWindowTokens(0)).toBeNull();
+
+    const summary = summarizeModelCapabilities({
+      capabilities: {
+        contextWindowTokens: 1_048_576,
+        maxOutputTokens: 65_536,
+        inputModalities: { image: true, pdf: true },
+        videoInput: { maxBytes: 1024, maxTotalBytes: 2048, mimeTypes: ["video/mp4"] },
+        audioInput: { maxBytes: 1024, maxTotalBytes: 2048, mimeTypes: ["audio/wav"] },
+        supportsWebSearch: true,
+        supportsMultiAgent: true,
+        retirementAt: "2027-06-01T00:00:00Z",
+        upgradeTargetSlug: "model-v2",
+        optionDescriptors: [
+          {
+            type: "select",
+            id: "reasoningEffort",
+            label: "Reasoning",
+            role: "reasoning",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium", isDefault: true },
+              { id: "high", label: "High" },
+              { id: "ultrathink", label: "Ultrathink" },
+              { id: "persistent", label: "Persistent" },
+            ],
+            promptInjectedValues: ["ultrathink"],
+          },
+          {
+            type: "boolean",
+            id: "fastMode",
+            label: "Fast Mode",
+            currentValue: false,
+          },
+        ],
+      },
+    });
+    expect(summary).toEqual({
+      contextLabel: "1M",
+      maxOutputLabel: "64K",
+      modalities: ["image", "video", "audio", "pdf"],
+      hasImage: true,
+      hasVideo: true,
+      hasAudio: true,
+      hasPdf: true,
+      hasFast: true,
+      hasReasoning: true,
+      hasWebSearch: true,
+      hasMultiAgent: true,
+      isRetiring: true,
+      upgradeTargetSlug: "model-v2",
+      effortOptions: [
+        { id: "low", label: "Low", isDefault: false },
+        { id: "medium", label: "Medium", isDefault: true },
+        { id: "high", label: "High", isDefault: false },
+      ],
+      defaultEffortId: "medium",
+    });
+
+    const reasoning = findReasoningDescriptor([
+      {
+        type: "select",
+        id: "reasoningEffort",
+        label: "Reasoning",
+        options: [
+          { id: "low", label: "Low" },
+          { id: "medium", label: "Medium", isDefault: true },
+          { id: "persistent", label: "Persistent" },
+        ],
+      },
+    ]);
+    expect(reasoning?.id).toBe("reasoningEffort");
+    expect(selectableProviderOptionChoices(reasoning!).map((c) => c.id)).toEqual(["low", "medium"]);
+    expect(resolveEffortStepIndex(reasoning!, null)).toBe(1);
+    expect(
+      modelSelectionsEqual(
+        { instanceId: "p", model: "m", options: [{ id: "b", value: true }, { id: "a", value: "x" }] },
+        { instanceId: "p", model: "m", options: [{ id: "a", value: "x" }, { id: "b", value: true }] },
+      ),
+    ).toBe(true);
+    expect(
+      withImplicitFastModeDefault([{ type: "boolean", id: "fastMode", label: "Fast" }], undefined),
+    ).toEqual([{ id: "fastMode", value: false }]);
   });
 });

@@ -85,16 +85,33 @@ const LINUX_BROWSERS: &[(&str, &str, &str)] = &[
     ("chromium", "Chromium", "chromium"),
     ("brave", "Brave", "BraveSoftware/Brave-Browser"),
     ("edge", "Microsoft Edge", "microsoft-edge"),
+    ("arc", "Arc", "arc"),
     ("vivaldi", "Vivaldi", "vivaldi"),
     ("opera", "Opera", "opera"),
+    ("aside", "Aside", "aside"),
 ];
 
 /// On Windows the last column is the browser's registry key under HKCU.
+/// Google Chrome Beta and Canary read the shared `Software\Google\Chrome` key in Chromium's launcher.
 const WINDOWS_BROWSERS: &[(&str, &str, &str)] = &[
     ("chrome", "Google Chrome", "Software\\Google\\Chrome"),
+    (
+        "chrome-beta",
+        "Google Chrome Beta",
+        "Software\\Google\\Chrome",
+    ),
+    (
+        "chrome-canary",
+        "Google Chrome Canary",
+        "Software\\Google\\Chrome",
+    ),
     ("chromium", "Chromium", "Software\\Chromium"),
     ("brave", "Brave", "Software\\BraveSoftware\\Brave-Browser"),
     ("edge", "Microsoft Edge", "Software\\Microsoft\\Edge"),
+    ("vivaldi", "Vivaldi", "Software\\Vivaldi"),
+    ("opera", "Opera", "Software\\Opera Software"),
+    ("arc", "Arc", "Software\\The Browser Company\\Arc"),
+    ("aside", "Aside", "Software\\Aside"),
 ];
 
 /// Injectable environment paths so macOS/Linux/Windows installation logic is testable on any OS.
@@ -193,6 +210,49 @@ impl InstallEnv {
                     )),
                 })
                 .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_and_linux_targets_include_all_parity_browsers() {
+        let base = InstallEnv::from_system("/t/d".into(), Some("/t/b".into())).unwrap();
+        let win = InstallEnv {
+            os: TargetOs::Windows,
+            local_app_data: Some("/t/l".into()),
+            ..base.clone()
+        };
+        let rows = "chrome-beta=Google\\Chrome;chrome-canary=Google\\Chrome;vivaldi=Vivaldi;opera=Opera Software;arc=The Browser Company\\Arc;aside=Aside";
+        for ch in [BridgeChannel::Stable, BridgeChannel::Dev] {
+            let got = win.browser_targets(ch);
+            assert_eq!(got.len(), 10);
+            for (id, k) in rows.split(';').map(|r| r.split_once('=').unwrap()) {
+                let t = got.iter().find(|t| t.id == id).expect(id);
+                let key = format!("Software\\{k}\\NativeMessagingHosts\\{}", ch.host_name());
+                assert_eq!(
+                    (t.windows_registry_key.as_deref(), &t.manifest_dir),
+                    (Some(key.as_str()), &win.windows_bridge_dir())
+                );
+            }
+        }
+        let xdg = PathBuf::from("/t/x");
+        let lin = InstallEnv {
+            os: TargetOs::Linux,
+            xdg_config_home: Some(xdg.clone()),
+            ..base
+        }
+        .browser_targets(BridgeChannel::Stable);
+        assert_eq!(lin.len(), 11);
+        for id in ["arc", "aside"] {
+            let t = lin.iter().find(|t| t.id == id).expect(id);
+            assert_eq!(
+                (&t.manifest_dir, &t.windows_registry_key),
+                (&xdg.join(id).join("NativeMessagingHosts"), &None)
+            );
         }
     }
 }

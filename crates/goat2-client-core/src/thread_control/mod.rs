@@ -82,6 +82,10 @@ pub use compaction::{
     RESUME_COMPACTION_FALLBACK_MS, compact_before_send, compaction_state, format_token_count,
     is_compact_command, resolve_idle_compaction, resume_compaction_dismissed,
 };
+pub use model_descriptors::{
+    ModelCapabilitySummary, ModelEffortOption, format_context_window_tokens,
+    summarize_model_capabilities_json,
+};
 pub use model_switch::{
     MappedModelOption, ModelSwitchKind, ModelSwitchPlan, SanitizedModelOption,
     model_selections_match, model_switch_plan, sanitize_model_options,

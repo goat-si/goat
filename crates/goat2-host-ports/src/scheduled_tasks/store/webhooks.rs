@@ -190,6 +190,16 @@ impl ScheduleStore {
         insert: bool,
         routing: Option<Option<&StoredWebhookRouting>>,
     ) -> Result<(), ScheduleError> {
+        self.write_task_with_routing_and_policy(task, insert, routing, None)
+    }
+
+    pub fn write_task_with_routing_and_policy(
+        &mut self,
+        task: &TaskRecord,
+        insert: bool,
+        routing: Option<Option<&StoredWebhookRouting>>,
+        overrun_policy: Option<super::super::OverrunPolicy>,
+    ) -> Result<(), ScheduleError> {
         self.conn
             .execute_batch("SAVEPOINT task_with_routing")
             .map_err(db_err)?;
@@ -200,6 +210,10 @@ impl ScheduleStore {
         }
         .and_then(|()| match routing {
             Some(routing) => self.set_webhook_routing(&task.id, routing),
+            None => Ok(()),
+        })
+        .and_then(|()| match overrun_policy {
+            Some(policy) => self.set_overrun_policy_in_conn(&task.id, policy, task.updated_at_ms),
             None => Ok(()),
         });
         match written {

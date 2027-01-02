@@ -66,11 +66,12 @@ A change to the Rust client core (`crates/goat2-client-ffi` and the crates it us
    node scripts/mobile-paired-e2e.ts --platform ios --live-turn            # streams a turn after pairing
    ```
 
-   It clones `goat2-host` (`target/debug` first, else the installed one; `--host-bin` picks another) with its
-   `goat2` and `goat2-acp-mcp-bridge` siblings into the scratch `bin/`, builds `goat2-dev-pen` there once, starts
-   the host under a scrubbed allowlist environment, seeds it, mints a real `goat2-dev://pair?pen=…` link (the direct
-   LAN or Tailscale addresses this Mac has), opens it on the device, accepts the pairing on the host and opens the target. stdout gets one
-   JSON line with `hostUrl`, `port`, `dataDir`, `pairUrl`, `pid`, `environmentId`, the pairing `code`, every
+   It clones `goat2-host` (`target/debug` first, else the installed one; `--host-bin` picks another) with its `goat2` and
+   `goat2-acp-mcp-bridge` siblings and the Dev Pen node `goat2-dev-pen-rust` into the scratch `bin/` (build it with
+   `cargo build -p goat2-pen-cli --bin goat2-dev-pen-rust`; `--pen-bin` picks another), starts the host under a
+   scrubbed allowlist environment, seeds it, mints a real `goat2-dev://pair?pen=…` link (the direct LAN or Tailscale
+   addresses this Mac has), opens it on the device, accepts the pairing on the host and opens the target. stdout gets
+   one JSON line with `hostUrl`, `port`, `dataDir`, `pairUrl`, `pid`, `environmentId`, the pairing `code`, every
    seeded thread with its deep link, and `opened`.
 3. Drive and capture through GOAT Phone Use only (`device.open`, then `screen.phone()` in `goat_screen_run`):
    observe, check the populated screen and the changed UI, screenshot. `adb`/`simctl` input is a reported fallback
@@ -98,6 +99,8 @@ listed (the host still restores the login shell `PATH` and real `HOME`, so only 
 | `simulator` | Check Settings on GOAT Dev iPhone | `goat_screen_run` tool calls with a screenshot image |
 | `reports` | Collect lane reports | a `<remote_reports>` block and its summary |
 | `pr` | Watch PR #4875 checks | PR watch updates |
+| `visual` | Pairing report visual | a live visual named Report |
+| `links` | Lane results with thread links | a summary with links to other threads |
 | `list` | Forty release checks | one numbered list from 1 to 40 with a paragraph after it |
 | `gallery` | Pairing screens, step by step | four images of the project in one message, for the full-screen viewer (`1 / 4`) |
 | `limit` | Usage limit recovery | a run that failed on a usage limit (`exceeded retry limit, last status: 429 Too Many Requests`) with its open `usage_limit` request, from the host's real Codex engine against a local app-server fixture (`scripts/lib/mobile-e2e/usage-limit-codex.ts`) |

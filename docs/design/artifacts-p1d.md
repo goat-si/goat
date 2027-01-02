@@ -1,9 +1,9 @@
 # GOAT Artifacts P1-D: the web and desktop surface
 
-Status: design for lane ART-D (branch `goat2_artifacts_p1d`). Source: the Artifacts PRD (section
+Status: shipped 2026-12-08 (lane ART-D). Source: the Artifacts PRD (section
 "P1-D") as carried by the lane brief. Builds on [P1-A](./artifacts-p1a.md) (store),
 [P1-B](./artifacts-p1b.md) (tools, `subscribe_artifacts`) and [P1-C](./artifacts-p1c.md) (render
-route, storage bridge, owner serving). P1-D is the last piece, so its final commit turns the store on
+route, storage bridge, owner serving). P1-D is the last piece, so it turned the store on
 by default (`GOAT2_ARTIFACTS_STORE=0` turns it off).
 
 ## 1. What already existed and is reused
@@ -25,7 +25,7 @@ All need the store (`not_available` otherwise) and capability `artifacts/1`. Eac
 `machine`: the connected host clears it and forwards the frame to that machine on `ui_thread_control`
 (kind `Artifacts`, peer capability `ui_thread_control.artifacts/1`, host status flag
 `remoteArtifacts`); the owner runs it as a local command under `ControlThreads` and its own store.
-Phones are refused for now (`phone_frame_policy`): the mobile surface is Phase 2.
+What phones may send (`phone_frame_policy`) is in section 6.
 
 | Frame | Arguments | Answer (`CommandValue`) |
 |---|---|---|

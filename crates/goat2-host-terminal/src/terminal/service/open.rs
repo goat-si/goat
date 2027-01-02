@@ -81,8 +81,9 @@ impl TerminalService {
         thread_id: &str,
         cwd: &str,
         (cols, rows): (u16, u16),
-        options: OpenOptions,
+        mut options: OpenOptions,
     ) -> Result<TerminalInfo, TerminalError> {
+        sanitize_shell_env(&mut options.env);
         self.open_with_beside(thread_id, cwd, (cols, rows), options, |_| {
             Ok(std::future::ready(Ok(())))
         })
@@ -410,5 +411,47 @@ pub(super) async fn check_cwd(cwd: &str) -> Result<(), TerminalError> {
         Err(_) => Err(TerminalError::Cwd(format!(
             "Failed to access terminal cwd: {cwd}"
         ))),
+    }
+}
+
+fn sanitize_shell_env(env: &mut BTreeMap<String, String>) {
+    use super::super::tui::{is_colorterm_key, is_stripped_terminal_env};
+    use std::ffi::OsStr;
+
+    env.retain(|key, value| {
+        let os_key = OsStr::new(key);
+        !(is_stripped_terminal_env(os_key) || (is_colorterm_key(os_key) && value.is_empty()))
+    });
+    if !env
+        .iter()
+        .any(|(key, value)| is_colorterm_key(OsStr::new(key)) && !value.is_empty())
+    {
+        env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::tui::STRIPPED_TERMINAL_ENV_KEYS;
+    use super::*;
+
+    #[test]
+    fn sanitize_shell_env_strips_no_color_and_hints_and_defaults_colorterm() {
+        let mut env: BTreeMap<String, String> = STRIPPED_TERMINAL_ENV_KEYS
+            .into_iter()
+            .map(|k| (k.into(), "1".into()))
+            .chain(
+                [("COLORTERM", ""), ("GOAT_PROJECT_ROOT", "/work")]
+                    .map(|(k, v)| (k.into(), v.into())),
+            )
+            .collect();
+        sanitize_shell_env(&mut env);
+        assert!(
+            STRIPPED_TERMINAL_ENV_KEYS
+                .into_iter()
+                .all(|k| !env.contains_key(k))
+        );
+        assert_eq!(env["COLORTERM"], "truecolor");
+        assert_eq!(env["GOAT_PROJECT_ROOT"], "/work");
     }
 }

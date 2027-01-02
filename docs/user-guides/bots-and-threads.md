@@ -15,8 +15,8 @@ GOAT separates **who you talk to** (Bots), **what workspace you are working in**
 ### Group related threads
 
 Drag an unpinned thread onto another row on the same machine. You can also right-click the
-thread, choose **Move under thread…**, and search by title or ID. The whole subtree moves
-together. Use **Move to top level** to move it out, even if another thread launched it.
+thread, choose **Move > Move under thread…**, and search by title or ID. The whole subtree moves
+together. Use **Move > Move to top level** to move it out, even if another thread launched it.
 Pinned threads keep their place in Pinned until you unpin them.
 
 Expand a group to see the first five children and any others that need your attention.
@@ -31,7 +31,7 @@ Reuse the same request ID and arguments when retrying a move.
 
 A thread that another thread launched or delegated reports back to it when it finishes, and
 the older thread cannot be deleted while it has such threads. To end that, right-click the
-thread and choose **Detach from parent thread**. The thread becomes independent: it stops
+thread and choose **Move > Detach from parent thread**. The thread becomes independent: it stops
 reporting back, and the old thread can be deleted. A background task has to be stopped
 first. Threads started by a bot or from another machine stay linked, because their access
 limits come from that link.
@@ -51,4 +51,4 @@ skipped and shows why.
 
 - When you give GOAT Bot a longer job (research, file edits, multi-step checks), it delegates a bounded background worker task so your main chat stays responsive while work runs.
 - When the worker finishes, GOAT wakes your conversation and brings the result back automatically.
-- You can inspect active and completed background tasks in the right-hand Bot Inspector (desktop) or under **Bots → GOAT → All tasks** (mobile).
+- You can inspect active and completed background tasks in the right-hand Bot Inspector (desktop) or under **Work** on the bot's home page (mobile).

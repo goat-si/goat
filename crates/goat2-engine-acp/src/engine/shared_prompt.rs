@@ -345,7 +345,9 @@ impl Shared {
         if let Some(meta) = meta_of(meta) {
             request = request.meta(meta);
         }
-        let message = UntypedMessage::new("session/prompt", request).map_err(|e| failed(&e))?;
+        let mut params = json_or_null(&request);
+        self.attach_v2_prompt_idempotency_key(&turn_id, prompt_seq, again, &mut params);
+        let message = UntypedMessage::new("session/prompt", params).map_err(|e| failed(&e))?;
         // v1 `watchPromptOutcome` (adapter.ts:6812-6830) starts before the prompt is sent.
         let watch = self
             .flavor
@@ -500,6 +502,8 @@ impl Shared {
                     }
                 }
                 Err(error)
+                    if shared.settle_gateway_prompt_error(&task_turn_id, prompt_seq, &error) => {}
+                Err(error)
                     if shared_resend::is_catch_all(&error.message, error.data.as_ref())
                         && shared.resend_prompt(task_turn_id.clone(), prompt_seq).await => {}
                 Err(error) => {
@@ -651,7 +655,7 @@ impl Shared {
                 ModeWrite::Unavailable(message) => return Err(message),
                 ModeWrite::SetMode(mode_id) => {
                     let request = SetSessionModeRequest::new(self.session_id(), mode_id.clone());
-                    self.request(
+                    self.request_option_write(
                         "session/set_mode",
                         json_or_null(&request),
                         self.timeouts.request,
@@ -726,10 +730,11 @@ impl Shared {
     /// Apply refreshed `configOptions` returned by `session/set_config_option` or
     /// `session/set_model`, keeping session state, model selection, and flavor observers in sync.
     fn apply_refreshed_config_options(&self, options: &[Value]) {
+        let filtered = wire_safety::filter_valid_config_options(options);
         {
             let mut state = self.state();
-            state.config_options = options.to_vec();
-            if let Some(current_model) = crate::wire::find_model_config_option(options)
+            state.config_options = filtered.clone();
+            if let Some(current_model) = crate::wire::find_model_config_option(&filtered)
                 .and_then(|o| text_field(o, "currentValue"))
                 && let Some(models) = state.setup.models.as_mut()
             {
@@ -738,10 +743,10 @@ impl Shared {
         }
         self.advertised.send_modify(|n| *n += 1);
         if self.probe || self.suppress_instance_notifications {
-            self.flavor.config_options_updated(options);
+            self.flavor.config_options_updated(&filtered);
         } else {
             self.flavor
-                .config_options_updated_for_instance(&self.provider_instance_key, options);
+                .config_options_updated_for_instance(&self.provider_instance_key, &filtered);
         }
     }
 
@@ -758,7 +763,11 @@ impl Shared {
                         "value": value,
                     });
                     let response = self
-                        .request("session/set_config_option", request, self.timeouts.request)
+                        .request_option_write(
+                            "session/set_config_option",
+                            request,
+                            self.timeouts.request,
+                        )
                         .await
                         .map_err(|e| {
                             format!("session/set_config_option {config_id}={value}: {e}")
@@ -773,7 +782,7 @@ impl Shared {
                         params["_meta"] = Value::Object(meta);
                     }
                     let response = self
-                        .request("session/set_model", params, self.timeouts.request)
+                        .request_option_write("session/set_model", params, self.timeouts.request)
                         .await
                         .map_err(|e| format!("session/set_model {model_id}: {e}"))?;
                     if let Some(models) = self.state().setup.models.as_mut() {
@@ -909,7 +918,7 @@ impl Shared {
             request["type"] = json!("boolean");
         }
         match self
-            .request("session/set_config_option", request, self.timeouts.request)
+            .request_option_write("session/set_config_option", request, self.timeouts.request)
             .await
         {
             Ok(response) => {
