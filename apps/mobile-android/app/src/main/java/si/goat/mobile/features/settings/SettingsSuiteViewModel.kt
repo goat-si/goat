@@ -597,9 +597,7 @@ class SettingsSuiteViewModel(
                 memoryV2SearchHits = emptyList(),
                 memoryV2Searching = false,
                 memoryV2SearchedQuery = null,
-                memoryV2HistoryRuns = emptyList(),
-                memoryV2HistoryLoading = false,
-            )
+            ).withoutMemoryHistory()
         }
     }
 
@@ -608,7 +606,10 @@ class SettingsSuiteViewModel(
     }
 
     fun selectMemoryV2HistoryFilter(filter: SettingsMemoryV2HistoryFilter) {
-        state.update { it.copy(memoryV2HistoryFilter = filter) }
+        if (filter == state.value.memoryV2HistoryFilter) return
+        // An answer that is still on its way belongs to the filter before.
+        ++memoryHistoryGeneration
+        state.update { it.copy(memoryV2HistoryFilter = filter).withoutMemoryHistory() }
     }
 
     fun loadMemoryFiles(environmentId: String) {
@@ -723,11 +724,11 @@ class SettingsSuiteViewModel(
             when (val res = service.loadMemoryHistoryRuns(environmentId, filter)) {
                 is M4CResult.Success -> {
                     if (gen != memoryHistoryGeneration) return@launch
-                    state.update { it.copy(memoryV2HistoryRuns = res.value, memoryV2HistoryLoading = false) }
+                    state.update { it.copy(memoryV2HistoryRuns = res.value, memoryV2HistoryLoading = false, memoryV2HistoryLoaded = true) }
                 }
                 is M4CResult.Failure -> {
                     if (gen != memoryHistoryGeneration) return@launch
-                    state.update { it.copy(memoryV2HistoryLoading = false, actionErrorMessage = res.error.message) }
+                    state.update { it.copy(memoryV2HistoryLoading = false, memoryV2HistoryLoaded = false, actionErrorMessage = res.error.message) }
                 }
             }
         }

@@ -3675,29 +3675,30 @@ async fn df804_list_tabs_fast_fails_within_bounded_timeout_instead_of_hanging_30
     bindings_inner.turn = "turn-df804".to_owned();
     let tabs = std::sync::Mutex::new(bindings_inner);
     let direct = DirectCalls::new(&relay);
-    let start = tokio::time::Instant::now();
-    let ctx = super::TabCallCtx {
-        run_id: "r1",
-        turn_id: "turn-df804",
-        cell_id: "c1",
-        ..direct_ctx_until(16_384, start + std::time::Duration::from_secs(30))
-    };
-    let (body, may_have_landed) = direct
-        .call(
-            &ctx,
-            &tabs,
-            super::TabMethod::ListTabs,
-            &json!({"method": "list_tabs", "args": [{}]}),
-        )
-        .await;
-    let elapsed = start.elapsed();
-    assert!(!may_have_landed);
-    assert_eq!(body["error"]["code"], json!("no_answer"));
-    assert_eq!(body["error"]["effectStarted"], json!(false));
-    assert!(
-        elapsed < std::time::Duration::from_secs(15),
-        "list_tabs must fast-fail well before 30s outer deadline, took {elapsed:?}"
-    );
+    // A cell can ask for an earlier end with limitMs.
+    for (args, most) in [(json!({}), 15), (json!({"limitMs": 1000}), 2)] {
+        let start = tokio::time::Instant::now();
+        let ctx = super::TabCallCtx {
+            turn_id: "turn-df804",
+            ..direct_ctx_until(16_384, start + std::time::Duration::from_secs(30))
+        };
+        let (body, may_have_landed) = direct
+            .call(
+                &ctx,
+                &tabs,
+                super::TabMethod::ListTabs,
+                &json!({"method": "list_tabs", "args": [args]}),
+            )
+            .await;
+        let elapsed = start.elapsed();
+        assert!(!may_have_landed);
+        assert_eq!(body["error"]["code"], json!("no_answer"));
+        assert_eq!(body["error"]["effectStarted"], json!(false));
+        assert!(
+            elapsed < std::time::Duration::from_secs(most),
+            "list_tabs must fast-fail well before 30s outer deadline, took {elapsed:?}"
+        );
+    }
 }
 
 #[tokio::test]

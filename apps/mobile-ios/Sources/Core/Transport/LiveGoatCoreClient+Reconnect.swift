@@ -401,6 +401,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             let gen: UInt64? = lock.withLock {
                 guard pendingSocketIDByEnv[entry.environmentID] == entry.socketID else { return nil }
                 pendingSocketIDByEnv.removeValue(forKey: entry.environmentID)
+                recordSupersededSocketLocked(environmentID: entry.environmentID, socketID: entry.socketID)
                 if socketIDByEnv[entry.environmentID] == nil, !revokedEnvIDs.contains(entry.environmentID) {
                     connectionStatusByEnv[entry.environmentID] = .offline
                 }
@@ -562,6 +563,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         let pendingDials: [(envID: String, socketID: String, generation: UInt64)] = lock.withLock {
             machineOrder.compactMap { envID in
                 guard oldEnough?.contains(envID) ?? true, let pendingSock = pendingSocketIDByEnv.removeValue(forKey: envID) else { return nil }
+                recordSupersededSocketLocked(environmentID: envID, socketID: pendingSock)
                 if socketIDByEnv[envID] == nil, !revokedEnvIDs.contains(envID) { connectionStatusByEnv[envID] = .offline }
                 return (envID, pendingSock, socketGenerationByEnv[envID] ?? 0)
             }
@@ -635,6 +637,10 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         let removed: Bool = lock.withLock {
             guard socketIDByEnv[environmentID] == socketID else { return false }
             socketIDByEnv.removeValue(forKey: environmentID)
+            if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: environmentID) {
+                recordSupersededSocketLocked(environmentID: environmentID, socketID: interrupted)
+            }
+            recordSupersededSocketLocked(environmentID: environmentID, socketID: socketID)
             subscribedThreadsByEnv.removeValue(forKey: environmentID)
             lastDrainedSocketIDByEnv.removeValue(forKey: environmentID)
             invalidateOfflineShellSummaryLocked()

@@ -1,4 +1,4 @@
-// discipline-allow: test-bloat-ratio The rig of the real-host suite. It drives crates/goat2-host, apps/web and apps/desktop together, so no one production file is beside it.
+// discipline-allow: test-bloat-ratio The rig of the real-host suite. It starts, kills and quits crates/goat2-host, apps/web and apps/desktop together, so no one production file is beside it.
 // A real goat2-host on a scratch data folder for the GOAT Apps suite, the built web app in front of it, and an agent whose
 // every tool call the test names. Nothing here is a mock of the host, of an app or of its bridge.
 import { spawn, type ChildProcess } from "node:child_process";
@@ -82,7 +82,8 @@ export class AppsRig {
   async startDesktop() {
     await this.prepare();
     const desktop = join(root, "apps/desktop");
-    this.desktop = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop], env: this.desktopEnv() });
+    // The cases look for English labels, and GOAT follows the language of the system.
+    this.desktop = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop, "--lang=en-US"], env: this.desktopEnv() });
     const page = await this.desktop.firstWindow();
     // The window is there before its host listens.
     await expect.poll(() => fetch(this.base).then(() => true, () => false)).toBe(true);
@@ -94,7 +95,7 @@ export class AppsRig {
     return page;
   }
 
-  private desktopEnv() { return { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_SHELL_PROBE: "0" } as Record<string, string>; }
+  private desktopEnv() { return { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_SHELL_PROBE: "0", ...(process.env.DISPLAY && { DISPLAY: process.env.DISPLAY }) } as Record<string, string>; }
 
   /** Ends the host of the desktop app, which then starts another one. */
   killDesktopHost() {
@@ -134,9 +135,20 @@ export class AppsRig {
     this.ws.close();
   }
 
-  async stop() {
-    if (this.desktop) this.ws.close();
+  /** Quits the desktop app. It asks first while a thread is busy, and one is for a moment after its last answer. */
+  async quitDesktop() {
+    const busy = () => fetch(this.base + "/lifecycle", { headers: { authorization: "Bearer " + this.token } })
+      .then(async (answer) => (await answer.json() as { busyThreads?: number }).busyThreads ?? 0)
+      // A host that was started again has another token.
+      .catch(() => 0);
+    await expect.poll(busy, { intervals: [15] }).toBe(0);
+    this.ws.close();
     await this.desktop?.close();
+    this.desktop = undefined;
+  }
+
+  async stop() {
+    if (this.desktop) await this.quitDesktop();
     await this.stopHost();
     this.web?.closeAllConnections();
     await new Promise<void>(done => this.web ? this.web.close(() => done()) : done());

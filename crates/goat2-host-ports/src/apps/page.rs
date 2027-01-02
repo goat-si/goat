@@ -20,8 +20,9 @@ use crate::api::{ErrorCode, SurfaceError};
 /// How long the windows get to take a request, and the one that took it to have the page ready.
 const TAKE: Duration = Duration::from_secs(3);
 const READY: Duration = Duration::from_secs(10);
-/// How long an agent waits for the windows to close a page.
-const CLOSED: Duration = Duration::from_secs(5);
+/// How long an agent waits for the windows to close a page. They give it 4 seconds to store its last change (appPages.ts), and
+/// the timers of a hidden window can be a second late.
+const CLOSED: Duration = Duration::from_secs(7);
 /// How long a call waits for an earlier one that asks for the same page.
 const IN_LINE: Duration = Duration::from_secs(27);
 /// A window that loads again forgets what it took, so another one gets the request once more.
@@ -123,6 +124,10 @@ fn refused(why: PageRefusal) -> Box<SurfaceError> {
             "app_page_outdated",
             "The app was changed, and the page in this thread still holds something of the person that is not stored. Ask the person to load it again.",
         ),
+        PageRefusal::NotStored => (
+            "app_change_not_stored",
+            "The app is closed, but it did not confirm in time that its last change is stored. Open it again and check that change before you go on.",
+        ),
     };
     refusal(ErrorCode::FailedPrecondition, reason, message)
 }
@@ -135,6 +140,12 @@ impl AppsHub {
     pub(super) fn page_is_open(&self, app_id: &str, thread: Option<&str>) -> bool {
         let render = self.parts.render.as_ref();
         render.is_some_and(|render| render.app_is_open(app_id, place(thread)))
+    }
+
+    /// Whether the page is there at all, also while it only finishes what it stores.
+    pub(super) fn page_is_there(&self, app_id: &str, thread: Option<&str>) -> bool {
+        let render = self.parts.render.as_ref();
+        render.is_some_and(|render| render.app_is_there(app_id, place(thread)))
     }
 
     /// Whether a page may belong to `thread`: it is here and not archived.
@@ -171,8 +182,13 @@ impl AppsHub {
             // An error only says that no window is open.
             let windows = windows.unwrap_or(0);
             if want == Want::Closed {
-                self.until_page(&mut asked.2, app_id, thread, false, CLOSED)
-                    .await?;
+                let is_gone = self.until_page(&mut asked.2, app_id, thread, false, CLOSED);
+                if !is_gone.await?
+                    && self.page_is_there(app_id, thread)
+                    && !self.page_is_open(app_id, thread)
+                {
+                    return Err(refused(PageRefusal::NotStored));
+                }
                 return Ok(windows);
             }
             if windows == 0 {
@@ -190,7 +206,7 @@ impl AppsHub {
         Err(not_ready())
     }
 
-    /// Waits until the page is open, or is not, for at most `patience`. Answers whether it came so far.
+    /// Waits until the page is open, or is gone, for at most `patience`. Answers whether it came so far.
     async fn until_page(
         &self,
         answers: &mut watch::Receiver<Answer>,
@@ -204,7 +220,11 @@ impl AppsHub {
             if let Some(why) = answers.borrow().refused {
                 return Err(refused(why));
             }
-            if self.page_is_open(app_id, thread) == open {
+            let is_so = match open {
+                true => self.page_is_open(app_id, thread),
+                false => !self.page_is_there(app_id, thread),
+            };
+            if is_so {
                 return Ok(true);
             }
             if Instant::now() >= deadline {

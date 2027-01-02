@@ -321,10 +321,20 @@ extension LiveGoatCoreClient {
                 reconnectTokenByEnv.removeValue(forKey: oldEnv)
                 reconnectAttemptByEnv.removeValue(forKey: oldEnv)
                 revokedEnvIDs.remove(oldEnv)
-                closedSockets.append(contentsOf: [socketIDByEnv.removeValue(forKey: oldEnv), pendingSocketIDByEnv.removeValue(forKey: oldEnv)].compactMap { $0 })
+                let removed = [socketIDByEnv.removeValue(forKey: oldEnv), pendingSocketIDByEnv.removeValue(forKey: oldEnv)].compactMap { $0 }
+                for sock in removed { recordSupersededSocketLocked(environmentID: oldEnv, socketID: sock) }
+                if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: oldEnv) {
+                    recordSupersededSocketLocked(environmentID: oldEnv, socketID: interrupted)
+                }
+                closedSockets.append(contentsOf: removed)
             }
             if pairedMachines[environmentID] != nil {
-                closedSockets.append(contentsOf: [socketIDByEnv.removeValue(forKey: environmentID), pendingSocketIDByEnv.removeValue(forKey: environmentID)].compactMap { $0 })
+                let removed = [socketIDByEnv.removeValue(forKey: environmentID), pendingSocketIDByEnv.removeValue(forKey: environmentID)].compactMap { $0 }
+                for sock in removed { recordSupersededSocketLocked(environmentID: environmentID, socketID: sock) }
+                closedSockets.append(contentsOf: removed)
+            }
+            if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: environmentID) {
+                recordSupersededSocketLocked(environmentID: environmentID, socketID: interrupted)
             }
             pairedMachines[environmentID] = record
             if !machineOrder.contains(environmentID) { machineOrder.append(environmentID) }

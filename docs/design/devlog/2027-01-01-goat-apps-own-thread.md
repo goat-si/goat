@@ -67,6 +67,9 @@ elsewhere. Every tool call reaches the page of the thread it comes from.
 
 ### How long a page lives
 
+A page that ends first stores what was done in it last, see
+[the entry of 2027-01-02](./2027-01-02-goat-apps-store-before-end.md).
+
 A page ends when its tab is closed, its app is removed, its thread is archived or deleted, or its right to an address is
 taken away. The host ends it in all these cases, also when no window does. Otherwise the limits below count, per window.
 They use the function that picks the browser tabs that stay (`selectWarmBrowserTabIds`), with longer times, because a

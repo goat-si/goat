@@ -17,7 +17,7 @@ struct PRInlineCommentEditorSheet: View {
         }
         .presentationBackground(palette.sheet.color)
         #if os(iOS)
-        .presentationDetents([.fraction(0.75)])
+        .presentationDetents([.fraction(0.75), .large])
         .presentationDragIndicator(.visible)
         #endif
         .confirmationDialog(

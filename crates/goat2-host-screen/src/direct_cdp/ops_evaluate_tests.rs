@@ -9,7 +9,7 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
         (
             "text/html".to_owned(),
             vec![("Set-Cookie".to_owned(), "session=Zq81vXw2Lk9pRt5s; Path=/; HttpOnly".to_owned())],
-            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li><input type=password value='cafe&#x301; horse battery'><li aria-labelledby='q w'>cafe&#x301; horse battery</li><p id=q>Request</p><p id=w>Cookie: c=d</p></body></html>".to_owned(),
+            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li><input type=password value='cafe&#x301; horse battery'><li aria-labelledby='q w'>cafe&#x301; horse battery</li><p id=q>Request</p><p id=w>Cookie: c=d</p><a href='/b#c'>B</a><a href='/x'><svg><title>Delete</title></svg></a><a href='/c'>C</a></body></html>".to_owned(),
         )
     }))
     .await;
@@ -64,6 +64,15 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     assert_eq!(rows[2][1][0], "[REDACTED]", "{rows}");
     let list = json!({"rows": "li", "maxRows": 2, "maxChars": 9000, "fields": [], "list": {"known": 0, "print": "", "before": null, "expected": [], "waitMs": 500}});
     assert_eq!(result(&format!("{extract}({list})")).await[1], true);
+    // The links of tab.crawl: one that acts is named, and those over the limit are counted.
+    let crawl = page_fn(include_str!("../../../goat2-screen-cell/src/crawl_page.js"));
+    let spec = json!({"links": "a", "waitMs": 0, "maxLinks": 2});
+    let links = result(&format!("{crawl}({spec})")).await;
+    let wanted = json!([
+        [server.url("/b"), ""],
+        [server.url("/x"), "looks_like_action"]
+    ]);
+    assert_eq!((&links[3], &links[4]), (&wanted, &json!(1)), "{links}");
     // Reading cookies is refused before anything runs.
     for cookies in ["document.cookie", "window['cookieStore']"] {
         let read = json!({"op": "evaluate", "tabRef": tab, "expression": cookies});

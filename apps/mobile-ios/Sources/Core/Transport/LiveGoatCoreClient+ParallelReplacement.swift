@@ -10,9 +10,9 @@ import UIKit
 /// foreground healthy-tunnel preservation, and reconnect `cardCursor` retention.
 extension LiveGoatCoreClient {
     /// Resolves the freshest valid `subscribe_cards` cursor across reconnects without discarding
-    /// previously synced state when the host does not require `zero_idle_bootstrap/1`.
+    /// previously synced state. Callers must gate on the atomic `isZeroIdle` decision rather than
+    /// re-reading `supportsZeroIdle` here, which would race with a concurrent `phone_hello`.
     func resolvedReconnectCardsCursor(for environmentID: String, replayedCursor: String?) -> String? {
-        guard !frames.fleetPages.supportsZeroIdle(for: environmentID) else { return nil }
         let freshest: String?
         if frames.hasLiveCards(environmentID: environmentID),
            let liveCursor = frames.cardCursorStore.cursor(for: environmentID),
@@ -101,6 +101,10 @@ extension LiveGoatCoreClient {
 
         let installed = lock.withLock { () -> Bool in
             guard socketIDByEnv[environmentID] == liveSocket, pendingSocketIDByEnv[environmentID] == nil else { return false }
+            if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: environmentID), interrupted != req.socketID {
+                recordSupersededSocketLocked(environmentID: environmentID, socketID: interrupted)
+            }
+            supersededSocketIDsByEnv[environmentID]?.removeAll { $0 == req.socketID }
             pendingSocketIDByEnv[environmentID] = req.socketID
             return true
         }
@@ -122,6 +126,7 @@ extension LiveGoatCoreClient {
             lock.withLock {
                 if pendingSocketIDByEnv[environmentID] == req.socketID {
                     pendingSocketIDByEnv.removeValue(forKey: environmentID)
+                    recordSupersededSocketLocked(environmentID: environmentID, socketID: req.socketID)
                 }
             }
             GoatCoreLog.warning("Parallel replacement dial failed to open env=\(environmentID) reason=\(replaceReason): \(error)")
@@ -151,7 +156,7 @@ extension LiveGoatCoreClient {
         ) in
             let active = machineOrder.compactMap { envID -> (String, String)? in
                 guard let sock = socketIDByEnv.removeValue(forKey: envID) else { return nil }
-                interruptedSocketIDByEnv.removeValue(forKey: envID)
+                recordSupersededSocketLocked(environmentID: envID, socketID: sock)
                 subscribedThreadsByEnv.removeValue(forKey: envID)
                 lastDrainedSocketIDByEnv.removeValue(forKey: envID)
                 if !revokedEnvIDs.contains(envID) { connectionStatusByEnv[envID] = .offline }
@@ -159,10 +164,14 @@ extension LiveGoatCoreClient {
             }
             let pending = machineOrder.compactMap { envID -> (String, String, UInt64)? in
                 guard let sock = pendingSocketIDByEnv.removeValue(forKey: envID) else { return nil }
-                interruptedSocketIDByEnv.removeValue(forKey: envID)
+                recordSupersededSocketLocked(environmentID: envID, socketID: sock)
                 if !revokedEnvIDs.contains(envID) { connectionStatusByEnv[envID] = .offline }
                 return (envID, sock, socketGenerationByEnv[envID] ?? 0)
             }
+            for (envID, interrupted) in interruptedSocketIDByEnv {
+                recordSupersededSocketLocked(environmentID: envID, socketID: interrupted)
+            }
+            interruptedSocketIDByEnv.removeAll()
             let timers = Array(reconnectWorkItemByEnv.values)
             reconnectWorkItemByEnv.removeAll()
             reconnectTokenByEnv.removeAll()
@@ -324,6 +333,10 @@ extension LiveGoatCoreClient {
                     lastDrainedSocketIDByEnv.removeValue(forKey: item.environmentID)
                 }
                 if pendingSocketIDByEnv[item.environmentID] == item.socketID { pendingSocketIDByEnv.removeValue(forKey: item.environmentID) }
+                if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: item.environmentID) {
+                    recordSupersededSocketLocked(environmentID: item.environmentID, socketID: interrupted)
+                }
+                recordSupersededSocketLocked(environmentID: item.environmentID, socketID: item.socketID)
                 reconnectWorkItemByEnv.removeValue(forKey: item.environmentID)?.cancel()
                 reconnectTokenByEnv.removeValue(forKey: item.environmentID); reconnectAttemptByEnv.removeValue(forKey: item.environmentID)
                 if socketIDByEnv[item.environmentID] == nil && pendingSocketIDByEnv[item.environmentID] == nil {

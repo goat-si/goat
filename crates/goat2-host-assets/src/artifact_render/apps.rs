@@ -204,6 +204,20 @@ impl ArtifactRenderService {
         self.forget_ended_apps();
     }
 
+    /// A window is about to end a frame that may still store something. It gets no more calls, unless the window keeps it after all.
+    /// Answers whether the frame is there.
+    pub fn finish_app_frame(&self, app_id: &str, generation: u64, is_finishing: bool) -> bool {
+        let session = SESSIONS.checked_add(generation);
+        let mut is_there = false;
+        for (handle, h) in &self.state().handles {
+            if Some(h.owner.conn_id) == session && h.app_id.as_deref() == Some(app_id) {
+                self.relay.finish(handle, is_finishing);
+                is_there = true;
+            }
+        }
+        is_there
+    }
+
     /// Ends every frame of an app that was changed, restricted or removed.
     pub fn end_app(&self, app_id: &str) {
         let of_app = |claimed: Option<&str>| claimed == Some(app_id);
@@ -230,6 +244,11 @@ impl ArtifactRenderService {
 
     pub fn app_is_open(&self, app_id: &str, place: AppPlace<'_>) -> bool {
         self.relay.is_open(app_id, place)
+    }
+
+    /// Whether there is a page at all, also one that only finishes what it stores.
+    pub fn app_is_there(&self, app_id: &str, place: AppPlace<'_>) -> bool {
+        self.relay.is_there(app_id, place)
     }
 
     /// Ends the frames whose thread has not been `alive` for longer than `grace`, in which an archive can be undone.

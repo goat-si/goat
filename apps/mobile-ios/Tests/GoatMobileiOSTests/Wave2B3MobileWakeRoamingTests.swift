@@ -568,6 +568,88 @@ final class Wave2B3MobileWakeRoamingTests: XCTestCase {
         await client.waitForDrainIdle()
         XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, sock2, "Stale socket must NOT hijack active live socket")
         XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == sock2 }), "Active replacement socket must NOT be closed by stale event")
+
+        // Fresh unmanaged reconnect socket promotes cleanly; late event from superseded unmanaged socket is rejected.
+        for (sock, expect) in [("sock-fresh-1", "sock-fresh-1"), ("sock-fresh-2", "sock-fresh-2"), ("sock-fresh-1", "sock-fresh-2")] {
+            bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-b3-1", socketID: sock, state: "connected", detail: nil)], hasMore: false))
+            await client.waitForDrainIdle()
+            XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, expect)
+        }
+        XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == "sock-fresh-2" }))
+    }
+
+    func testSupersededUnmanagedSocketCannotReturnAfterReplacementDisconnectsOrAfterManyReplacements() async throws {
+        let bridge = WakeRoamingSpyBridge(), client = LiveGoatCoreClient(bridge: bridge, machineStore: makeStore(), reconnectBaseDelaySeconds: 10, reconnectMaxDelaySeconds: 30, enableNetworkMonitor: false)
+        defer { client.handleSceneDidEnterBackground() }
+        func emit(_ sock: String, _ state: String, detail: String? = nil, on b: WakeRoamingSpyBridge = bridge, client c: LiveGoatCoreClient = client) async {
+            b.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-b3-1", socketID: sock, state: state, detail: detail)], hasMore: false))
+            await c.waitForDrainIdle()
+        }
+        _ = try await client.loadWorkspaceSnapshot()
+        await emit(try XCTUnwrap(bridge.inner.openedSockets.first).socketID, "connected")
+
+        // (a) Unmanaged socket A is superseded by B, then B disconnects -> offline with active reconnect timer.
+        await emit("sock-unmanaged-a", "connected"); XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-unmanaged-a")
+        await emit("sock-unmanaged-b", "connected"); XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-unmanaged-b")
+        await emit("sock-unmanaged-b", "disconnected", detail: "closeCode=1006")
+        let tokenBefore = try XCTUnwrap(client.lock.withLock { client.reconnectTokenByEnv["env-b3-1"] })
+        XCTAssertNil(client.lock.withLock { client.socketIDByEnv["env-b3-1"] })
+        XCTAssertEqual(client.lock.withLock { client.connectionStatusByEnv["env-b3-1"] }, .offline)
+        XCTAssertTrue(client.hasPendingReconnectTimerForTesting)
+        client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-unmanaged-a")
+        XCTAssertNil(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "Superseded socket A must not promote after B disconnects")
+        XCTAssertEqual(client.lock.withLock { client.connectionStatusByEnv["env-b3-1"] }, .offline)
+        XCTAssertEqual(client.lock.withLock { client.reconnectTokenByEnv["env-b3-1"] }, tokenBefore)
+        XCTAssertTrue(client.hasPendingReconnectTimerForTesting)
+
+        // (b) After >8 replacements (12 replacements), the original superseded socket A must STILL be rejected.
+        for idx in 1...12 { await emit("sock-replace-\(idx)", "connected") }
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-replace-12")
+        client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-unmanaged-a")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-replace-12")
+        XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == "sock-replace-12" }))
+
+        // (c) Transient 1006 close of unmanaged A -> B promotes or managed D dials -> late A/C must not promote or displace.
+        await emit("sock-int-a", "connected"); await emit("sock-int-a", "disconnected", detail: "closeCode=1006")
+        await emit("sock-rep-b", "connected"); client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-int-a")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-rep-b")
+        XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == "sock-rep-b" }))
+        await emit("sock-int-c", "connected"); await emit("sock-int-c", "disconnected", detail: "closeCode=1006")
+        bridge.inner.openSocketHandler = { _, _, _ in NativeChangeBatch(changes: [], hasMore: false) }
+        try client.connectMachineSocket(try XCTUnwrap(client.machineStore.loadPairedMachines().first), demand: .homeOrExisting)
+        let managedD = try XCTUnwrap(bridge.inner.openedSockets.last).socketID
+        client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-int-c")
+        XCTAssertNil(client.lock.withLock { client.socketIDByEnv["env-b3-1"] })
+        await emit(managedD, "connected"); client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-int-c")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, managedD)
+
+        // (d) Direct-address close and enforceDisabledOverrides close block late hello from closed unmanaged sockets.
+        await emit("sock-dir-old", "connected")
+        client.applyMachineDeviceOverrides(changeKind: .directAddresses, affectedEnvironmentID: "env-b3-1")
+        let redialed = try XCTUnwrap(bridge.inner.openedSockets.last).socketID
+        await emit(redialed, "connected"); client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-dir-old")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, redialed)
+        XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == redialed }))
+        let b2 = WakeRoamingSpyBridge(), c2 = LiveGoatCoreClient(bridge: b2, machineStore: makeStore(), reconnectBaseDelaySeconds: 10, reconnectMaxDelaySeconds: 30, enableNetworkMonitor: false)
+        defer { c2.handleSceneDidEnterBackground() }
+        await emit("sock-dis-old", "connected", on: b2, client: c2)
+        c2.applyMachineDeviceOverrides(MachineDeviceOverridesSnapshot(disabledEnvironmentIDs: ["env-b3-1"], customDirectAddressesByEnv: [:], selectedHubID: nil), changeKind: .enabled, affectedEnvironmentID: "env-b3-1")
+        c2.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-dis-old")
+        XCTAssertNil(c2.lock.withLock { c2.socketIDByEnv["env-b3-1"] })
+
+        // (e) Governed unmanaged socket A closes transiently (1006 -> interruptedSocketIDByEnv, no active/pending)
+        //     -> total network loss occurs -> late connected/hello for A must be rejected and stay offline.
+        let b3 = WakeRoamingSpyBridge(), c3 = LiveGoatCoreClient(bridge: b3, machineStore: makeStore(), reconnectBaseDelaySeconds: 10, reconnectMaxDelaySeconds: 30, enableNetworkMonitor: false)
+        defer { c3.handleSceneDidEnterBackground() }
+        _ = try await c3.loadWorkspaceSnapshot()
+        await emit("sock-netloss-a", "connected", on: b3, client: c3); await emit("sock-netloss-a", "disconnected", detail: "closeCode=1006", on: b3, client: c3)
+        XCTAssertNil(c3.lock.withLock { c3.socketIDByEnv["env-b3-1"] }); XCTAssertNil(c3.lock.withLock { c3.pendingSocketIDByEnv["env-b3-1"] })
+        XCTAssertEqual(c3.lock.withLock { c3.interruptedSocketIDByEnv["env-b3-1"] }, "sock-netloss-a")
+        c3.handleTotalNetworkLoss(reason: "nwpath-unsatisfied"); await c3.waitForDrainIdle()
+        XCTAssertTrue(c3.isNetworkMarkedOffline)
+        c3.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-netloss-a")
+        XCTAssertNil(c3.lock.withLock { c3.socketIDByEnv["env-b3-1"] }, "Interrupted unmanaged socket must be retired on total network loss")
+        XCTAssertEqual(c3.lock.withLock { c3.connectionStatusByEnv["env-b3-1"] }, .offline)
     }
 
     func testGovernorPreservesSlotOwnershipWhenPrimaryDropsDuringParallelDial() {

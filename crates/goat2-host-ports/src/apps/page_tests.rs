@@ -54,10 +54,11 @@ async fn an_agent_has_the_page_of_its_own_thread() {
     let (mut window, _other) = (r.hub.window_events(), r.hub.window_events());
     let window_opens = async {
         let asked = asked(&mut window).await;
-        opens(&r, &asked).await;
-        json!([asked["threadId"], asked["open"], asked["show"]])
+        let page = opens(&r, &asked).await;
+        let heard = json!([asked["threadId"], asked["open"], asked["show"]]);
+        (heard, page["frameGeneration"].clone())
     };
-    let (open, heard) = tokio::join!(ask("open"), window_opens);
+    let (open, (heard, generation)) = tokio::join!(ask("open"), window_opens);
     let answer =
         json!({"appId": "goat-canvas", "threadId": "thr_1", "askedWindows": 2, "isOpenNow": true});
     assert_eq!(
@@ -81,11 +82,49 @@ async fn an_agent_has_the_page_of_its_own_thread() {
     };
     let (closed, ()) = tokio::join!(ask("close"), keep);
     assert_eq!(closed.unwrap_err().reason, "app_has_unsaved_input");
-    // The owner binds the first secret after an agent was let in: the open page does not get that call.
+    // While the page finishes what it stores it gets no calls, and the close waits for it. What was lost is said.
+    let finish = |finishing: bool| {
+        let page =
+            json!({"appId": "goat-canvas", "frameGeneration": generation, "finishing": finishing});
+        r.rpc("finish", page)
+    };
+    let read = "app.goat_canvas.read_layers";
+    for finishing in [true, false, true] {
+        assert_eq!(finish(finishing).await.unwrap()["isThere"], true);
+        assert_eq!(r.hub.page_is_open("goat-canvas", Some("thr_1")), !finishing);
+        if finishing {
+            let call = (r.hub).dispatch(user(LocalAgent), Some("thr_1"), read, json!({}));
+            assert!(call.await.unwrap_err().retryable, "it comes again");
+        }
+    }
+    // The owner binds the first secret after an agent was let in: the page does not get that call, open or finishing.
     r.secret("KEY", &[], KEY);
     let key = json!({"appId": "goat-canvas", "slot": "key", "vaultKeyRef": "KEY"});
     r.rpc("bind_secret", key).await.unwrap();
-    let read = "app.goat_canvas.read_layers";
-    let late = r.hub.dispatch(LATE, Some("thr_1"), read, json!({}));
-    assert_eq!(late.await.unwrap_err().reason, "app_changed");
+    for finishing in [false, true] {
+        finish(finishing).await.unwrap();
+        let late = r.hub.dispatch(LATE, Some("thr_1"), read, json!({}));
+        assert_eq!(late.await.unwrap_err().reason, "app_changed");
+    }
+    let lost = async {
+        let asked = asked(&mut window).await;
+        let lost = json!({"request": asked["request"], "refused": "not_stored"});
+        r.rpc("answer_page", lost).await.unwrap();
+    };
+    let (closed, ()) = tokio::join!(ask("close"), lost);
+    assert_eq!(closed.unwrap_err().reason, "app_change_not_stored");
+    // A window that says nothing any more.
+    tokio::time::pause();
+    assert_eq!(
+        ask("close").await.unwrap_err().reason,
+        "app_change_not_stored"
+    );
+    tokio::time::resume();
+    let mut close = std::pin::pin!(ask("close"));
+    let early = timeout(Duration::from_millis(200), &mut close).await;
+    assert!(early.is_err(), "the page still finishes");
+    let page = json!({"appId": "goat-canvas", "frameGeneration": generation});
+    r.rpc("close", page).await.unwrap();
+    assert_eq!(close.await.unwrap()["isOpenNow"], false);
+    assert_eq!(finish(false).await.unwrap()["isThere"], false);
 }
