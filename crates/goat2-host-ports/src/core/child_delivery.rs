@@ -30,20 +30,21 @@ pub fn preserve_child_summary(
         return (mapped, summary);
     }
 
-    let prior = prior_excerpt.map(str::trim).filter(|s| !s.is_empty());
+    let is_interrupted = matches!(
+        status,
+        ChildResultStatus::Interrupted | ChildResultStatus::InterruptedByRestart
+    );
+    let prior = is_interrupted
+        .then_some(prior_excerpt)
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let live = live_answer.trim();
     let mut summary = match (prior, live.is_empty()) {
         (Some(prev), true) => prev.to_owned(),
         (Some(prev), false) if live.contains(prev) => live.to_owned(),
-        (Some(prev), false)
-            if matches!(
-                status,
-                ChildResultStatus::Interrupted | ChildResultStatus::InterruptedByRestart
-            ) =>
-        {
-            format!("{prev}\n\n{live}")
-        }
-        (_, false) => live.to_owned(),
+        (Some(prev), false) => format!("{prev}\n\n{live}"),
+        (None, false) => live.to_owned(),
         (None, true) => String::new(),
     };
 
@@ -129,6 +130,17 @@ mod tests {
             Some("stopped"),
         );
         assert_eq!(prior_only, "prior completed output");
+
+        // A failed second run with no live output must NEVER leak a previous run's excerpt.
+        let (fail_st, fail_summary) = preserve_child_summary(
+            None,
+            String::new(),
+            Some("run 1 assistant answer"),
+            ChildResultStatus::Failed,
+            Some("engine start failed: run 2 spawn failed"),
+        );
+        assert_eq!(fail_st, ChildResultStatus::Failed);
+        assert_eq!(fail_summary, "engine start failed: run 2 spawn failed");
     }
 
     #[test]
