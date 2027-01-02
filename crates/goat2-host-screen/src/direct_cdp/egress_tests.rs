@@ -219,7 +219,7 @@ async fn headless_direct_cdp_blocks_cloud_metadata_and_goat_control_origins() {
         capture_redaction: None,
     };
 
-    // Cloud metadata IPs & hostnames (including Azure/AWS/GCP/Alibaba + IPv6/blob wrappers) stay strictly blocked.
+    // Cloud metadata IPs & hostnames (link-local, CGNAT metadata, IMDSv2 IPv6, and blob wrappers) stay strictly blocked.
     for meta in [
         "http://169.254.169.254/latest/meta-data/",
         "http://100.100.100.200/latest/meta-data/",

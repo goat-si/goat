@@ -3,8 +3,7 @@
 //! The extension checks the same names again, plus Layer 1 origin policy and Layer 2 DOM markers
 //! (`apps/chrome-extension/src/{urlGuard.ts,cdpAllowlist.ts,debuggerCommandExec.ts}`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::IpAddr;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use sha2::{Digest as _, Sha256};
@@ -13,96 +12,19 @@ use url::Url;
 use super::*;
 use crate::direct_cdp::{egress, scripts};
 
+#[path = "broker_scope.rs"]
+mod scope;
+use scope::{
+    BRIDGE_SCOPES, MAX_CUSTOM_SELF_ORIGINS, check_bridge_url_with_custom,
+    frame_tree_has_blocked_url, is_bootstrap_or_cleanup_method, is_lifecycle_event,
+    matches_custom_self_origins, normalize_bridge_origin, scan_cdp_params_for_blocked_url,
+    snapshot_custom_self_origins,
+};
+
 /// Negotiated when the extension holds its own copies of the page scripts.
 const SCRIPT_CATALOG: &str = "script_catalog";
 /// The extension has no copy with that id and hash. Nothing was sent.
 const NO_SCRIPT: &str = "NO_SCRIPT";
-
-const MAX_TRACKED_EPOCHS: usize = 64;
-const MAX_CUSTOM_SELF_ORIGINS: usize = 256;
-
-const RESTRICTED_BRIDGE_SCHEMES: &[&str] = &[
-    "chrome",
-    "chrome-extension",
-    "chrome-search",
-    "chrome-untrusted",
-    "chrome-error",
-    "chrome-devtools",
-    "chrome-native",
-    "chrome-distiller",
-    "devtools",
-    "edge",
-    "brave",
-    "opera",
-    "vivaldi",
-    "moz-extension",
-    "safari-extension",
-    "safari-web-extension",
-    "ms-browser-extension",
-    "javascript",
-    "data",
-    "view-source",
-    "filesystem",
-    "goat2",
-    "goat2-dev",
-    "goat2-nightly",
-];
-
-const URL_BEARING_PARAM_KEYS: &[&str] = &[
-    "url",
-    "urls",
-    "origin",
-    "securityOrigin",
-    "ownerOrigin",
-    "storageKey",
-    "topLevelSite",
-    "domain",
-    "frameUrl",
-];
-
-#[derive(Default)]
-struct TabScope {
-    main_url: Option<String>,
-    main_origin: Option<String>,
-    self_origin_tainted: bool,
-}
-
-#[derive(Default)]
-struct BrokerScopeState {
-    tab_scopes: HashMap<(String, i64), TabScope>,
-    custom_self_origins: Vec<(String, Option<u16>)>,
-}
-
-#[derive(Default)]
-struct ScopeRegistry {
-    order: VecDeque<String>,
-    by_epoch: HashMap<String, BrokerScopeState>,
-}
-
-impl ScopeRegistry {
-    fn entry_mut(&mut self, epoch: &str) -> &mut BrokerScopeState {
-        if !self.by_epoch.contains_key(epoch) {
-            if self.order.len() >= MAX_TRACKED_EPOCHS
-                && let Some(oldest) = self.order.pop_front()
-            {
-                self.by_epoch.remove(&oldest);
-            }
-            self.order.push_back(epoch.to_owned());
-            self.by_epoch
-                .insert(epoch.to_owned(), BrokerScopeState::default());
-        }
-        self.by_epoch
-            .get_mut(epoch)
-            .expect("epoch entry inserted above")
-    }
-
-    fn get(&self, epoch: &str) -> Option<&BrokerScopeState> {
-        self.by_epoch.get(epoch)
-    }
-}
-
-static BRIDGE_SCOPES: LazyLock<StdMutex<ScopeRegistry>> =
-    LazyLock::new(|| StdMutex::new(ScopeRegistry::default()));
 
 static METHODS: LazyLock<HashSet<String>> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
@@ -180,175 +102,62 @@ pub(super) fn name_script(frame: &mut Value, method: &str) {
     }
 }
 
-/// Normalizes any `http(s)` or `ws(s)` URL (including user-reachable localhost/RFC1918/VPN sites)
-/// to its canonical `scheme://host[:port]` origin string.
-fn normalize_bridge_origin(raw: &str) -> Option<String> {
-    let mut current = raw.trim().to_owned();
-    for _ in 0..3 {
-        let parsed = Url::parse(&current).ok()?;
-        if parsed.scheme() == "blob" {
-            current = parsed.path().to_owned();
-            continue;
-        }
-        if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
-            return None;
-        }
-        let host = parsed.host_str()?;
-        let scheme = parsed.scheme();
-        return match parsed.port() {
-            Some(port) => Some(format!("{scheme}://{host}:{port}")),
-            None => Some(format!("{scheme}://{host}")),
-        };
-    }
-    None
-}
-
-fn matches_custom_self_origins(
-    custom_self_origins: &[(String, Option<u16>)],
-    host: &str,
-    port: Option<u16>,
-) -> bool {
-    let h = egress::normalize(host);
-    if h.is_empty() {
-        return false;
-    }
-    custom_self_origins
-        .iter()
-        .any(|(eh, ep)| egress::matches_self_origin_entry(&h, port, eh, *ep))
-}
-
-fn check_bridge_url_with_custom(
-    custom_self_origins: &[(String, Option<u16>)],
-    raw: &str,
-) -> Option<(&'static str, String)> {
-    let mut current = raw.trim().to_owned();
-    if current.is_empty() {
-        return None;
-    }
-    // CDP storageKeys can append "^0..." suffixes after the origin.
-    if let Some((before_caret, _)) = current.split_once('^')
-        && before_caret.contains("://")
-    {
-        current = before_caret.to_owned();
-    }
-    for _ in 0..3 {
-        let Ok(parsed) = Url::parse(&current) else {
-            // Bare domain parameter (e.g. `Network.setCookie` `domain`)
-            if let Some((host, port)) = egress::parse_self_origin_entry(&current) {
-                if egress::is_goat_control_host_port(&host, port)
-                    || matches_custom_self_origins(custom_self_origins, &host, port)
-                {
-                    return Some((
-                        "blocked_host",
-                        "GOAT control UI origin is blocked by host bridge-scope policy.".to_owned(),
-                    ));
-                }
-                if egress::is_metadata_hostname(&host)
-                    || host
-                        .parse::<IpAddr>()
-                        .ok()
-                        .is_some_and(egress::is_metadata_or_link_local_ip)
-                {
-                    return Some((
-                        "blocked_host",
-                        "Cloud metadata / link-local target is blocked by host bridge-scope policy."
-                            .to_owned(),
-                    ));
-                }
-            }
-            return None;
-        };
-        let scheme = parsed.scheme();
-        if scheme == "blob" {
-            current = parsed.path().to_owned();
-            continue;
-        }
-        if RESTRICTED_BRIDGE_SCHEMES.contains(&scheme) {
-            return Some((
-                "restricted_url",
-                format!("Scheme \"{scheme}:\" is blocked by host bridge-scope policy."),
-            ));
-        }
-        if !matches!(scheme, "http" | "https" | "ws" | "wss") {
-            return None;
-        }
-        let Some(raw_host) = parsed.host_str() else {
-            return Some((
-                "blocked_host",
-                "Missing host is blocked by host bridge-scope policy.".to_owned(),
-            ));
-        };
-        let port = parsed.port_or_known_default();
-        if egress::is_goat_control_host_port(raw_host, port)
-            || matches_custom_self_origins(custom_self_origins, raw_host, port)
-        {
-            return Some((
-                "blocked_host",
-                "GOAT control UI origin is blocked by host bridge-scope policy.".to_owned(),
-            ));
-        }
-        let normalized_host = egress::normalize(raw_host);
-        if egress::is_metadata_hostname(&normalized_host)
-            || normalized_host
-                .parse::<IpAddr>()
-                .ok()
-                .is_some_and(egress::is_metadata_or_link_local_ip)
-        {
-            return Some((
-                "blocked_host",
-                "Cloud metadata / link-local target is blocked by host bridge-scope policy."
-                    .to_owned(),
-            ));
-        }
-        return None;
-    }
-    Some((
-        "blocked_host",
-        "Nested blob URL exceeded host bridge-scope verification depth.".to_owned(),
-    ))
-}
-
-fn snapshot_custom_self_origins(epoch: &str) -> Result<Vec<(String, Option<u16>)>, ()> {
-    let guard = BRIDGE_SCOPES.lock().map_err(|_| ())?;
-    Ok(guard
-        .get(epoch)
-        .map(|s| s.custom_self_origins.clone())
-        .unwrap_or_default())
-}
-
-fn scan_cdp_params_for_blocked_url(
-    custom_self_origins: &[(String, Option<u16>)],
-    value: &Value,
-    depth: usize,
-    key_hint: Option<&str>,
-) -> Option<(&'static str, String)> {
-    if depth > 6 {
-        return None;
-    }
-    match value {
-        Value::String(s) => {
-            if key_hint.is_some_and(|k| URL_BEARING_PARAM_KEYS.contains(&k)) {
-                return check_bridge_url_with_custom(custom_self_origins, s);
-            }
-            None
-        }
-        Value::Array(items) => items.iter().find_map(|item| {
-            scan_cdp_params_for_blocked_url(custom_self_origins, item, depth + 1, key_hint)
-        }),
-        Value::Object(map) => map.iter().find_map(|(k, v)| {
-            scan_cdp_params_for_blocked_url(custom_self_origins, v, depth + 1, Some(k.as_str()))
-        }),
-        _ => None,
-    }
-}
-
-fn bridge_scope_error(code: &str, message: String) -> ChromeBridgeError {
+fn bridge_scope_error(code: &str, message: String, nothing_sent: bool) -> ChromeBridgeError {
     ChromeBridgeError::Remote {
         code: code.to_owned(),
         cdp_code: None,
         message,
-        nothing_sent: true,
+        nothing_sent,
         next_step: None,
+    }
+}
+
+fn ingest_bootstrap_response(
+    inner: &BrokerInner,
+    profile_key: &str,
+    tab_id: i64,
+    method: &str,
+    value: &Value,
+) {
+    if method == "Page.getFrameTree" {
+        let tree = &value["frameTree"];
+        let root_url = tree["frame"]["url"].as_str();
+        let root_id = tree["frame"]["id"].as_str();
+        if let Ok(mut reg) = BRIDGE_SCOPES.lock() {
+            let state = reg.entry_mut(&inner.epoch);
+            let tainted = frame_tree_has_blocked_url(&state.custom_self_origins, tree, 0);
+            let scope = state
+                .tab_scopes
+                .entry((profile_key.to_owned(), tab_id))
+                .or_default();
+            if let Some(id) = root_id {
+                scope.main_frame_id = Some(id.to_owned());
+            }
+            if let Some(url) = root_url {
+                scope.main_url = Some(url.to_owned());
+                scope.main_origin = normalize_bridge_origin(url);
+            }
+            if tainted {
+                scope.self_origin_tainted = true;
+            }
+        }
+    } else if method == "Target.getTargetInfo"
+        && let Some(url) = value["targetInfo"]["url"].as_str()
+        && let Ok(mut reg) = BRIDGE_SCOPES.lock()
+    {
+        let state = reg.entry_mut(&inner.epoch);
+        let blocked = check_bridge_url_with_custom(&state.custom_self_origins, url).is_some();
+        let scope = state
+            .tab_scopes
+            .entry((profile_key.to_owned(), tab_id))
+            .or_default();
+        if scope.main_url.is_none() {
+            scope.main_url = Some(url.to_owned());
+            scope.main_origin = normalize_bridge_origin(url);
+        }
+        if blocked {
+            scope.self_origin_tainted = true;
+        }
     }
 }
 
@@ -383,6 +192,7 @@ pub(super) fn follow_navigation(
     }
     if method == "Page.navigatedWithinDocument" {
         let nav_url = msg["params"]["url"].as_str();
+        let frame_id = msg["params"]["frameId"].as_str();
         if let Some(url) = nav_url
             && let Ok(mut reg) = BRIDGE_SCOPES.lock()
         {
@@ -392,7 +202,10 @@ pub(super) fn follow_navigation(
                 .tab_scopes
                 .entry((profile_key.to_owned(), tab_id))
                 .or_default();
-            if msg["sessionId"].is_null() {
+            let is_known_main = msg["sessionId"].is_null()
+                && frame_id.is_some()
+                && scope.main_frame_id.as_deref() == frame_id;
+            if is_known_main {
                 scope.main_url = Some(url.to_owned());
                 scope.main_origin = normalize_bridge_origin(url);
             }
@@ -418,6 +231,7 @@ pub(super) fn follow_navigation(
             .entry((profile_key.to_owned(), tab_id))
             .or_default();
         if is_main_frame {
+            scope.main_frame_id = frame["id"].as_str().map(str::to_owned);
             scope.main_url = frame_url.map(str::to_owned);
             scope.main_origin = frame_url.and_then(normalize_bridge_origin);
             scope.self_origin_tainted = frame_blocked;
@@ -469,51 +283,45 @@ pub(super) fn name_document(
 }
 
 /// Any event from a tab tainted by a GOAT self-origin or metadata target is dropped fail-closed.
-/// For clean tabs, `Page.screencastFrame` still honors scoped `origin_grants`.
+/// Content/observation events on tabs without verified scope are also dropped fail-closed.
 pub(super) fn may_emit(inner: &BrokerInner, profile_key: &str, tab_id: i64, method: &str) -> bool {
     let tracked_origin = inner
         .tab_origins
         .lock()
         .ok()
         .and_then(|map| map.get(&(profile_key.to_owned(), tab_id)).cloned());
-    let scope_tainted = match BRIDGE_SCOPES.lock() {
+    let (scope_tainted, has_verified_scope) = match BRIDGE_SCOPES.lock() {
         Ok(reg) => {
             let empty: &[(String, Option<u16>)] = &[];
             let custom = reg
                 .get(&inner.epoch)
                 .map(|s| s.custom_self_origins.as_slice())
                 .unwrap_or(empty);
-            let tab_blocked = reg
+            let scope = reg
                 .get(&inner.epoch)
-                .and_then(|s| s.tab_scopes.get(&(profile_key.to_owned(), tab_id)))
-                .is_some_and(|scope| {
-                    scope.self_origin_tainted
-                        || scope
-                            .main_url
-                            .as_deref()
-                            .is_some_and(|u| check_bridge_url_with_custom(custom, u).is_some())
-                });
+                .and_then(|s| s.tab_scopes.get(&(profile_key.to_owned(), tab_id)));
+            let tab_blocked = scope.is_some_and(|s| {
+                s.self_origin_tainted
+                    || s.main_url
+                        .as_deref()
+                        .is_some_and(|u| check_bridge_url_with_custom(custom, u).is_some())
+            });
             let origin_blocked = tracked_origin
                 .as_deref()
                 .is_some_and(|o| check_bridge_url_with_custom(custom, o).is_some());
-            tab_blocked || origin_blocked
+            let verified = scope.is_some_and(|s| s.main_url.is_some()) || tracked_origin.is_some();
+            (tab_blocked || origin_blocked, verified)
         }
-        Err(_) => true,
+        Err(_) => (true, false),
     };
-    if scope_tainted {
+    if scope_tainted || (!has_verified_scope && !is_lifecycle_event(method)) {
         return false;
     }
 
     if method != "Page.screencastFrame" || !inner.origin_grants.has_restrictions(profile_key) {
         return true;
     }
-    let tab = (profile_key.to_owned(), tab_id);
-    let origin = inner
-        .tab_origins
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&tab).cloned());
-    origin.is_some_and(|origin| {
+    tracked_origin.is_some_and(|origin| {
         inner
             .origin_grants
             .check_origin(profile_key, &origin)
@@ -528,10 +336,22 @@ fn verify_bridge_scope(
     method: &str,
     params: &Value,
 ) -> Result<(), ChromeBridgeError> {
+    verify_bridge_scope_with_sent(inner, profile_key, tab_id, method, params, true)
+}
+
+fn verify_bridge_scope_with_sent(
+    inner: &BrokerInner,
+    profile_key: &str,
+    tab_id: i64,
+    method: &str,
+    params: &Value,
+    nothing_sent: bool,
+) -> Result<(), ChromeBridgeError> {
     if tab_id <= 0 {
         return Err(bridge_scope_error(
             "invalid_params",
             format!("Invalid tab id {tab_id} rejected by host bridge-scope verification."),
+            nothing_sent,
         ));
     }
     check_method(method)?;
@@ -539,43 +359,64 @@ fn verify_bridge_scope(
         bridge_scope_error(
             "blocked_host",
             "Host bridge-scope state unavailable; failing closed.".to_owned(),
+            nothing_sent,
         )
     })?;
     if let Some((code, message)) = scan_cdp_params_for_blocked_url(&custom, params, 0, None) {
-        return Err(bridge_scope_error(code, message));
+        return Err(bridge_scope_error(code, message, nothing_sent));
     }
-    // Check live tracked origin in `inner.tab_origins` (populated by record_tab_url / tab.updated).
-    if let Ok(map) = inner.tab_origins.lock()
-        && let Some(origin) = map.get(&(profile_key.to_owned(), tab_id))
+    let tracked_origin = inner
+        .tab_origins
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&(profile_key.to_owned(), tab_id)).cloned());
+    if let Some(ref origin) = tracked_origin
         && let Some((code, message)) = check_bridge_url_with_custom(&custom, origin)
     {
-        return Err(bridge_scope_error(code, message));
+        return Err(bridge_scope_error(code, message, nothing_sent));
     }
-    // Check full Layer 3 bridge scope (covers plain http:// local/VPN tabs, child-frame taints,
-    // and dynamically registered/discovered custom GOAT control UI origins).
-    let scope_blocked: Option<(&'static str, String)> = match BRIDGE_SCOPES.lock() {
-        Ok(reg) => reg
-            .get(&inner.epoch)
-            .and_then(|s| s.tab_scopes.get(&(profile_key.to_owned(), tab_id)))
-            .and_then(|scope| {
-                if scope.self_origin_tainted {
+    let (scope_blocked, has_scope_url) = match BRIDGE_SCOPES.lock() {
+        Ok(reg) => {
+            let scope = reg
+                .get(&inner.epoch)
+                .and_then(|s| s.tab_scopes.get(&(profile_key.to_owned(), tab_id)));
+            let blocked = scope.and_then(|s| {
+                if s.self_origin_tainted {
                     return Some((
                         "blocked_host",
                         "Tab is blocked by host bridge-scope self-origin protection.".to_owned(),
                     ));
                 }
-                scope
-                    .main_url
+                s.main_url
                     .as_deref()
                     .and_then(|u| check_bridge_url_with_custom(&custom, u))
-            }),
-        Err(_) => Some((
-            "blocked_host",
-            "Host bridge-scope state unavailable; failing closed.".to_owned(),
-        )),
+            });
+            (blocked, scope.is_some_and(|s| s.main_url.is_some()))
+        }
+        Err(_) => (
+            Some((
+                "blocked_host",
+                "Host bridge-scope state unavailable; failing closed.".to_owned(),
+            )),
+            false,
+        ),
     };
     if let Some((code, message)) = scope_blocked {
-        return Err(bridge_scope_error(code, message));
+        return Err(bridge_scope_error(code, message, nothing_sent));
+    }
+    if !has_scope_url && tracked_origin.is_none() && !is_bootstrap_or_cleanup_method(method) {
+        let code = if inner.origin_grants.has_restrictions(profile_key) {
+            "origin_grant_revoked"
+        } else {
+            "blocked_host"
+        };
+        return Err(bridge_scope_error(
+            code,
+            format!(
+                "Tab {tab_id} has no verified bridge scope for {method}; refusing fail-closed."
+            ),
+            nothing_sent,
+        ));
     }
     Ok(())
 }
@@ -589,13 +430,16 @@ fn poison_tab_self_origin_from_extension_refusal(
     let ChromeBridgeError::Remote { code, message, .. } = err else {
         return;
     };
-    // Only poison custom origins when Layer 2 positively confirmed a GOAT control UI DOM marker,
-    // never on transient probe failures or unrelated host policy messages.
-    if code != "blocked_host"
-        || !message.starts_with(
-            "Self-origin protection blocked access: GOAT control UI detected via DOM marker",
-        )
-    {
+    if code != "blocked_host" {
+        return;
+    }
+    let main_marker = message.starts_with(
+        "Self-origin protection blocked access: GOAT control UI detected via DOM marker",
+    );
+    let embedded_marker = message.starts_with(
+        "Self-origin protection blocked access: GOAT control UI detected in embedded frame via DOM marker",
+    );
+    if !main_marker && !embedded_marker {
         return;
     }
     let known_origin = inner
@@ -610,8 +454,9 @@ fn poison_tab_self_origin_from_extension_refusal(
             .entry((profile_key.to_owned(), tab_id))
             .or_default();
         scope.self_origin_tainted = true;
-        let candidate = scope.main_origin.clone().or(known_origin);
-        if let Some(origin) = candidate
+        // Only promote the tab's main origin when the main document itself matched a DOM marker.
+        if main_marker
+            && let Some(origin) = scope.main_origin.clone().or(known_origin)
             && let Some(parsed) = egress::parse_self_origin_entry(&origin)
             && !state.custom_self_origins.contains(&parsed)
             && state.custom_self_origins.len() < MAX_CUSTOM_SELF_ORIGINS
@@ -731,7 +576,15 @@ impl ChromeBridgeBrokerHandle {
                     return Err(err);
                 }
                 Ok(value) => {
-                    verify_bridge_scope(&self.inner, profile_key, tab_id, method, &params)?;
+                    ingest_bootstrap_response(&self.inner, profile_key, tab_id, method, &value);
+                    verify_bridge_scope_with_sent(
+                        &self.inner,
+                        profile_key,
+                        tab_id,
+                        method,
+                        &params,
+                        false,
+                    )?;
                     return Ok(value);
                 }
             }
@@ -748,7 +601,15 @@ impl ChromeBridgeBrokerHandle {
             .await;
         match result {
             Ok(value) => {
-                verify_bridge_scope(&self.inner, profile_key, tab_id, method, &params)?;
+                ingest_bootstrap_response(&self.inner, profile_key, tab_id, method, &value);
+                verify_bridge_scope_with_sent(
+                    &self.inner,
+                    profile_key,
+                    tab_id,
+                    method,
+                    &params,
+                    false,
+                )?;
                 Ok(value)
             }
             Err(err) => {
@@ -952,7 +813,77 @@ mod tests {
         );
         assert!(!handle.is_self_control_url("https://transient-error.corp/app"));
 
-        // 5. Extension Layer-2 DOM marker refusal automatically poisons the custom origin in Layer 3.
+        // 5. Unverified tabs fail closed on content calls & events; bootstrap Page.getFrameTree seeds scope.
+        assert_eq!(
+            handle
+                .check_bridge_scope(pk, 99, "Runtime.evaluate", &json!({}))
+                .expect_err("unverified tab must reject content call")
+                .wire_code(),
+            "blocked_host"
+        );
+        assert!(
+            handle
+                .check_bridge_scope(pk, 99, "Page.getFrameTree", &json!({}))
+                .is_ok()
+        );
+        assert!(!may_emit(&handle.inner, pk, 99, "Page.screencastFrame"));
+        assert!(!may_emit(&handle.inner, pk, 99, "Log.entryAdded"));
+        assert!(may_emit(&handle.inner, pk, 99, "Page.frameNavigated"));
+        ingest_bootstrap_response(
+            &handle.inner,
+            pk,
+            99,
+            "Page.getFrameTree",
+            &json!({ "frameTree": { "frame": { "id": "main99", "url": "http://10.0.0.9/app" } } }),
+        );
+        assert!(
+            handle
+                .check_bridge_scope(pk, 99, "Runtime.evaluate", &json!({}))
+                .is_ok()
+        );
+        // Same-document subframe event does not overwrite parent URL.
+        follow_navigation(
+            &handle.inner,
+            &docs,
+            pk,
+            99,
+            &json!({ "method": "Page.navigatedWithinDocument", "params": { "frameId": "sub99", "url": "http://10.0.0.9/sub" } }),
+        );
+        assert!(may_emit(&handle.inner, pk, 99, "Page.screencastFrame"));
+
+        // 6. Post-dispatch rejection sets nothing_sent = false; embedded-frame marker does not promote parent origin.
+        handle.record_bridge_tab_url(pk, 42, "https://clean-parent.corp/page");
+        poison_tab_self_origin_from_extension_refusal(
+            &handle.inner,
+            pk,
+            42,
+            &ChromeBridgeError::Remote {
+                code: "blocked_host".to_owned(),
+                cdp_code: None,
+                message: "Self-origin protection blocked access: GOAT control UI detected in embedded frame via DOM marker.".to_owned(),
+                nothing_sent: true,
+                next_step: None,
+            },
+        );
+        assert!(!handle.is_self_control_url("https://clean-parent.corp/other"));
+        let post_err = verify_bridge_scope_with_sent(
+            &handle.inner,
+            pk,
+            42,
+            "Page.captureScreenshot",
+            &json!({}),
+            false,
+        )
+        .expect_err("tainted tab must reject post-dispatch");
+        assert!(matches!(
+            post_err,
+            ChromeBridgeError::Remote {
+                nothing_sent: false,
+                ..
+            }
+        ));
+
+        // 7. Main-frame Layer-2 DOM marker refusal automatically poisons the custom origin in Layer 3.
         handle.record_bridge_tab_url(pk, 40, "https://discovered-proxy.corp/ui");
         assert!(!handle.is_self_control_url("https://discovered-proxy.corp/other"));
         poison_tab_self_origin_from_extension_refusal(

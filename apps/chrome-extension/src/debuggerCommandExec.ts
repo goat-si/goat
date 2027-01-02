@@ -9,10 +9,7 @@ import {
   type DebuggerChromeApi,
   type TabDebuggerState,
 } from "./debuggerPolicy.ts";
-import {
-  executeCaptureScreenshotHelper,
-  type SessionHelperContext,
-} from "./debuggerSessions.ts";
+import type { SessionHelperContext } from "./debuggerSessions.ts";
 import {
   checkCdpExtensionOriginBarrier,
   historyEntryUrl,
@@ -21,7 +18,11 @@ import {
 import type { HumanYieldManager } from "./humanYield.ts";
 import { BridgeOperationError, toErrorMessage, isRecord, type CallTerms, type CommandEffect } from "./protocol.ts";
 import type { ClockAdapter } from "./nativePort.ts";
-import { assertNotGoatControlUiDom } from "./selfOriginDomGuard.ts";
+import {
+  assertCaptureGenerationFresh,
+  assertNotGoatControlUiDom,
+  dispatchGuardedScreenshot,
+} from "./selfOriginDomGuard.ts";
 import type { AssertWanted } from "./tabCommandQueue.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import {
@@ -331,24 +332,6 @@ async function sendToPage(ctx: CommandExecContext, target: ChromeDebuggee, tabId
   return result;
 }
 
-async function dispatchGuardedScreenshot(
-  ctx: CommandExecContext,
-  runtime: AttachedTabRuntime,
-  tab: chrome.tabs.Tab,
-  tabId: number,
-  params: Record<string, unknown> | undefined,
-  sessionId: string | undefined,
-  effectiveBudgetMs: number | undefined,
-  effect: CommandEffect,
-): Promise<Record<string, unknown>> {
-  const shotNavs = runtime.navigations;
-  const shot = await executeCaptureScreenshotHelper(ctx.sessionContext(), tab, params, sessionId, effectiveBudgetMs, effect);
-  if (runtime.navigations !== shotNavs) {
-    await assertNotGoatControlUiDom(ctx, runtime, tabId, tab.url, sessionId, "Page.captureScreenshot", params, effect);
-  }
-  return shot;
-}
-
 function handleDetachedSendError(ctx: CommandExecContext, runtime: AttachedTabRuntime, tabId: number, method: string, err: unknown): never {
   if (/debugger is not attached/iu.test(toErrorMessage(err)) && ctx.attachedTabs.get(tabId) === runtime) {
     ctx.purgePerTabMaps(tabId);
@@ -530,8 +513,8 @@ export async function executeSendCommandLocked(
   const target: ChromeDebuggee =
     sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
 
-  const preSendNavs = runtime.navigations;
-  const preSendLoader = runtime.mainLoaderId;
+  let preSendNavs = runtime.navigations;
+  let preSendLoader = runtime.mainLoaderId;
   const lookAtPage = guardPage(ctx, runtime, tab.url, target, { method, params, effect, loaderId });
   // Before the page is told to expect the agent's press: one that never comes would hide a person's.
   await lookAtPage();
@@ -544,10 +527,15 @@ export async function executeSendCommandLocked(
     await lookAtPage();
     if (runtime.navigations !== preSendNavs || runtime.mainLoaderId !== preSendLoader) {
       await assertNotGoatControlUiDom(ctx, runtime, tabId, tab.url, sessionId, method, params, effect);
+      preSendNavs = runtime.navigations;
+      preSendLoader = runtime.mainLoaderId;
     }
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     const result = await sendToPage(ctx, target, tabId, method, params, effect);
+    if (method === "Page.printToPDF") {
+      await assertCaptureGenerationFresh(ctx, runtime, tabId, tab.url, sessionId, method, params, effect, preSendNavs, preSendLoader);
+    }
     if (method === "Network.enable") runtime.hostEnabledNetwork = true;
     if (!sessionId && result?.["exceptionDetails"] === undefined) {
       ctx.humanYield.recordObservationCompleted(tabId, method, effect);

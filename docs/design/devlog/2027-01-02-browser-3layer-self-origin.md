@@ -10,6 +10,7 @@
   - `apps/chrome-extension/src/debuggerCommandExec.ts`
   - `apps/chrome-extension/src/selfOriginDomGuard.ts` (extracted helper for Layer 1 custom self-origin registry & Layer 2 isolated-world DOM marker verification)
   - `crates/goat2-host-screen/src/chrome_bridge/broker_allowlist.rs`
+  - `crates/goat2-host-screen/src/chrome_bridge/broker_scope.rs` (extracted Layer 3 scope state & URL policy helper)
   - `crates/goat2-host-screen/src/direct_cdp/egress.rs`
 - **Disjointness**: Zero edits to `apps/chrome-extension/src/{background.ts,auth.ts,popup/popup.ts}`, `crates/goat2-host-screen/src/screen/engines/chrome*`, or `crates/goat2-host-core/src/**`.
 
@@ -47,6 +48,13 @@
   - Suppressed all events on tainted tabs in `may_emit`, tracked `Target.attachedToTarget` and `Page.navigatedWithinDocument` in `follow_navigation`, rechecked `verify_bridge_scope` before `NO_SCRIPT` retry and before returning `send_cdp_call` replies, and narrowed `poison_tab_self_origin_from_extension_refusal` to exact DOM-marker prefix (`broker_allowlist.rs`).
   - Bounded `blob:` recursion in `egress.rs` (`is_allowed_subrequest`) and scrubbed test fixture names (`urlGuardSsrf.test.ts`, `broker_allowlist.rs`).
   - Disjointness note: findings referencing `broker.rs`, `screen/engines/chrome.rs`, `browserTargets.ts`, `tabLifecycle.ts`, `networkGuard.ts`, `direct_cdp/ops_nav.rs`, and `direct_cdp/ops_fetch.rs` are outside this lane's owned files (`screen/engines/chrome*` explicitly owned by L2-A/B) and are tracked as out-of-scope follow-ups.
+
+- **Round 2 (`thr_c627b36024e615ce1841facf89641b5d`, `gpt-6.3-astra`, reviewed `edb1e8879c`)**: Verdict `BLOCKED` (0 P0, 4 in-scope P1, 3 P2, 1 P3). Addressed all in-scope findings:
+  - P1 #1: `selfOriginDomGuard.ts` probes every frame in `Page.getFrameTree` via `Page.createIsolatedWorld`, counts `contentDocument === null` cross-origin iframes in DOM probe, and fails closed if any cross-origin child frame lacks per-frame verification or admitted child session coverage.
+  - P1 #2: Bound entire parent + child verification in `assertNotGoatControlUiDom` to a single `(mainLoaderId, navigations)` generation; `debuggerCommandExec.ts` discards mid-capture navigation results (`Page.captureScreenshot`, `Page.printToPDF`) with `stale_generation` instead of returning changed pixels/PDFs.
+  - P1 #3: `broker_allowlist.rs` + `broker_scope.rs` now fail closed on absent tab scope/origin for all content calls and content/observation events while permitting bootstrap/cleanup CDP methods and lifecycle events, and automatically seed `TabScope` from authoritative `Page.getFrameTree` / `Target.getTargetInfo` responses.
+  - P1 #4: Post-dispatch rejections after `dispatch_cdp_call` returns `Ok(value)` now return `nothing_sent: false` with zero automatic replay.
+  - P2/P3: Embedded-frame DOM marker refusals taint the tab without promoting the parent origin to `custom_self_origins`; `Page.navigatedWithinDocument` checks `frameId == main_frame_id`; added 5s probe deadline (`withProbeDeadline`); scrubbed test comments (`urlGuardSsrf.test.ts`, `egress_tests.rs`).
 
 ## Verification Proofs
 - `pnpm --filter @goat2/chrome-extension test`: PASS (17/17 files, 197/197 tests)

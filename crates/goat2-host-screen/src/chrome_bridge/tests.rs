@@ -851,8 +851,8 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
     // chunked responses simultaneously — would corrupt framing if read_frame_async weren't cancel-safe.
     let mut rpc_tasks = Vec::new();
     for i in 0..3 {
-        let h = handle.clone();
-        let pk = profile_key.clone();
+        let (h, pk) = (handle.clone(), profile_key.clone());
+        h.record_bridge_tab_url(&pk, 100 + i, "https://example.test/");
         rpc_tasks.push(tokio::spawn(async move {
             let arg = "X".repeat(900_000);
             h.send_cdp_call(

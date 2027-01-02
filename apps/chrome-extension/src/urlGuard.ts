@@ -20,7 +20,7 @@ import {
   parseIpv6ToHextets,
   type IpAddressClass,
 } from "./ipHostPolicy.ts";
-import { SelfOriginRegistry } from "./selfOriginDomGuard.ts";
+import { SelfOriginRegistry } from "./selfOriginRegistry.ts";
 
 export {
   canonicalizeIpLiteral,

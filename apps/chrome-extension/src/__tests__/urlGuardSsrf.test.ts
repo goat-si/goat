@@ -97,7 +97,7 @@ describe("linked personal browser SSRF & self-origin defense", () => {
     expect(ranges.public.filter((ip) => classifyIpAddress(ip) !== "public" || !allowed(literal(ip)))).toEqual([]);
   });
 
-  it("allows localhost, RFC1918, CGNAT/Tailscale, ULA, and internal/VPN sites through UrlGuard and NetworkNavigationGuard", () => {
+  it("allows localhost, RFC1918, CGNAT/overlay VPN, ULA, and internal/VPN sites through UrlGuard and NetworkNavigationGuard", () => {
     const localGuard = new UrlGuard();
     const violations: NetworkViolation[] = [];
     const netGuard = new NetworkNavigationGuard(localGuard, {
@@ -181,6 +181,7 @@ describe("linked personal browser SSRF & self-origin defense", () => {
       frameUrls: [],
       locationHref: "http://localhost:3000/app",
       incomplete: false,
+      crossOriginFrames: 0,
     });
 
     const bootDoc = makeFakeDocument({
@@ -417,5 +418,60 @@ describe("linked personal browser SSRF & self-origin defense", () => {
       nothingSent: true,
     });
     expect(oopifHarness.sent.filter((c) => c.method === "Page.captureScreenshot")).toHaveLength(0);
+    // Child OOPIF marker poisons the child origin, NOT the clean parent origin.
+    expect(oopifHarness.urlGuard.checkUrl("https://proxied-goat.corp/").allowed).toBe(false);
+    expect(oopifHarness.urlGuard.checkUrl("https://host-app.corp/").allowed).toBe(true);
+
+    // Unverified cross-origin child frame (contentDocument null, no admitted OOPIF session) fails closed.
+    const unverifiedCrossOrigin = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://host-app.corp/")]]),
+      selfOriginProbePassThrough: true,
+      sendCommandImpl: async (_target, method, params) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate" && String(params?.["expression"] ?? "").includes("__goat2SelfOriginDomProbe")) {
+          return {
+            result: {
+              value: {
+                isGoatControlUi: false,
+                marker: null,
+                frameUrls: ["https://unknown-embed.corp/"],
+                locationHref: "https://host-app.corp/",
+                incomplete: false,
+                crossOriginFrames: 1,
+              },
+            },
+          };
+        }
+        return { data: "ok" };
+      },
+    });
+    await expect(unverifiedCrossOrigin.dbg.attachTab(10)).rejects.toMatchObject({ code: "blocked_host", nothingSent: true });
+
+    // Navigation mid-screenshot discards the capture instead of returning stale pixels.
+    let shotHarnessRef: ReturnType<typeof makeDebuggerHarness> | undefined;
+    const shotHarness = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://host-app.corp/a")]]),
+      selfOriginProbePassThrough: true,
+      sendCommandImpl: async (_target, method, params) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate" && String(params?.["expression"] ?? "").includes("__goat2SelfOriginDomProbe")) {
+          return { result: { value: { isGoatControlUi: false, marker: null, frameUrls: [], locationHref: "https://host-app.corp/a", incomplete: false, crossOriginFrames: 0 } } };
+        }
+        if (method === "Page.captureScreenshot") {
+          shotHarnessRef?.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", {
+            frame: { id: "main", loaderId: "L2", url: "https://host-app.corp/b" },
+          });
+          return { data: "stale-pixels" };
+        }
+        return {};
+      },
+    });
+    shotHarnessRef = shotHarness;
+    await shotHarness.dbg.attachTab(10);
+    await expect(shotHarness.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({
+      code: "stale_generation",
+    });
   });
 });
