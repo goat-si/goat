@@ -283,6 +283,7 @@ mod origin;
 mod pr_create;
 mod pr_queries;
 mod publish;
+mod release;
 mod revision_probe;
 mod state;
 mod thread_links;
@@ -297,6 +298,7 @@ pub use gh_cli::*;
 pub(super) use origin::parse_origin;
 use origin::*;
 pub use pr_create::*;
+pub use release::*;
 pub use thread_links::*;
 
 #[cfg(test)]

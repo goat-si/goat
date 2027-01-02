@@ -15,12 +15,15 @@ pub const LIST: &str = "goat_apps.list";
 pub const MANAGE: &str = "goat_apps.manage";
 
 /// What [MANAGE] can do. `goat_apps.<action>` is the same call with the action's own arguments.
-pub const ACTIONS: [&str; 15] = [
+pub const ACTIONS: [&str; 18] = [
     "preview_github",
     "install_github",
+    "preview_release",
+    "install_release",
     "preview_local",
     "install_local",
     "update_sha",
+    "update_release",
     "uninstall",
     "set_permissions",
     "set_bridge",

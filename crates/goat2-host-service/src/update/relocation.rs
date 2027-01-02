@@ -15,7 +15,7 @@
 //! sidecars beside `goat2-host.exe` (`server_archive.rs`). Content-addressed relocation under
 //! `<prefix>/relocated/` complements that layout without mutating `<prefix>/versions/<version>/`.
 
-use super::{activation, stage};
+use super::activation;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -201,7 +201,7 @@ pub fn sanitize_bin_name(bin: &str) -> Result<&str, String> {
 
 /// Validates a 64-character ASCII hex SHA-256 digest and normalizes it to lowercase.
 pub fn validate_digest_hex(sha256: &str) -> Result<String, String> {
-    stage::validate_sha256_hex(sha256)
+    goat2_host_kit::checksums::validate_sha256_hex(sha256)
 }
 
 /// Computes the content-addressed filename `<bin>-<sha256[:16]>.exe`.

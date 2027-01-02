@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use super::*;
 
 const MAX_TOOL_SCHEMA_BYTES: usize = 16 * 1024;
+const MAX_VERSION_CHARS: usize = 64;
 const IDLE_TIMEOUT_SECS: std::ops::RangeInclusive<u64> = 5..=3600;
 
 /// The MIME type of a file an app may ship; none for every other kind.
@@ -60,6 +61,52 @@ fn is_windows_device(name: &str) -> bool {
         || (name.len() == 4
             && (name.starts_with("com") || name.starts_with("lpt"))
             && name.ends_with(|c: char| c.is_ascii_digit()))
+}
+
+/// `1.2.3` or `v1.2.3`, with or without a pre-release. Without the `v` it is the version in the manifest, so it is no
+/// longer than one.
+pub fn goat_app_release_tag_ok(tag: &str) -> bool {
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    let (numbers, pre) = match version.split_once('-') {
+        Some((numbers, pre)) => (numbers, Some(pre)),
+        None => (version, None),
+    };
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let in_pre = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
+    version.len() <= MAX_VERSION_CHARS
+        && numbers.split('.').count() == 3
+        && numbers.split('.').all(number)
+        && pre.is_none_or(|pre| !pre.is_empty() && pre.bytes().all(in_pre))
+}
+
+/// A zip file by its name alone.
+pub fn goat_app_release_asset_ok(name: &str) -> bool {
+    goat_app_path_ok(name) && !name.contains('/') && name.ends_with(".zip")
+}
+
+pub(super) fn repository(owner: &str, repo: &str) -> Result<(), GoatAppInvalid> {
+    let name = |s: &str, max: usize| {
+        !s.is_empty()
+            && s.len() <= max
+            && !s.starts_with('.')
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    if !name(owner, 39) || !name(repo, 100) {
+        return invalid("owner and repo must name a GitHub repository");
+    }
+    Ok(())
+}
+
+pub(super) fn commit_sha(sha: &str) -> Result<(), GoatAppInvalid> {
+    if !is_lower_hex(sha, 40) {
+        return invalid("commitSha must be the full 40-character lowercase commit SHA");
+    }
+    Ok(())
+}
+
+pub(super) fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `app.<slug>.<tool>` as its slug and tool.
@@ -123,7 +170,7 @@ impl GoatAppManifest {
         }
         plain("name", &self.name, 80)?;
         plain("description", &self.description, 1000)?;
-        plain("version", &self.version, 64)?;
+        plain("version", &self.version, MAX_VERSION_CHARS)?;
         if self
             .min_goat_version
             .as_deref()
