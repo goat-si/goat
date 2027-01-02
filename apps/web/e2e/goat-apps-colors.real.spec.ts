@@ -57,8 +57,11 @@ for (const system of ["light", "dark"] as const) {
       await page.keyboard.press("Escape");
       await page.locator('[data-rail-app="' + app.id + '"]').click();
       await ready(await frameOf(page, app), app);
-      const toDock = page.locator('[data-goat-app-slot="tab"]').getByRole("button", { name: "Right dock" });
-      if (await toDock.isVisible()) await toDock.click();
+      const inFullTab = page.locator('[data-goat-app-slot="tab"]');
+      if (await inFullTab.isVisible()) {
+        await page.locator(`[data-goat-app-overflow-trigger="${app.id}"]`).click();
+        await page.locator('[data-goat-app-menu-action="open-in-dock"]').click();
+      }
       await expect(page.locator('[data-goat-app-slot="right_dock"]')).toBeVisible();
       const drawn = await ready(await frameOf(page, app), app);
       if (app === CANVAS) await canvasSaved(drawn);

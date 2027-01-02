@@ -12,11 +12,21 @@ import {
   type AppsHttpTransport,
 } from "./appsApi.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
+import { appPageId, useAppPages } from "./appPages.ts";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
+import {
+  __resetAppComposerChipsForTests,
+  attachAppComposerChip,
+  clearAppComposerChips,
+  removeAppComposerChip,
+} from "./composerAppChips.ts";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { GoatAppDockSurface } from "./GoatAppDockSurface.tsx";
+import { GoatAppFrame } from "./GoatAppFrame.tsx";
 import { GoatAppPages } from "./GoatAppPages.tsx";
-import { goatAppsStore } from "./GoatAppsStore.ts";
+import { goatAppHasDeviation, goatAppHasUpdate, goatAppsStore } from "./GoatAppsStore.ts";
+import { GoatAppsTabBar } from "./GoatAppsTabBar.tsx";
+import { composerDraftKeyForThread } from "../composer/composerDraftStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { useRightPanelStore } from "../rightPanelStore.ts";
 import { PublishRemixDrawer } from "./PublishRemixDrawer.tsx";
@@ -60,6 +70,8 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   document.body.innerHTML = "";
   setAppsHttpTransportForTest(null);
+  __resetAppComposerChipsForTests();
+  useAppPages.setState({ pages: {}, ended: {}, left: {}, back: {}, isSaving: false });
   goatAppsStore.reset();
   localStorage.clear();
   vi.restoreAllMocks();
@@ -551,4 +563,133 @@ it("never reflects a sidecar refusal body in the import result or store", async 
   });
   expect(response).toMatchObject({ ok: false, code: "denied", message: "The host could not complete this action." });
   expect(JSON.stringify(goatAppsStore.getSnapshot().error)).not.toContain(denied);
+});
+
+describe("Unified active-tab utility menu, frame header removal, neutral vs danger banners, and chip cleanup", () => {
+  const makeInstalledApp = (overrides: Partial<InstalledGoatApp> = {}): InstalledGoatApp => {
+    const entry = OFFICIAL_APPS_CATALOG[0]!;
+    return {
+      manifest: entry.manifest,
+      permissions: { ...entry.manifest.permissions },
+      source: { kind: "catalog", repoUrl: entry.repoUrl, commitSha: entry.pinnedSha },
+      installedAtMs: 1,
+      updatedAtMs: 1,
+      ...overrides,
+    };
+  };
+
+  it("omits redundant frame header, default Level 1 metadata, and duplicate chip badge in both dock and full-tab slots", () => {
+    const app = makeInstalledApp();
+    const place = tabOf(app.manifest.id, "thr-header-check");
+    const pageId = appPageId(place, app.manifest.id);
+    goatAppsStore.noteSelectionChip(pageId, "Hero Card", "3 layers");
+
+    for (const slot of ["right_dock", "tab"] as const) {
+      const host = mount(createElement(GoatAppFrame, {
+        app,
+        place,
+        slot,
+        visible: true,
+        noPage: null,
+      }));
+      expect(host.querySelector("header")).toBeNull();
+      expect(host.querySelector("[data-live-selection-chip]")).toBeNull();
+      expect(host.textContent).not.toContain("Level 1 · Sandbox");
+      expect(host.textContent).not.toContain("Chip:");
+    }
+  });
+
+  it("renders neutral status banner for idle close and danger alert banner for unsaved-data-loss risk", () => {
+    const app = makeInstalledApp();
+    const place = tabOf(app.manifest.id, "thr-banner-check");
+    const pageId = appPageId(place, app.manifest.id);
+
+    act(() => {
+      useAppPages.setState({
+        ended: {
+          [pageId]: { id: pageId, place, threadId: "thr-banner-check", app, load: 1, unsaved: "no" },
+        },
+      });
+    });
+    const neutralHost = mount(createElement(GoatAppFrame, { app, place, slot: "right_dock", visible: true, noPage: null }));
+    const neutralBanner = neutralHost.querySelector("[data-goat-app-ended='no']");
+    expect(neutralBanner?.getAttribute("role")).toBe("status");
+    expect(neutralBanner?.getAttribute("data-goat-app-notice-tone")).toBe("neutral");
+
+    act(() => {
+      useAppPages.setState({
+        ended: {
+          [pageId]: { id: pageId, place, threadId: "thr-banner-check", app, load: 1, unsaved: "yes" },
+        },
+      });
+    });
+    const dangerHost = mount(createElement(GoatAppFrame, { app, place, slot: "right_dock", visible: true, noPage: null }));
+    const dangerBanner = dangerHost.querySelector("[data-goat-app-ended='yes']");
+    expect(dangerBanner?.getAttribute("role")).toBe("alert");
+    expect(dangerBanner?.getAttribute("data-goat-app-notice-tone")).toBe("danger");
+  });
+
+  it("clears lastSelectionChipByPage when a composer chip is dismissed or cleared on send", () => {
+    const app = makeInstalledApp();
+    const threadId = "thr-chip-clear";
+    const place = tabOf(app.manifest.id, threadId);
+    const pageId = appPageId(place, app.manifest.id);
+    const draftKey = composerDraftKeyForThread(threadId);
+
+    const attached = attachAppComposerChip(
+      { appId: app.manifest.id, kind: "frame", id: "hero", label: "Hero Frame" },
+      draftKey,
+    );
+    expect(attached).not.toBeNull();
+    goatAppsStore.noteSelectionChip(pageId, "Hero Frame");
+    expect(goatAppsStore.getSnapshot().lastSelectionChipByPage[pageId]).toEqual({ label: "Hero Frame" });
+
+    removeAppComposerChip(draftKey, attached!.chipKey);
+    expect(goatAppsStore.getSnapshot().lastSelectionChipByPage[pageId]).toBeUndefined();
+
+    attachAppComposerChip({ appId: app.manifest.id, kind: "frame", id: "footer", label: "Footer" }, draftKey);
+    goatAppsStore.noteSelectionChip(pageId, "Footer");
+    expect(goatAppsStore.getSnapshot().lastSelectionChipByPage[pageId]).toEqual({ label: "Footer" });
+
+    clearAppComposerChips(draftKey);
+    expect(goatAppsStore.getSnapshot().lastSelectionChipByPage[pageId]).toBeUndefined();
+  });
+
+  it("computes monochrome deviation state strictly on non-default conditions and mirrors it on GoatAppsTabBar", () => {
+    const clean = makeInstalledApp();
+    expect(goatAppHasUpdate(clean)).toBe(false);
+    expect(goatAppHasDeviation(clean)).toBe(false);
+
+    const withRemix = makeInstalledApp({
+      remix: { active: true, modifiedFiles: ["src/app.ts"], diffSummary: "1 file", updatedAtMs: 2 },
+    });
+    const withUpdate = makeInstalledApp({
+      source: { ...clean.source, latestSha: "b".repeat(40) },
+    });
+    const withNetwork = makeInstalledApp({
+      permissions: { ...clean.permissions, network: true },
+    });
+    const withPending = makeInstalledApp({ notGranted: ["network"] });
+
+    expect(goatAppHasUpdate(withUpdate)).toBe(true);
+    for (const deviated of [withRemix, withUpdate, withNetwork, withPending]) {
+      expect(goatAppHasDeviation(deviated)).toBe(true);
+    }
+
+    const cleanHost = mount(createElement(GoatAppsTabBar, {
+      openTabIds: [clean.manifest.id],
+      activeTabId: clean.manifest.id,
+      installedById: new Map([[clean.manifest.id, clean]]),
+    }));
+    expect(cleanHost.querySelector("[data-goat-app-deviation]")).toBeNull();
+    expect(cleanHost.querySelector(`[data-goat-app-overflow-trigger="${clean.manifest.id}"]`)).not.toBeNull();
+
+    const deviatedHost = mount(createElement(GoatAppsTabBar, {
+      openTabIds: [withUpdate.manifest.id],
+      activeTabId: null,
+      installedById: new Map([[withUpdate.manifest.id, withUpdate]]),
+    }));
+    expect(deviatedHost.querySelector("[data-goat-app-deviation]")).not.toBeNull();
+    expect(deviatedHost.querySelector("[data-goat-app-overflow-trigger]")).toBeNull();
+  });
 });

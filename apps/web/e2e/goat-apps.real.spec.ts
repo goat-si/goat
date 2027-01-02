@@ -544,7 +544,8 @@ test.describe("rights", () => {
     await expect(changedNote).toBeVisible();
     await shot(page, "changed-elsewhere");
     // What the person changes themselves without a question leaves it there too.
-    await page.locator(".goat-app-surface-actions button").first().click();
+    await page.locator("[data-goat-app-overflow-trigger]").first().click();
+    await page.locator('[data-goat-app-menu-action="permissions"]').click();
     await page.locator("[data-permission-toggle=owner]").waitFor();
     await drawn(page);
     await page.locator("[data-permission-toggle=owner]").click();
@@ -699,7 +700,8 @@ test("the desktop app installs, draws and keeps both apps, also over a restart o
     await expect(writer(novel)).toHaveValue(/데스크톱에서 쓴 원고|저장되기 전에 쓴 문장/);
     const again = await openTab(page, CANVAS);
     await expect(again.locator("[data-layer-id]", { hasText: /^On the desktop$/ })).toBeVisible();
-    await page.locator('[data-open-dock="x"], [data-goat-app-slot="tab"] button[aria-label="Right dock"], [data-goat-app-slot="tab"] button[aria-label="오른쪽 독"]').first().click();
+    await page.locator("[data-goat-app-overflow-trigger]").first().click();
+    await page.locator('[data-goat-app-menu-action="open-in-dock"]').click();
     await ready(await frameOf(page, CANVAS), CANVAS);
     await shot(page, "desktop-dock");
     expect(errors).toEqual([]);

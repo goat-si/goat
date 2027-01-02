@@ -16,7 +16,7 @@ import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { formatFilePathForClipboard } from "@goat2/client/media-actions";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { resolvePathLinkTarget } from "@goat2/client/file-links";
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import type { PreviewSessionSnapshot } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
@@ -101,6 +101,11 @@ import { V1PullRequestDetailSurface } from "../forge/V1PullRequestDetailSurface"
 import { SpacesChip } from "../preview/SpacesChip";
 import type { Goat2BrowserAskPage } from "../browser/V1BrowserTab";
 import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
+import { appPageId } from "../goat-apps/appPages.ts";
+import { appsOffered } from "../goat-apps/deferredApps.ts";
+import { goatAppHasDeviation, goatAppsStore, useGoatAppsState } from "../goat-apps/GoatAppsStore.ts";
+import { GoatAppUtilityMenu } from "../goat-apps/GoatAppsTabBar.tsx";
+import { openGoatAppsHub } from "../goat-apps/navigation.ts";
 
 const loadBrowserTab = () => import("../browser/V1BrowserTab");
 const loadDeviceTab = () => import("../device/V1DeviceTab");
@@ -340,6 +345,59 @@ function PresentRightPanel(
   }));
   const [sideChatMenuOpen, setSideChatMenuOpen] = useState(false);
   const [archivedListExpanded, setArchivedListExpanded] = useState(false);
+  const [goatAppMenuState, setGoatAppMenuState] = useState<{
+    readonly source: "button" | "context";
+    readonly surfaceId: string;
+    readonly appId: string;
+    readonly anchor: { readonly x: number; readonly y: number } | null;
+  } | null>(null);
+  const hasGoatAppSurface = appsOffered() && state.surfaces.some((surface) => surface.kind === "goat-app");
+  const goatAppsSnap = useGoatAppsState();
+  if (hasGoatAppSurface) goatAppsStore.ensureLoaded();
+  const rightPanelPlace = scopedThreadKey(ref);
+  const activeGoatApp =
+    appsOffered() && activeSurface?.kind === "goat-app"
+      ? (goatAppsSnap.installed.find((entry) => entry.manifest.id === activeSurface.appId) ?? null)
+      : null;
+  const contextGoatApp =
+    appsOffered() && goatAppMenuState?.source === "context"
+      ? (goatAppsSnap.installed.find((entry) => entry.manifest.id === goatAppMenuState.appId) ?? null)
+      : null;
+  const pendingSurfaceIds = (() => {
+    if (!hasGoatAppSurface) return NO_PENDING;
+    let ids: Set<string> | null = null;
+    for (const surface of state.surfaces) {
+      if (surface.kind !== "goat-app") continue;
+      const installed = goatAppsSnap.installed.find((entry) => entry.manifest.id === surface.appId);
+      if (installed && goatAppHasDeviation(installed)) {
+        if (ids === null) ids = new Set<string>();
+        ids.add(surface.id);
+      }
+    }
+    return ids ?? NO_PENDING;
+  })();
+  const handleAppTabContextMenuCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!hasGoatAppSurface) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const tabEl = target?.closest<HTMLElement>("[data-right-panel-tab]");
+    if (!tabEl) return;
+    const tabList = tabEl.closest('[role="tablist"]');
+    if (!tabList) return;
+    const allTabs = [...tabList.querySelectorAll<HTMLElement>("[data-right-panel-tab]")];
+    const idx = allTabs.indexOf(tabEl);
+    const clickedSurface = idx >= 0 ? state.surfaces[idx] : undefined;
+    if (!clickedSurface || clickedSurface.kind !== "goat-app") return;
+    const targetApp = goatAppsSnap.installed.find((entry) => entry.manifest.id === clickedSurface.appId);
+    if (!targetApp) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setGoatAppMenuState({
+      source: "context",
+      surfaceId: clickedSurface.id,
+      appId: targetApp.manifest.id,
+      anchor: { x: event.clientX, y: event.clientY },
+    });
+  };
   const handleRestoreArchivedSideChat = (threadId: string, label: string) => {
     setSideChatMenuOpen(false);
     setArchivedListExpanded(false);
@@ -355,6 +413,28 @@ function PresentRightPanel(
     <div className="mr-px flex items-center gap-0.5">
       {maximized ? <JoinAsidePlace /> : null}
       {props.boardChip && !state.surfaces.some((surface) => surface.kind === "board") ? props.boardChip : null}
+      {activeGoatApp && activeSurface?.kind === "goat-app" ? (
+        <GoatAppUtilityMenu
+          app={activeGoatApp}
+          place={rightPanelPlace}
+          slot="right_dock"
+          open={goatAppMenuState?.source === "button" && goatAppMenuState.appId === activeGoatApp.manifest.id}
+          onOpenChange={(nextOpen) =>
+            setGoatAppMenuState(
+              nextOpen
+                ? { source: "button", surfaceId: activeSurface.id, appId: activeGoatApp.manifest.id, anchor: null }
+                : null,
+            )
+          }
+          onOpenPermissions={() =>
+            goatAppsStore.togglePermissionsOpen(appPageId(rightPanelPlace, activeGoatApp.manifest.id))
+          }
+          onOpenFullTab={() => {
+            goatAppsStore.openTab(activeGoatApp.manifest.id);
+            openGoatAppsHub(activeGoatApp.manifest.id);
+          }}
+        />
+      ) : null}
       {props.fullPane ? null : <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />}
       <PanelLayoutControls
         showThreadPanelControl={false}
@@ -738,7 +818,8 @@ function PresentRightPanel(
     [ref],
   );
   const tabs = (mode: "inline" | "sheet") => (
-    <RightPanelTabs
+    <div style={{ display: "contents" }} onContextMenuCapture={handleAppTabContextMenuCapture}>
+      <RightPanelTabs
       leadingControl={props.back && (
         <Tooltip>
           <TooltipTrigger render={
@@ -761,7 +842,7 @@ function PresentRightPanel(
       surfaces={state.surfaces}
       environmentId={ref.environmentId}
       activeSurfaceId={activeSurface?.id ?? null}
-      pendingSurfaceIds={NO_PENDING}
+      pendingSurfaceIds={pendingSurfaceIds}
       unreadSurfaceIds={unreadSurfaceIds}
       previewSessions={previewSessions}
       desktopByTabId={browser.desktopByTabId}
@@ -832,7 +913,29 @@ function PresentRightPanel(
       }
     >
       {page}
+      {contextGoatApp && goatAppMenuState?.source === "context" ? (
+        <GoatAppUtilityMenu
+          app={contextGoatApp}
+          place={rightPanelPlace}
+          slot="right_dock"
+          showTrigger={false}
+          open
+          contextAnchor={goatAppMenuState.anchor}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setGoatAppMenuState(null);
+          }}
+          onOpenPermissions={() => {
+            store().activateSurface(ref, goatAppMenuState.surfaceId);
+            goatAppsStore.togglePermissionsOpen(appPageId(rightPanelPlace, contextGoatApp.manifest.id));
+          }}
+          onOpenFullTab={() => {
+            goatAppsStore.openTab(contextGoatApp.manifest.id);
+            openGoatAppsHub(contextGoatApp.manifest.id);
+          }}
+        />
+      ) : null}
     </RightPanelTabs>
+    </div>
   );
   // v1 ChatRightPanel.tsx:19-50: inline beside the chat column, or a sheet below 980px.
   // One artifact on the Artifacts page shows without the tab chrome, still as the workspace's panel area so opening it
