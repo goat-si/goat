@@ -222,7 +222,7 @@ pub struct DiskGcReport {
 }
 
 /// Injectable environment seam for deterministic testing of clock, disk free space, git status,
-/// git tracked-file checks, PID liveness, and OS file locks.
+/// git tracked-file checks, live worktree activity, cancellation, PID liveness, and OS file locks.
 pub trait DiskGcEnv {
     fn now(&self) -> SystemTime;
     fn free_bytes(&self, path: &Path) -> Option<u64>;
@@ -230,6 +230,12 @@ pub trait DiskGcEnv {
     fn has_git_tracked_files(&self, worktree: &Path, relative_path: &Path) -> Result<bool, String>;
     fn is_pid_alive(&self, pid: u32) -> bool;
     fn is_file_locked(&self, path: &Path) -> bool;
+    fn is_worktree_active(&self, _worktree: &Path) -> bool {
+        false
+    }
+    fn is_cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// Production host environment backed by OS clocks, `goat2_fleet::probe::read_disk`, sanitized
@@ -250,6 +256,7 @@ impl DiskGcEnv for SystemDiskGcEnv {
         run_sanitized_git_has_output(
             worktree,
             &["status", "--porcelain=v1", "--untracked-files=normal"],
+            &|| false,
         )
     }
 
@@ -257,7 +264,7 @@ impl DiskGcEnv for SystemDiskGcEnv {
         let Some(rel) = relative_path.to_str() else {
             return Err("non-UTF-8 artifact path cannot be verified with git ls-files".to_owned());
         };
-        run_sanitized_git_has_output(worktree, &["ls-files", "--", rel])
+        run_sanitized_git_has_output(worktree, &["ls-files", "--", rel], &|| false)
     }
 
     fn is_pid_alive(&self, pid: u32) -> bool {
@@ -269,19 +276,81 @@ impl DiskGcEnv for SystemDiskGcEnv {
     }
 }
 
+/// Cancellable host environment wrapper used by background loops so shutdown stops in-flight
+/// blocking passes and checks live active-worktree state right before quarantine removal.
+pub struct LiveDiskGcEnv {
+    cancel: CancellationToken,
+    is_active: std::sync::Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+}
+
+impl LiveDiskGcEnv {
+    pub fn new(
+        cancel: CancellationToken,
+        is_active: std::sync::Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+    ) -> Self {
+        Self { cancel, is_active }
+    }
+}
+
+impl DiskGcEnv for LiveDiskGcEnv {
+    fn now(&self) -> SystemTime {
+        SystemDiskGcEnv.now()
+    }
+
+    fn free_bytes(&self, path: &Path) -> Option<u64> {
+        SystemDiskGcEnv.free_bytes(path)
+    }
+
+    fn is_git_worktree_dirty(&self, worktree: &Path) -> Result<bool, String> {
+        run_sanitized_git_has_output(
+            worktree,
+            &["status", "--porcelain=v1", "--untracked-files=normal"],
+            &|| self.cancel.is_cancelled(),
+        )
+    }
+
+    fn has_git_tracked_files(&self, worktree: &Path, relative_path: &Path) -> Result<bool, String> {
+        let Some(rel) = relative_path.to_str() else {
+            return Err("non-UTF-8 artifact path cannot be verified with git ls-files".to_owned());
+        };
+        run_sanitized_git_has_output(worktree, &["ls-files", "--", rel], &|| {
+            self.cancel.is_cancelled()
+        })
+    }
+
+    fn is_pid_alive(&self, pid: u32) -> bool {
+        SystemDiskGcEnv.is_pid_alive(pid)
+    }
+
+    fn is_file_locked(&self, path: &Path) -> bool {
+        SystemDiskGcEnv.is_file_locked(path)
+    }
+
+    fn is_worktree_active(&self, worktree: &Path) -> bool {
+        (self.is_active)(worktree)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+}
+
 /// Spawn a cancellable background disk GC loop that builds its pass inputs and executes GC on
 /// Tokio's blocking pool so store reads, filesystem scans, and git checks never stall workers.
-pub fn spawn_disk_gc_loop<B, R>(
+pub fn spawn_disk_gc_loop<B, A, R>(
     schedule: DiskGcScheduleConfig,
     cancel: CancellationToken,
     build_pass: B,
+    is_active: A,
     mut on_report: R,
 ) -> JoinHandle<()>
 where
     B: Fn() -> (Vec<DiskGcRoot>, DiskGcPolicy) + Send + Sync + 'static,
+    A: Fn(&Path) -> bool + Send + Sync + 'static,
     R: FnMut(DiskGcReport) + Send + 'static,
 {
     let build_pass = std::sync::Arc::new(build_pass);
+    let is_active = std::sync::Arc::new(is_active);
     let interval = schedule.interval.max(MIN_GC_SCHEDULE_INTERVAL);
     let first_tick = tokio::time::Instant::now() + schedule.initial_delay;
     tokio::spawn(async move {
@@ -293,12 +362,16 @@ where
                 _ = cancel.cancelled() => break,
                 _ = ticker.tick() => {
                     let builder = build_pass.clone();
+                    let pass_env = LiveDiskGcEnv::new(cancel.clone(), is_active.clone());
                     let pass = tokio::task::spawn_blocking(move || {
-                        let (roots, policy) = builder();
-                        if roots.is_empty() {
+                        if pass_env.is_cancelled() {
                             return None;
                         }
-                        Some(run_disk_gc(&roots, &policy))
+                        let (roots, policy) = builder();
+                        if roots.is_empty() || pass_env.is_cancelled() {
+                            return None;
+                        }
+                        Some(run_disk_gc_with_env(&roots, &policy, &pass_env))
                     });
                     match pass.await {
                         Ok(Some(report)) => on_report(report),
@@ -330,8 +403,12 @@ pub fn run_disk_gc_with_env(
     let mut entries = Vec::new();
 
     for root in roots {
+        if env.is_cancelled() {
+            break;
+        }
         match validate_scan_root(
             &root.path,
+            root.kind,
             policy.home_dir.as_deref(),
             policy.data_dir.as_deref(),
         ) {
@@ -386,6 +463,9 @@ pub fn run_disk_gc_with_env(
     };
 
     for (root, canon_root, _free, low_disk, effective_ttl) in &validated_roots {
+        if env.is_cancelled() {
+            break;
+        }
         let vol = VolumeState {
             low_disk: *low_disk,
             effective_min_age: *effective_ttl,
@@ -560,7 +640,9 @@ impl PassContext<'_> {
             }
         };
 
-        if matches_active_worktree(&canon_wt, &self.active_set) {
+        if matches_active_worktree(&canon_wt, &self.active_set)
+            || self.env.is_worktree_active(&canon_wt)
+        {
             self.record(
                 DiskGcRootKind::Worktrees,
                 &canon_wt,
@@ -656,7 +738,12 @@ impl PassContext<'_> {
             return;
         };
         for child in children {
-            if matches_active_worktree(&child, &self.active_set) {
+            if self.env.is_cancelled() {
+                return;
+            }
+            if matches_active_worktree(&child, &self.active_set)
+                || self.env.is_worktree_active(&child)
+            {
                 self.record(
                     DiskGcRootKind::Scratch,
                     &child,
@@ -804,7 +891,24 @@ impl PassContext<'_> {
             return;
         }
 
-        // Re-verify confinement, locks, and git safety right before quarantine removal.
+        // Re-verify activity, confinement, locks, and git safety right before quarantine removal.
+        if self.env.is_cancelled() {
+            return;
+        }
+        if matches_active_worktree(canon_root, &self.active_set)
+            || self.env.is_worktree_active(canon_root)
+            || self.env.is_worktree_active(&canon_candidate)
+        {
+            self.record(
+                root_kind,
+                &canon_candidate,
+                DiskGcOutcome::RefusedActiveWorktree,
+                "entry became active before removal",
+                0,
+                age_secs,
+            );
+            return;
+        }
         if let Err((outcome, reason)) = verify_confined_non_symlink(
             raw_root,
             canon_root,
@@ -839,19 +943,22 @@ impl PassContext<'_> {
         match remove_candidate_quarantined(
             canon_root,
             &canon_candidate,
+            scan.id,
+            self.now,
+            vol.effective_min_age,
             self.policy.max_scan_depth,
             self.policy.max_scan_entries_per_target,
             self.env,
         ) {
-            Ok(()) => {
+            Ok(verified_bytes) => {
                 self.removed_entries += 1;
-                self.reclaimed_bytes = self.reclaimed_bytes.saturating_add(scan.bytes);
+                self.reclaimed_bytes = self.reclaimed_bytes.saturating_add(verified_bytes);
                 self.record(
                     root_kind,
                     &canon_candidate,
                     DiskGcOutcome::Removed,
                     "removed stale artifact",
-                    scan.bytes,
+                    verified_bytes,
                     age_secs,
                 );
             }

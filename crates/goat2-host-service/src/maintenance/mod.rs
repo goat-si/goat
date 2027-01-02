@@ -1,6 +1,7 @@
 //! Background host maintenance services:
 //! - [`disk_gc`]: policy-driven stale worktree build-artifact and scratch/temp disk GC.
 //! - [`stall_watchdog`]: zero-busy-spin Tokio event-loop wakeup lag watchdog.
+//! - [`coordinator`]: host-level runtime wiring for both maintenance tasks.
 
 pub mod coordinator;
 pub mod disk_gc;
@@ -12,13 +13,13 @@ pub use coordinator::{HostMaintenanceRuntime, active_worktrees_from_cards, host_
 pub use disk_gc::{
     DEFAULT_GC_INITIAL_DELAY, DEFAULT_GC_SCHEDULE_INTERVAL, DEFAULT_LOW_DISK_FREE_BYTES,
     DEFAULT_LOW_DISK_MIN_AGE, DEFAULT_MIN_AGE, DiskGcEntry, DiskGcEnv, DiskGcOutcome, DiskGcPolicy,
-    DiskGcReport, DiskGcRoot, DiskGcRootKind, DiskGcScheduleConfig, MIN_GC_SCHEDULE_INTERVAL,
-    SystemDiskGcEnv, default_worktree_artifact_paths, run_disk_gc, run_disk_gc_with_env,
-    spawn_disk_gc_loop,
+    DiskGcReport, DiskGcRoot, DiskGcRootKind, DiskGcScheduleConfig, LiveDiskGcEnv,
+    MIN_GC_SCHEDULE_INTERVAL, SystemDiskGcEnv, default_worktree_artifact_paths, run_disk_gc,
+    run_disk_gc_with_env, spawn_disk_gc_loop,
 };
 pub use stall_watchdog::{
     AttributionProvider, DEFAULT_PROBE_NAME, DEFAULT_RECENT_CAPACITY, DEFAULT_STALL_THRESHOLD,
     DEFAULT_WATCHDOG_INTERVAL, MAX_RECENT_CAPACITY, MIN_WATCHDOG_INTERVAL, StallSample,
-    StallWatchdog, StallWatchdogConfig, StallWatchdogHandle, StallWatchdogMetrics,
+    StallSiteGuard, StallWatchdog, StallWatchdogConfig, StallWatchdogHandle, StallWatchdogMetrics,
     StallWatchdogSnapshot, SystemWatchdogClock, WatchdogClock,
 };

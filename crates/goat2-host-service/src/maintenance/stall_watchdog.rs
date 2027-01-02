@@ -114,18 +114,40 @@ impl WatchdogClock for SystemWatchdogClock {
     }
 }
 
-/// Lock-free counters and bounded recent-stall ring shared between the watchdog task and readers.
+/// Lock-free counters, active call-site stack, and bounded recent-stall ring shared between the
+/// watchdog task and readers.
 pub struct StallWatchdogMetrics {
     interval: Duration,
     threshold: Duration,
     recent_capacity: usize,
     probe_name: &'static str,
     attribution_provider: Option<AttributionProvider>,
+    active_sites: Mutex<Vec<&'static str>>,
     probe_ticks: AtomicU64,
     stall_count: AtomicU64,
     max_stall_ms: AtomicU64,
     last_stall_ms: AtomicU64,
     recent: Mutex<VecDeque<StallSample>>,
+}
+
+/// RAII guard registering an active call-site label for stall attribution while in scope.
+#[must_use = "the call-site stays attributed only while the guard is held"]
+pub struct StallSiteGuard {
+    metrics: Arc<StallWatchdogMetrics>,
+    site: &'static str,
+}
+
+impl Drop for StallSiteGuard {
+    fn drop(&mut self) {
+        let mut sites = self
+            .metrics
+            .active_sites
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(pos) = sites.iter().rposition(|&s| s == self.site) {
+            sites.remove(pos);
+        }
+    }
 }
 
 impl std::fmt::Debug for StallWatchdogMetrics {
@@ -160,6 +182,7 @@ impl StallWatchdogMetrics {
             recent_capacity: cfg.recent_capacity,
             probe_name: cfg.probe_name,
             attribution_provider,
+            active_sites: Mutex::new(Vec::new()),
             probe_ticks: AtomicU64::new(0),
             stall_count: AtomicU64::new(0),
             max_stall_ms: AtomicU64::new(0),
@@ -182,6 +205,19 @@ impl StallWatchdogMetrics {
 
     pub fn last_stall_ms(&self) -> u64 {
         self.last_stall_ms.load(Ordering::Relaxed)
+    }
+
+    /// Record an active call-site label for the lifetime of the returned guard so any stall
+    /// observed while it is active carries explicit call-site attribution.
+    pub fn enter_site(self: &Arc<Self>, site: &'static str) -> StallSiteGuard {
+        self.active_sites
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(site);
+        StallSiteGuard {
+            metrics: self.clone(),
+            site,
+        }
     }
 
     /// Observe one interval wakeup at monotonic instant `now` when `expected` was scheduled.
@@ -210,11 +246,20 @@ impl StallWatchdogMetrics {
             .max(lag_ms);
         self.last_stall_ms.store(lag_ms, Ordering::Relaxed);
 
-        let attribution = self
-            .attribution_provider
-            .as_ref()
-            .and_then(|provider| provider())
-            .filter(|s| !s.trim().is_empty())
+        let active_site = self
+            .active_sites
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .copied();
+        let attribution = active_site
+            .map(str::to_owned)
+            .or_else(|| {
+                self.attribution_provider
+                    .as_ref()
+                    .and_then(|provider| provider())
+                    .filter(|s| !s.trim().is_empty())
+            })
             .unwrap_or_else(|| self.probe_name.to_owned());
 
         {
@@ -270,7 +315,7 @@ impl StallWatchdogMetrics {
 pub struct StallWatchdogHandle {
     metrics: Arc<StallWatchdogMetrics>,
     cancel: CancellationToken,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
 }
 
 impl StallWatchdogHandle {
@@ -306,9 +351,22 @@ impl StallWatchdogHandle {
     }
 
     /// Cancel the watchdog task and await its clean exit.
-    pub async fn stop(self) -> Result<(), tokio::task::JoinError> {
+    pub async fn stop(mut self) -> Result<(), tokio::task::JoinError> {
         self.cancel.cancel();
-        self.task.await
+        if let Some(task) = self.task.take() {
+            task.await
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for StallWatchdogHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
     }
 }
 
@@ -389,7 +447,7 @@ impl StallWatchdog {
         StallWatchdogHandle {
             metrics,
             cancel,
-            task,
+            task: Some(task),
         }
     }
 }

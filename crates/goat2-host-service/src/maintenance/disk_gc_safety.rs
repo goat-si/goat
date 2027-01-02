@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use goat2_host_kit::safe_delete::validate_safe_delete_path_with_home;
 
-use super::disk_gc::{DiskGcEnv, DiskGcOutcome};
+use super::disk_gc::{DiskGcEnv, DiskGcOutcome, DiskGcRootKind};
 
 const MAX_GITFILE_BYTES: usize = 4096;
 const MAX_PIDFILE_BYTES: usize = 64;
@@ -17,10 +17,12 @@ const MAX_PIDFILE_BYTES: usize = 64;
 pub(super) struct CandidateScan {
     pub bytes: u64,
     pub newest_mtime: Option<SystemTime>,
+    pub id: (u64, u64),
 }
 
 pub(super) fn validate_scan_root(
     root: &Path,
+    kind: DiskGcRootKind,
     home_dir: Option<&Path>,
     data_dir: Option<&Path>,
 ) -> Result<Option<PathBuf>, (DiskGcOutcome, String)> {
@@ -108,6 +110,12 @@ pub(super) fn validate_scan_root(
             DiskGcOutcome::RefusedUnsafeRoot,
             "refusing directory containing live GOAT host state (cards.sqlite / host.json)"
                 .to_owned(),
+        ));
+    }
+    if kind == DiskGcRootKind::Scratch && fs::symlink_metadata(canon.join(".git")).is_ok() {
+        return Err((
+            DiskGcOutcome::RefusedProtectedContent,
+            "refusing scratch root that is itself a git checkout".to_owned(),
         ));
     }
     Ok(Some(canon))
@@ -515,6 +523,7 @@ pub(super) fn scan_candidate_tree(
         ));
     }
 
+    let top_id = file_identity(&top_meta);
     let mut total_bytes = if top_meta.is_file() {
         top_meta.len()
     } else {
@@ -525,12 +534,16 @@ pub(super) fn scan_candidate_tree(
         return Ok(CandidateScan {
             bytes: total_bytes,
             newest_mtime,
+            id: top_id,
         });
     }
 
     let mut visited = 0usize;
     let mut stack = vec![(candidate.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
+        if env.is_cancelled() {
+            return Err((DiskGcOutcome::Failed, "disk GC scan cancelled".to_owned()));
+        }
         let entries = fs::read_dir(&dir).map_err(|err| {
             (
                 DiskGcOutcome::Failed,
@@ -602,7 +615,19 @@ pub(super) fn scan_candidate_tree(
     Ok(CandidateScan {
         bytes: total_bytes,
         newest_mtime,
+        id: top_id,
     })
+}
+
+#[cfg(unix)]
+fn file_identity(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+#[cfg(not(unix))]
+fn file_identity(_meta: &fs::Metadata) -> (u64, u64) {
+    (0, 0)
 }
 
 fn symlink_escapes_root(link: &Path, boundary_root: &Path) -> bool {
@@ -662,6 +687,7 @@ pub(super) fn matches_active_worktree(candidate: &Path, active_set: &BTreeSet<Pa
 pub(super) fn is_protected_host_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.starts_with(".goat2-gc-quarantine-")
+        || lower.starts_with(".goat2-gc-kept-")
         || matches!(
             lower.as_str(),
             "cards.sqlite"

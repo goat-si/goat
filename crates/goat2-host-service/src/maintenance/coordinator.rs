@@ -12,23 +12,29 @@ use tokio::task::JoinHandle;
 use super::disk_gc::{
     DiskGcPolicy, DiskGcReport, DiskGcRoot, DiskGcScheduleConfig, spawn_disk_gc_loop,
 };
+use super::disk_gc_safety::{canonicalize_active_set, matches_active_worktree};
 use super::stall_watchdog::{
     StallWatchdog, StallWatchdogConfig, StallWatchdogHandle, StallWatchdogMetrics,
 };
 
 const DISK_GC_ENABLED_ENV: &str = "GOAT2_DISK_GC_ENABLED";
-const DISK_GC_DRY_RUN_ENV: &str = "GOAT2_DISK_GC_DRY_RUN";
+/// Opt-in gate for destructive automatic worktree build-cache removal; defaults to dry-run reports.
+const DISK_GC_APPLY_ENV: &str = "GOAT2_DISK_GC_APPLY";
 
 /// Running host maintenance tasks (stall watchdog + optional periodic disk GC loop).
+///
+/// Dropping this handle cancels and aborts any running tasks immediately so fallible startup paths
+/// or unexpected drops never leak background tasks or retain store handles.
 pub struct HostMaintenanceRuntime {
-    watchdog: StallWatchdogHandle,
+    watchdog: Option<StallWatchdogHandle>,
     disk_gc_cancel: CancellationToken,
     disk_gc_task: Option<JoinHandle<()>>,
 }
 
 impl HostMaintenanceRuntime {
     /// Start the always-on event-loop stall watchdog and, when `enable_disk_gc` is true and
-    /// `GOAT2_DISK_GC_ENABLED != "0"`, the periodic blocking-pool disk GC loop.
+    /// `GOAT2_DISK_GC_ENABLED != "0"`, the periodic blocking-pool disk GC loop scoped strictly to
+    /// this host's own `<data_dir>/worktrees` (dry-run unless `GOAT2_DISK_GC_APPLY=1`).
     pub fn start(
         data_dir: PathBuf,
         enable_disk_gc: bool,
@@ -41,7 +47,7 @@ impl HostMaintenanceRuntime {
             CancellationToken::new(),
             Some(Arc::new(move || {
                 Some(format!(
-                    "tokio_event_loop:active_runs={}",
+                    "tokio_runtime_worker(active_runs={})",
                     *active_runs.borrow()
                 ))
             })),
@@ -50,11 +56,14 @@ impl HostMaintenanceRuntime {
         let disk_gc_cancel = CancellationToken::new();
         let env_enabled = std::env::var(DISK_GC_ENABLED_ENV).as_deref() != Ok("0");
         let disk_gc_task = if enable_disk_gc && env_enabled {
-            let dry_run = std::env::var(DISK_GC_DRY_RUN_ENV).as_deref() == Ok("1");
+            let dry_run = std::env::var(DISK_GC_APPLY_ENV).as_deref() != Ok("1");
+            let live_cards = list_cards.clone();
+            let watchdog_metrics = watchdog.metrics();
             Some(spawn_disk_gc_loop(
                 DiskGcScheduleConfig::default(),
                 disk_gc_cancel.clone(),
                 move || {
+                    let _site = watchdog_metrics.enter_site("maintenance::disk_gc::build_pass");
                     let roots = host_gc_roots(&data_dir);
                     let active_worktrees = active_worktrees_from_cards(&list_cards());
                     let policy = DiskGcPolicy {
@@ -65,6 +74,11 @@ impl HostMaintenanceRuntime {
                     };
                     (roots, policy)
                 },
+                move |candidate| {
+                    let active =
+                        canonicalize_active_set(&active_worktrees_from_cards(&live_cards()));
+                    matches_active_worktree(candidate, &active)
+                },
                 move |report| on_disk_gc(report),
             ))
         } else {
@@ -72,7 +86,7 @@ impl HostMaintenanceRuntime {
         };
 
         Self {
-            watchdog,
+            watchdog: Some(watchdog),
             disk_gc_cancel,
             disk_gc_task,
         }
@@ -80,36 +94,47 @@ impl HostMaintenanceRuntime {
 
     #[must_use]
     pub fn watchdog_metrics(&self) -> Arc<StallWatchdogMetrics> {
-        self.watchdog.metrics()
+        self.watchdog
+            .as_ref()
+            .expect("watchdog lives until shutdown or drop")
+            .metrics()
     }
 
     /// Read-only JSON snapshot probe suitable for [`goat2_host_diagnostics::HostDiagnostics`].
     #[must_use]
     pub fn watchdog_json_probe(&self) -> Arc<dyn Fn() -> serde_json::Value + Send + Sync> {
-        let metrics = self.watchdog.metrics();
+        let metrics = self.watchdog_metrics();
         Arc::new(move || serde_json::to_value(metrics.snapshot()).unwrap_or_default())
     }
 
     /// Cancel and await all running maintenance tasks.
-    pub async fn shutdown(self) {
+    pub async fn shutdown(mut self) {
         self.disk_gc_cancel.cancel();
-        let _ = self.watchdog.stop().await;
-        if let Some(task) = self.disk_gc_task {
+        if let Some(watchdog) = self.watchdog.take() {
+            let _ = watchdog.stop().await;
+        }
+        if let Some(task) = self.disk_gc_task.take() {
             let _ = task.await;
         }
     }
 }
 
-/// Default managed roots scanned by the host background disk GC pass.
+impl Drop for HostMaintenanceRuntime {
+    fn drop(&mut self) {
+        self.disk_gc_cancel.cancel();
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.cancel();
+        }
+        if let Some(task) = self.disk_gc_task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Default managed root scoped strictly to this host's own `<data_dir>/worktrees`.
 #[must_use]
 pub fn host_gc_roots(data_dir: &Path) -> Vec<DiskGcRoot> {
-    let mut roots = vec![DiskGcRoot::worktrees(data_dir.join("worktrees"))];
-    if let Some(home) = goat2_engine_api::home::host_home() {
-        roots.push(DiskGcRoot::scratch(
-            home.join(".cache").join("goat2").join("scratch"),
-        ));
-    }
-    roots
+    vec![DiskGcRoot::worktrees(data_dir.join("worktrees"))]
 }
 
 /// Collect active worktree and workspace paths from all non-archived thread cards.

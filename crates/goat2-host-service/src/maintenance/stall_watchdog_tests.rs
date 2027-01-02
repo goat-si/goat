@@ -45,10 +45,10 @@ fn observe_wakeup_detects_stalls_records_attribution_and_bounds_ring() {
         recent_capacity: 3,
         probe_name: "host_runtime",
     };
-    let metrics = StallWatchdogMetrics::with_attribution(
+    let metrics = Arc::new(StallWatchdogMetrics::with_attribution(
         config,
-        Some(Arc::new(|| Some("host_runtime:active_runs=2".to_owned()))),
-    );
+        Some(Arc::new(|| Some("host_runtime:fallback".to_owned()))),
+    ));
     let origin = Instant::now();
     let mut expected = origin + Duration::from_millis(500);
 
@@ -67,7 +67,14 @@ fn observe_wakeup_detects_stalls_records_attribution_and_bounds_ring() {
     assert_eq!(next, origin + Duration::from_millis(2000));
     expected = next;
 
-    for (lag_ms, ts) in [(100, 3000), (420, 4000), (310, 5000)] {
+    let (next, stall) = {
+        let _guard = metrics.enter_site("server::collect_snapshot");
+        metrics.observe_wakeup(expected + Duration::from_millis(100), expected, 3000)
+    };
+    assert_eq!(stall, Some(100));
+    expected = next;
+
+    for (lag_ms, ts) in [(420, 4000), (310, 5000)] {
         let (next, stall) =
             metrics.observe_wakeup(expected + Duration::from_millis(lag_ms), expected, ts);
         assert_eq!(stall, Some(lag_ms));
@@ -80,24 +87,24 @@ fn observe_wakeup_detects_stalls_records_attribution_and_bounds_ring() {
     assert_eq!(snap.stall_count, 4);
     assert_eq!(snap.max_stall_ms, 700);
     assert_eq!(snap.last_stall_ms, 310);
-    let expected_attr = Some("host_runtime:active_runs=2".to_owned());
+    let fallback_attr = Some("host_runtime:fallback".to_owned());
     assert_eq!(
         snap.recent_stalls,
         vec![
             StallSample {
                 observed_at_unix_ms: 3000,
                 lag_ms: 100,
-                attribution: expected_attr.clone(),
+                attribution: Some("server::collect_snapshot".to_owned()),
             },
             StallSample {
                 observed_at_unix_ms: 4000,
                 lag_ms: 420,
-                attribution: expected_attr.clone(),
+                attribution: fallback_attr.clone(),
             },
             StallSample {
                 observed_at_unix_ms: 5000,
                 lag_ms: 310,
-                attribution: expected_attr,
+                attribution: fallback_attr,
             },
         ]
     );

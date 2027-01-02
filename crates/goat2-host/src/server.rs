@@ -448,7 +448,6 @@ async fn start_inner(
     let sched = host.scheduler();
     sched.startup.begin(Box::new(sched.hold_new_runs()));
     let ticker = ticker_stall.spawn_ticker_while(host.watch_active_runs());
-    let maintenance = start_maintenance(&host, &data_dir, real_engine);
     // The doorbell decides every phone alert (output gate, settings, desktop hold and presence) and sends it to
     // the push relay when the host has one, and to paired phones' live sockets either way (phone_alerts/1), so a
     // phone without push still gets the host's decision instead of guessing it.
@@ -870,6 +869,7 @@ async fn start_inner(
         host.settings_store().watch(),
         use_keep_awake_setting,
     );
+    let maintenance = start_maintenance(&host, &data_dir, real_engine);
 
     Ok(Running {
         host,

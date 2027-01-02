@@ -411,8 +411,12 @@ fn per_root_low_disk_tightens_only_pressured_root_and_scratch_protects_top_level
     fs::create_dir_all(&ok_entry).unwrap();
     fs::write(ok_entry.join("blob.tmp"), [b'y'; 256]).unwrap();
 
-    // Top-level protected/lock/PID/.git entries directly inside scratch must never be removed.
-    fs::create_dir_all(low_root.join(".git")).unwrap();
+    // Top-level protected/lock/PID entries inside scratch and a scratch root that is itself a
+    // git checkout must never be removed.
+    let git_root = home.join("vol-git/checkout");
+    fs::create_dir_all(git_root.join(".git")).unwrap();
+    fs::create_dir_all(git_root.join("stale-sibling")).unwrap();
+    fs::create_dir_all(low_root.join("nested-repo/.git")).unwrap();
     fs::write(low_root.join("goat.jsonl"), b"{}\n").unwrap();
     fs::write(low_root.join("run.lock"), b"").unwrap();
     fs::write(low_root.join("agent.pid"), b"77777\n").unwrap();
@@ -434,6 +438,7 @@ fn per_root_low_disk_tightens_only_pressured_root_and_scratch_protects_top_level
         &[
             DiskGcRoot::scratch(&low_root),
             DiskGcRoot::scratch(&healthy_root),
+            DiskGcRoot::scratch(&git_root),
         ],
         &policy,
         &env,
@@ -442,10 +447,11 @@ fn per_root_low_disk_tightens_only_pressured_root_and_scratch_protects_top_level
     assert_eq!(report.removed_entries, 1);
     assert_eq!(report.reclaimed_bytes, 512);
     assert_eq!(report.skipped_entries, 1);
-    assert_eq!(report.refused_entries, 4);
+    assert_eq!(report.refused_entries, 5);
     assert!(!low_entry.exists());
     assert!(ok_entry.exists());
-    assert!(low_root.join(".git").exists());
+    assert!(git_root.join("stale-sibling").exists());
+    assert!(low_root.join("nested-repo/.git").exists());
     assert!(low_root.join("goat.jsonl").exists());
     assert!(low_root.join("run.lock").exists());
     assert!(low_root.join("agent.pid").exists());
