@@ -25,6 +25,12 @@ use ts_rs::TS;
 
 use crate::connector::{BotConnectorBindings, ConnectorAccessLevel};
 
+mod project;
+pub use project::{
+    ProjectMcpServerEntry, contains_unresolved_secret_placeholder, merge_project_mcp_servers,
+    parse_project_mcp_overrides,
+};
+
 /// Redacted sentinel matching GOAT v1 `SECRET_REDACTED` (`"••••••"` — six U+2022 bullets).
 /// Resubmitting this sentinel on edit preserves the existing stored secret in `FileSecretStore`.
 pub const SECRET_REDACTED: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";

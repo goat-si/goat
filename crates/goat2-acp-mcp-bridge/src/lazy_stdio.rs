@@ -22,12 +22,12 @@ mod state;
 
 use crate::tool_preflight::ToolIndex;
 use std::{
-    collections::{HashMap, VecDeque},
-    ffi::OsString,
+    collections::{HashMap, HashSet, VecDeque},
+    ffi::{OsStr, OsString},
     future::Future,
     io as std_io,
     os::fd::{FromRawFd, OwnedFd},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, atomic::AtomicBool, atomic::Ordering},
     time::Duration,
@@ -51,6 +51,9 @@ use self::state::{Cache, load_quarantine_state};
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(120);
 /// A server must answer `initialize` (replayed or the client's own) within this time.
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(60);
+/// Non-blocking startup grace reply window for first-run `npx`/`uvx` package downloads so callers
+/// are not blocked while the package downloads in the background.
+pub const DEFAULT_PACKAGE_STARTUP_GRACE: Duration = Duration::from_secs(8);
 /// Time between SIGTERM and SIGKILL when a server's process group is stopped.
 pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(3);
 /// A cancelled request still protects its server from reclaim for this long, or until it is answered.
@@ -76,6 +79,8 @@ pub struct LazyStdioConfig {
     /// Schema cache record (named by the host from a keyed digest of the launch); None = no cache.
     pub cache_path: Option<PathBuf>,
     pub start_timeout: Duration,
+    /// Non-blocking grace reply window for first-run `npx`/`uvx` package downloads (default 8 s).
+    pub package_startup_grace: Duration,
     pub stop_grace: Duration,
     pub cancel_grace: Duration,
     pub backoff_base: Duration,
@@ -105,6 +110,7 @@ impl LazyStdioConfig {
             idle: DEFAULT_IDLE,
             cache_path: None,
             start_timeout: DEFAULT_START_TIMEOUT,
+            package_startup_grace: DEFAULT_PACKAGE_STARTUP_GRACE,
             stop_grace: DEFAULT_STOP_GRACE,
             cancel_grace: DEFAULT_CANCEL_GRACE,
             backoff_base: DEFAULT_BACKOFF_BASE,
@@ -189,6 +195,7 @@ where
         inflight: HashMap::new(),
         describes: HashMap::new(),
         describe_name_taken: false,
+        grace_replied_ids: HashSet::new(),
         tools: ToolIndex::default(),
         server_pending: HashMap::new(),
         last_activity: Instant::now(),
@@ -344,12 +351,45 @@ impl Proxy {
                 }
             },
             handshake_deadline: None,
+            package_grace_deadline: None,
+            package_grace_sent: false,
             initialized_sent: false,
             pinned: false,
         });
         self.last_activity = now;
         Ok(())
     }
+}
+
+/// Returns `true` when `(program, args)` invokes a package runner (`npx`, `uvx`, `pnpx`, `bunx`,
+/// or `uv tool`/`uv run`) whose first-run cold start may download packages before responding.
+pub fn is_package_runner_launcher(program: &OsStr, args: &[OsString]) -> bool {
+    let Some(stem) = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower
+                .strip_suffix(".cmd")
+                .or_else(|| lower.strip_suffix(".exe"))
+                .or_else(|| lower.strip_suffix(".bat"))
+                .unwrap_or(&lower)
+                .to_owned()
+        })
+    else {
+        return false;
+    };
+    if matches!(stem.as_str(), "npx" | "uvx" | "pnpx" | "bunx") {
+        return true;
+    }
+    if stem == "uv" {
+        return args
+            .iter()
+            .filter_map(|a| a.to_str())
+            .find(|a| !a.starts_with('-'))
+            .is_some_and(|sub| matches!(sub, "tool" | "run"));
+    }
+    false
 }
 
 /// Closes the server's stdin, SIGTERMs its group, SIGKILLs the group after `grace`, and reaps the server and the
@@ -452,4 +492,30 @@ pub fn run_reaper(grace: Duration) -> i32 {
     // SAFETY: as above; this also ends the reaper.
     unsafe { libc::killpg(pid, libc::SIGKILL) };
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_runner_detection_and_eight_second_default_grace() {
+        assert_eq!(DEFAULT_PACKAGE_STARTUP_GRACE, Duration::from_secs(8));
+        assert!(is_package_runner_launcher(
+            OsStr::new("npx"),
+            &[OsString::from("-y"), OsString::from("@mcp/srv")]
+        ));
+        assert!(is_package_runner_launcher(
+            OsStr::new("/usr/local/bin/uvx"),
+            &[OsString::from("mcp-server-fetch")]
+        ));
+        assert!(is_package_runner_launcher(
+            OsStr::new("uv"),
+            &[OsString::from("tool"), OsString::from("run")]
+        ));
+        assert!(!is_package_runner_launcher(
+            OsStr::new("node"),
+            &[OsString::from("server.js")]
+        ));
+    }
 }

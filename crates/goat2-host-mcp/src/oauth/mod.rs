@@ -117,6 +117,14 @@ pub trait McpOAuthScope: Send + Sync {
 
     /// Stored consent became stricter, so a running turn may no longer be allowed.
     fn transfer_consent_withdrawn(&self) {}
+
+    /// Project-level MCP server overrides (including `{ "disabled": true }` tombstones) for `thread_id`.
+    fn project_mcp_overrides(
+        &self,
+        _thread_id: &str,
+    ) -> std::collections::BTreeMap<String, goat2_contracts::ProjectMcpServerEntry> {
+        std::collections::BTreeMap::new()
+    }
 }
 
 /// Current time in Unix milliseconds.
@@ -185,6 +193,21 @@ pub struct McpOAuthBroker {
     /// Pending revocations whose newest state could not be written, by id: what the file still says
     /// about them (due now, tokens not revoked) must not start another request at once.
     unsaved_revocations: Mutex<HashMap<String, UnsavedRevocation>>,
+    /// Single-flight token refresh coalescer per `(server, account)` fenced by auth-session epoch.
+    refresh_flights: Arc<
+        goat2_host_ports::connectors::token_flight::TokenFlightCoalescer<
+            String,
+            refresh::TokenFailure,
+        >,
+    >,
+    /// Shared per-issuer HTTP 429 backoff table across all servers and accounts.
+    issuer_backoff: Arc<goat2_host_ports::connectors::token_flight::IssuerBackoffTable>,
+    /// Per-storage-key cooldown after a transient background idle early-renewal failure.
+    early_renewal_backoff: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// Optional explicit HTTPS CIMD client_id metadata URL override (used in tests or host config).
+    cimd_url_override: Mutex<Option<String>>,
+    /// Dedicated connect deadline for opening upstream SSE streams before headers arrive.
+    sse_connect_deadline: Mutex<std::time::Duration>,
 }
 
 /// See [McpOAuthBroker::unsaved_revocations].
@@ -233,6 +256,15 @@ impl McpOAuthBroker {
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
             discovery_cooldown: discovery::DiscoveryCooldownCache::default(),
             unsaved_revocations: Mutex::new(HashMap::new()),
+            refresh_flights: Arc::new(
+                goat2_host_ports::connectors::token_flight::TokenFlightCoalescer::new(),
+            ),
+            issuer_backoff: Arc::new(
+                goat2_host_ports::connectors::token_flight::IssuerBackoffTable::default(),
+            ),
+            early_renewal_backoff: Mutex::new(HashMap::new()),
+            cimd_url_override: Mutex::new(None),
+            sse_connect_deadline: Mutex::new(gateway::SSE_CONNECT_DEADLINE),
         }
     }
 
@@ -561,6 +593,102 @@ impl McpOAuthBroker {
         self.discovery_cooldown.clear(server_url);
     }
 
+    /// Configures an explicit HTTPS SEP-991 CIMD client metadata URL override on this broker
+    /// (preferred over `GOAT2_MCP_CIMD_URL` when set; non-HTTPS URLs are ignored).
+    pub fn set_cimd_client_id_url(&self, url: Option<String>) {
+        let valid = url.and_then(|raw| {
+            let trimmed = raw.trim();
+            if goat2_contracts::contains_unresolved_secret_placeholder(trimmed) {
+                return None;
+            }
+            let parsed = url::Url::parse(trimmed).ok()?;
+            (parsed.scheme() == "https" && parsed.host_str().is_some()).then(|| trimmed.to_owned())
+        });
+        *self
+            .cimd_url_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = valid;
+    }
+
+    /// Overrides the dedicated SSE stream-open connect deadline for this broker.
+    pub fn set_sse_connect_deadline(&self, deadline: std::time::Duration) {
+        if !deadline.is_zero() {
+            *self
+                .sse_connect_deadline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = deadline;
+        }
+    }
+
+    pub(crate) fn sse_connect_deadline(&self) -> std::time::Duration {
+        *self
+            .sse_connect_deadline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Returns the remaining shared HTTP 429 backoff for `issuer`, checking both this broker and
+    /// any attached `ConnectorService`.
+    pub fn issuer_backoff_remaining(&self, issuer: &str) -> Option<std::time::Duration> {
+        let local = self.issuer_backoff.remaining(issuer);
+        let shared = self
+            .connectors_service()
+            .and_then(|svc| svc.issuer_backoff.remaining(issuer));
+        match (local, shared) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Records a shared per-issuer HTTP 429 backoff across all servers and connector accounts
+    /// backed by `issuer`.
+    pub(crate) fn record_issuer_429(
+        &self,
+        issuer: &str,
+        retry_after: Option<std::time::Duration>,
+    ) -> std::time::Duration {
+        let wait = self.issuer_backoff.record_429(issuer, retry_after);
+        if let Some(svc) = self.connectors_service() {
+            svc.issuer_backoff.record_429(issuer, Some(wait));
+        }
+        wait
+    }
+
+    /// Clears any shared 429 backoff for `issuer` recorded before `started_at` (never wiping a
+    /// sibling server's newer 429 cooldown).
+    pub(crate) fn clear_issuer_backoff_if_before(
+        &self,
+        issuer: &str,
+        started_at: tokio::time::Instant,
+    ) -> bool {
+        let local = self
+            .issuer_backoff
+            .clear_if_recorded_before(issuer, started_at);
+        let shared = self.connectors_service().is_some_and(|svc| {
+            svc.issuer_backoff
+                .clear_if_recorded_before(issuer, started_at)
+        });
+        local || shared
+    }
+
+    /// Clears shared HTTP 429 backoff for `issuer`.
+    pub fn clear_issuer_backoff(&self, issuer: &str) -> bool {
+        let local = self.issuer_backoff.clear(issuer);
+        let shared = self
+            .connectors_service()
+            .is_some_and(|svc| svc.issuer_backoff.clear(issuer));
+        local || shared
+    }
+
+    /// Clears all tracked per-issuer HTTP 429 backoffs on this broker and attached connector
+    /// service.
+    pub fn clear_all_issuer_backoffs(&self) {
+        self.issuer_backoff.clear_all();
+        if let Some(svc) = self.connectors_service() {
+            svc.issuer_backoff.clear_all();
+        }
+    }
+
     /// Whether server is on, is reached over HTTP and has no Authorization header of its own.
     pub fn takes_sign_in(&self, server: &str) -> bool {
         !self.uses_static_header(server)
@@ -649,5 +777,107 @@ trait RecordExt {
 impl RecordExt for goat2_host_secrets::mcp_oauth_store::McpOAuthRecord {
     fn resource_for(&self, url: &str) -> bool {
         self.server_url == url
+    }
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use super::{gateway_router, refresh::tests::seed_broker};
+    use goat2_contracts::{
+        McpOAuthErrorCode, McpOAuthLoginRequest, McpSecretSlot, McpServerConfig,
+    };
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[tokio::test]
+    async fn unresolved_secret_placeholders_never_dial_http_mcp_servers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let acc = accepts.clone();
+        let srv = tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                acc.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = format!("http://{addr}");
+        let bad_url = format!("{base}/${{MCP_TOKEN}}/mcp");
+        let (broker, settings, _) = seed_broker(dir.path(), &base, &[]);
+        settings
+            .update(|s| {
+                s.mcp_servers.insert(
+                    "bad-url".into(),
+                    McpServerConfig::Http {
+                        enabled: true,
+                        url: bad_url.clone(),
+                        headers: BTreeMap::new(),
+                    },
+                );
+                s.mcp_servers.insert(
+                    "bad-hdr".into(),
+                    McpServerConfig::Http {
+                        enabled: true,
+                        url: format!("{base}/mcp"),
+                        headers: BTreeMap::from([(
+                            "Authorization".into(),
+                            McpSecretSlot::default(),
+                        )]),
+                    },
+                );
+            })
+            .unwrap();
+
+        let req = McpOAuthLoginRequest {
+            server: "bad-url".into(),
+            account_id: None,
+            account_label: None,
+            client_id: None,
+            scopes: None,
+            return_to_mobile_app: false,
+            mobile_scheme: None,
+        };
+        assert_eq!(
+            broker
+                .begin_login(req, "http://127.0.0.1:8080/cb")
+                .await
+                .unwrap_err(),
+            McpOAuthErrorCode::InvalidRequest
+        );
+
+        let g_url = broker.mint_gateway_token("thr", "bad-url", &bad_url, &BTreeMap::new());
+        let g_hdr = broker.mint_gateway_token(
+            "thr",
+            "bad-hdr",
+            &format!("{base}/mcp"),
+            &BTreeMap::from([("Authorization".into(), "Bearer ${API_SECRET}".into())]),
+        );
+        let gw = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw.local_addr().unwrap();
+        let router = gateway_router(broker);
+        tokio::spawn(async move {
+            let _ = axum::serve(gw, router).await;
+        });
+        for (name, tok) in [("bad-url", g_url), ("bad-hdr", g_hdr)] {
+            let resp = reqwest::Client::new()
+                .post(format!("http://{gw_addr}/mcp/gateway/{name}"))
+                .header("authorization", format!("Bearer {tok}"))
+                .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 400);
+            let body = resp.text().await.unwrap();
+            assert!(
+                body.contains("mcp_gateway_unresolved_placeholder") && !body.contains("SECRET")
+            );
+        }
+        assert_eq!(accepts.load(Ordering::SeqCst), 0);
+        srv.abort();
     }
 }

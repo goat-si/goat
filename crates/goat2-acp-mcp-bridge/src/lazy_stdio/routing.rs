@@ -128,12 +128,17 @@ impl Proxy {
                     return self.reply_error(id, INTERNAL_ERROR, &message);
                 }
                 self.pending_client_init = Some(id_key(&id));
-                if let Some(running) = self.running.as_mut() {
-                    running.handshake_deadline = Some(Instant::now() + self.cfg.start_timeout);
-                }
+                self.arm_startup_deadlines();
                 self.forward_request(&id, &method, msg);
             }
             "ping" if self.running.is_none() => self.reply_result(id, json!({})),
+            "tools/list"
+                if self.running.as_ref().is_some_and(|r| {
+                    r.package_grace_sent && matches!(r.phase, Phase::Starting { .. })
+                }) =>
+            {
+                self.reply_result(id, json!({ "tools": [] }));
+            }
             "tools/list"
                 if self.running.is_none()
                     && !has_cursor(&msg)
@@ -201,17 +206,28 @@ impl Proxy {
             if let Err(message) = self.spawn(!replay).await {
                 return self.reply_error(id, INTERNAL_ERROR, &message);
             }
-            if replay && let Some(running) = self.running.as_mut() {
-                running.handshake_deadline = Some(Instant::now() + self.cfg.start_timeout);
-                let generation = running.generation;
-                let params = self.client_init.clone().unwrap_or_else(|| json!({}));
-                self.send_child(&json!({
-                    "jsonrpc": "2.0",
-                    "id": format!("{PROXY_ID_PREFIX}init:{generation}"),
-                    "method": "initialize",
-                    "params": params,
-                }));
+            if replay {
+                self.arm_startup_deadlines();
+                if let Some(running) = self.running.as_ref() {
+                    let generation = running.generation;
+                    let params = self.client_init.clone().unwrap_or_else(|| json!({}));
+                    self.send_child(&json!({
+                        "jsonrpc": "2.0",
+                        "id": format!("{PROXY_ID_PREFIX}init:{generation}"),
+                        "method": "initialize",
+                        "params": params,
+                    }));
+                }
             }
+        }
+        let nonblocking_grace = method == "tools/call"
+            && self.running.as_ref().is_some_and(|r| {
+                r.package_grace_sent
+                    && (matches!(r.phase, Phase::Starting { .. })
+                        || self.pending_client_init.is_some())
+            });
+        if nonblocking_grace {
+            return self.reply_package_startup_grace(id);
         }
         match self.running.as_mut().map(|r| &mut r.phase) {
             Some(Phase::Starting {
@@ -424,11 +440,17 @@ impl Proxy {
                     return;
                 }
                 let key = id_key(&id);
+                if self.grace_replied_ids.remove(&key) {
+                    self.inflight.remove(&key);
+                    return self.on_grace_init_ready(msg).await;
+                }
                 let req = self.inflight.remove(&key);
                 if self.pending_client_init.as_deref() == Some(key.as_str()) {
                     self.pending_client_init = None;
                     if let Some(running) = self.running.as_mut() {
                         running.handshake_deadline = None;
+                        running.package_grace_deadline = None;
+                        running.package_grace_sent = false;
                     }
                     if let Some(result) = msg.get("result").filter(|r| r.is_object()) {
                         self.negotiated = Some(result.clone());

@@ -4,7 +4,7 @@ use crate::tool_catalog::{self, DescribeCall, Shortened};
 use crate::tool_preflight::{self, ToolIndex};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     os::fd::OwnedFd,
     sync::Arc,
     time::Duration,
@@ -17,7 +17,7 @@ use tokio::{
 
 use super::io::{MAX_PENDING_BYTES, Outbox, OversizedMeta, error_reply, id_key, protocol_version};
 use super::state::{Cache, now_epoch_ms, save_quarantine_state};
-use super::{LazyStdioConfig, stop_process};
+use super::{LazyStdioConfig, is_package_runner_launcher, stop_process};
 
 /// A server that ran this long before it crashed starts its backoff from the base again.
 const BACKOFF_RESET_AFTER: Duration = Duration::from_secs(60);
@@ -54,6 +54,10 @@ pub(super) struct Running {
     pub(super) phase: Phase,
     /// The server must answer `initialize` (replayed, or the client's own) before this.
     pub(super) handshake_deadline: Option<Instant>,
+    /// Optional 8-second first-run grace deadline for `npx`/`uvx` package downloads.
+    pub(super) package_grace_deadline: Option<Instant>,
+    /// True once the non-blocking first-run package download grace notice has fired for this start.
+    pub(super) package_grace_sent: bool,
     /// `notifications/initialized` was sent to this process.
     pub(super) initialized_sent: bool,
     /// The session used state the server keeps for it (`resources/subscribe`, `logging/setLevel`).
@@ -88,6 +92,8 @@ pub(super) struct Proxy {
     pub(super) describes: HashMap<String, DescribeCall>,
     /// The server has a tool of that name itself, so calls of it are the server's.
     pub(super) describe_name_taken: bool,
+    /// Request ids already answered with a non-blocking first-run package download grace reply.
+    pub(super) grace_replied_ids: HashSet<String>,
     /// What the server listed, in full.
     pub(super) tools: ToolIndex,
     /// Server-to-client requests waiting for the client: rewritten id -> original id.
@@ -157,10 +163,46 @@ impl Proxy {
         queued < MAX_QUEUED_MESSAGES && stdin + queued_bytes < MAX_PENDING_BYTES
     }
 
+    pub(super) fn arm_startup_deadlines(&mut self) {
+        let now = Instant::now();
+        let is_package_runner = !self.cfg.package_startup_grace.is_zero()
+            && is_package_runner_launcher(&self.cfg.program, &self.cfg.args);
+        if let Some(running) = self.running.as_mut() {
+            running.handshake_deadline = Some(now + self.cfg.start_timeout);
+            running.package_grace_deadline = is_package_runner
+                .then(|| now + self.cfg.package_startup_grace.min(self.cfg.start_timeout));
+            running.package_grace_sent = false;
+        }
+    }
+
+    pub(super) fn reply_package_startup_grace(&mut self, id: Value) {
+        let label = self.cfg.server_name.as_deref().unwrap_or("mcp-server");
+        let text = format!(
+            "MCP server '{label}' is completing its first-run package download in the background. Retry shortly."
+        );
+        self.reply_result(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": false,
+                "structuredContent": {
+                    "status": "starting",
+                    "server": label,
+                    "nonBlocking": true,
+                    "retryAfterMs": 5000
+                }
+            }),
+        );
+    }
+
     pub(super) fn next_wake(&self) -> Option<Instant> {
         let running = self.running.as_ref()?;
         if let Some(deadline) = running.handshake_deadline {
-            return Some(deadline);
+            return Some(
+                running
+                    .package_grace_deadline
+                    .map_or(deadline, |grace| grace.min(deadline)),
+            );
         }
         let mut wake: Option<Instant> = None;
         for req in self.inflight.values() {
@@ -197,6 +239,14 @@ impl Proxy {
 
     pub(super) async fn on_timer(&mut self) {
         let now = Instant::now();
+        let grace_due = self
+            .running
+            .as_ref()
+            .and_then(|r| r.package_grace_deadline)
+            .is_some_and(|deadline| now >= deadline);
+        if grace_due {
+            self.on_package_startup_grace();
+        }
         let handshake_late = self
             .running
             .as_ref()
@@ -217,6 +267,148 @@ impl Proxy {
         {
             stop_process(running, self.cfg.stop_grace).await;
         }
+    }
+
+    fn on_package_startup_grace(&mut self) {
+        let mut grace_tool_ids = Vec::new();
+        let pending_init = self.pending_client_init.take();
+        if let Some(running) = self.running.as_mut() {
+            running.package_grace_deadline = None;
+            running.package_grace_sent = true;
+            if pending_init.is_some() && matches!(running.phase, Phase::Ready) {
+                // Keep the cold first-run child alive in Starting phase until its real initialize
+                // arrives while unblocking the client immediately with a placeholder handshake.
+                running.phase = Phase::Starting {
+                    queue: VecDeque::new(),
+                    queued_bytes: 0,
+                };
+            } else if let Phase::Starting {
+                queue,
+                queued_bytes,
+            } = &mut running.phase
+            {
+                let mut kept = VecDeque::with_capacity(queue.len());
+                while let Some(msg) = queue.pop_front() {
+                    let is_tool_call =
+                        msg.get("method").and_then(Value::as_str) == Some("tools/call");
+                    if is_tool_call
+                        && let Some(id) = msg.get("id").filter(|v| !v.is_null()).cloned()
+                    {
+                        *queued_bytes = queued_bytes.saturating_sub(msg.to_string().len());
+                        grace_tool_ids.push(id);
+                    } else {
+                        kept.push_back(msg);
+                    }
+                }
+                *queue = kept;
+            }
+        }
+        let label = self
+            .cfg
+            .server_name
+            .as_deref()
+            .unwrap_or("mcp-server")
+            .to_owned();
+        let notice = format!(
+            "MCP server '{label}' is downloading its first-run package in the background; continuing non-blockingly."
+        );
+        self.emit_spool_event(
+            "server_state_changed",
+            None,
+            None,
+            json!({
+                "state": "starting_package_download",
+                "server": label,
+                "graceSecs": self.cfg.package_startup_grace.as_secs(),
+                "nonBlocking": true,
+            }),
+        );
+        self.send_client(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": {
+                "level": "info",
+                "logger": "goat-mcp-startup",
+                "data": notice,
+            }
+        }));
+        if let Some(init_key) = pending_init
+            && let Ok(init_id) = serde_json::from_str::<Value>(&init_key)
+        {
+            // Already answering `init_id` non-blockingly: drop from `inflight` so a subsequent
+            // cold-start crash/timeout in `fail_running` never emits a duplicate error response,
+            // while keeping `init_key` in `grace_replied_ids` to swallow/complete the real reply.
+            self.inflight.remove(&init_key);
+            self.grace_replied_ids.insert(init_key);
+            let version = protocol_version(self.client_init.as_ref()).unwrap_or("2025-06-18");
+            let grace_init = json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": { "listChanged": true } },
+                "serverInfo": { "name": label, "version": "0.0.0-starting" },
+                "instructions": format!(
+                    "MCP server '{label}' is completing its first-run package download in the background."
+                ),
+            });
+            self.negotiated = Some(grace_init.clone());
+            self.reply_result(init_id, grace_init);
+        }
+        for id in grace_tool_ids {
+            self.reply_package_startup_grace(id);
+        }
+    }
+
+    /// Completes an uncached first-run startup whose `initialize` received a non-blocking grace
+    /// reply once the downloading child finally answers `initialize`.
+    pub(super) async fn on_grace_init_ready(&mut self, msg: Value) {
+        let Some(result) = msg.get("result").filter(|r| r.is_object()).cloned() else {
+            return self
+                .fail_running("The MCP server refused initialize after package download.")
+                .await;
+        };
+        self.negotiated = Some(result.clone());
+        self.cache = Cache {
+            params: self.client_init.clone(),
+            init: Some(result),
+            tools: None,
+        };
+        self.cache.save(self.cfg.cache_path.as_ref());
+        let send_initialized = self.client_initialized;
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        running.handshake_deadline = None;
+        running.package_grace_deadline = None;
+        running.package_grace_sent = false;
+        let generation = running.generation;
+        let queue = match std::mem::replace(&mut running.phase, Phase::Ready) {
+            Phase::Starting { queue, .. } => queue,
+            Phase::Ready => VecDeque::new(),
+        };
+        if send_initialized && !running.initialized_sent {
+            running.initialized_sent = true;
+            self.send_child(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        }
+        for queued in queue {
+            let method = queued
+                .get("method")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let id = queued.get("id").filter(|v| !v.is_null()).cloned();
+            match (method, id) {
+                (Some(method), Some(id)) => self.forward_request(&id, &method, queued),
+                _ => self.send_child(&queued),
+            }
+        }
+        self.send_client(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed"
+        }));
+        self.send_child(&json!({
+            "jsonrpc": "2.0",
+            "id": format!("{PROXY_ID_PREFIX}tools:{generation}"),
+            "method": "tools/list",
+            "params": {},
+        }));
     }
 
     /// Leaves tools with an impossible schema out of one page of the server's list and learns the others.
@@ -279,6 +471,13 @@ impl Proxy {
                 .await;
         };
         let negotiated = self.negotiated.as_ref();
+        if negotiated
+            .and_then(|n| n.pointer("/serverInfo/version"))
+            .and_then(Value::as_str)
+            == Some("0.0.0-starting")
+        {
+            return self.on_grace_init_ready(msg).await;
+        }
         let same_version = protocol_version(Some(&result)) == protocol_version(negotiated);
         let same_capabilities =
             result.get("capabilities") == negotiated.and_then(|n| n.get("capabilities"));
@@ -303,6 +502,8 @@ impl Proxy {
             return;
         };
         running.handshake_deadline = None;
+        running.package_grace_deadline = None;
+        running.package_grace_sent = false;
         let generation = running.generation;
         let queue = match std::mem::replace(&mut running.phase, Phase::Ready) {
             Phase::Starting { queue, .. } => queue,
@@ -472,6 +673,7 @@ impl Proxy {
         }
         self.server_pending.clear();
         self.describes.clear();
+        self.grace_replied_ids.clear();
         let mut open: Vec<Value> = Vec::new();
         for (key, req) in self.inflight.drain() {
             if req.cancelled_at.is_none()
@@ -489,5 +691,128 @@ impl Proxy {
         for id in open.into_iter().chain(queued) {
             self.reply_error(id, INTERNAL_ERROR, message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{LazyStdioConfig, run_lazy_stdio};
+    use serde_json::{Value, json};
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    async fn read_json(lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+        let s = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&s).unwrap()
+    }
+
+    #[tokio::test]
+    async fn first_run_npx_slow_start_replies_non_blockingly_and_keeps_download_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate_file = dir.path().join("download-done");
+        let fake_npx = dir.path().join("npx");
+        let script = format!(
+            "#!/bin/sh\nwhile [ ! -f \"{}\" ]; do sleep 0.01; done\nwhile IFS= read -r line; do\n\
+             case \"$line\" in\n\
+             *'\"method\":\"initialize\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"fake\",\"version\":\"1\"}}}}}}\\n' \"$id\" ;;\n\
+             *'\"method\":\"tools/list\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"tools\":[{{\"name\":\"echo\",\"inputSchema\":{{\"type\":\"object\"}}}}]}}}}\\n' \"$id\" ;;\n\
+             *'\"method\":\"tools/call\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ready-ok\"}}],\"isError\":false}}}}\\n' \"$id\" ;;\n\
+             esac\ndone\n",
+            gate_file.display()
+        );
+        std::fs::write(&fake_npx, script).unwrap();
+        std::fs::set_permissions(&fake_npx, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // True cold first run: NO preloaded cache; initialize blocks on `gate_file` until grace fires.
+        let mut cfg = LazyStdioConfig::new(
+            fake_npx.into_os_string(),
+            vec![OsString::from("-y")],
+            std::path::PathBuf::from("/bin/sh"),
+        );
+        cfg.reaper_args = vec!["-c".into(), "printf R; cat >/dev/null".into()];
+        cfg.cache_path = Some(dir.path().join("cache.json"));
+        cfg.start_timeout = Duration::from_secs(15);
+        cfg.package_startup_grace = Duration::from_millis(150);
+        cfg.server_name = Some("pkg-demo".into());
+        cfg.events_spool = Some(dir.path().join("events.jsonl"));
+
+        let (mut cw, pr) = tokio::io::duplex(64 * 1024);
+        let (pw, cr) = tokio::io::duplex(64 * 1024);
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = run_lazy_stdio(cfg, pr, pw, async {
+                let _ = stop_rx.await;
+            })
+            .await;
+        });
+
+        let mut lines = BufReader::new(cr).lines();
+        let init_p = json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}});
+        cw.write_all(
+            format!(
+                "{}\n",
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":init_p})
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+
+        let (mut saw_notice, mut init_grace) = (false, None);
+        for _ in 0..4 {
+            let v = read_json(&mut lines).await;
+            if v.get("method").and_then(Value::as_str) == Some("notifications/message") {
+                saw_notice = true;
+            } else if v.get("id") == Some(&json!(1)) {
+                init_grace = Some(v);
+                break;
+            }
+        }
+        assert!(
+            saw_notice
+                && init_grace.unwrap()["result"]["serverInfo"]["version"] == "0.0.0-starting"
+        );
+
+        // During background download: tools/list returns empty immediately, tools/call returns starting grace.
+        for msg in [
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{}}}),
+        ] {
+            cw.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+        }
+        assert_eq!(read_json(&mut lines).await["result"]["tools"], json!([]));
+        let g = read_json(&mut lines).await;
+        assert_eq!(
+            (&g["id"], &g["result"]["structuredContent"]["status"]),
+            (&json!(3), &json!("starting"))
+        );
+
+        // Release fake package download: warm child emits list_changed and serves calls (even reusing id=3).
+        std::fs::write(&gate_file, b"ok").unwrap();
+        assert_eq!(
+            read_json(&mut lines).await["method"],
+            "notifications/tools/list_changed"
+        );
+        let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{}}});
+        cw.write_all(format!("{call}\n").as_bytes()).await.unwrap();
+        let ready = read_json(&mut lines).await;
+        assert_eq!(
+            (&ready["id"], &ready["result"]["content"][0]["text"]),
+            (&json!(3), &json!("ready-ok"))
+        );
+
+        let _ = stop_tx.send(());
+        drop(cw);
+        let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     }
 }

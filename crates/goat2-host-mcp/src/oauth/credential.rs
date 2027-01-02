@@ -28,6 +28,10 @@ impl ConfiguredHeader {
                 .collect(),
         })
     }
+
+    pub(in crate::oauth) fn has_unresolved_placeholder(&self) -> bool {
+        goat2_contracts::contains_unresolved_secret_placeholder(&self.value)
+    }
 }
 
 /// What a request upstream carries, and the addresses it may go to.
