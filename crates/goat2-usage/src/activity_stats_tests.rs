@@ -257,4 +257,17 @@ fn turn_telemetry_normalizes_chronologically_with_deterministic_ties() {
     assert_eq!(summary.max_prompt_tokens, 200);
     // Latest timed turn wins over trailing undated row.
     assert_eq!(summary.latest_prompt_tokens, Some(200));
+
+    // Merging duplicate breakdown fields uses element-wise max and recomputes prompt total.
+    let mut split_a = mk(Some(2000), 0, 1, "s2", "t-split", 1, 100, Some("dup-split"));
+    split_a.input_tokens = 100;
+    split_a.cache_read_tokens = 0;
+    let mut split_b = mk(Some(2000), 0, 1, "s2", "t-split", 2, 100, Some("dup-split"));
+    split_b.input_tokens = 0;
+    split_b.cache_read_tokens = 100;
+    let merged = normalize_turn_telemetry(vec![split_a, split_b]);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].input_tokens, 100);
+    assert_eq!(merged[0].cache_read_tokens, 100);
+    assert_eq!(merged[0].prompt_tokens, 200);
 }

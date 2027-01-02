@@ -255,11 +255,17 @@ pub struct LocalActivityStats {
     pub total_events: u64,
     pub total_threads: u64,
     pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_logs: u64,
     pub heatmap: ActivityHeatmap,
     pub streaks: ActivityStreaks,
     pub rhythm: PeakHourRhythm,
     pub surface_shares: Vec<ShareEntry>,
     pub model_shares: Vec<ShareEntry>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 /// Hamilton (largest-remainder) integer percentage rounding using exact `u128` arithmetic.
@@ -442,6 +448,7 @@ pub fn compute_local_activity_stats(
         total_events: records.len() as u64,
         total_threads: unique_threads.len() as u64,
         total_tokens,
+        unreadable_logs: 0,
         heatmap,
         streaks,
         rhythm,
@@ -746,10 +753,16 @@ pub fn normalize_turn_telemetry(
 }
 
 fn merge_duplicate_turn(existing: &mut TurnPromptTokenRecord, incoming: TurnPromptTokenRecord) {
-    let prompt_tokens = existing.prompt_tokens.max(incoming.prompt_tokens);
     let input_tokens = existing.input_tokens.max(incoming.input_tokens);
     let cache_read_tokens = existing.cache_read_tokens.max(incoming.cache_read_tokens);
     let cache_write_tokens = existing.cache_write_tokens.max(incoming.cache_write_tokens);
+    let breakdown_prompt = input_tokens
+        .saturating_add(cache_read_tokens)
+        .saturating_add(cache_write_tokens);
+    let prompt_tokens = existing
+        .prompt_tokens
+        .max(incoming.prompt_tokens)
+        .max(breakdown_prompt);
     let output_tokens = existing.output_tokens.max(incoming.output_tokens);
     let reasoning_tokens = existing.reasoning_tokens.max(incoming.reasoning_tokens);
     *existing = TurnPromptTokenRecord {

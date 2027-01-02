@@ -3,13 +3,16 @@
 //! and WAL-safe per-turn `promptTokens` SQLite telemetry summary.
 
 use std::collections::{BTreeMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use chrono::{DateTime, Datelike, Local, Offset, TimeZone, Timelike, Utc};
-use goat2_contracts::{CardFile, OriginClientTransport, ThreadCard, ThreadKind};
+use goat2_contracts::{
+    CardFile, LogEvent, OriginClientTransport, ThreadCard, ThreadKind, ThreadTokenUsageSnapshot,
+};
 use goat2_host_kit::durable_fs::write_file_atomic_private_create_dirs;
+use goat2_thread_store::read_copied_log;
 use goat2_usage::activity_stats::{
     ActivityRecord, ActivityStatsWarmCache, DEFAULT_HEATMAP_DAYS, LocalActivityStats, LocalDate,
     MAX_HEATMAP_DAYS, TurnPromptTokenRecord, TurnPromptTokenSummary, compute_local_activity_stats,
@@ -30,7 +33,6 @@ const CACHE_SUBDIR: &str = "cache";
 const CACHE_FILE_NAME: &str = "activity-stats-cache.json";
 const MAX_CACHE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CARD_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_LOG_BYTES_PER_THREAD: u64 = 32 * 1024 * 1024;
 const DEFAULT_TURNS_LIMIT: usize = 20;
 const MAX_TURNS_LIMIT: usize = 10_000;
 const CARDS_SCHEMA_VERSION: i64 = 1;
@@ -182,8 +184,11 @@ pub(crate) fn execute_in_tz<Tz: TimeZone>(
     let (stats, cache_hit) = {
         let (stats_ref, hit) =
             cache.get_or_compute(&epoch, &tz_key, cmd.days, reference_date, || {
-                let records = load_local_activity_records(data_dir, tz);
-                compute_local_activity_stats(&records, reference_date, cmd.days)
+                let loaded = load_local_activity_records(data_dir, tz);
+                let mut computed =
+                    compute_local_activity_stats(&loaded.records, reference_date, cmd.days);
+                computed.unreadable_logs = loaded.unreadable_logs;
+                computed
             });
         (stats_ref.clone(), hit)
     };
@@ -372,6 +377,7 @@ pub(crate) fn compute_local_epoch(data_dir: &Path) -> String {
             hasher.update(b"\0");
             hash_file_meta(&mut hasher, "card.json", &folder.join("card.json"), false);
             hash_file_meta(&mut hasher, "goat.jsonl", &folder.join("goat.jsonl"), false);
+            hash_sealed_segments(&mut hasher, &folder);
         }
     }
 
@@ -396,114 +402,164 @@ fn hash_file_meta(hasher: &mut Sha256, label: &str, path: &Path, ignore_empty: b
     hasher.update(b"\0");
 }
 
-fn load_local_activity_records<Tz: TimeZone>(data_dir: &Path, tz: &Tz) -> Vec<ActivityRecord> {
+fn hash_sealed_segments(hasher: &mut Sha256, folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    let mut segments: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name.starts_with("goat.") && name.ends_with(".jsonl.zst")).then_some(name)
+        })
+        .collect();
+    segments.sort();
+    for seg in segments {
+        hash_file_meta(hasher, &seg, &folder.join(&seg), false);
+    }
+}
+
+struct LoadedLocalActivity {
+    records: Vec<ActivityRecord>,
+    unreadable_logs: u64,
+}
+
+fn load_local_activity_records<Tz: TimeZone>(data_dir: &Path, tz: &Tz) -> LoadedLocalActivity {
     let cards = load_local_thread_cards(data_dir);
     let threads_dir = data_dir.join("threads");
     let mut records = Vec::new();
+    let mut unreadable_logs = 0u64;
 
     for (id, card) in cards {
-        let log_path = threads_dir.join(&id).join("goat.jsonl");
-        let log_records = load_thread_log_records(&card, &log_path, tz);
-        if !log_records.is_empty() {
-            records.extend(log_records);
-        } else {
-            records.extend(card_fallback_records(&card, tz));
+        let thread_dir = threads_dir.join(&id);
+        match load_thread_log_records(&card, &thread_dir, tz) {
+            ThreadLogLoad::Records(log_records) if !log_records.is_empty() => {
+                records.extend(log_records);
+            }
+            ThreadLogLoad::Records(_) | ThreadLogLoad::Missing => {
+                records.extend(card_fallback_records(&card, tz));
+            }
+            ThreadLogLoad::Unreadable => {
+                unreadable_logs = unreadable_logs.saturating_add(1);
+                records.extend(card_fallback_records(&card, tz));
+            }
         }
     }
-    records
+    LoadedLocalActivity {
+        records,
+        unreadable_logs,
+    }
+}
+
+enum ThreadLogLoad {
+    Missing,
+    Unreadable,
+    Records(Vec<ActivityRecord>),
 }
 
 fn load_thread_log_records<Tz: TimeZone>(
     card: &ThreadCard,
-    log_path: &Path,
+    thread_dir: &Path,
     tz: &Tz,
-) -> Vec<ActivityRecord> {
-    let Ok(meta) = std::fs::symlink_metadata(log_path) else {
-        return Vec::new();
-    };
-    if !meta.file_type().is_file() || meta.len() == 0 {
-        return Vec::new();
+) -> ThreadLogLoad {
+    let log_path = thread_dir.join("goat.jsonl");
+    match std::fs::symlink_metadata(&log_path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return ThreadLogLoad::Unreadable,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return ThreadLogLoad::Missing,
+        Err(_) => return ThreadLogLoad::Unreadable,
     }
-    let Ok(file) = std::fs::File::open(log_path) else {
-        return Vec::new();
+
+    // Refuse symlinked sealed segments before passing the folder to `read_copied_log`.
+    if let Ok(entries) = std::fs::read_dir(thread_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with("goat.")
+                && name_str.ends_with(".jsonl.zst")
+                && std::fs::symlink_metadata(entry.path())
+                    .is_ok_and(|meta| !meta.file_type().is_file())
+            {
+                return ThreadLogLoad::Unreadable;
+            }
+        }
+    }
+
+    let Ok(lines) = read_copied_log(thread_dir) else {
+        return ThreadLogLoad::Unreadable;
     };
 
     let surface = classify_surface(card).to_owned();
     let default_model = card_model(card);
     let thread_id = card.id.as_str().to_owned();
 
-    let mut current_model = default_model.clone();
+    let mut current_model = default_model;
     let mut finished_runs: Vec<(String, String, u64)> = Vec::new();
     let mut finished_run_ids: HashSet<String> = HashSet::new();
     let mut started_runs: Vec<(String, String, String)> = Vec::new();
     let mut inputs: Vec<(String, String)> = Vec::new();
 
-    let reader = BufReader::new(file.take(MAX_LOG_BYTES_PER_THREAD));
-    for (idx, line) in reader.lines().enumerate() {
-        let Ok(line) = line else {
-            break;
-        };
-        if idx == 0 || line.trim().is_empty() {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let Some(at) = val.get("at").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(event) = val.get("event") else {
-            continue;
-        };
-        let Some(kind) = event.get("type").and_then(Value::as_str) else {
-            continue;
-        };
-
-        if let Some(model) = event
-            .pointer("/engine/modelSelection/model")
-            .or_else(|| event.pointer("/modelSelection/model"))
-            .or_else(|| event.get("model"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        {
-            current_model = model.to_owned();
-        }
-
-        match kind {
-            "run.finished" => {
-                if let Some(run_id) = event.get("runId").and_then(Value::as_str) {
-                    finished_run_ids.insert(run_id.to_owned());
+    for line in &lines {
+        match &line.event {
+            LogEvent::ThreadCreated(created) => {
+                let model = created.engine.model_selection.model.trim();
+                if !model.is_empty() {
+                    current_model = model.to_owned();
                 }
-                let tokens = event
-                    .get("tokenUsage")
-                    .and_then(|u| {
-                        u.get("lastUsedTokens")
-                            .and_then(Value::as_u64)
-                            .or_else(|| u.get("usedTokens").and_then(Value::as_u64))
-                    })
+            }
+            LogEvent::ThreadChanged(changed) => {
+                if let Some(sel) = changed.model_selection.as_ref() {
+                    let model = sel.model.trim();
+                    if !model.is_empty() {
+                        current_model = model.to_owned();
+                    }
+                }
+            }
+            LogEvent::ProviderSwitched(switched) => {
+                let model = switched.model_selection.model.trim();
+                if !model.is_empty() {
+                    current_model = model.to_owned();
+                }
+            }
+            LogEvent::RunFinished(finished) => {
+                finished_run_ids.insert(finished.run_id.as_str().to_owned());
+                let tokens = finished
+                    .token_usage
+                    .as_deref()
+                    .and_then(per_run_token_count)
                     .unwrap_or(0);
-                finished_runs.push((at.to_owned(), current_model.clone(), tokens));
+                finished_runs.push((line.at.clone(), current_model.clone(), tokens));
             }
-            "run.started" => {
-                let run_id = event
-                    .get("runId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                started_runs.push((run_id, at.to_owned(), current_model.clone()));
+            LogEvent::RunStarted(started) => {
+                started_runs.push((
+                    started.run_id.as_str().to_owned(),
+                    line.at.clone(),
+                    current_model.clone(),
+                ));
             }
-            "input.accepted" => {
-                let input_model = event
-                    .pointer("/modelOverride/model")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
+            LogEvent::InputAccepted(input) => {
+                let input_model = input
+                    .model_override
+                    .as_ref()
+                    .map(|ov| ov.selection.model.trim())
                     .filter(|m| !m.is_empty())
                     .map_or_else(|| current_model.clone(), str::to_owned);
-                inputs.push((at.to_owned(), input_model));
+                inputs.push((line.at.clone(), input_model));
             }
             _ => {}
         }
+    }
+
+    // If no run reported per-run token deltas, attribute the card snapshot once to the last run
+    // instead of summing cumulative context snapshots across every run.
+    let had_per_run_tokens = finished_runs.iter().any(|(_, _, tok)| *tok > 0);
+    if !had_per_run_tokens
+        && let Some(last_run) = finished_runs.last_mut()
+        && let Some(snapshot) = card.context_usage.as_deref()
+    {
+        last_run.2 = snapshot
+            .total_processed_tokens
+            .unwrap_or(snapshot.used_tokens);
     }
 
     let mut out = Vec::new();
@@ -527,7 +583,21 @@ fn load_thread_log_records<Tz: TimeZone>(
             }
         }
     }
-    out
+    ThreadLogLoad::Records(out)
+}
+
+/// Extract per-run token count without double-counting cumulative context window `used_tokens`.
+fn per_run_token_count(usage: &ThreadTokenUsageSnapshot) -> Option<u64> {
+    if let Some(last_used) = usage.last_used_tokens {
+        return Some(last_used);
+    }
+    let last_sum = usage
+        .last_input_tokens
+        .unwrap_or(0)
+        .saturating_add(usage.last_cached_input_tokens.unwrap_or(0))
+        .saturating_add(usage.last_output_tokens.unwrap_or(0))
+        .saturating_add(usage.last_reasoning_output_tokens.unwrap_or(0));
+    (last_sum > 0).then_some(last_sum)
 }
 
 fn load_local_thread_cards(data_dir: &Path) -> BTreeMap<String, ThreadCard> {
@@ -835,36 +905,46 @@ pub(crate) fn render_human(value: &Value) -> Option<String> {
         }
     }
 
-    if let Some(telem) = value.get("telemetry")
-        && telem.get("available").and_then(Value::as_bool) == Some(true)
-        && let Some(summary) = telem.get("summary")
-    {
-        let turns = summary.get("turns").and_then(Value::as_u64).unwrap_or(0);
-        if turns > 0 {
-            let total_pt = summary
-                .get("totalPromptTokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let avg_pt = summary
-                .get("avgPromptTokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let max_pt = summary
-                .get("maxPromptTokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let latest_pt = summary
-                .get("latestPromptTokens")
-                .and_then(Value::as_u64)
-                .map_or_else(|| "-".to_owned(), |v| v.to_string());
-            let trunc = if telem.get("truncated").and_then(Value::as_bool) == Some(true) {
-                " [newest window]"
-            } else {
-                ""
-            };
-            lines.push(format!(
-                "Per-turn promptTokens{trunc}: {turns} turns | total {total_pt} | avg {avg_pt} | max {max_pt} | latest {latest_pt}"
-            ));
+    if stats.unreadable_logs > 0 {
+        lines.push(format!(
+            "Note: {} thread log(s) could not be read; fell back to card metadata.",
+            stats.unreadable_logs
+        ));
+    }
+
+    if let Some(telem) = value.get("telemetry") {
+        if telem.get("available").and_then(Value::as_bool) == Some(true)
+            && let Some(summary) = telem.get("summary")
+        {
+            let turns = summary.get("turns").and_then(Value::as_u64).unwrap_or(0);
+            if turns > 0 {
+                let total_pt = summary
+                    .get("totalPromptTokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let avg_pt = summary
+                    .get("avgPromptTokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max_pt = summary
+                    .get("maxPromptTokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let latest_pt = summary
+                    .get("latestPromptTokens")
+                    .and_then(Value::as_u64)
+                    .map_or_else(|| "-".to_owned(), |v| v.to_string());
+                let trunc = if telem.get("truncated").and_then(Value::as_bool) == Some(true) {
+                    " [newest window]"
+                } else {
+                    ""
+                };
+                lines.push(format!(
+                    "Per-turn promptTokens{trunc}: {turns} turns | total {total_pt} | avg {avg_pt} | max {max_pt} | latest {latest_pt}"
+                ));
+            }
+        } else if let Some(err) = telem.get("error").and_then(Value::as_str) {
+            lines.push(format!("Per-turn promptTokens: unavailable ({err})"));
         }
     }
 

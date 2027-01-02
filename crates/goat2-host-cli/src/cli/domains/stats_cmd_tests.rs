@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use chrono::FixedOffset;
-use goat2_contracts::{CardFile, ThreadCard, ThreadId};
-use goat2_thread_store::{Store, StoreOptions};
+use goat2_contracts::{CardFile, LogEvent, LogLine, ThreadCard, ThreadId};
+use goat2_thread_store::{ColdPolicy, Store, StoreOptions};
 use rusqlite::{Connection, params};
 use serde_json::json;
 
@@ -106,49 +108,138 @@ fn parses_stats_flags_and_rejects_invalid_options() {
 }
 
 #[test]
-fn multi_day_single_thread_log_records_all_active_days_and_streaks() {
+fn multi_day_single_thread_log_preserves_history_before_and_after_cold_compaction() {
     let dir = tempfile::tempdir().unwrap();
-    write_card_file(
-        dir.path(),
-        "t-long",
-        "bot",
-        "claude-opus-4-6",
-        "2027-01-02T14:00:00Z",
+    let tid = ThreadId::new("t-long");
+    let opts = StoreOptions {
+        fsync: false,
+        ..Default::default()
+    };
+
+    // Create a real Store thread, then append real flattened LogLines across 3 days and 2 ISO weeks.
+    let (store, _) = Store::open(dir.path(), opts.clone()).unwrap();
+    let created = make_thread_created("Multi-day thread", "claude-opus-4-6");
+    let card = store
+        .create_thread(Some(tid.clone()), created.clone())
+        .unwrap();
+    let epoch = card.epoch.clone();
+    store.close().unwrap();
+
+    let log_path = dir.path().join("threads/t-long/goat.jsonl");
+    let header = json!({"v": 1, "epoch": epoch.as_str()}).to_string();
+    let mut lines = vec![header];
+    let mk_finished = |seq: u64, at: &str, run_id: &str, last_used: u64| {
+        let event: LogEvent = serde_json::from_value(json!({
+            "type": "run.finished",
+            "runId": run_id,
+            "outcome": "completed",
+            "tokenUsage": {"usedTokens": 10_000, "lastUsedTokens": last_used}
+        }))
+        .unwrap();
+        serde_json::to_string(&LogLine::new(seq, at, event)).unwrap()
+    };
+    let mk_started = |seq: u64, at: &str, run_id: &str| {
+        let event: LogEvent = serde_json::from_value(json!({
+            "type": "run.started",
+            "runId": run_id,
+            "inputIds": [],
+            "generation": 1,
+            "engineRef": null
+        }))
+        .unwrap();
+        serde_json::to_string(&LogLine::new(seq, at, event)).unwrap()
+    };
+    lines.push(
+        serde_json::to_string(&LogLine::new(
+            1,
+            "2026-12-22T09:00:00Z",
+            LogEvent::ThreadCreated(Box::new(created)),
+        ))
+        .unwrap(),
     );
-    let log_lines = [
-        json!({"v": 1, "epoch": "00000000-0000-4000-8000-000000000001"}),
-        json!({"seq": 1, "at": "2026-12-22T09:00:00Z", "event": {"type": "run.finished", "runId": "r1", "outcome": "completed", "tokenUsage": {"usedTokens": 400}}}),
-        json!({"seq": 2, "at": "2026-12-29T14:00:00Z", "event": {"type": "run.finished", "runId": "r2", "outcome": "completed", "tokenUsage": {"usedTokens": 500}}}),
-        json!({"seq": 3, "at": "2027-01-02T14:00:00Z", "event": {"type": "run.finished", "runId": "r3", "outcome": "completed", "tokenUsage": {"usedTokens": 600}}}),
-    ]
-    .iter()
-    .map(Value::to_string)
-    .collect::<Vec<_>>()
-    .join("\n");
-    std::fs::write(dir.path().join("threads/t-long/goat.jsonl"), log_lines).unwrap();
+    lines.push(mk_started(2, "2026-12-22T09:00:00Z", "r1"));
+    lines.push(mk_finished(3, "2026-12-22T09:00:10Z", "r1", 400));
+    lines.push(mk_started(4, "2026-12-29T14:00:00Z", "r2"));
+    lines.push(mk_finished(5, "2026-12-29T14:00:10Z", "r2", 500));
+    lines.push(mk_started(6, "2027-01-02T14:00:00Z", "r3"));
+    lines.push(mk_finished(7, "2027-01-02T14:00:10Z", "r3", 600));
+    std::fs::write(&log_path, format!("{}\n", lines.join("\n"))).unwrap();
+
+    // Reopen via Store::open_reindexing so cards.sqlite + card.json reflect the real log.
+    let (store, _) = Store::open_reindexing(dir.path(), opts).unwrap();
+    // Append one real checkpoint-triggering finished run so cold compaction has a checkpoint to seal.
+    let extra_start: LogEvent = serde_json::from_value(json!({
+        "type": "run.started",
+        "runId": "r4",
+        "inputIds": [],
+        "generation": 1,
+        "engineRef": null
+    }))
+    .unwrap();
+    let extra_finish: LogEvent = serde_json::from_value(json!({
+        "type": "run.finished",
+        "runId": "r4",
+        "outcome": "completed",
+        "tokenUsage": {"usedTokens": 12_000, "lastUsedTokens": 700}
+    }))
+    .unwrap();
+    store.append(&tid, vec![extra_start, extra_finish]).unwrap();
 
     let now = DateTime::parse_from_rfc3339("2027-01-02T15:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
     let utc = FixedOffset::east_opt(0).unwrap();
-    let out = execute_in_tz(
-        dir.path(),
-        &StatsCli {
-            days: 14,
-            ..Default::default()
-        },
-        now,
-        &utc,
-    );
-    let CliOutcome::Applied(val) = out else {
-        panic!("expected Applied: {out:?}");
+    let cmd = StatsCli {
+        days: 14,
+        ..Default::default()
     };
-    assert_eq!(val["stats"]["totalThreads"], 1);
-    assert_eq!(val["stats"]["totalEvents"], 3);
-    assert_eq!(val["stats"]["totalTokens"], 1500);
-    assert_eq!(val["stats"]["heatmap"]["activeDays"], 3);
-    assert_eq!(val["stats"]["streaks"]["currentWeeks"], 2);
-    assert_eq!(val["stats"]["rhythm"]["peakHour"], 14);
+
+    // Before cold compaction: all 3 historical days + 2 ISO-Monday weeks are present (and per-run
+    // lastUsedTokens are summed without double-counting cumulative usedTokens).
+    let CliOutcome::Applied(before) = execute_in_tz(dir.path(), &cmd, now, &utc) else {
+        panic!("expected Applied before compaction");
+    };
+    assert_eq!(before["stats"]["totalThreads"], 1);
+    assert_eq!(before["stats"]["totalEvents"], 4);
+    assert_eq!(before["stats"]["totalTokens"], 2200);
+    assert!(before["stats"]["heatmap"]["activeDays"].as_u64().unwrap() >= 3);
+    assert_eq!(before["stats"]["streaks"]["currentWeeks"], 2);
+    assert_eq!(before["stats"]["rhythm"]["peakHour"], 14);
+    let before_days = before["stats"]["heatmap"]["activeDays"].clone();
+    let before_weeks = before["stats"]["streaks"]["currentWeeks"].clone();
+
+    // Seal older history into goat.<first>-<last>.jsonl.zst via real Store::compact_cold_thread.
+    let report = store
+        .compact_cold_thread(
+            &tid,
+            &ColdPolicy {
+                min_idle: Duration::ZERO,
+                archived_min_idle: Duration::ZERO,
+                seal_min_log_bytes: 1,
+            },
+        )
+        .unwrap();
+    assert!(
+        report.log_sealed,
+        "expected cold compaction to seal zstd segment: {report:?}"
+    );
+    let has_zst = std::fs::read_dir(dir.path().join("threads/t-long"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with(".jsonl.zst"));
+    assert!(has_zst, "expected sealed .jsonl.zst segment on disk");
+    store.close().unwrap();
+
+    // After cold compaction: epoch changed, cache invalidated, and ALL sealed multi-day history survives!
+    let CliOutcome::Applied(after) = execute_in_tz(dir.path(), &cmd, now, &utc) else {
+        panic!("expected Applied after compaction");
+    };
+    assert_eq!(after["cacheHit"], false);
+    assert_ne!(after["epoch"], before["epoch"]);
+    assert_eq!(after["stats"]["totalEvents"], 4);
+    assert_eq!(after["stats"]["totalTokens"], 2200);
+    assert_eq!(after["stats"]["heatmap"]["activeDays"], before_days);
+    assert_eq!(after["stats"]["streaks"]["currentWeeks"], before_weeks);
 }
 
 #[test]
