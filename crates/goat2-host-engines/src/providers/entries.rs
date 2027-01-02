@@ -28,9 +28,11 @@ impl Providers {
         let Ok((factory, target, _)) = self.factory_for_start(instance_id) else {
             return Ok(());
         };
-        if refresh::held_program(&*factory, &target).await.is_none() {
+        // A volume that does not answer holds up this start alone, as it would without the look.
+        let look = refresh::held_program(&*factory, &target);
+        let Ok(Some(_)) = tokio::time::timeout(Duration::from_secs(5), look).await else {
             return Ok(());
-        }
+        };
         Err(AccountRefusal {
             reason: "provider_unavailable",
             message: format!("{instance_id} was not started. {MACOS_ASKS}"),
