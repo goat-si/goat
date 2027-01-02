@@ -340,10 +340,16 @@ fn regression_standalone_markers_literal_quoted_fence_long_backticks_and_unmatch
     let combined_quote_then_list = format!("> ~~~\n> example\n{list_fence}");
     let quoted_list_fence = "> 10. Example\n>\n>     ~~~xml\n>     <goat_memory>1</goat_memory>\n\
         >     <goat_memory>2</goat_memory>\n>     <goat_memory>3</goat_memory>\n>     ~~~\n";
+    let list_nested_quote = "- Example\n\n  > ~~~xml\n  > <goat_memory>1</goat_memory>\n\
+        \x20 > <goat_memory>2</goat_memory>\n  > <goat_memory>3</goat_memory>\n  > ~~~\n";
+    let ordered_list_nested_quote = "10. Example\n\n    > ~~~xml\n    > <goat_memory>1</goat_memory>\n\
+        \x20   > <goat_memory>2</goat_memory>\n    > <goat_memory>3</goat_memory>\n    > ~~~\n";
     for sample in [
         list_fence,
         combined_quote_then_list.as_str(),
         quoted_list_fence,
+        list_nested_quote,
+        ordered_list_nested_quote,
     ] {
         let mut bx = EchoLoopBreaker::default();
         assert_eq!(

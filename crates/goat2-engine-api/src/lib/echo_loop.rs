@@ -374,8 +374,8 @@ impl EchoLoopBreaker {
 
     fn scan_in_progress_piece(&mut self, piece: &str) -> Option<(EchoLoopReason, usize)> {
         if let Some(open) = self.fence.open {
-            if open.quote_depth > 0 {
-                if self.fence_line.has_exited_blockquote(open.quote_depth) {
+            if open.total_quotes() > 0 {
+                if self.fence_line.has_exited_blockquote(open) {
                     // Leaving the enclosing blockquote immediately closes the quoted fence so the
                     // unquoted remainder of this line is scanned incrementally without losing tags.
                     self.fence.clear_for_blockquote_exit();

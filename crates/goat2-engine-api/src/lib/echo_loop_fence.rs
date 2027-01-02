@@ -145,8 +145,58 @@ fn parse_raw_fence(inner: &str) -> Option<(char, usize, &str)> {
 pub(super) struct OpenFence {
     pub(super) ch: char,
     pub(super) len: usize,
-    pub(super) quote_depth: usize,
+    pub(super) outer_quotes: usize,
     pub(super) list_indent: usize,
+    pub(super) inner_quotes: usize,
+}
+
+impl OpenFence {
+    pub(super) fn total_quotes(self) -> usize {
+        self.outer_quotes.saturating_add(self.inner_quotes)
+    }
+}
+
+/// Strips `outer_quotes` blockquotes, then up to `list_indent` spaces (when `inner_quotes == 0`
+/// or requiring `>= list_indent` spaces before `inner_quotes`), then `inner_quotes` blockquotes.
+/// Returns `None` when the line exited an enclosing blockquote.
+fn strip_open_fence_container(line: &str, open: OpenFence) -> Option<&str> {
+    let (outer, after_outer) = strip_exact_blockquotes(line, open.outer_quotes);
+    if outer < open.outer_quotes {
+        return None;
+    }
+    let after_indent = strip_up_to_spaces(after_outer, open.list_indent);
+    if open.inner_quotes == 0 {
+        return Some(after_indent);
+    }
+    let (inner, after_inner) = strip_exact_blockquotes(after_indent, open.inner_quotes);
+    (inner >= open.inner_quotes).then_some(after_inner)
+}
+
+/// Resolves container prefixes for a potential opening fence line, honoring both quoted list
+/// continuations (`> 10. Ex\n>\n>     ~~~`) and blockquotes nested inside a list continuation
+/// (`- Ex\n\n  > ~~~` / `10. Ex\n\n    > ~~~`).
+fn resolve_opening_candidate(
+    line: &str,
+    active_list_indent: usize,
+    active_list_quote_depth: usize,
+) -> (usize, usize, usize, &str) {
+    let (quote_depth, marker_indent, after_containers) = strip_container_prefixes(line);
+    if marker_indent > 0 {
+        return (quote_depth, marker_indent, 0, after_containers);
+    }
+    if active_list_indent > 0 {
+        let (outer, after_outer) = strip_exact_blockquotes(line, active_list_quote_depth);
+        if outer == active_list_quote_depth && leading_spaces(after_outer) >= active_list_indent {
+            let dedented = strip_up_to_spaces(after_outer, active_list_indent);
+            let (inner_quotes, inner_list, candidate) = strip_container_prefixes(dedented);
+            let total_indent = active_list_indent.saturating_add(inner_list);
+            if inner_quotes > 0 {
+                return (outer, active_list_indent, inner_quotes, candidate);
+            }
+            return (outer, total_indent, 0, candidate);
+        }
+    }
+    (quote_depth, 0, 0, after_containers)
 }
 
 /// CommonMark fenced code block tracker (`` ``` `` and `~~~`, including inside blockquotes, list
@@ -190,23 +240,24 @@ impl FenceState {
 
     pub(super) fn advance_line(&mut self, line: &str) -> bool {
         if let Some(open) = self.open {
-            let (quotes, inner) = strip_exact_blockquotes(line, open.quote_depth);
-            if quotes < open.quote_depth {
-                // Implicitly exit the quoted fence and fall through to normal non-fenced handling
-                // so a list marker on this same line still establishes `list_indent`.
-                self.open = None;
-                self.list_indent = 0;
-                self.list_quote_depth = 0;
-            } else {
-                let dedented = strip_up_to_spaces(inner, open.list_indent);
-                if let Some((ch, count, rest)) = parse_raw_fence(dedented)
-                    && ch == open.ch
-                    && count >= open.len
-                    && rest.bytes().all(|b| b == b' ' || b == b'\t')
-                {
+            match strip_open_fence_container(line, open) {
+                None => {
+                    // Implicitly exit the quoted fence and fall through to normal non-fenced
+                    // handling so a list marker on this same line still establishes `list_indent`.
                     self.open = None;
+                    self.list_indent = 0;
+                    self.list_quote_depth = 0;
                 }
-                return true;
+                Some(inner) => {
+                    if let Some((ch, count, rest)) = parse_raw_fence(inner)
+                        && ch == open.ch
+                        && count >= open.len
+                        && rest.bytes().all(|b| b == b' ' || b == b'\t')
+                    {
+                        self.open = None;
+                    }
+                    return true;
+                }
             }
         }
         if self.try_open_fence(line) {
@@ -217,26 +268,8 @@ impl FenceState {
     }
 
     pub(super) fn try_open_fence(&mut self, line: &str) -> bool {
-        let (quote_depth, marker_indent, after_containers) = strip_container_prefixes(line);
-        let (effective_quote_depth, effective_indent, candidate) = if marker_indent > 0 {
-            (quote_depth, marker_indent, after_containers)
-        } else if self.list_indent > 0 {
-            let (stripped_quotes, after_quotes) =
-                strip_exact_blockquotes(line, self.list_quote_depth);
-            if stripped_quotes == self.list_quote_depth
-                && leading_spaces(after_quotes) >= self.list_indent
-            {
-                (
-                    self.list_quote_depth,
-                    self.list_indent,
-                    strip_up_to_spaces(after_quotes, self.list_indent),
-                )
-            } else {
-                (quote_depth, 0, after_containers)
-            }
-        } else {
-            (quote_depth, 0, after_containers)
-        };
+        let (outer_quotes, effective_indent, inner_quotes, candidate) =
+            resolve_opening_candidate(line, self.list_indent, self.list_quote_depth);
         let Some((ch, count, rest)) = parse_raw_fence(candidate) else {
             return false;
         };
@@ -244,12 +277,13 @@ impl FenceState {
             return false;
         }
         self.list_indent = effective_indent;
-        self.list_quote_depth = effective_quote_depth;
+        self.list_quote_depth = outer_quotes;
         self.open = Some(OpenFence {
             ch,
             len: count,
-            quote_depth: effective_quote_depth,
+            outer_quotes,
             list_indent: effective_indent,
+            inner_quotes,
         });
         true
     }
@@ -312,22 +346,27 @@ impl StreamingFenceLine {
         }
     }
 
-    /// Returns `true` when this unfinished line has definitely exited a blockquote of depth
-    /// `required_quotes` (so an open quoted fence is already implicitly closed on this line).
-    pub(super) fn has_exited_blockquote(&self, required_quotes: usize) -> bool {
-        if required_quotes == 0 {
+    /// Returns `true` when this unfinished line has definitely exited an enclosing blockquote of
+    /// `open` (so an open quoted fence is already implicitly closed on this line).
+    pub(super) fn has_exited_blockquote(&self, open: OpenFence) -> bool {
+        if open.total_quotes() == 0 {
             return false;
         }
-        let (quotes, rest) = strip_exact_blockquotes(&self.prefix, required_quotes);
-        if quotes >= required_quotes {
+        let (outer, after_outer) = strip_exact_blockquotes(&self.prefix, open.outer_quotes);
+        if outer < open.outer_quotes {
+            let spaces = leading_spaces(after_outer);
+            return !(spaces == after_outer.len() && spaces <= 3 && !self.prefix_full);
+        }
+        if open.inner_quotes == 0 {
             return false;
         }
-        // Still might receive `>` if only `<= 3` spaces have arrived so far.
-        let spaces = leading_spaces(rest);
-        if spaces == rest.len() && spaces <= 3 && !self.prefix_full {
+        let after_indent = strip_up_to_spaces(after_outer, open.list_indent);
+        let (inner, after_inner) = strip_exact_blockquotes(after_indent, open.inner_quotes);
+        if inner >= open.inner_quotes {
             return false;
         }
-        true
+        let spaces = leading_spaces(after_inner);
+        !(spaces == after_inner.len() && spaces <= 3 && !self.prefix_full)
     }
 
     fn effective_fence_from_inner<'a>(&self, inner: &'a str) -> Option<(char, usize, &'a str)> {
@@ -345,20 +384,8 @@ impl StreamingFenceLine {
         list_indent: usize,
         list_quote_depth: usize,
     ) -> bool {
-        let (_, marker_indent, after_containers) = strip_container_prefixes(&self.prefix);
-        let inner = if marker_indent > 0 {
-            after_containers
-        } else if list_indent > 0 {
-            let (stripped_quotes, after_quotes) =
-                strip_exact_blockquotes(&self.prefix, list_quote_depth);
-            if stripped_quotes == list_quote_depth {
-                strip_up_to_spaces(after_quotes, list_indent)
-            } else {
-                after_containers
-            }
-        } else {
-            after_containers
-        };
+        let (_, _, _, inner) =
+            resolve_opening_candidate(&self.prefix, list_indent, list_quote_depth);
         let bytes = inner.as_bytes();
         let mut spaces = 0usize;
         while spaces < bytes.len() && bytes[spaces] == b' ' {
@@ -393,24 +420,25 @@ impl StreamingFenceLine {
 
     pub(super) fn finish_into(&self, fence: &mut FenceState) -> bool {
         if let Some(open) = fence.open {
-            let (quotes, inner) = strip_exact_blockquotes(&self.prefix, open.quote_depth);
-            if quotes < open.quote_depth {
-                // Fall through to normal non-fenced handling so a list marker on this line still
-                // records `list_indent`.
-                fence.open = None;
-                fence.list_indent = 0;
-                fence.list_quote_depth = 0;
-            } else {
-                let dedented = strip_up_to_spaces(inner, open.list_indent);
-                if let Some((ch, count, rest)) = self.effective_fence_from_inner(dedented)
-                    && ch == open.ch
-                    && count >= open.len
-                    && rest.bytes().all(|b| b == b' ' || b == b'\t')
-                    && self.remainder_all_ws
-                {
+            match strip_open_fence_container(&self.prefix, open) {
+                None => {
+                    // Fall through to normal non-fenced handling so a list marker on this line
+                    // still records `list_indent`.
                     fence.open = None;
+                    fence.list_indent = 0;
+                    fence.list_quote_depth = 0;
                 }
-                return true;
+                Some(inner) => {
+                    if let Some((ch, count, rest)) = self.effective_fence_from_inner(inner)
+                        && ch == open.ch
+                        && count >= open.len
+                        && rest.bytes().all(|b| b == b' ' || b == b'\t')
+                        && self.remainder_all_ws
+                    {
+                        fence.open = None;
+                    }
+                    return true;
+                }
             }
         }
         if self.try_open_into(fence) {
@@ -421,26 +449,8 @@ impl StreamingFenceLine {
     }
 
     fn try_open_into(&self, fence: &mut FenceState) -> bool {
-        let (quote_depth, marker_indent, after_containers) = strip_container_prefixes(&self.prefix);
-        let (effective_quote_depth, effective_indent, candidate) = if marker_indent > 0 {
-            (quote_depth, marker_indent, after_containers)
-        } else if fence.list_indent > 0 {
-            let (stripped_quotes, after_quotes) =
-                strip_exact_blockquotes(&self.prefix, fence.list_quote_depth);
-            if stripped_quotes == fence.list_quote_depth
-                && leading_spaces(after_quotes) >= fence.list_indent
-            {
-                (
-                    fence.list_quote_depth,
-                    fence.list_indent,
-                    strip_up_to_spaces(after_quotes, fence.list_indent),
-                )
-            } else {
-                (quote_depth, 0, after_containers)
-            }
-        } else {
-            (quote_depth, 0, after_containers)
-        };
+        let (outer_quotes, effective_indent, inner_quotes, candidate) =
+            resolve_opening_candidate(&self.prefix, fence.list_indent, fence.list_quote_depth);
         let Some((ch, count, rest)) = self.effective_fence_from_inner(candidate) else {
             return false;
         };
@@ -448,12 +458,13 @@ impl StreamingFenceLine {
             return false;
         }
         fence.list_indent = effective_indent;
-        fence.list_quote_depth = effective_quote_depth;
+        fence.list_quote_depth = outer_quotes;
         fence.open = Some(OpenFence {
             ch,
             len: count,
-            quote_depth: effective_quote_depth,
+            outer_quotes,
             list_indent: effective_indent,
+            inner_quotes,
         });
         true
     }
