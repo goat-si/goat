@@ -329,6 +329,52 @@ pub(super) fn delete_thread(tx: &Transaction<'_>, thread_id: &str) -> Result<()>
     Ok(())
 }
 
+/// Backfill `thread_lineage_state` from `cards.doc` for any rows that predate retention tracking
+/// so upgraded databases protect all existing forks, side chats, parents, and active runs.
+pub fn backfill_lineage_state_if_needed(conn: &mut Connection) -> Result<()> {
+    let missing: i64 = conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM cards c
+           WHERE NOT EXISTS (SELECT 1 FROM thread_lineage_state t WHERE t.thread_id = c.id)
+         )",
+        [],
+        |r| r.get(0),
+    )?;
+    if missing == 0 {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let to_backfill: Vec<(String, i64, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT c.id, c.active_run, c.doc FROM cards c
+             WHERE NOT EXISTS (SELECT 1 FROM thread_lineage_state t WHERE t.thread_id = c.id)",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.flatten().collect()
+    };
+    for (id, active_run, doc) in to_backfill {
+        let state = match doc.as_deref().and_then(crate::index::decode_doc) {
+            Some(file) => {
+                ThreadProtectionState::from_card_and_fold(&file.card, Some(&file.fold), active_run != 0)
+            }
+            None => ThreadProtectionState {
+                thread_id: id,
+                is_subagent: false,
+                active_run: active_run != 0,
+                parent_thread_id: None,
+                forked_from_thread_id: None,
+                side_chat_of_thread_id: None,
+                has_pending_transfer: false,
+                has_recording_ref: false,
+                updated_at_ms: 0,
+            },
+        };
+        upsert_lineage_state(&tx, &state)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Execute one atomic `BEGIN IMMEDIATE` `DELETE ... RETURNING` batch that re-verifies the entire
 /// `WITH RECURSIVE` protection graph under SQLite's write lock.
 pub fn prune_steps_batch(
@@ -355,6 +401,10 @@ pub fn prune_steps_batch(
                   OR has_recording_ref != 0
                   OR side_chat_of_thread_id IS NOT NULL
                UNION
+               -- Any thread with a durable dirty mark or active run in cards (append in flight).
+               SELECT id FROM cards
+               WHERE dirty != 0 OR active_run != 0
+               UNION
                -- Any thread directly referenced as a fork ancestor or side-chat owner.
                SELECT forked_from_thread_id FROM thread_lineage_state
                WHERE forked_from_thread_id IS NOT NULL
@@ -377,10 +427,6 @@ pub fn prune_steps_batch(
                FROM thread_lineage_state t
                JOIN protected_threads p ON t.thread_id = p.thread_id
                WHERE t.side_chat_of_thread_id IS NOT NULL
-               UNION
-               SELECT t.thread_id
-               FROM thread_lineage_state t
-               JOIN protected_threads p ON t.side_chat_of_thread_id = p.thread_id
              )
              DELETE FROM prunable_steps
              WHERE (thread_id, seq, item_id) IN (
@@ -562,6 +608,12 @@ mod tests {
             conn.execute("INSERT INTO thread_lineage_state (thread_id, is_subagent, active_run, has_pending_transfer, updated_at_ms) VALUES ('t-transfer', 0, 0, 1, ?1)", [now_ms - 25 * day_ms]).unwrap();
             conn.execute("INSERT INTO prunable_steps (thread_id, seq, item_id, step_kind, failed, has_recording_ref, blob_path, size_bytes, completed_at_ms) VALUES ('t-transfer', 1, 'xfer-step', 'reasoning', 0, 0, NULL, 1024, ?1)", [now_ms - 25 * day_ms]).unwrap();
         }
+        // Simulate upgraded DB: drop t-side-chat's lineage row so backfill_lineage_state_if_needed
+        // must reconstruct it from cards.doc before pruning (protecting t-side-owner).
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute("DELETE FROM thread_lineage_state WHERE thread_id = 't-side-chat'", []).unwrap();
+        }
         let policy = StepRetentionPolicy { thread_max_age: Duration::from_secs(14 * 86_400), subagent_max_age: Duration::from_secs(3 * 86_400), batch_limit: 64 };
         let report = store.prune_old_steps(&policy, now_ms, 8, &|| false).unwrap();
         let ids: Vec<&str> = report.pruned.iter().map(|s| s.item_id.as_str()).collect();
@@ -570,10 +622,14 @@ mod tests {
             assert!(!ids.contains(&kept), "{kept} must stay protected: {ids:?}");
         }
 
-        // Concurrent wake / fork vs retention BEGIN IMMEDIATE DELETE ... RETURNING race.
+        // Concurrent wake / fork / dirty-mark vs retention BEGIN IMMEDIATE DELETE ... RETURNING race.
         let race_db = dir.path().join("race.sqlite");
         let mut conn = Connection::open(&race_db).unwrap();
-        conn.execute_batch(&format!("PRAGMA journal_mode = WAL; {TABLES}")).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE cards (id TEXT PRIMARY KEY, dirty INTEGER NOT NULL DEFAULT 0, active_run INTEGER NOT NULL DEFAULT 0, doc TEXT);
+             {TABLES}"
+        )).unwrap();
         conn.execute("INSERT INTO thread_lineage_state (thread_id, updated_at_ms) VALUES ('t-wake', ?1), ('t-fork-target', ?1)", [now_ms - 30 * day_ms]).unwrap();
         conn.execute("INSERT INTO prunable_steps (thread_id, seq, item_id, step_kind, completed_at_ms) VALUES ('t-wake', 1, 'wake-step', 'tool_output', ?1), ('t-fork-target', 1, 'fork-step', 'reasoning', ?1)", [now_ms - 30 * day_ms]).unwrap();
         let barrier = Arc::new(Barrier::new(2));

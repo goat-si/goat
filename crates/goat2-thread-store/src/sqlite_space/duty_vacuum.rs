@@ -79,6 +79,56 @@ fn is_tolerated_cleanup_error(err: &rusqlite::Error) -> bool {
     }
 }
 
+/// Outcome of a single measured `PRAGMA incremental_vacuum` batch, allowing callers to drop
+/// in-process locks before sleeping `3x` `elapsed`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DutyCycledStepOutcome {
+    pub pages_freed: u32,
+    pub elapsed: Duration,
+    pub damaged_tolerated: bool,
+    pub completed: bool,
+    pub done: bool,
+}
+
+/// Run one measured `PRAGMA incremental_vacuum(batch_pages)` step without sleeping so callers
+/// holding an outer mutex can release it before resting.
+pub fn duty_cycled_vacuum_step(
+    conn: &Connection,
+    batch_pages: u32,
+) -> rusqlite::Result<DutyCycledStepOutcome> {
+    if batch_pages == 0 {
+        return Ok(DutyCycledStepOutcome { completed: true, done: true, ..Default::default() });
+    }
+    let space = match read_free_space(conn) {
+        Ok(space) => space,
+        Err(err) if is_tolerated_cleanup_error(&err) => {
+            return Ok(DutyCycledStepOutcome { damaged_tolerated: true, done: true, ..Default::default() });
+        }
+        Err(err) => return Err(err),
+    };
+    let excess = excess_pages(&space);
+    if excess == 0 {
+        return Ok(DutyCycledStepOutcome { completed: true, done: true, ..Default::default() });
+    }
+    let pages = excess.min(u64::from(batch_pages)) as u32;
+    let batch_start = Instant::now();
+    let freed = match incremental_vacuum(conn, pages) {
+        Ok(freed) => freed,
+        Err(err) if is_tolerated_cleanup_error(&err) => {
+            return Ok(DutyCycledStepOutcome { damaged_tolerated: true, done: true, ..Default::default() });
+        }
+        Err(err) => return Err(err),
+    };
+    let elapsed = batch_start.elapsed();
+    let (done, completed) = if freed == 0 || u64::from(freed) >= excess {
+        let remaining = read_free_space(conn).map_or(0, |s| excess_pages(&s));
+        (remaining == 0 || freed == 0, remaining == 0)
+    } else {
+        (false, false)
+    };
+    Ok(DutyCycledStepOutcome { pages_freed: freed, elapsed, damaged_tolerated: false, completed, done })
+}
+
 /// Run `PRAGMA incremental_vacuum(pages)` in measured batches, resting `config.rest_multiplier`
 /// times each batch duration (default `3x`, capping writer-lock occupancy at 25%) and tolerating
 /// damaged rows or transient lock contention without aborting cleanup.
@@ -107,46 +157,25 @@ pub fn duty_cycled_incremental_vacuum_with_sleeper(
         if stop() || started.elapsed() >= config.max_duration {
             break;
         }
-        let space = match read_free_space(conn) {
-            Ok(space) => space,
-            Err(err) if is_tolerated_cleanup_error(&err) => {
-                report.damaged_errors_tolerated = report.damaged_errors_tolerated.saturating_add(1);
-                break;
-            }
-            Err(err) => return Err(err),
-        };
-        let excess = excess_pages(&space);
-        if excess == 0 {
-            report.completed = true;
+        let step = duty_cycled_vacuum_step(conn, config.batch_pages)?;
+        if step.damaged_tolerated {
+            report.damaged_errors_tolerated = report.damaged_errors_tolerated.saturating_add(1);
             break;
         }
-        let pages = excess.min(u64::from(config.batch_pages)) as u32;
-        let batch_start = Instant::now();
-        let freed = match incremental_vacuum(conn, pages) {
-            Ok(freed) => freed,
-            Err(err) if is_tolerated_cleanup_error(&err) => {
-                report.damaged_errors_tolerated = report.damaged_errors_tolerated.saturating_add(1);
-                break;
-            }
-            Err(err) => return Err(err),
-        };
-        let batch_elapsed = batch_start.elapsed();
-        report.batches_run = report.batches_run.saturating_add(1);
-        report.pages_freed = report.pages_freed.saturating_add(u64::from(freed));
-        report.busy_time = report.busy_time.saturating_add(batch_elapsed);
-
-        if freed == 0 || u64::from(freed) >= excess {
-            let remaining = read_free_space(conn).map_or(0, |s| excess_pages(&s));
-            if remaining == 0 || freed == 0 {
-                report.completed = remaining == 0;
-                break;
-            }
+        if step.pages_freed > 0 || !step.done {
+            report.batches_run = report.batches_run.saturating_add(1);
+            report.pages_freed = report.pages_freed.saturating_add(u64::from(step.pages_freed));
+            report.busy_time = report.busy_time.saturating_add(step.elapsed);
         }
-
+        if step.done {
+            report.completed = step.completed;
+            break;
+        }
         if stop() {
             break;
         }
-        let rest = batch_elapsed
+        let rest = step
+            .elapsed
             .saturating_mul(config.rest_multiplier)
             .min(config.max_rest);
         if !rest.is_zero() {

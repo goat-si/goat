@@ -372,6 +372,12 @@ fn inject_event_log_id_into_json_bytes(
     if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
         return bytes;
     }
+    if trimmed.contains("\"eventLogId\"")
+        && let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && map.contains_key("eventLogId")
+    {
+        return bytes;
+    }
     let Ok(encoded_id) = serde_json::to_string(event_log_id) else {
         return bytes;
     };

@@ -606,8 +606,13 @@ async fn get_diagnostics(
     match app.host.diagnostics_snapshot(opts).await {
         Some(snapshot) => {
             let mut resp = axum::Json(snapshot).into_response();
-            if let Some(event_log_id) = app.host.store().event_log_id() {
+            let store = app.host.store();
+            if let Some(event_log_id) = store.event_log_id() {
                 crate::http_wire::attach_event_log_id(&mut resp, event_log_id);
+                resp.extensions_mut()
+                    .insert(crate::http_wire::SnapshotLineageGuard(Arc::new(
+                        move |client_id| store.holds_cursor(0, client_id),
+                    )));
             }
             resp
         }

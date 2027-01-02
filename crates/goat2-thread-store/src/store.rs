@@ -312,13 +312,17 @@ impl Shared {
     /// cardSeq.
     fn put(&mut self, card: &mut ThreadCard, fold: &Fold, publish: bool) {
         card.children = self.counts_for(&card.id);
-        let lineage_changed = self.cards.get(&card.id).is_some_and(|held| {
-            held.parent != card.parent
-                || held.forked_from != card.forked_from
-                || held.side_chat_of != card.side_chat_of
-                || held.launched_by != card.launched_by
-                || held.kind != card.kind
-        });
+        let lineage_changed = match self.cards.get(&card.id) {
+            Some(held) => {
+                held.parent != card.parent
+                    || held.forked_from != card.forked_from
+                    || held.side_chat_of != card.side_chat_of
+                    || held.launched_by != card.launched_by
+                    || held.kind != card.kind
+            }
+            // A newly appearing card may complete a previously missing ancestor link.
+            None => !self.lineage_cache.is_empty(),
+        };
         if lineage_changed {
             self.lineage_cache.clear();
         }

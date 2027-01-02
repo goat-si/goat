@@ -406,14 +406,14 @@ impl Index {
         Ok(busy == 0)
     }
 
-    /// Duty-cycled incremental vacuum (resting 3x batch duration to cap writer-lock occupancy at 25%).
-    pub fn idle_reclaim_duty_cycled(
-        &self,
-        config: crate::sqlite_space::DutyCycledVacuumConfig,
-        stop: &dyn Fn() -> bool,
-    ) -> crate::sqlite_space::DutyCycledVacuumReport {
-        crate::sqlite_space::duty_cycled_incremental_vacuum(&self.conn, config, stop)
-            .unwrap_or_default()
+    /// Run one measured `PRAGMA incremental_vacuum` step so the store can drop its mutex while resting.
+    pub fn idle_reclaim_step(&self, batch_pages: u32) -> crate::sqlite_space::DutyCycledStepOutcome {
+        crate::sqlite_space::duty_cycled_vacuum_step(&self.conn, batch_pages).unwrap_or(
+            crate::sqlite_space::DutyCycledStepOutcome {
+                done: true,
+                ..Default::default()
+            },
+        )
     }
 
     /// Record a new host boot in `event_log_runs` and compute per-boot sequence upper bounds.
@@ -447,15 +447,18 @@ impl Index {
         self.staged_steps.extend(steps);
     }
 
-    /// Prune eligible completed steps under recursive protection inside `DELETE ... RETURNING` txns.
-    pub fn prune_steps(
+    /// Backfill `thread_lineage_state` from `cards` once for upgraded databases before pruning.
+    pub fn backfill_lineage_state_if_needed(&mut self) -> Result<()> {
+        step_retention::backfill_lineage_state_if_needed(&mut self.conn)
+    }
+
+    /// Execute one atomic `BEGIN IMMEDIATE` `DELETE ... RETURNING` retention batch.
+    pub fn prune_steps_batch(
         &mut self,
         policy: &step_retention::StepRetentionPolicy,
         now_ms: i64,
-        max_batches: u32,
-        stop: &dyn Fn() -> bool,
-    ) -> Result<step_retention::StepRetentionReport> {
-        step_retention::prune_steps(&mut self.conn, policy, now_ms, max_batches, stop)
+    ) -> Result<(Vec<step_retention::PrunedStep>, u32)> {
+        step_retention::prune_steps_batch(&mut self.conn, policy, now_ms)
     }
 
     /// Run `truncate_wal_if_idle` on the index connection (used during shutdown drain).

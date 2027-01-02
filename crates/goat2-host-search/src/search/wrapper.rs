@@ -935,31 +935,19 @@ impl ThreadStore for SearchingStore {
             .update_repository_metadata(id, repository_key, root_commit_sha, checkout)
     }
 
-    fn index_complete(&self) -> bool {
-        self.inner.index_complete()
-    }
-
-    fn flush(&self) -> StoreResult<()> {
-        self.inner.flush()
-    }
-
-    fn set_flush_waker(&self, waker: crate::store::StoreFlushWaker) -> bool {
-        self.inner.set_flush_waker(waker)
-    }
-
-    // Cold storage changes no line or blob a read returns, so the search index has nothing to
-    // follow; forwarded so the host's store is never the trait's empty default.
-    fn cold_candidates(&self, policy: &crate::store::ColdPolicy) -> Vec<ThreadId> {
-        self.inner.cold_candidates(policy)
-    }
-
-    fn compact_cold_thread(
-        &self,
-        id: &ThreadId,
-        policy: &crate::store::ColdPolicy,
-    ) -> StoreResult<crate::store::ColdReport> {
-        self.inner.compact_cold_thread(id, policy)
-    }
+    fn index_complete(&self) -> bool { self.inner.index_complete() }
+    fn flush(&self) -> StoreResult<()> { self.inner.flush() }
+    fn set_flush_waker(&self, waker: crate::store::StoreFlushWaker) -> bool { self.inner.set_flush_waker(waker) }
+    // Cold storage changes no line or blob a read returns; forwarded so the host never hits empty defaults.
+    fn cold_candidates(&self, policy: &crate::store::ColdPolicy) -> Vec<ThreadId> { self.inner.cold_candidates(policy) }
+    fn compact_cold_thread(&self, id: &ThreadId, policy: &crate::store::ColdPolicy) -> StoreResult<crate::store::ColdReport> { self.inner.compact_cold_thread(id, policy) }
+    fn event_log_id(&self) -> Option<String> { self.inner.event_log_id() }
+    fn holds_cursor(&self, sequence: u64, event_log_id: Option<&str>) -> bool { self.inner.holds_cursor(sequence, event_log_id) }
+    fn holds_thread_cursor(&self, id: &ThreadId, sequence: u64, event_log_id: Option<&str>) -> bool { self.inner.holds_thread_cursor(id, sequence, event_log_id) }
+    fn cards_after_with_event_log(&self, after: Option<&goat2_contracts::CardCursor>, event_log_id: Option<&str>) -> crate::store::CardsAfter { self.inner.cards_after_with_event_log(after, event_log_id) }
+    fn thread_lineage(&self, id: &ThreadId) -> Option<crate::store::ThreadLineage> { self.inner.thread_lineage(id) }
+    fn prune_old_steps(&self, policy: &crate::store::StepRetentionPolicy, now_ms: i64, max_batches: u32, stop: &dyn Fn() -> bool) -> StoreResult<crate::store::StepRetentionReport> { self.inner.prune_old_steps(policy, now_ms, max_batches, stop) }
+    fn drain_write_pipeline(&self, budget: std::time::Duration) -> crate::store::DrainReport { self.inner.drain_write_pipeline(budget) }
 }
 
 /// One search on a blocking thread (the index reads SQLite), for every caller: the UI's
@@ -981,5 +969,24 @@ pub async fn catch_up_at_start(index: Arc<SearchIndex>, store: Arc<dyn ThreadSto
         Ok(Ok(report)) => tracing::info!(?report, "search index caught up"),
         Ok(Err(why)) => tracing::warn!(%why, "search index catch-up failed"),
         Err(why) => tracing::warn!(%why, "search index catch-up stopped"),
+    }
+}
+
+#[cfg(test)]
+mod lineage_forwarding_tests {
+    use super::*;
+    use crate::store::LaneAStore;
+
+    #[test]
+    fn searching_store_forwards_event_log_lineage_and_rejects_ghost_event_log_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let lane = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let idx = SearchIndex::open(dir.path()).unwrap();
+        let wrapped: Arc<dyn ThreadStore> = Arc::new(SearchingStore::new(lane.clone(), idx));
+        let boot_id = wrapped.event_log_id().expect("SearchingStore must forward event_log_id");
+        assert_eq!(boot_id, lane.event_log_id().unwrap());
+        assert!(wrapped.holds_cursor(0, Some(&boot_id)));
+        assert!(!wrapped.holds_cursor(0, Some("deadbeefdeadbeef")));
+        assert!(wrapped.drain_write_pipeline(std::time::Duration::from_secs(1)).completed_in_budget);
     }
 }

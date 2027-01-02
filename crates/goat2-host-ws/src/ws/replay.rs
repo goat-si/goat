@@ -750,14 +750,14 @@ pub(super) fn replay_once(
             reset = Some(ResetReason::EpochChanged);
             None
         }
+        Some(cursor) if reset.is_none() && cursor.seq > last => {
+            reset = Some(ResetReason::InvalidCursor);
+            None
+        }
         Some(cursor)
             if reset.is_none() && !store.holds_thread_cursor(id, cursor.seq, event_log_id) =>
         {
             reset = Some(ResetReason::EpochChanged);
-            None
-        }
-        Some(cursor) if reset.is_none() && cursor.seq > last => {
-            reset = Some(ResetReason::InvalidCursor);
             None
         }
         Some(cursor) if reset.is_none() => Some(cursor.seq),

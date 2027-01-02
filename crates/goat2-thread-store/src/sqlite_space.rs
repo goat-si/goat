@@ -18,9 +18,9 @@ mod duty_vacuum;
 mod fts_heal;
 pub use duty_vacuum::{
     DUTY_VACUUM_BATCH_PAGES, DUTY_VACUUM_MAX_BATCHES, DUTY_VACUUM_MAX_DURATION,
-    DUTY_VACUUM_MAX_REST, DUTY_VACUUM_REST_MULTIPLIER, DutyCycledVacuumConfig,
-    DutyCycledVacuumReport, duty_cycled_incremental_vacuum,
-    duty_cycled_incremental_vacuum_with_sleeper, resolve_sqlite_wal_path,
+    DUTY_VACUUM_MAX_REST, DUTY_VACUUM_REST_MULTIPLIER, DutyCycledStepOutcome,
+    DutyCycledVacuumConfig, DutyCycledVacuumReport, duty_cycled_incremental_vacuum,
+    duty_cycled_incremental_vacuum_with_sleeper, duty_cycled_vacuum_step, resolve_sqlite_wal_path,
 };
 pub use fts_heal::{FtsCheck, FtsHealth, heal_fts, is_damage};
 
