@@ -17,12 +17,13 @@ type KeyListener = (event: Electron.Event, input: Electron.Input) => void;
 
 /**
  * Quit, Hide, Hide Others and Minimize belong to the whole app, so they are taken before a website gets the key. The menu of the app gets
- * a key only after the website, which can keep it for itself.
+ * a key only after the website, which can keep it for itself. `isForApp` has to say no while an agent sends input to the page, because
+ * in a popup its keys come here, too. A press of the person in that moment goes where it did without this.
  */
 export const withAppShortcuts = (d: AppShortcutDeps, isForApp: (input: Electron.Input) => boolean, next: KeyListener): KeyListener =>
   (event, input) => {
     const action = d.platform === "darwin" ? actionOf(input) : undefined;
-    if (!action || !isForApp(input)) return next(event, input);
+    if (!action || !d.sendAppAction || !isForApp(input)) return next(event, input);
     event.preventDefault();
-    if (!input.isAutoRepeat) d.sendAppAction?.(action);
+    if (!input.isAutoRepeat) d.sendAppAction(action);
   };

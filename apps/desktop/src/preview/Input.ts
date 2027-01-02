@@ -619,8 +619,9 @@ export const createGuestInput = (deps: {
       } catch {
       }
     };
-    const beforeInput = withAppShortcuts(port, (input) => !isAgentInjectingInput(tabId) && holdsKeyboardFocus(wc) && !forwardedCommandOf(input), (event, input) => {
-      // Only local keyboard events hit before-input-event (agent CDP/widget input bypasses it).
+    // A popup has no window of GOAT that could get a forwarded shortcut.
+    const beforeInput = withAppShortcuts(port, (input) => !isAgentInjectingInput(tabId) && holdsKeyboardFocus(wc) && !(wc.hostWebContents && forwardedCommandOf(input)), (event, input) => {
+      // In a tab the keys of an agent do not come here. In a popup those of the debugger do.
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
         const host = wc.hostWebContents;

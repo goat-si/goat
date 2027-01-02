@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it, mock, type TestContext } from "node:test";
 import { calls, makeListenedWebContents, makeTestHostWebContents, makeTestPort } from "../test-fixtures/previewTestkit.ts";
+import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { AGENT_INPUT_ECHO_TTL_MS as ttl, AGENT_INPUT_RELEASE_GRACE_MS as grace, createGuestInput } from "./Input.ts";
 import { HUMAN_INPUT_CHANNEL } from "./GuestProtocol.ts";
 import { state } from "./automation/testing/automationPorts.test.harness.ts";
 import { createTabStore } from "./TabLife.ts";
 
 const pointer = (x: number, y = x) => ({ kind: "pointer", x, y, button: 0 } as const);
-function setup(t: TestContext, mode: "keys" | "echo" | "background" | "popup", platform: NodeJS.Platform = "darwin") {
+function setup(t: TestContext, mode: "keys" | "shielded" | "echo" | "background" | "popup", platform: NodeJS.Platform = "darwin") {
   const { port, clock, setFromId } = makeTestPort(platform);
   const store = createTabStore(port);
   const controllers: string[] = [];
@@ -16,7 +17,8 @@ function setup(t: TestContext, mode: "keys" | "echo" | "background" | "popup", p
   const wallNow = () => 1_700_000_000_000 + (clock.now() - start);
   const appActions: string[] = [];
   const guestPort = { ...port, windowInBackground: () => background.value, sendAppAction: (action: string) => { appActions.push(action); } };
-  const input = createGuestInput({ port: guestPort, store, ...(mode === "echo" && { wallNow }) });
+  const keyboardShield = { shields: () => true, isHeldByAgent: () => true, forget: () => undefined } as unknown as AgentKeyboardShield;
+  const input = createGuestInput({ port: guestPort, store, ...(mode === "echo" && { wallNow }), ...(mode === "shielded" && { keyboardShield }) });
   const host = makeTestHostWebContents();
   const { webContents: wc, listeners, ipcListeners } = makeListenedWebContents();
   wc.hostWebContents = host;
@@ -67,15 +69,24 @@ describe("preview guest hard reload chord", () => {
   });
   it("takes Quit, Hide, Hide Others and Minimize of macOS before the website, but not from an agent", async t => {
     const key = { type: "keyDown", key: "q", code: "", meta: true, control: false, shift: false, alt: false, isAutoRepeat: false };
-    const { input, wc, fire, appActions } = setup(t, "keys");
+    const { input, wc, host, fire, appActions } = setup(t, "keys");
     const press = (over: Partial<Electron.Input>) => fire("before-input-event", { ...key, ...over });
     const option = { alt: true, key: "˙", code: "KeyH" };
     for (const over of [{}, { key: "h" }, option, { key: "m" }, { key: "h", isAutoRepeat: true }]) assert.equal(press(over), 1);
     for (const over of [{ key: "b" }, { key: "M", shift: true }, { control: true }, { ...option, code: "KeyQ" }]) assert.equal(press(over), 0);
     await input.withAgentInputInjection("tab", async () => press({}));
+    // A forwarded shortcut of the person on the same key comes first, but not in a popup, which cannot forward it.
+    input.setForwardedShortcuts([{ command: "sidebar.toggle", shortcut: { key: "m", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, modKey: true } }]);
+    press({ key: "m" });
+    assert.equal(host.send.mock.callCount(), 1);
+    Object.assign(wc, { hostWebContents: undefined });
+    press({ key: "m" });
     Object.assign(wc, { focusedFrame: null });
     press({});
-    assert.deepEqual(appActions, ["terminate:", "hide:", "hideOtherApplications:", "performMiniaturize:"]);
+    assert.deepEqual(appActions, ["terminate:", "hide:", "hideOtherApplications:", "performMiniaturize:", "performMiniaturize:"]);
+    const heldByAgent = setup(t, "shielded");
+    heldByAgent.fire("before-input-event", key);
+    assert.deepEqual(heldByAgent.appActions, ["terminate:"]);
     const linux = setup(t, "keys", "linux");
     linux.fire("before-input-event", { ...key, meta: false, control: true });
     assert.deepEqual(linux.appActions, []);
