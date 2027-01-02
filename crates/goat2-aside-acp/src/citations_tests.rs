@@ -239,3 +239,97 @@ fn cgate_regressions_unclosed_tag_newlines_escaped_backticks_and_trailing_backsl
         "[C:\\\\](https://example.com/win)"
     );
 }
+
+#[test]
+fn normalizes_pua_citation_markers_across_splits_and_preserves_code_and_malformed() {
+    let input = concat!(
+        "Fact one\u{E200}cite\u{E202}turn0search0\u{E201}. ",
+        "Multi\u{E200}cite\u{E202}turn0search0\u{E202}turn0news1\u{E201} ",
+        "Empty\u{E200}cite\u{E201} ",
+        "Adj\u{E200}cite\u{E202}r1\u{E201}\u{E200}cite\u{E202}r2\u{E201}! ",
+        "Code `\u{E200}cite\u{E202}keep_inline\u{E201}` ",
+        "Other \u{E200}entity\u{E202}keep_other\u{E201}\n",
+        "```txt\n\u{E200}cite\u{E202}keep_fence\u{E201}\n```\n",
+        "Unclosed \u{E200}cite\u{E202}tail"
+    );
+    let expected = concat!(
+        "Fact one. ",
+        "Multi ",
+        "Empty ",
+        "Adj! ",
+        "Code `\u{E200}cite\u{E202}keep_inline\u{E201}` ",
+        "Other \u{E200}entity\u{E202}keep_other\u{E201}\n",
+        "```txt\n\u{E200}cite\u{E202}keep_fence\u{E201}\n```\n",
+        "Unclosed \u{E200}cite\u{E202}tail"
+    );
+    assert_eq!(run_whole(input), expected);
+    assert_eq!(run_by_chars(input, None), expected);
+    assert_eq!(run_by_single_bytes(input, None), expected);
+
+    // Newline inside PUA marker aborts losslessly; second PUA marker recovers.
+    let broken =
+        "A\u{E200}cite\u{E202}bad\nB\u{E200}cite\u{E202}bad2\u{E200}cite\u{E202}ok\u{E201}C";
+    let broken_expected = "A\u{E200}cite\u{E202}bad\nB\u{E200}cite\u{E202}bad2C";
+    assert_eq!(run_whole(broken), broken_expected);
+    assert_eq!(run_by_chars(broken, None), broken_expected);
+    assert_eq!(run_by_single_bytes(broken, None), broken_expected);
+}
+
+#[test]
+fn unwraps_quote_wrappers_including_nested_inside_resolved_citation_and_preserves_code() {
+    let payload = json!({ "citations": { "r1": "https://example.com/doc" } });
+    let input = concat!(
+        "He said <quote>exact words</quote> and ",
+        "<QUOTE source=\"s1\">loud</QUOTE> ",
+        "<antml:quote>ns</antml:quote><quote/> ",
+        "<citation refs=\"r1\"><quote>linked quote</quote></citation> ",
+        "inline `<quote>keep1</quote>`\n",
+        "~~~md\n<quote>keep2</quote>\n~~~"
+    );
+    let expected = concat!(
+        "He said exact words and ",
+        "loud ",
+        "ns ",
+        "[linked quote](https://example.com/doc) ",
+        "inline `<quote>keep1</quote>`\n",
+        "~~~md\n<quote>keep2</quote>\n~~~"
+    );
+    let mut filter = CitationStreamFilter::default();
+    filter.ingest_value(&payload);
+    let mut whole = filter.push(input);
+    whole.push_str(&filter.finish());
+    assert_eq!(whole, expected);
+    assert_eq!(run_by_chars(input, Some(&payload)), expected);
+    assert_eq!(run_by_single_bytes(input, Some(&payload)), expected);
+}
+
+#[test]
+fn strips_zero_width_chars_inside_citation_and_quote_delimiters_only_outside_code() {
+    let payload = json!({ "citations": { "ref1": "https://example.com/zw" } });
+    let input = concat!(
+        "<\u{200B}cit\u{200C}ation re\u{200D}fs=\"ref\u{2060}1\"\u{FEFF}>",
+        "<\u{200B}qu\u{200D}ote\u{FEFF}>linked</\u{200B}qu\u{2060}ote\u{FEFF}>",
+        "</\u{200C}cit\u{200B}ation\u{2060} > ",
+        "<\u{FEFF}cite/\u{200B}>",
+        "pua\u{E200}\u{200B}ci\u{200D}te\u{FEFF}\u{E202}turn0search0\u{2060}\u{E201} ",
+        "emoji \u{1F468}\u{200D}\u{1F4BB} ",
+        "other <\u{200B}div>keep</\u{200B}div> ",
+        "inline `<\u{200B}citation refs=\"x\">code</\u{200B}citation>`\n",
+        "```xml\n<\u{200B}quote\u{FEFF}>fenced</\u{200D}quote>\n```"
+    );
+    let expected = concat!(
+        "[linked](https://example.com/zw) ",
+        "pua ",
+        "emoji \u{1F468}\u{200D}\u{1F4BB} ",
+        "other <\u{200B}div>keep</\u{200B}div> ",
+        "inline `<\u{200B}citation refs=\"x\">code</\u{200B}citation>`\n",
+        "```xml\n<\u{200B}quote\u{FEFF}>fenced</\u{200D}quote>\n```"
+    );
+    let mut filter = CitationStreamFilter::default();
+    filter.ingest_value(&payload);
+    let mut whole = filter.push(input);
+    whole.push_str(&filter.finish());
+    assert_eq!(whole, expected);
+    assert_eq!(run_by_chars(input, Some(&payload)), expected);
+    assert_eq!(run_by_single_bytes(input, Some(&payload)), expected);
+}

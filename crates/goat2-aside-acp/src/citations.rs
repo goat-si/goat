@@ -1,129 +1,43 @@
-//! Streaming-safe, code-aware filter for Aside / Anthropic inline XML citation tags
-//! (`<citation ...>`, `<cite ...>`, `<antml:citation ...>`, `<antml:cite ...>`).
+//! Streaming-safe, code-aware filter for Aside inline citation/quote markers:
+//! - XML citation tags (`<citation ...>`, `<cite ...>`, `<antml:citation ...>`, `<antml:cite ...>`)
+//! - `<quote>` / `<antml:quote>` wrappers
+//! - Private-use-area citation markers (`\u{E200}cite\u{E202}...\u{E201}`)
+//! - Zero-width characters (`\u{200B}`-`\u{200D}`, `\u{2060}`, `\u{FEFF}`) injected inside
+//!   citation/quote tag delimiters outside Markdown code blocks.
 //!
-//! - Unwraps `<citation ...>inner</citation>` -> `inner` and drops self-closing `<citation .../>`.
+//! - Unwraps `<citation ...>inner</citation>` -> `inner`, unwraps `<quote>inner</quote>` -> `inner`,
+//!   and drops self-closing citation/quote tags and PUA citation markers cleanly.
 //! - When Aside emits safe `http(s)://` URL metadata for a referenced ID (e.g. in `toolResult` or
 //!   message `citations` / `sources` / `results` metadata, or directly via `url=`/`href=`), wraps
 //!   bounded single-line inner text as a safe Markdown link `[inner](url)` without breaking nested
 //!   Markdown links or Korean particles.
 //! - Preserves fenced code blocks (` ``` ` / `~~~`), inline code spans (`` `...` ``), backslash
-//!   escapes (`\<...`), ordinary `<` comparisons / HTML / autolinks, and multibyte UTF-8 across
-//!   arbitrary chunk splits.
-//! - Flushes any unclosed or malformed tag buffer verbatim on `finish()` so zero text is ever lost.
-
-use std::collections::HashMap;
+//!   escapes (`\<...`), ordinary `<` comparisons / HTML / autolinks, prose ZWJ emojis, and
+//!   multibyte UTF-8 across arbitrary chunk splits.
+//! - Flushes any unclosed or malformed tag/PUA buffer verbatim on `finish()` so zero text is lost.
 
 use serde_json::Value;
-use url::Url;
+
+#[path = "citations_format.rs"]
+mod format;
+use format::{
+    CitationCatalog, format_citation_link, inner_has_nested_link, parse_tag_attributes,
+    validate_http_url,
+};
 
 const CITATION_TAGS: [&str; 4] = ["citation", "cite", "antml:citation", "antml:cite"];
+const QUOTE_TAGS: [&str; 2] = ["quote", "antml:quote"];
+const PUA_START: char = '\u{E200}';
+const PUA_END: char = '\u{E201}';
+const PUA_SEP: char = '\u{E202}';
 const MAX_TAG_BYTES: usize = 4096;
 const MAX_RUN_HOLD: usize = 64;
 const MAX_LINK_CAPTURE_BYTES: usize = 512;
-const MAX_CATALOG_ENTRIES: usize = 256;
-const MAX_JSON_DEPTH: usize = 8;
-const MAX_URL_BYTES: usize = 2048;
-const MAX_REF_ID_BYTES: usize = 128;
-const MAX_EMBEDDED_JSON_BYTES: usize = 512 * 1024;
 
-/// Per-turn catalog mapping citation reference IDs to validated `http(s)://` URLs.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct CitationCatalog {
-    urls: HashMap<String, String>,
-}
-
-impl CitationCatalog {
-    /// Inspect a JSON payload (e.g. `toolResult` or `assistant` message) for safe ref-ID -> URL
-    /// pairs, including JSON encoded inside `content[].text`.
-    pub(crate) fn ingest_value(&mut self, value: &Value) {
-        self.walk_value(value, 0);
-    }
-
-    /// Resolve the first matching ref ID in a comma/whitespace-separated `refs` list.
-    pub(crate) fn resolve_refs(&self, refs: &str) -> Option<&str> {
-        for raw_id in refs.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
-            let id = raw_id.trim();
-            if id.is_empty() {
-                continue;
-            }
-            if let Some(url) = self.urls.get(id) {
-                return Some(url.as_str());
-            }
-        }
-        None
-    }
-
-    fn insert(&mut self, id: &str, raw_url: &str) {
-        if self.urls.len() >= MAX_CATALOG_ENTRIES {
-            return;
-        }
-        let Some(clean_id) = sanitize_ref_id(id) else {
-            return;
-        };
-        let Some(clean_url) = validate_http_url(raw_url) else {
-            return;
-        };
-        self.urls.entry(clean_id.to_owned()).or_insert(clean_url);
-    }
-
-    fn walk_value(&mut self, value: &Value, depth: usize) {
-        if depth > MAX_JSON_DEPTH || self.urls.len() >= MAX_CATALOG_ENTRIES {
-            return;
-        }
-        match value {
-            Value::Array(items) => {
-                for item in items {
-                    self.walk_value(item, depth + 1);
-                }
-            }
-            Value::Object(map) => {
-                let id = ["id", "ref", "refId", "citationId", "sourceId", "key"]
-                    .iter()
-                    .find_map(|k| map.get(*k).and_then(Value::as_str));
-                let url = ["url", "href", "uri", "link", "sourceUrl"]
-                    .iter()
-                    .find_map(|k| map.get(*k).and_then(Value::as_str));
-                if let (Some(id), Some(url)) = (id, url) {
-                    self.insert(id, url);
-                }
-
-                // Map-shaped citation dictionaries: `{ "citations": { "<id>": "https://..." | { "url": "..." } } }`.
-                for container_key in ["citations", "sources", "references", "refs"] {
-                    if let Some(Value::Object(entries)) = map.get(container_key) {
-                        for (entry_key, entry_val) in entries {
-                            if let Some(raw_url) = entry_val.as_str() {
-                                self.insert(entry_key, raw_url);
-                            } else if let Some(raw_url) = entry_val.as_object().and_then(|o| {
-                                ["url", "href", "uri", "link", "sourceUrl"]
-                                    .iter()
-                                    .find_map(|k| o.get(*k).and_then(Value::as_str))
-                            }) {
-                                self.insert(entry_key, raw_url);
-                            }
-                        }
-                    }
-                }
-
-                // Search/browse tool results often serialize JSON into `content[].text`.
-                if let Some(text) = map.get("text").and_then(Value::as_str) {
-                    let trimmed = text.trim();
-                    if trimmed.len() <= MAX_EMBEDDED_JSON_BYTES
-                        && (trimmed.starts_with('{') || trimmed.starts_with('['))
-                        && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
-                    {
-                        self.walk_value(&parsed, depth + 1);
-                    }
-                }
-
-                for child in map.values() {
-                    if child.is_object() || child.is_array() {
-                        self.walk_value(child, depth + 1);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagKind {
+    Citation(&'static str),
+    Quote,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +84,12 @@ enum TagPhase {
     ClosingWs,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PuaPhase {
+    Family,
+    Body,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveCitation {
     None,
@@ -191,9 +111,18 @@ pub(crate) struct CitationStreamFilter {
     trailing_backslashes: usize,
     /// Contiguous backtick or line-start tilde run held briefly to get its exact length across chunks.
     pending_run: Option<(char, usize)>,
-    /// Candidate `<citation...` or `</citation...` buffer.
+    /// Raw candidate `<citation...` / `<quote...` / `</...` buffer for lossless abort/flush.
     tag_buf: String,
+    /// Zero-width-stripped candidate tag name matching [CITATION_TAGS] or [QUOTE_TAGS].
+    tag_name_clean: String,
+    /// Byte offset inside `tag_buf` where opening tag attributes begin.
+    tag_attrs_start: Option<usize>,
     tag_phase: Option<TagPhase>,
+    /// Raw candidate `\u{E200}cite\u{E202}...\u{E201}` buffer for lossless abort/flush.
+    pua_buf: String,
+    /// Zero-width-stripped family token after `\u{E200}`.
+    pua_family_clean: String,
+    pua_phase: Option<PuaPhase>,
     active_citation: ActiveCitation,
 }
 
@@ -207,7 +136,12 @@ impl Default for CitationStreamFilter {
             trailing_backslashes: 0,
             pending_run: None,
             tag_buf: String::new(),
+            tag_name_clean: String::new(),
+            tag_attrs_start: None,
             tag_phase: None,
+            pua_buf: String::new(),
+            pua_family_clean: String::new(),
+            pua_phase: None,
             active_citation: ActiveCitation::None,
         }
     }
@@ -236,7 +170,12 @@ impl CitationStreamFilter {
         self.flush_pending_run(&mut out);
         if self.tag_phase.is_some() {
             let pending = std::mem::take(&mut self.tag_buf);
-            self.tag_phase = None;
+            self.reset_tag_state();
+            self.emit_prose_str(&pending, &mut out);
+        }
+        if self.pua_phase.is_some() {
+            let pending = std::mem::take(&mut self.pua_buf);
+            self.reset_pua_state();
             self.emit_prose_str(&pending, &mut out);
         }
         self.abort_link_capture(&mut out);
@@ -248,9 +187,12 @@ impl CitationStreamFilter {
     }
 
     fn feed_char(&mut self, ch: char, out: &mut String) {
-        // Inside an active tag candidate, characters belong to the tag parser (not Markdown code).
         if self.tag_phase.is_some() {
             self.feed_tag_char(ch, out);
+            return;
+        }
+        if self.pua_phase.is_some() {
+            self.feed_pua_char(ch, out);
             return;
         }
 
@@ -399,7 +341,18 @@ impl CitationStreamFilter {
             self.at_line_start = false;
             self.tag_buf.clear();
             self.tag_buf.push('<');
+            self.tag_name_clean.clear();
+            self.tag_attrs_start = None;
             self.tag_phase = Some(TagPhase::AfterLt { escaped });
+            return;
+        }
+        if ch == PUA_START {
+            self.trailing_backslashes = 0;
+            self.at_line_start = false;
+            self.pua_buf.clear();
+            self.pua_buf.push(PUA_START);
+            self.pua_family_clean.clear();
+            self.pua_phase = Some(PuaPhase::Family);
             return;
         }
 
@@ -488,17 +441,79 @@ impl CitationStreamFilter {
         }
     }
 
+    fn feed_pua_char(&mut self, ch: char, out: &mut String) {
+        let Some(phase) = self.pua_phase else {
+            return;
+        };
+        if ch == '\n' || ch == '\r' || self.pua_buf.len() + ch.len_utf8() > MAX_TAG_BYTES {
+            self.abort_pua_and_replay(ch, out);
+            return;
+        }
+        match phase {
+            PuaPhase::Family => {
+                if is_zero_width(ch) {
+                    self.pua_buf.push(ch);
+                } else if ch == PUA_SEP {
+                    if self.pua_family_clean.eq_ignore_ascii_case("cite") {
+                        self.pua_buf.push(ch);
+                        self.pua_phase = Some(PuaPhase::Body);
+                    } else {
+                        self.abort_pua_and_replay(ch, out);
+                    }
+                } else if ch == PUA_END {
+                    if self.pua_family_clean.eq_ignore_ascii_case("cite") {
+                        self.reset_pua_state();
+                    } else {
+                        self.abort_pua_and_replay(ch, out);
+                    }
+                } else if ch.is_ascii_alphabetic() {
+                    self.pua_buf.push(ch);
+                    self.pua_family_clean.push(ch);
+                    if self.pua_family_clean.len() > 4
+                        || !"cite"[..self.pua_family_clean.len()]
+                            .eq_ignore_ascii_case(&self.pua_family_clean)
+                    {
+                        self.abort_pua(out);
+                    }
+                } else {
+                    self.abort_pua_and_replay(ch, out);
+                }
+            }
+            PuaPhase::Body => {
+                if ch == PUA_END {
+                    self.reset_pua_state();
+                } else if ch == PUA_START {
+                    self.abort_pua_and_replay(ch, out);
+                } else {
+                    self.pua_buf.push(ch);
+                }
+            }
+        }
+    }
+
     fn feed_tag_char(&mut self, ch: char, out: &mut String) {
         let Some(phase) = self.tag_phase else {
             return;
         };
+        if !matches!(phase, TagPhase::Attrs { .. })
+            && is_zero_width(ch)
+            && self.tag_buf.len() + ch.len_utf8() <= MAX_TAG_BYTES
+        {
+            self.tag_buf.push(ch);
+            return;
+        }
         match phase {
             TagPhase::AfterLt { escaped } => {
-                if ch == '/' {
+                if ch == '/' && self.tag_buf.len() < MAX_TAG_BYTES {
                     self.tag_buf.push('/');
                     self.tag_phase = Some(TagPhase::ClosingName);
-                } else if !escaped && is_tag_name_char(ch) && is_citation_prefix(&ch.to_string()) {
+                } else if !escaped
+                    && is_tag_name_char(ch)
+                    && is_tag_prefix(&ch.to_string())
+                    && self.tag_buf.len() + ch.len_utf8() <= MAX_TAG_BYTES
+                {
                     self.tag_buf.push(ch);
+                    self.tag_name_clean.push(ch);
                     self.tag_phase = Some(TagPhase::OpeningName);
                 } else {
                     self.abort_tag_and_replay(ch, out);
@@ -506,18 +521,23 @@ impl CitationStreamFilter {
             }
             TagPhase::OpeningName => {
                 if is_tag_name_char(ch) {
+                    if self.tag_buf.len() + ch.len_utf8() > MAX_TAG_BYTES {
+                        self.abort_tag_and_replay(ch, out);
+                        return;
+                    }
                     self.tag_buf.push(ch);
-                    let name = &self.tag_buf[1..];
-                    if !is_citation_prefix(name) {
+                    self.tag_name_clean.push(ch);
+                    if !is_tag_prefix(&self.tag_name_clean) {
                         self.abort_tag(out);
                     }
-                } else if matched_citation_name(&self.tag_buf[1..]).is_some() {
+                } else if matched_tag(&self.tag_name_clean).is_some() {
                     if ch == '>' {
                         self.complete_opening_tag(out);
-                    } else if ch == '/' {
+                    } else if ch == '/' && self.tag_buf.len() < MAX_TAG_BYTES {
                         self.tag_buf.push('/');
                         self.tag_phase = Some(TagPhase::SelfClosingSlash);
-                    } else if is_inline_ws(ch) {
+                    } else if is_inline_ws(ch) && self.tag_buf.len() < MAX_TAG_BYTES {
+                        self.tag_attrs_start = Some(self.tag_buf.len());
                         self.tag_buf.push(ch);
                         self.tag_phase = Some(TagPhase::Attrs { quote: None });
                     } else {
@@ -529,9 +549,7 @@ impl CitationStreamFilter {
             }
             TagPhase::SelfClosingSlash => {
                 if ch == '>' {
-                    // Self-closing citation tag `<citation .../>`: drop cleanly.
-                    self.tag_buf.clear();
-                    self.tag_phase = None;
+                    self.reset_tag_state();
                 } else {
                     self.abort_tag_and_replay(ch, out);
                 }
@@ -562,15 +580,19 @@ impl CitationStreamFilter {
             }
             TagPhase::ClosingName => {
                 if is_tag_name_char(ch) {
+                    if self.tag_buf.len() + ch.len_utf8() > MAX_TAG_BYTES {
+                        self.abort_tag_and_replay(ch, out);
+                        return;
+                    }
                     self.tag_buf.push(ch);
-                    let name = &self.tag_buf[2..];
-                    if !is_citation_prefix(name) {
+                    self.tag_name_clean.push(ch);
+                    if !is_tag_prefix(&self.tag_name_clean) {
                         self.abort_tag(out);
                     }
-                } else if let Some(tag_name) = matched_citation_name(&self.tag_buf[2..]) {
+                } else if let Some(kind) = matched_tag(&self.tag_name_clean) {
                     if ch == '>' {
-                        self.complete_closing_tag(tag_name, out);
-                    } else if is_inline_ws(ch) {
+                        self.complete_closing_tag(kind, out);
+                    } else if is_inline_ws(ch) && self.tag_buf.len() < MAX_TAG_BYTES {
                         self.tag_buf.push(ch);
                         self.tag_phase = Some(TagPhase::ClosingWs);
                     } else {
@@ -582,9 +604,11 @@ impl CitationStreamFilter {
             }
             TagPhase::ClosingWs => {
                 if ch == '>' {
-                    let trimmed = self.tag_buf[2..].trim_end();
-                    let tag_name = matched_citation_name(trimmed).unwrap_or("citation");
-                    self.complete_closing_tag(tag_name, out);
+                    if let Some(kind) = matched_tag(&self.tag_name_clean) {
+                        self.complete_closing_tag(kind, out);
+                    } else {
+                        self.reset_tag_state();
+                    }
                 } else if is_inline_ws(ch) && self.tag_buf.len() < MAX_TAG_BYTES {
                     self.tag_buf.push(ch);
                 } else {
@@ -596,18 +620,18 @@ impl CitationStreamFilter {
 
     fn complete_opening_tag(&mut self, out: &mut String) {
         let raw = std::mem::take(&mut self.tag_buf);
+        let clean_name = std::mem::take(&mut self.tag_name_clean);
+        let attrs_start = self.tag_attrs_start.take();
         self.tag_phase = None;
 
-        // Parse tag name and optional URL/refs from `<name ...` (without trailing `>`).
-        let after_lt = &raw[1..];
-        let name_end = after_lt
-            .find(|c: char| !is_tag_name_char(c))
-            .unwrap_or(after_lt.len());
-        let Some(tag_name) = matched_citation_name(&after_lt[..name_end]) else {
+        let Some(TagKind::Citation(tag_name)) = matched_tag(&clean_name) else {
             return;
         };
-        let attrs = &after_lt[name_end..];
-        let resolved_url = self.resolve_tag_url(attrs);
+        let attrs = attrs_start
+            .and_then(|start| raw.get(start..))
+            .map(strip_zero_width)
+            .unwrap_or_default();
+        let resolved_url = self.resolve_tag_url(&attrs);
 
         // Nested opening citation tag cancels any active link capture cleanly.
         if !matches!(self.active_citation, ActiveCitation::None) {
@@ -623,9 +647,11 @@ impl CitationStreamFilter {
         }
     }
 
-    fn complete_closing_tag(&mut self, closing_name: &'static str, out: &mut String) {
-        self.tag_buf.clear();
-        self.tag_phase = None;
+    fn complete_closing_tag(&mut self, kind: TagKind, out: &mut String) {
+        self.reset_tag_state();
+        let TagKind::Citation(closing_name) = kind else {
+            return;
+        };
         let current = std::mem::replace(&mut self.active_citation, ActiveCitation::None);
         if let ActiveCitation::LinkCapture {
             tag_name,
@@ -661,15 +687,40 @@ impl CitationStreamFilter {
         direct_url.or(ref_url)
     }
 
+    fn reset_tag_state(&mut self) {
+        self.tag_buf.clear();
+        self.tag_name_clean.clear();
+        self.tag_attrs_start = None;
+        self.tag_phase = None;
+    }
+
+    fn reset_pua_state(&mut self) {
+        self.pua_buf.clear();
+        self.pua_family_clean.clear();
+        self.pua_phase = None;
+    }
+
     fn abort_tag(&mut self, out: &mut String) {
         let pending = std::mem::take(&mut self.tag_buf);
-        self.tag_phase = None;
+        self.reset_tag_state();
         self.update_line_start_from_str(&pending);
         self.emit_prose_str(&pending, out);
     }
 
     fn abort_tag_and_replay(&mut self, ch: char, out: &mut String) {
         self.abort_tag(out);
+        self.feed_char(ch, out);
+    }
+
+    fn abort_pua(&mut self, out: &mut String) {
+        let pending = std::mem::take(&mut self.pua_buf);
+        self.reset_pua_state();
+        self.update_line_start_from_str(&pending);
+        self.emit_prose_str(&pending, out);
+    }
+
+    fn abort_pua_and_replay(&mut self, ch: char, out: &mut String) {
+        self.abort_pua(out);
         self.feed_char(ch, out);
     }
 
@@ -759,222 +810,36 @@ fn is_tag_name_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, ':' | '-' | '_')
 }
 
-fn is_citation_prefix(candidate: &str) -> bool {
+fn is_zero_width(ch: char) -> bool {
+    matches!(ch, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+}
+
+fn strip_zero_width(s: &str) -> String {
+    s.chars().filter(|&ch| !is_zero_width(ch)).collect()
+}
+
+fn is_tag_prefix(candidate: &str) -> bool {
     !candidate.is_empty()
-        && CITATION_TAGS.iter().any(|tag| {
+        && CITATION_TAGS.iter().chain(QUOTE_TAGS.iter()).any(|tag| {
             tag.len() >= candidate.len() && tag[..candidate.len()].eq_ignore_ascii_case(candidate)
         })
 }
 
-fn matched_citation_name(candidate: &str) -> Option<&'static str> {
-    CITATION_TAGS
+fn matched_tag(candidate: &str) -> Option<TagKind> {
+    if let Some(tag) = CITATION_TAGS
         .iter()
         .copied()
         .find(|tag| tag.eq_ignore_ascii_case(candidate))
-}
-
-fn sanitize_ref_id(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_REF_ID_BYTES
-        || trimmed
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == ',')
     {
-        return None;
+        return Some(TagKind::Citation(tag));
     }
-    Some(trimmed)
-}
-
-fn validate_http_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_URL_BYTES || trimmed.chars().any(char::is_control)
+    if QUOTE_TAGS
+        .iter()
+        .any(|tag| tag.eq_ignore_ascii_case(candidate))
     {
-        return None;
+        return Some(TagKind::Quote);
     }
-    let parsed = Url::parse(trimmed).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
-        return None;
-    }
-    Some(parsed.as_str().to_owned())
-}
-
-/// Parse simple `key="value"`, `key='value'`, or `key=value` XML attributes.
-fn parse_tag_attributes(attrs: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let bytes = attrs.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let key_start = i;
-        while i < bytes.len()
-            && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b':'))
-        {
-            i += 1;
-        }
-        if i == key_start {
-            i += 1;
-            continue;
-        }
-        let key = attrs[key_start..i].to_owned();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if bytes.get(i) != Some(&b'=') {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let val = if matches!(bytes[i], b'"' | b'\'') {
-            let q = bytes[i];
-            i += 1;
-            let val_start = i;
-            while i < bytes.len() && bytes[i] != q {
-                i += 1;
-            }
-            let v = attrs[val_start..i].to_owned();
-            if i < bytes.len() {
-                i += 1;
-            }
-            v
-        } else {
-            let val_start = i;
-            while i < bytes.len()
-                && !bytes[i].is_ascii_whitespace()
-                && !matches!(bytes[i], b'>' | b'/')
-            {
-                i += 1;
-            }
-            attrs[val_start..i].to_owned()
-        };
-        out.push((key, val));
-    }
-    out
-}
-
-fn inner_has_nested_link(inner: &str) -> bool {
-    let lower = inner.to_ascii_lowercase();
-    lower.contains("](")
-        || lower.contains("http://")
-        || lower.contains("https://")
-        || lower.contains("<a ")
-        || lower.contains("<a\t")
-}
-
-/// Format `inner` as a safe Markdown link `[inner](url)` when possible, falling back to plain
-/// `inner` if wrapping could break Markdown syntax or create a nested link.
-fn format_citation_link(inner: &str, url: &str) -> String {
-    let trimmed = inner.trim();
-    if trimmed.is_empty()
-        || trimmed.contains(['\n', '\r'])
-        || inner_has_nested_link(trimmed)
-        || !has_balanced_inline_backticks(trimmed)
-    {
-        return inner.to_owned();
-    }
-    let Some(start) = inner.find(trimmed) else {
-        return inner.to_owned();
-    };
-    let end = start + trimmed.len();
-    let leading = &inner[..start];
-    let trailing = &inner[end..];
-
-    let escaped_label = escape_markdown_link_label(trimmed);
-    let escaped_url = escape_markdown_link_url(url);
-    format!("{leading}[{escaped_label}]({escaped_url}){trailing}")
-}
-
-fn has_balanced_inline_backticks(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    let mut open_ticks: Option<usize> = None;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b'`' {
-                i += 1;
-            }
-            let run = i - start;
-            match open_ticks {
-                None => open_ticks = Some(run),
-                Some(n) if n == run => open_ticks = None,
-                Some(_) => {}
-            }
-        } else {
-            i += 1;
-        }
-    }
-    open_ticks.is_none()
-}
-
-/// Escape `[` and `]` in a Markdown link label outside inline code spans.
-fn escape_markdown_link_label(label: &str) -> String {
-    let mut out = String::with_capacity(label.len() + 4);
-    let mut chars = label.chars().peekable();
-    let mut open_ticks: Option<usize> = None;
-    let mut trailing_slashes = 0usize;
-
-    while let Some(ch) = chars.next() {
-        if ch == '`' {
-            let mut run = 1;
-            while chars.peek() == Some(&'`') {
-                chars.next();
-                run += 1;
-            }
-            for _ in 0..run {
-                out.push('`');
-            }
-            match open_ticks {
-                None => open_ticks = Some(run),
-                Some(n) if n == run => open_ticks = None,
-                Some(_) => {}
-            }
-            trailing_slashes = 0;
-            continue;
-        }
-        if open_ticks.is_some() {
-            out.push(ch);
-            continue;
-        }
-        if matches!(ch, '[' | ']') && trailing_slashes.is_multiple_of(2) {
-            out.push('\\');
-        }
-        out.push(ch);
-        if ch == '\\' {
-            trailing_slashes += 1;
-        } else {
-            trailing_slashes = 0;
-        }
-    }
-    if open_ticks.is_none() && !trailing_slashes.is_multiple_of(2) {
-        out.push('\\');
-    }
-    out
-}
-
-/// Percent-encode Markdown link destination delimiters so `(` / `)` / `<` / `>` / `\` / spaces
-/// cannot break `[label](url)`.
-fn escape_markdown_link_url(url: &str) -> String {
-    let mut out = String::with_capacity(url.len());
-    for ch in url.chars() {
-        match ch {
-            '(' => out.push_str("%28"),
-            ')' => out.push_str("%29"),
-            '<' => out.push_str("%3C"),
-            '>' => out.push_str("%3E"),
-            '\\' => out.push_str("%5C"),
-            ' ' => out.push_str("%20"),
-            _ => out.push(ch),
-        }
-    }
-    out
+    None
 }
 
 #[cfg(test)]

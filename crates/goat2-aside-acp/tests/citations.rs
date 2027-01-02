@@ -220,3 +220,33 @@ async fn steered_turn_ending_without_second_turn_end_flushes_buffered_citation_a
     client.shutdown().await;
     remote.server.abort();
 }
+
+#[tokio::test]
+async fn remote_stream_normalizes_pua_quote_and_zero_width_tags_while_keeping_code() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut remote = Remote::start().await;
+    let mut client = client_of(&remote, dir.path());
+    let session = open_session(&mut client).await;
+    let req = prompt(&mut client, &session, "pua-quote-zw").await;
+    let submit = remote.submitted().await;
+    remote.ack(&submit);
+
+    let chunks = [
+        "Result<\u{200B}qu",
+        "\u{200D}ote>quoted</\u{FEFF}quote>\u{E200}ci",
+        "te\u{E202}turn0search0\u{E201}. ",
+        "`<\u{200B}quote>in_code</quote>\u{E200}cite\u{E202}keep\u{E201}`",
+    ];
+    for chunk in chunks {
+        remote.draft(chunk);
+    }
+    remote.turn_end("completed");
+
+    let text = collect_agent_text(&mut client, req).await;
+    assert_eq!(
+        text,
+        "Resultquoted. `<\u{200B}quote>in_code</quote>\u{E200}cite\u{E202}keep\u{E201}`"
+    );
+    client.shutdown().await;
+    remote.server.abort();
+}
