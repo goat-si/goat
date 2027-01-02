@@ -183,15 +183,19 @@ impl CuaAppEngine {
 
     pub(super) fn is_secure_input_active(&self) -> bool {
         #[cfg(test)]
-        if self
-            .secure_input_override
-            .load(std::sync::atomic::Ordering::Acquire)
         {
-            return true;
+            self.secure_input_override
+                .load(std::sync::atomic::Ordering::Acquire)
+                || self
+                    .driver_secure_input_active
+                    .load(std::sync::atomic::Ordering::Acquire)
         }
-        self.driver_secure_input_active
-            .load(std::sync::atomic::Ordering::Acquire)
-            || secure_input_active()
+        #[cfg(not(test))]
+        {
+            self.driver_secure_input_active
+                .load(std::sync::atomic::Ordering::Acquire)
+                || secure_input_active()
+        }
     }
 
     pub(super) fn effective_secure_input_owner_pid(&self) -> Option<u32> {
@@ -228,7 +232,6 @@ impl CuaAppEngine {
             Arc::new(move || {
                 flag.load(std::sync::atomic::Ordering::Acquire)
                     || driver_flag.load(std::sync::atomic::Ordering::Acquire)
-                    || secure_input_active()
             })
         }
         #[cfg(not(test))]
@@ -249,7 +252,6 @@ impl CuaAppEngine {
                 move || {
                     flag.load(std::sync::atomic::Ordering::Acquire)
                         || driver_flag.load(std::sync::atomic::Ordering::Acquire)
-                        || secure_input_active()
                 },
                 rises,
             )
