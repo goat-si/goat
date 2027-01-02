@@ -174,6 +174,12 @@ impl EngineSession for AcpSession {
             };
         }
         let init = shared.init.get().cloned().unwrap_or_default();
+        if shared
+            .flavor
+            .steers_with_interject(&shared.session_id(), &init)
+        {
+            return shared.steer_with_interject(turn_id, &inputs).await;
+        }
         if !shared.flavor.steers_with_prompt(&init) {
             // ACP steers by interrupt and restart (capabilities.ts:39); the host does that.
             return SteerResult::Declined {

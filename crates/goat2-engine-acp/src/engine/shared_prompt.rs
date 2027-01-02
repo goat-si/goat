@@ -729,18 +729,18 @@ impl Shared {
 
     /// Apply refreshed `configOptions` returned by `session/set_config_option` or
     /// `session/set_model`, keeping session state, model selection, and flavor observers in sync.
-    fn apply_refreshed_config_options(&self, options: &[Value]) {
+    /// Returns `true` when the filtered options include a valid model option with a `currentValue`.
+    fn apply_refreshed_config_options(&self, options: &[Value]) -> bool {
         let filtered = wire_safety::filter_valid_config_options(options);
+        let updated_model = crate::wire::find_model_config_option(&filtered)
+            .and_then(|o| text_field(o, "currentValue"))
+            .is_some();
         {
             let mut state = self.state();
-            state.config_options = filtered.clone();
-            if let Some(current_model) = crate::wire::find_model_config_option(&filtered)
-                .and_then(|o| text_field(o, "currentValue"))
-                && let Some(models) = state.setup.models.as_mut()
-            {
-                models.current_model_id = current_model;
-            }
+            prompt_usage::apply_config_option_model_update(&mut state, &filtered, false);
         }
+        self.flavor
+            .session_config_options_updated(&self.session_id(), &filtered);
         self.advertised.send_modify(|n| *n += 1);
         if self.probe || self.suppress_instance_notifications {
             self.flavor.config_options_updated(&filtered);
@@ -748,6 +748,7 @@ impl Shared {
             self.flavor
                 .config_options_updated_for_instance(&self.provider_instance_key, &filtered);
         }
+        updated_model
     }
 
     /// Run one [ModelWrite].
@@ -772,8 +773,17 @@ impl Shared {
                         .map_err(|e| {
                             format!("session/set_config_option {config_id}={value}: {e}")
                         })?;
-                    if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
-                        self.apply_refreshed_config_options(options);
+                    let is_model_opt =
+                        crate::wire::find_model_config_option(&self.state().config_options)
+                            .and_then(crate::wire::config_option_id)
+                            == Some(config_id.as_str());
+                    let updated_model = response
+                        .get("configOptions")
+                        .and_then(Value::as_array)
+                        .is_some_and(|options| self.apply_refreshed_config_options(options));
+                    if is_model_opt && !updated_model {
+                        let mut state = self.state();
+                        prompt_usage::confirm_active_model(&mut state, &value);
                     }
                 }
                 ModelWrite::SetModel { model_id, meta } => {
@@ -785,11 +795,13 @@ impl Shared {
                         .request_option_write("session/set_model", params, self.timeouts.request)
                         .await
                         .map_err(|e| format!("session/set_model {model_id}: {e}"))?;
-                    if let Some(models) = self.state().setup.models.as_mut() {
-                        models.current_model_id = model_id;
-                    }
-                    if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
-                        self.apply_refreshed_config_options(options);
+                    let updated_model = response
+                        .get("configOptions")
+                        .and_then(Value::as_array)
+                        .is_some_and(|options| self.apply_refreshed_config_options(options));
+                    if !updated_model {
+                        let mut state = self.state();
+                        prompt_usage::confirm_active_model(&mut state, &model_id);
                     }
                 }
                 ModelWrite::ConfigOptions(writes) => {
@@ -922,8 +934,20 @@ impl Shared {
             .await
         {
             Ok(response) => {
-                if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
-                    self.apply_refreshed_config_options(options);
+                let is_model_opt =
+                    crate::wire::find_model_config_option(&self.state().config_options)
+                        .and_then(crate::wire::config_option_id)
+                        == Some(write.config_id.as_str());
+                let updated_model = response
+                    .get("configOptions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|options| self.apply_refreshed_config_options(options));
+                if is_model_opt
+                    && !updated_model
+                    && let Some(model_id) = write.value.as_str()
+                {
+                    let mut state = self.state();
+                    prompt_usage::confirm_active_model(&mut state, model_id);
                 }
                 Ok(())
             }

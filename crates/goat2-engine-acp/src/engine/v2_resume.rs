@@ -240,8 +240,13 @@ impl super::Shared {
             );
         }
         let params = self.flavor.normalize_update(params);
+        let extra_events = self.flavor.session_update_events(&params);
         let active_update = self.on_session_update(&params);
-        if active_update {
+        let had_extra = !extra_events.is_empty();
+        for event in extra_events {
+            self.on_flavor_event(event);
+        }
+        if active_update || had_extra {
             self.note_agent_work();
             self.rearm_deferred_finalize();
             self.rearm_idle_settlement();
