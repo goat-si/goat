@@ -14,6 +14,7 @@ export interface FieldBaselineElement {
 }
 
 const BASELINE_FIELD_KINDS: ReadonlySet<string> = new Set(["text", "email", "number", "tel", "url", "search", "textarea"]);
+const RAW_COORD_CDP_METHODS: ReadonlySet<string> = new Set(["Input.dispatchMouseEvent", "Input.dispatchTouchEvent", "Input.dispatchDragEvent"]);
 
 export type FieldValueMatch = (expectedValue: string) => Promise<{ readonly matches: boolean } | AutomationRefusal>;
 
@@ -36,7 +37,7 @@ export interface AutomationCollabGuards {
   needsFreshObserve(runtimeTabId: string): boolean;
   checkMutationAllowed(
     runtimeTabId: string,
-    options?: { readonly allowDialogAnswer?: boolean },
+    options?: { readonly allowDialogAnswer?: boolean; readonly isRawCoordMethod?: boolean; readonly cdpMethod?: string },
   ): AutomationRefusal | null;
   clearTab(runtimeTabId: string): void;
   clearAll(): void;
@@ -155,6 +156,12 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
         return refusal(
           "stale_generation",
           "The person interacted with this tab; call observe() before mutating again so stale refs and user edits are preserved.",
+        );
+      }
+      if ((options?.isRawCoordMethod === true || (options?.cdpMethod !== undefined && RAW_COORD_CDP_METHODS.has(options.cdpMethod))) && rawCoordsInvalidated.has(runtimeTabId)) {
+        return refusal(
+          "stale_generation",
+          "The person scrolled this tab since your last observation; raw coordinates are no longer valid. Call observe() before clicking by coordinates.",
         );
       }
       return null;

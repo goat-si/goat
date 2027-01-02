@@ -386,9 +386,10 @@ pub(super) async fn cobrowsing_precheck(
     };
 
     loop {
-        match hub.check_agent_call(thread, tab_id, class, uses_raw_coords) {
+        let (decision, turn) = hub.check_agent_call(thread, tab_id, class, uses_raw_coords);
+        match decision {
             AgentGateDecision::Allow => {
-                return Ok(Some(hub.snapshot(thread, tab_id).turn));
+                return Ok(Some(turn));
             }
             AgentGateDecision::WaitForReturn { .. } => {
                 if !hub.wait_for_return(thread, tab_id, deadline).await {

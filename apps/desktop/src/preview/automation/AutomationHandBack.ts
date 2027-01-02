@@ -17,8 +17,9 @@ const MODIFIER_KEYS = new Set([
 ]);
 
 export function isModifierOnlyKey(key: string): boolean {
-  const trimmed = key.trim().toLowerCase();
-  return trimmed.length === 0 || MODIFIER_KEYS.has(trimmed);
+  if (key.length === 0) return true;
+  if (key.trim().length === 0) return false;
+  return MODIFIER_KEYS.has(key.trim().toLowerCase());
 }
 
 export function isCopyChord(key: string, modifiers: { readonly ctrlKey?: boolean; readonly metaKey?: boolean; readonly altKey?: boolean; readonly shiftKey?: boolean }): boolean {
@@ -27,11 +28,34 @@ export function isCopyChord(key: string, modifiers: { readonly ctrlKey?: boolean
   return key.toLowerCase() === "c";
 }
 
+export function isInternalObserve(options?: { readonly internal?: boolean }): boolean {
+  return options?.internal === true;
+}
+
+export function releaseAndReclaimTab<T extends Pick<AgentTab, "controller">>(
+  tabs: AutomationTabSource,
+  agentTabs: ReadonlyMap<string, T>,
+  reclaim: (runtimeTabId: string, tab: T, state: DesktopPreviewTabState) => void,
+  tabId: string,
+  tab: T,
+  wasRemote: boolean,
+): void {
+  let state = tabs.state(tabId);
+  if (!wasRemote && (tab.controller === "human" || state?.controller === "human")) {
+    tabs.yieldTab?.(tabId);
+    state = tabs.state(tabId);
+  }
+  if ((wasRemote || tab.controller === "human") && state && agentTabs.get(tabId) === tab) {
+    reclaim(tabId, tab, state);
+  }
+}
+
 export function personControlsTab(tabs: AutomationTabSource, id: string, state: DesktopPreviewTabState | null, tab?: Pick<AgentTab, "remoteHumanTakeover">): boolean {
   return state?.controller === "human" || tab?.remoteHumanTakeover === true || tabs.isExplicitHumanTakeover?.(id) === true;
 }
 
-export function controlRefusal(tabs: AutomationTabSource, id: string, state: DesktopPreviewTabState | null, tab: AgentTab, allowHumanOwner = false): AutomationRefusal | null {
+export function controlRefusal(tabs: AutomationTabSource, id: string, state: DesktopPreviewTabState | null, tab: AgentTab, allowHumanOwner = false, allowInternalRead = false): AutomationRefusal | null {
+  if (allowInternalRead) return null;
   if (personControlsTab(tabs, id, state) || (tab.remoteHumanTakeover && !allowHumanOwner)) {
     return refusal("user_in_control", "The person has control of this tab.");
   }

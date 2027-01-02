@@ -128,10 +128,23 @@ pub enum LoginPollOutcome {
     NotArmed,
     BlockedCheckout,
     WaitingForUserAction,
+    WaitingForSigninFields,
     WaitingForOpenHold,
     FieldsStillPresent,
     ClearingCountdown { remaining_ms: u64 },
     AutoReturned,
+}
+
+/// Atomic result of checking whether a scheduled decay timer should release control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecayExpiryOutcome {
+    Expired,
+    Reschedule {
+        delay_ms: u64,
+        turn: u64,
+        deadline_ms: u64,
+    },
+    NoOp,
 }
 
 /// Published snapshot of one tab's co-browsing state for async watchers and diagnostics.
@@ -166,6 +179,7 @@ pub struct TabCobrowsingState {
     user_dialog_open: bool,
     user_file_picker_open: bool,
     explicit_signin_handover: bool,
+    signin_saw_fields: bool,
     signin_user_acted: bool,
     signin_fields_clear_since_ms: Option<u64>,
     checkout_locked: bool,
@@ -379,6 +393,7 @@ impl TabCobrowsingState {
                     self.signin_fields_clear_since_ms = None;
                 } else if signin_handover {
                     self.explicit_signin_handover = true;
+                    self.signin_saw_fields = false;
                     self.signin_user_acted = false;
                     self.signin_fields_clear_since_ms = None;
                 }
@@ -437,10 +452,43 @@ impl TabCobrowsingState {
         self.user_file_picker_open = false;
         self.decay_until_ms = None;
         self.explicit_signin_handover = false;
+        self.signin_saw_fields = false;
         self.signin_user_acted = false;
         self.signin_fields_clear_since_ms = None;
         self.checkout_locked = false;
         had_hold
+    }
+
+    /// Yields human control ONLY when the tab is not protected by an explicit payment/checkout
+    /// lock or an active sign-in handover (used by viewer disconnects and stale Agent owner events).
+    pub fn yield_if_not_locked(&mut self) -> bool {
+        if self.checkout_locked || self.explicit_signin_handover {
+            return false;
+        }
+        self.yield_control()
+    }
+
+    /// Clears explicit handover locks (sign-in/2FA or checkout) when a handoff request is
+    /// dismissed, declined, cancelled, or expired, arming normal action decay if still in use so
+    /// the agent is never permanently locked out.
+    pub fn clear_explicit_handover(&mut self, now_ms: u64) -> Option<u64> {
+        let was_locked = self.explicit_signin_handover || self.checkout_locked;
+        self.explicit_signin_handover = false;
+        self.signin_saw_fields = false;
+        self.signin_user_acted = false;
+        self.signin_fields_clear_since_ms = None;
+        self.checkout_locked = false;
+        if !was_locked || !self.in_use {
+            return None;
+        }
+        if self.has_blocking_open_hold() || self.pointer_held {
+            let until = now_ms.saturating_add(DECAY_HOLD_MS);
+            self.decay_until_ms = Some(until);
+            return Some(until);
+        }
+        let until = now_ms.saturating_add(DECAY_ACTION_MS);
+        self.decay_until_ms = Some(until);
+        Some(until)
     }
 
     /// Evaluates whether an agent call may proceed, must wait (up to 25s for reads), or must be
@@ -512,6 +560,15 @@ impl TabCobrowsingState {
             self.signin_fields_clear_since_ms = None;
             return LoginPollOutcome::BlockedCheckout;
         }
+        if has_signin_or_otp_fields(page) {
+            self.signin_saw_fields = true;
+            self.signin_fields_clear_since_ms = None;
+            return LoginPollOutcome::FieldsStillPresent;
+        }
+        if !self.signin_saw_fields {
+            self.signin_fields_clear_since_ms = None;
+            return LoginPollOutcome::WaitingForSigninFields;
+        }
         if !self.signin_user_acted {
             return LoginPollOutcome::WaitingForUserAction;
         }
@@ -519,16 +576,13 @@ impl TabCobrowsingState {
             self.signin_fields_clear_since_ms = None;
             return LoginPollOutcome::WaitingForOpenHold;
         }
-        if has_signin_or_otp_fields(page) {
-            self.signin_fields_clear_since_ms = None;
-            return LoginPollOutcome::FieldsStillPresent;
-        }
         let since = *self.signin_fields_clear_since_ms.get_or_insert(now_ms);
         let elapsed = now_ms.saturating_sub(since);
         if elapsed >= LOGIN_CLEAR_AUTO_RETURN_MS {
             self.in_use = false;
             self.decay_until_ms = None;
             self.explicit_signin_handover = false;
+            self.signin_saw_fields = false;
             self.signin_user_acted = false;
             self.signin_fields_clear_since_ms = None;
             LoginPollOutcome::AutoReturned
@@ -708,9 +762,9 @@ impl CobrowsingHub {
         tab_id: &str,
         class: AgentCallClass,
         uses_raw_coords: bool,
-    ) -> AgentGateDecision {
+    ) -> (AgentGateDecision, u64) {
         let Some(slot) = self.existing_slot(thread_id, tab_id) else {
-            return AgentGateDecision::Allow;
+            return (AgentGateDecision::Allow, 0);
         };
         let now = self.now_ms();
         let (decision, snap, returned) = {
@@ -726,7 +780,56 @@ impl CobrowsingHub {
         if returned {
             self.fire_auto_return(thread_id, tab_id);
         }
-        decision
+        (decision, snap.turn)
+    }
+
+    /// Atomically verifies that the tab's scheduled `(expected_turn, expected_deadline)` has not
+    /// been superseded by newer human input before expiring `in_use`.
+    pub fn try_expire_decay(
+        &self,
+        thread_id: &ThreadId,
+        tab_id: &str,
+        expected_turn: u64,
+        expected_deadline: u64,
+    ) -> DecayExpiryOutcome {
+        let Some(slot) = self.existing_slot(thread_id, tab_id) else {
+            return DecayExpiryOutcome::NoOp;
+        };
+        let now = self.now_ms();
+        let (outcome, snap) = {
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.in_use {
+                return DecayExpiryOutcome::NoOp;
+            }
+            if st.turn != expected_turn || st.decay_until_ms != Some(expected_deadline) {
+                return match st.decay_until_ms {
+                    Some(until) => DecayExpiryOutcome::Reschedule {
+                        delay_ms: until.saturating_sub(now).max(50),
+                        turn: st.turn,
+                        deadline_ms: until,
+                    },
+                    None => DecayExpiryOutcome::NoOp,
+                };
+            }
+            if st.tick(now) {
+                (DecayExpiryOutcome::Expired, Some(st.snapshot()))
+            } else if let Some(until) = st.decay_until_ms {
+                (
+                    DecayExpiryOutcome::Reschedule {
+                        delay_ms: until.saturating_sub(now).max(50),
+                        turn: st.turn,
+                        deadline_ms: until,
+                    },
+                    None,
+                )
+            } else {
+                (DecayExpiryOutcome::NoOp, None)
+            }
+        };
+        if let Some(snap) = snap {
+            slot.publish(snap);
+        }
+        outcome
     }
 
     pub fn mark_observed(&self, thread_id: &ThreadId, tab_id: &str) -> bool {
@@ -804,6 +907,41 @@ impl CobrowsingHub {
             slot.publish(snap);
         }
         changed
+    }
+
+    /// Yields human control on a single tab ONLY when it is not protected by an explicit payment
+    /// checkout lock or active sign-in handover (e.g. viewer disconnect or stale Agent event).
+    pub fn yield_tab_if_not_locked(&self, thread_id: &ThreadId, tab_id: &str) -> bool {
+        let Some(slot) = self.existing_slot(thread_id, tab_id) else {
+            return false;
+        };
+        let (changed, snap) = {
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = st.yield_if_not_locked();
+            (changed, st.snapshot())
+        };
+        if changed {
+            slot.publish(snap);
+        }
+        changed
+    }
+
+    /// Unlocks explicit sign-in/checkout handover state after dismissal/decline/expiry, returning
+    /// `(turn, deadline_ms)` if normal inactivity decay should now be scheduled.
+    pub fn clear_explicit_handover(
+        &self,
+        thread_id: &ThreadId,
+        tab_id: &str,
+    ) -> Option<(u64, u64)> {
+        let slot = self.existing_slot(thread_id, tab_id)?;
+        let now = self.now_ms();
+        let (res, snap) = {
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let deadline = st.clear_explicit_handover(now);
+            (deadline.map(|d| (st.turn, d)), st.snapshot())
+        };
+        slot.publish(snap);
+        res
     }
 
     /// Polls sign-in/2FA handover state for `(thread_id, tab_id)` and fires auto-return when clear

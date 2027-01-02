@@ -6,7 +6,6 @@ import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp, scrollOffsetsAtPointViaCdp } from "./GuestDirectKeyInput.ts";
 import { createAgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createGuestInput } from "./Input.ts";
-import { yieldThreadPreviewControl } from "./inputCobrowsing.ts";
 import { createAutomationDomHelpers, type SessionLookup } from "./automation/AutomationDomHelpers.ts";
 import { createInPageRunner } from "./automation/AutomationPageWitness.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
@@ -434,7 +433,7 @@ export const createPreviewManager = (
           releaseHold();
         }
       },
-      isIncidentalHumanInput: input.isIncidentalHumanInput, isHumanEpisodeScrollOnly: input.isHumanEpisodeScrollOnly, isExplicitHumanTakeover: input.isExplicitHumanTakeover,
+      isIncidentalHumanInput: input.isIncidentalHumanInput, isHumanEpisodeScrollOnly: input.isHumanEpisodeScrollOnly, isExplicitHumanTakeover: input.isExplicitHumanTakeover, yieldTab: input.yieldTab,
       dispatchDirectInput: async (tabId, method, params, admit) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return false;
@@ -880,7 +879,6 @@ export const createPreviewManager = (
     setAudioMuted: tabs.setAudioMuted,
     setColorScheme: tabs.setColorScheme,
     setExplicitHumanTakeover: async (tabId: string, active: boolean, handedBack?: boolean): Promise<void> => { input.setExplicitHumanTakeover(tabId, active); automation.takeoverChanged(tabId, active, handedBack); },
-    yieldThreadControl: async (threadKey: string): Promise<void> => yieldThreadPreviewControl(store, automation, input, threadKey),
     isAgentOrBackgroundWebContents: (webContentsId: number): boolean => {
       const tabId = store.tabIdForWebContents(webContentsId);
       if (tabId !== null) {

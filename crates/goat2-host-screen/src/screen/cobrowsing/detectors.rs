@@ -35,11 +35,15 @@ const MODIFIER_KEYS: &[&str] = &[
 ];
 
 /// Returns `true` when `key` is a standalone modifier or lock key.
+/// Space (`" "`) is a printable character and MUST NOT be treated as a modifier.
 pub fn is_modifier_only_key(key: &str) -> bool {
-    let trimmed = key.trim();
-    if trimmed.is_empty() {
+    if key.is_empty() {
         return true;
     }
+    if key.chars().all(char::is_whitespace) {
+        return false;
+    }
+    let trimmed = key.trim();
     MODIFIER_KEYS
         .iter()
         .any(|m| trimmed.eq_ignore_ascii_case(m))
@@ -459,6 +463,36 @@ fn url_is_checkout_or_payment(raw: &str) -> bool {
     CHECKOUT_URL_PATTERNS.iter().any(|pat| lower.contains(pat))
 }
 
+fn has_pay_amount_phrase(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if &bytes[i..i + 3] == b"pay" {
+            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let after_start = i + 3;
+            if before_ok && bytes[after_start].is_ascii_whitespace() {
+                let rest = lower[after_start..].trim_start();
+                if let Some(first) = rest.chars().next()
+                    && (matches!(first, '$' | '€' | '£' | '¥' | '₩' | '₹')
+                        || first.is_ascii_digit()
+                        || rest.starts_with("usd")
+                        || rest.starts_with("eur")
+                        || rest.starts_with("gbp")
+                        || rest.starts_with("krw")
+                        || rest.starts_with("jpy")
+                        || rest.starts_with("cny")
+                        || rest.starts_with("cad")
+                        || rest.starts_with("aud"))
+                {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn text_indicates_checkout_or_payment(raw: &str) -> bool {
     if raw.trim().is_empty() {
         return false;
@@ -467,7 +501,12 @@ fn text_indicates_checkout_or_payment(raw: &str) -> bool {
     if CHECKOUT_TEXT_SIGNALS.iter().any(|sig| lower.contains(sig)) {
         return true;
     }
-    contains_ascii_token(&lower, "cvv") || contains_ascii_token(&lower, "cvc")
+    contains_ascii_token(&lower, "cvv")
+        || contains_ascii_token(&lower, "cvc")
+        || contains_ascii_token(&lower, "payment")
+        || contains_ascii_token(&lower, "payments")
+        || contains_ascii_token(&lower, "billing")
+        || has_pay_amount_phrase(&lower)
 }
 
 /// Fail-closed check: returns `true` if `url` or `page` indicates a checkout, payment, or

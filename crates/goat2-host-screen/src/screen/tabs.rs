@@ -307,12 +307,19 @@ async fn dispatch_step(
         }) {
             return (blocked_host::blocked(&url, &policy.blocked_hosts), false);
         }
-        if let Err(error) =
-            ref_guard::cobrowsing_precheck(port, &thread, &tab_ref, method, args, ctx.deadline)
-                .await
+        let cobrowsing_start_turn = match ref_guard::cobrowsing_precheck(
+            port,
+            &thread,
+            &tab_ref,
+            method,
+            args,
+            ctx.deadline,
+        )
+        .await
         {
-            return (error, false);
-        }
+            Ok(turn) => turn,
+            Err(error) => return (error, false),
+        };
         if let Some(id) = minted["id"].as_str()
             && let Err(error) =
                 ref_guard::verify(tabs, id, method, args, port, &thread, ctx.deadline).await
@@ -337,16 +344,32 @@ async fn dispatch_step(
                 .map(HostTabSnapshot::of)
         };
         delivery.mutation.arm(&tab_ref);
-        return handle_secret_fill(
+        let fill_fut = handle_secret_fill(
             port,
             ctx,
             &thread,
             method,
             args,
-            tab_ref,
+            tab_ref.clone(),
             host_snapshot.as_ref(),
-        )
-        .await;
+        );
+        if let (Some(hub), Some(start_turn)) = (port.cobrowsing(), cobrowsing_start_turn) {
+            tokio::select! {
+                res = fill_fut => return res,
+                () = hub.wait_turn_advanced(&thread, tab_ref.tab_id.as_str(), start_turn) => {
+                    let mut body = refused(
+                        crate::screen::cobrowsing::CODE_CONTROL_PAUSED,
+                        "The person took control of this browser tab while the fill was running.",
+                        refusal_step(crate::screen::cobrowsing::CODE_CONTROL_PAUSED),
+                    );
+                    if let Some(err) = body.get_mut("error").and_then(Value::as_object_mut) {
+                        err.insert("retryable".into(), Value::Bool(true));
+                    }
+                    return (body, false);
+                }
+            }
+        }
+        return fill_fut.await;
     }
 
     let mut observe_meta: Option<ObserveMeta> = None;

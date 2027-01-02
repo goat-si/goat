@@ -149,7 +149,7 @@ impl LiveControlTable {
                         false,
                     );
                     hub.cobrowsing()
-                        .yield_tab(&lease.thread_id, lease.tab_ref.tab_id.as_str());
+                        .yield_tab_if_not_locked(&lease.thread_id, lease.tab_ref.tab_id.as_str());
                     if lease.ready {
                         queue_pending_release(&mut pending, &mut release_keys, key, &lease);
                     }
@@ -242,7 +242,25 @@ impl LiveControlTable {
             self.publish_remote_locked(&leases);
             out
         };
+        let had_remote = !removed.is_empty();
         self.notify_revoked_leases(&hub, removed);
+        if !had_remote
+            && let Some(tab_ref) = hub.port().resolve_live_tab(thread_id, None)
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let hub_rel = Arc::clone(&hub);
+            let tid = thread_id.clone();
+            rt.spawn(async move {
+                let _ = hub_rel
+                    .port()
+                    .send_live_frame(
+                        &tid,
+                        ScreenTabRequest::HumanReleaseControl { tab_ref },
+                        Instant::now() + Duration::from_secs(2),
+                    )
+                    .await;
+            });
+        }
         self.spawn_pending_release_drain(hub, release_keys);
         self.prune_tab_op_locks();
     }
@@ -288,7 +306,25 @@ impl LiveControlTable {
             self.publish_remote_locked(&leases);
             out
         };
+        let had_remote = !removed.is_empty();
         self.notify_revoked_leases(&hub, removed);
+        if !had_remote
+            && let Some(tab_ref) = hub.port().resolve_live_tab(thread_id, Some(tab_id))
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let hub_rel = Arc::clone(&hub);
+            let tid = thread_id.clone();
+            rt.spawn(async move {
+                let _ = hub_rel
+                    .port()
+                    .send_live_frame(
+                        &tid,
+                        ScreenTabRequest::HumanReleaseControl { tab_ref },
+                        Instant::now() + Duration::from_secs(2),
+                    )
+                    .await;
+            });
+        }
         self.spawn_pending_release_drain(hub, release_keys);
         self.prune_tab_op_locks();
     }

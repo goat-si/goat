@@ -215,6 +215,18 @@ fn one_time_browser_page_used_and_scroll_only_coord_invalidation() {
 
 #[test]
 fn signin_and_2fa_auto_return_localized_and_never_on_checkout_or_payment() {
+    // Spacebar is NOT a modifier key and must take control.
+    assert!(!is_modifier_only_key(" "));
+    let mut space_fsm = TabCobrowsingState::default();
+    let space_out = space_fsm.on_human_input(
+        100,
+        HumanInputEvent::KeyDown {
+            key: " ".into(),
+            modifiers: 0,
+        },
+    );
+    assert!(!space_out.ignored && space_out.took_control);
+
     let mut fsm = TabCobrowsingState::default();
     fsm.on_human_input(
         0,
@@ -229,14 +241,16 @@ fn signin_and_2fa_auto_return_localized_and_never_on_checkout_or_payment() {
         "elements": [{ "tag": "button", "role": "button", "name": "New project" }]
     });
 
-    // Before user acts, never auto-return even if fields are absent.
+    // Before a password/OTP field has been seen (e.g. email-first or push-approval step), NEVER
+    // auto-return even after user clicks Next and 10s pass.
     assert_eq!(
-        fsm.poll_signin_return(
-            10_000,
-            Some("https://app.example.com/dashboard"),
-            &clean_page
-        ),
-        LoginPollOutcome::WaitingForUserAction
+        fsm.poll_signin_return(5_000, Some("https://app.example.com/signin"), &clean_page),
+        LoginPollOutcome::WaitingForSigninFields
+    );
+    fsm.on_human_input(6_000, HumanInputEvent::Click);
+    assert_eq!(
+        fsm.poll_signin_return(10_000, Some("https://app.example.com/signin"), &clean_page),
+        LoginPollOutcome::WaitingForSigninFields
     );
     assert!(fsm.snapshot().in_use);
 
@@ -299,6 +313,13 @@ fn signin_and_2fa_auto_return_localized_and_never_on_checkout_or_payment() {
                 "elements": [{ "tag": "input", "autocomplete": "cc-number" }]
             }),
         ),
+        (
+            "https://shop.example.com/step/amount",
+            json!({
+                "title": "Payment",
+                "elements": [{ "tag": "button", "role": "button", "name": "Pay $49.99" }]
+            }),
+        ),
     ];
     for (url, page) in &checkout_cases {
         assert!(
@@ -358,6 +379,15 @@ fn signin_and_2fa_auto_return_localized_and_never_on_checkout_or_payment() {
     payment_fsm.on_human_input(1_000, HumanInputEvent::Click);
     assert!(!payment_fsm.tick(1_000_000));
     assert!(payment_fsm.snapshot().in_use);
+    // Viewer disconnect / non-locked yield MUST preserve checkout lock.
+    assert!(!payment_fsm.yield_if_not_locked());
+    assert!(payment_fsm.snapshot().in_use && payment_fsm.snapshot().checkout_locked);
+    // Dismissed/cancelled handoff unlocks checkout lock and arms normal 10s decay.
+    let unlock_until = payment_fsm.clear_explicit_handover(1_000_000);
+    assert_eq!(unlock_until, Some(1_000_000 + DECAY_ACTION_MS));
+    assert!(!payment_fsm.snapshot().checkout_locked);
+    assert!(payment_fsm.tick(1_000_000 + DECAY_ACTION_MS));
+    assert!(!payment_fsm.snapshot().in_use);
 }
 
 #[tokio::test]
@@ -370,7 +400,8 @@ async fn async_read_wait_25s_signals_agent_waiting_and_chat_send_yields_immediat
     // Human starts typing (20s decay): mutating call fails immediately with ControlPaused.
     hub.record_human_input(&thread, tab, HumanInputEvent::TextOrComposition);
     assert_eq!(
-        hub.check_agent_call(&thread, tab, AgentCallClass::Mutating, false),
+        hub.check_agent_call(&thread, tab, AgentCallClass::Mutating, false)
+            .0,
         AgentGateDecision::ControlPaused
     );
 

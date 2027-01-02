@@ -565,11 +565,22 @@ impl RoutingTabPort {
             return;
         };
         self.handoffs.cancel_signin_monitor(thread, request_id);
-        if *answered == goat2_contracts::RequestOutcome::Accept
-            && !is_captcha(r)
-            && let Some(tab_id) = handoff_browser_tab_id(r)
-        {
-            frames.yield_tab_control(thread, tab_id);
+        if let Some(tab_id) = handoff_browser_tab_id(r) {
+            if *answered == goat2_contracts::RequestOutcome::Accept && !is_captcha(r) {
+                frames.yield_tab_control(thread, tab_id);
+            } else if let Some(cobrowsing) = self.cobrowsing()
+                && let Some((turn, until)) = cobrowsing.clear_explicit_handover(thread, tab_id)
+            {
+                let delay = until.saturating_sub(cobrowsing.now_ms()).max(50);
+                frames.control_schedule_decay(
+                    (thread.as_str().to_owned(), tab_id.to_owned()),
+                    thread.clone(),
+                    tab_id.to_owned(),
+                    delay,
+                    turn,
+                    until,
+                );
+            }
         }
     }
 
@@ -656,6 +667,7 @@ impl RoutingTabPort {
                     super::cobrowsing::LoginPollOutcome::NotArmed => break,
                     super::cobrowsing::LoginPollOutcome::BlockedCheckout
                     | super::cobrowsing::LoginPollOutcome::WaitingForUserAction
+                    | super::cobrowsing::LoginPollOutcome::WaitingForSigninFields
                     | super::cobrowsing::LoginPollOutcome::WaitingForOpenHold
                     | super::cobrowsing::LoginPollOutcome::FieldsStillPresent
                     | super::cobrowsing::LoginPollOutcome::ClearingCountdown { .. } => {}

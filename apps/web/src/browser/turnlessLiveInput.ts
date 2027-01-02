@@ -35,9 +35,12 @@ const MODIFIER_ONLY_KEYS = new Set([
 ]);
 
 export function isLiveModifierOnlyKey(key: string): boolean {
-  const normalized = key.trim().toLowerCase();
-  return normalized.length === 0 || MODIFIER_ONLY_KEYS.has(normalized);
+  if (key.length === 0) return true;
+  if (key.trim().length === 0) return false;
+  return MODIFIER_ONLY_KEYS.has(key.trim().toLowerCase());
 }
+
+const pendingImplicitTakeovers = new WeakMap<object, { readonly promise: Promise<boolean>; readonly queue: LiveViewInputEvent[] }>();
 
 export function shouldImplicitlyAcquireLiveControl(
   kind: "pointerdown" | "wheel" | "keydown" | "composition" | "paste" | "hover",
@@ -55,12 +58,33 @@ function dispatchWithImplicitTakeover(
     readonly sendImmediate: (inputEvent: LiveViewInputEvent, readyOverride?: boolean) => void;
     readonly takeControl: () => Promise<boolean>;
     readonly streamReady: () => boolean | undefined;
+    readonly frameKey?: object | null;
   },
   inputEvent: LiveViewInputEvent,
 ): void {
   if (!opts.allowed) return;
   if (opts.inControl) {
     opts.sendImmediate(inputEvent);
+    return;
+  }
+  const key = opts.frameKey ?? null;
+  if (key !== null) {
+    const existing = pendingImplicitTakeovers.get(key);
+    if (existing) {
+      existing.queue.push(inputEvent);
+      return;
+    }
+    const queue: LiveViewInputEvent[] = [inputEvent];
+    const promise = opts.takeControl().then((acquired) => {
+      pendingImplicitTakeovers.delete(key);
+      if (acquired) {
+        const ready = opts.streamReady();
+        for (const ev of queue) opts.sendImmediate(ev, ready);
+      }
+      return acquired;
+    });
+    pendingImplicitTakeovers.set(key, { promise, queue });
+    void promise;
     return;
   }
   void opts.takeControl().then((acquired) => {
@@ -139,9 +163,38 @@ export function dispatchLiveInputEvent(
       sendImmediate: opts.sendImmediate,
       takeControl: opts.takeControl,
       streamReady: () => opts.frame?.streamReady(),
+      frameKey: opts.frame,
     },
     inputEvent,
   );
+}
+
+export function tryDispatchPendingPointerUp(
+  onImplicitInput: ((inputEvent: LiveViewInputEvent) => void) | undefined,
+  frame: object,
+  point: LiveViewportPoint | null,
+  ev: {
+    readonly button: number;
+    readonly buttons: number;
+    readonly detail: number;
+    readonly altKey: boolean;
+    readonly ctrlKey: boolean;
+    readonly metaKey: boolean;
+    readonly shiftKey: boolean;
+  },
+): boolean {
+  if (!onImplicitInput || !point || !pendingImplicitTakeovers.has(frame)) return false;
+  onImplicitInput({
+    type: "mouse",
+    action: "up",
+    x: point.x,
+    y: point.y,
+    button: mouseButtonFromPointer(ev.button),
+    buttons: ev.buttons & 7,
+    clickCount: Math.min(MAX_LIVE_CLICK_COUNT, Math.max(1, ev.detail || 1)),
+    modifiers: liveModifiersBitmask(ev),
+  });
+  return true;
 }
 
 export function handleUncontrolledPointerDown(

@@ -76,12 +76,12 @@ test("a handed back tab needs a fresh look, and is not taken from a person who a
 
 test("turn-less desktop handback: decay constants, modifier/copy classification, scroll-only raw coord invalidation, and thread chat-send yield", async (t) => {
   assert.deepEqual([COBROWSING_DECAY_ACTION_MS, COBROWSING_DECAY_TYPING_MS, COBROWSING_DECAY_SCROLL_COPY_MS, COBROWSING_DECAY_HOLD_MS], [10_000, 20_000, 3_000, 60_000]);
-  assert.deepEqual([isModifierOnlyKey("Shift"), isModifierOnlyKey("Meta"), isModifierOnlyKey("a")], [true, true, false]);
+  assert.deepEqual([isModifierOnlyKey("Shift"), isModifierOnlyKey(" "), isModifierOnlyKey("Meta"), isModifierOnlyKey("a")], [true, false, true, false]);
   assert.deepEqual([isCopyChord("c", { metaKey: true }), isCopyChord("c", { ctrlKey: true, shiftKey: true })], [true, false]);
   // Scroll-only return invalidates raw (x, y) coordinates while preserving DOM ref validity.
   const guards = createAutomationCollabGuards();
   guards.markScrollOnlyReturn?.("tab-1");
-  assert.deepEqual([guards.areRawCoordsInvalidated?.("tab-1"), guards.needsFreshObserve("tab-1")], [true, false]);
+  assert.deepEqual([guards.areRawCoordsInvalidated?.("tab-1"), guards.needsFreshObserve("tab-1"), guards.checkMutationAllowed("tab-1", { isRawCoordMethod: true })?.reason, guards.checkMutationAllowed("tab-1")], [true, false, "stale_generation", null]);
   guards.markObserved("tab-1");
   assert.equal(guards.areRawCoordsInvalidated?.("tab-1"), false);
   // yieldThread immediately returns human-controlled tabs for the owning thread without touching other threads.

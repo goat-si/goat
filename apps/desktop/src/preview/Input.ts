@@ -540,6 +540,7 @@ export const createGuestInput = (deps: {
       const decision = cobrowsing.evaluatePayload(tabId, raw, port.now(), humanInputDeadline, () => keyboardShield?.personPressed(tabId));
       if (decision.action === "ignore") return;
       if (decision.action === "explicit_human") { publishHumanController("human"); return; }
+      if (decision.action === "release_hold") cancelTimer();
       humanInputDeadline = decision.deadlineMs;
       if (humanInputTimer === undefined) waitForIdle(decision.delayMs);
       if (decision.action === "incidental_human") publishHumanController("human");

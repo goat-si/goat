@@ -461,12 +461,15 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     expect(fake.takeCalls).toHaveLength(0);
     expect(fake.inputCalls).toHaveLength(0);
 
-    // First qualifying wheel event implicitly takes control and dispatches wheel!
+    // Quick pointerdown + pointerup while takeControl RPC is pending queues and delivers BOTH down & up.
     await act(async () => {
-      stage.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 400, clientY: 400, deltaX: 0, deltaY: 120 }));
+      stage.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 400, clientY: 400, button: 0, buttons: 1 }));
+      stage.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, cancelable: true, clientX: 400, clientY: 400, button: 0, buttons: 0 }));
     });
     expect(fake.takeCalls).toHaveLength(1);
-    expect(fake.inputCalls).toHaveLength(1);
-    expect(fake.inputCalls[0]?.event).toMatchObject({ type: "wheel", x: 720, y: 405, deltaY: 120 });
+    expect(fake.inputCalls.map((c) => c.event)).toMatchObject([
+      { type: "mouse", action: "down", x: 720, y: 405 },
+      { type: "mouse", action: "up", x: 720, y: 405 },
+    ]);
   });
 });

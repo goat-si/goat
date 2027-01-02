@@ -224,6 +224,8 @@ impl LiveControlTable {
                         thread_id.clone(),
                         tab_ref.tab_id.as_str().to_owned(),
                         delay,
+                        take_outcome.turn,
+                        until,
                     );
                 }
                 Ok(LiveViewControlState {

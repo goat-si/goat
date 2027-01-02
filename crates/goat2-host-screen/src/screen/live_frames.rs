@@ -604,7 +604,7 @@ impl BrowserLiveFramesHub {
                 );
             } else if is_agent {
                 self.cobrowsing
-                    .yield_tab(&thread_id, owner.tab_ref.tab_id.as_str());
+                    .yield_tab_if_not_locked(&thread_id, owner.tab_ref.tab_id.as_str());
             }
         }
         if !is_indeterminate && !is_local_human {

@@ -182,15 +182,3 @@ export function yieldTabControlState(
   }
   keyboardShield?.handedBack(tabId);
 }
-
-export function yieldThreadPreviewControl(
-  store: TabStore,
-  automation: { readonly agentThreadKey: (tabId: string) => string | null | undefined; readonly yieldThread: (threadKey: string) => void },
-  input: { readonly yieldTab: (tabId: string) => void },
-  threadKey: string,
-): void {
-  for (const tabId of store.get().keys()) {
-    if (automation.agentThreadKey(tabId) === threadKey) input.yieldTab(tabId);
-  }
-  automation.yieldThread(threadKey);
-}

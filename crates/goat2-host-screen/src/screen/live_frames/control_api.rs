@@ -43,9 +43,18 @@ impl BrowserLiveFramesHub {
         thread_id: ThreadId,
         tab_id: String,
         delay_ms: u64,
+        expected_turn: u64,
+        expected_deadline: u64,
     ) {
-        self.control
-            .schedule_decay_check(self, key, thread_id, tab_id, delay_ms);
+        self.control.schedule_decay_check(
+            self,
+            key,
+            thread_id,
+            tab_id,
+            delay_ms,
+            expected_turn,
+            expected_deadline,
+        );
     }
 
     /// [Self::take_control] for a viewer that is not the person at this machine (a paired phone or

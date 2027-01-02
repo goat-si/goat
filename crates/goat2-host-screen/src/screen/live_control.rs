@@ -288,6 +288,8 @@ impl LiveControlTable {
         thread_id: ThreadId,
         tab_id: String,
         delay_ms: u64,
+        expected_turn: u64,
+        expected_deadline: u64,
     ) {
         self.cancel_decay_task(&key);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -300,13 +302,89 @@ impl LiveControlTable {
             let Some(hub) = weak.upgrade() else {
                 return;
             };
-            let snap = hub.cobrowsing().snapshot(&thread_id, &tab_id);
-            if !snap.in_use {
-                hub.yield_tab_control(&thread_id, &tab_id);
-            } else if let Some(until) = snap.decay_until_ms {
-                let now = hub.cobrowsing().now_ms();
-                let next_ms = until.saturating_sub(now).max(50);
-                hub.control_schedule_decay(key_clone, thread_id, tab_id, next_ms);
+            // Probe for an unanswered JS dialog opened during the user's turn before allowing
+            // inactivity auto-return: an open dialog extends to a 60s hold and never auto-returns.
+            if let Some(tab_ref) = hub
+                .port()
+                .resolve_live_tab(&thread_id, Some(tab_id.as_str()))
+            {
+                let snap_before = hub.cobrowsing().snapshot(&thread_id, &tab_id);
+                if snap_before.in_use {
+                    let probe = ScreenTabRequest::Observe {
+                        internal: Some(true),
+                        tab_ref,
+                        limits: None,
+                        interactive_only: Some(true),
+                        full_page: Some(false),
+                        scope: None,
+                        query: None,
+                        compact: Some(true),
+                    };
+                    if let TabSend::Answered(ScreenTabOutcome::Ok {
+                        value: Some(val), ..
+                    }) = hub
+                        .port()
+                        .send_live_frame(&thread_id, probe, Instant::now() + Duration::from_secs(2))
+                        .await
+                    {
+                        let dialog_open =
+                            val.as_value().get("dialog").is_some_and(|v| !v.is_null());
+                        if dialog_open {
+                            let out = hub.cobrowsing().record_human_input(
+                                &thread_id,
+                                &tab_id,
+                                crate::screen::cobrowsing::HumanInputEvent::UserDialogOpened,
+                            );
+                            if let Some(until) = out.decay_until_ms {
+                                let next_ms =
+                                    until.saturating_sub(hub.cobrowsing().now_ms()).max(50);
+                                hub.control_schedule_decay(
+                                    key_clone, thread_id, tab_id, next_ms, out.turn, until,
+                                );
+                            }
+                            return;
+                        } else if snap_before.user_dialog_open {
+                            let out = hub.cobrowsing().record_human_input(
+                                &thread_id,
+                                &tab_id,
+                                crate::screen::cobrowsing::HumanInputEvent::UserDialogClosed,
+                            );
+                            if let Some(until) = out.decay_until_ms {
+                                let next_ms =
+                                    until.saturating_sub(hub.cobrowsing().now_ms()).max(50);
+                                hub.control_schedule_decay(
+                                    key_clone, thread_id, tab_id, next_ms, out.turn, until,
+                                );
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+            match hub.cobrowsing().try_expire_decay(
+                &thread_id,
+                &tab_id,
+                expected_turn,
+                expected_deadline,
+            ) {
+                crate::screen::cobrowsing::DecayExpiryOutcome::Expired => {
+                    hub.yield_tab_control(&thread_id, &tab_id);
+                }
+                crate::screen::cobrowsing::DecayExpiryOutcome::Reschedule {
+                    delay_ms,
+                    turn,
+                    deadline_ms,
+                } => {
+                    hub.control_schedule_decay(
+                        key_clone,
+                        thread_id,
+                        tab_id,
+                        delay_ms,
+                        turn,
+                        deadline_ms,
+                    );
+                }
+                crate::screen::cobrowsing::DecayExpiryOutcome::NoOp => {}
             }
         });
         self.decay_tasks
