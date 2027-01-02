@@ -185,6 +185,21 @@ pub struct McpOAuthBroker {
     /// Pending revocations whose newest state could not be written, by id: what the file still says
     /// about them (due now, tokens not revoked) must not start another request at once.
     unsaved_revocations: Mutex<HashMap<String, UnsavedRevocation>>,
+    /// Single-flight token refresh coalescer per `(server, account)` fenced by auth-session epoch.
+    refresh_flights: Arc<
+        goat2_host_ports::connectors::token_flight::TokenFlightCoalescer<
+            String,
+            refresh::TokenFailure,
+        >,
+    >,
+    /// Shared per-issuer HTTP 429 backoff table across all servers and accounts.
+    issuer_backoff: Arc<goat2_host_ports::connectors::token_flight::IssuerBackoffTable>,
+    /// Per-storage-key cooldown after a transient background idle early-renewal failure.
+    early_renewal_backoff: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// Optional explicit HTTPS CIMD client_id metadata URL override (used in tests or host config).
+    cimd_url_override: Mutex<Option<String>>,
+    /// Dedicated connect deadline for opening upstream SSE streams before headers arrive.
+    sse_connect_deadline: Mutex<std::time::Duration>,
 }
 
 /// See [McpOAuthBroker::unsaved_revocations].
@@ -233,6 +248,15 @@ impl McpOAuthBroker {
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
             discovery_cooldown: discovery::DiscoveryCooldownCache::default(),
             unsaved_revocations: Mutex::new(HashMap::new()),
+            refresh_flights: Arc::new(
+                goat2_host_ports::connectors::token_flight::TokenFlightCoalescer::new(),
+            ),
+            issuer_backoff: Arc::new(
+                goat2_host_ports::connectors::token_flight::IssuerBackoffTable::default(),
+            ),
+            early_renewal_backoff: Mutex::new(HashMap::new()),
+            cimd_url_override: Mutex::new(None),
+            sse_connect_deadline: Mutex::new(gateway::SSE_CONNECT_DEADLINE),
         }
     }
 
@@ -559,6 +583,85 @@ impl McpOAuthBroker {
     /// Clears any unreachable-endpoint discovery cooldown for a specific `server_url`.
     pub fn clear_discovery_cooldown_for_url(&self, server_url: &str) {
         self.discovery_cooldown.clear(server_url);
+    }
+
+    /// Configures an explicit HTTPS SEP-991 CIMD client metadata URL override on this broker
+    /// (preferred over `GOAT2_MCP_CIMD_URL` when set; non-HTTPS URLs are ignored).
+    pub fn set_cimd_client_id_url(&self, url: Option<String>) {
+        let valid = url.and_then(|raw| {
+            let trimmed = raw.trim();
+            if goat2_contracts::contains_unresolved_secret_placeholder(trimmed) {
+                return None;
+            }
+            let parsed = url::Url::parse(trimmed).ok()?;
+            (parsed.scheme() == "https" && parsed.host_str().is_some()).then(|| trimmed.to_owned())
+        });
+        *self
+            .cimd_url_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = valid;
+    }
+
+    /// Overrides the dedicated SSE stream-open connect deadline for this broker.
+    pub fn set_sse_connect_deadline(&self, deadline: std::time::Duration) {
+        if !deadline.is_zero() {
+            *self
+                .sse_connect_deadline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = deadline;
+        }
+    }
+
+    pub(crate) fn sse_connect_deadline(&self) -> std::time::Duration {
+        *self
+            .sse_connect_deadline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Returns the remaining shared HTTP 429 backoff for `issuer`, checking both this broker and
+    /// any attached `ConnectorService`.
+    pub fn issuer_backoff_remaining(&self, issuer: &str) -> Option<std::time::Duration> {
+        let local = self.issuer_backoff.remaining(issuer);
+        let shared = self
+            .connectors_service()
+            .and_then(|svc| svc.issuer_backoff.remaining(issuer));
+        match (local, shared) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Records a shared per-issuer HTTP 429 backoff across all servers and connector accounts
+    /// backed by `issuer`.
+    pub(crate) fn record_issuer_429(
+        &self,
+        issuer: &str,
+        retry_after: Option<std::time::Duration>,
+    ) -> std::time::Duration {
+        let wait = self.issuer_backoff.record_429(issuer, retry_after);
+        if let Some(svc) = self.connectors_service() {
+            svc.issuer_backoff.record_429(issuer, Some(wait));
+        }
+        wait
+    }
+
+    /// Clears shared HTTP 429 backoff for `issuer`.
+    pub fn clear_issuer_backoff(&self, issuer: &str) -> bool {
+        let local = self.issuer_backoff.clear(issuer);
+        let shared = self
+            .connectors_service()
+            .is_some_and(|svc| svc.issuer_backoff.clear(issuer));
+        local || shared
+    }
+
+    /// Clears all tracked per-issuer HTTP 429 backoffs on this broker and attached connector
+    /// service.
+    pub fn clear_all_issuer_backoffs(&self) {
+        self.issuer_backoff.clear_all();
+        if let Some(svc) = self.connectors_service() {
+            svc.issuer_backoff.clear_all();
+        }
     }
 
     /// Whether server is on, is reached over HTTP and has no Authorization header of its own.

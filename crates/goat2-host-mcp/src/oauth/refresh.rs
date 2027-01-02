@@ -3,8 +3,11 @@
 //! A refresh that fails says something about the sign-in only when the authorization server refuses it by name. Anything
 //! else (no connection, an overloaded server, another process holding the record) leaves the record as it is.
 
+use std::time::Duration;
+
 use goat2_contracts::{McpHttpAuthMode, McpOAuthClientKind, McpOAuthErrorCode};
-use goat2_host_secrets::mcp_oauth_store::McpOAuthRecord;
+use goat2_host_ports::connectors::token_flight::AuthSessionEpoch;
+use goat2_host_secrets::mcp_oauth_store::{McpOAuthRecord, McpOAuthSession, RefreshSaved};
 use goat2_host_secrets::store::StoreError;
 use serde_json::Value;
 
@@ -13,11 +16,15 @@ use super::flow::{TokenSet, client_unknown, map_store_error, parse_token_respons
 use super::net_guard::GuardRefusal;
 use super::{McpOAuthBroker, now_ms};
 
-/// Refresh this long before the server's expiry.
+/// Refresh this long before the server's expiry on active calls.
 const REFRESH_SKEW_MS: i64 = 60 * 1000;
+/// Background idle early-renewal lead window before expiry (capped at half token lifetime).
+pub(super) const IDLE_EARLY_RENEWAL_LEAD_MS: i64 = 5 * 60 * 1000;
+/// Per-record retry cooldown after a transient failure during background idle early-renewal.
+const EARLY_RENEWAL_TRANSIENT_COOLDOWN: Duration = Duration::from_secs(30);
 /// How often a renewed token is offered to the store, and the first pause between two tries, which then doubles.
 const SAVE_TRIES: u32 = 6;
-const SAVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+const SAVE_PAUSE: Duration = Duration::from_millis(200);
 
 /// Why there is no access token now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +80,8 @@ enum RefreshAnswer {
     },
     /// The server does not know GOAT's client.
     UnknownClient,
+    /// Rate-limited by the authorization server (HTTP 429) with optional `Retry-After`.
+    RateLimited(Option<Duration>),
     /// Trying again may work.
     Transient,
     /// Trying again will not work, but nothing says the sign-in is over.
@@ -100,9 +109,12 @@ fn read_answer(answer: Result<Fetched, FetchError>) -> RefreshAnswer {
     if client_unknown(&resp) {
         return RefreshAnswer::UnknownClient;
     }
+    if resp.status == 429 {
+        return RefreshAnswer::RateLimited(resp.retry_after);
+    }
     match (resp.status, oauth_error(&resp).as_deref()) {
         // A proxy or an overloaded server may repeat any text, so its body decides nothing.
-        (408 | 429 | 500.., _) => RefreshAnswer::Transient,
+        (408 | 500.., _) => RefreshAnswer::Transient,
         (400 | 401, Some("invalid_grant" | "unauthorized_client")) => {
             RefreshAnswer::Final { spent: true }
         }
@@ -213,8 +225,10 @@ impl McpOAuthBroker {
 
     /// [Self::refresh_for_account], saying why there is no token. `upstream_url` as in [Self::current_token].
     ///
-    /// The server may replace the refresh token the moment it answers. So the refresh is a task of its own: when the
-    /// call that asked for it is dropped, the new token is still stored.
+    /// Concurrent refreshes for the same `(server, account, server_url)` under the same
+    /// auth-session epoch coalesce onto ONE in-flight request (detached when `self.shared` is set
+    /// so caller drops never lose a rotated refresh token). Any sign-out or account switch bumps
+    /// the epoch and discards stale in-flight results.
     pub(super) async fn refresh_token(
         &self,
         server: &str,
@@ -223,36 +237,66 @@ impl McpOAuthBroker {
         upstream_url: Option<&str>,
         rejected: &str,
     ) -> Result<String, TokenFailure> {
-        let Some(shared) = self.shared.get().and_then(std::sync::Weak::upgrade) else {
+        if self.uses_static_header(server) {
+            return Err(TokenFailure::AuthModeConflict);
+        }
+        let mut initial =
+            self.usable_record_at(server, account_id, allow_legacy_fallback, upstream_url)?;
+        if initial.access_token != rejected && !Self::expiring(&initial) {
+            return Ok(std::mem::take(&mut initial.access_token));
+        }
+        let lock_key = initial.storage_key();
+        let flight_key = Self::flight_key_for_storage_key(&lock_key);
+        let flight_scope = initial.server_url.clone();
+        let stale_err = || TokenFailure::Refused(McpOAuthErrorCode::Refresh);
+
+        if let Some(shared) = self.shared.get().and_then(std::sync::Weak::upgrade) {
+            let (server, account_id, upstream_url, rejected) = (
+                server.to_owned(),
+                account_id.map(str::to_owned),
+                upstream_url.map(str::to_owned),
+                rejected.to_owned(),
+            );
             return self
-                .refresh_token_here(
-                    server,
-                    account_id,
-                    allow_legacy_fallback,
-                    upstream_url,
-                    rejected,
+                .refresh_flights
+                .coalesce(
+                    flight_key.clone(),
+                    flight_scope,
+                    stale_err,
+                    TokenFailure::Transient,
+                    move |captured_epoch| async move {
+                        shared
+                            .refresh_token_here(
+                                &server,
+                                account_id.as_deref(),
+                                allow_legacy_fallback,
+                                upstream_url.as_deref(),
+                                &rejected,
+                                captured_epoch,
+                            )
+                            .await
+                    },
                 )
                 .await;
-        };
-        let (server, account_id, upstream_url, rejected) = (
-            server.to_owned(),
-            account_id.map(str::to_owned),
-            upstream_url.map(str::to_owned),
-            rejected.to_owned(),
-        );
-        tokio::spawn(async move {
-            shared
-                .refresh_token_here(
-                    &server,
-                    account_id.as_deref(),
-                    allow_legacy_fallback,
-                    upstream_url.as_deref(),
-                    &rejected,
-                )
-                .await
-        })
-        .await
-        .unwrap_or(Err(TokenFailure::Transient))
+        }
+        self.refresh_flights
+            .coalesce_inline(
+                flight_key,
+                flight_scope,
+                stale_err,
+                TokenFailure::Transient,
+                |captured_epoch| {
+                    self.refresh_token_here(
+                        server,
+                        account_id,
+                        allow_legacy_fallback,
+                        upstream_url,
+                        rejected,
+                        captured_epoch,
+                    )
+                },
+            )
+            .await
     }
 
     async fn send_refresh(&self, rec: &McpOAuthRecord, refresh_token: &str) -> RefreshAnswer {
@@ -288,6 +332,7 @@ impl McpOAuthBroker {
         allow_legacy_fallback: bool,
         upstream_url: Option<&str>,
         rejected: &str,
+        captured_flight_epoch: AuthSessionEpoch,
     ) -> Result<String, TokenFailure> {
         if self.uses_static_header(server) {
             return Err(TokenFailure::AuthModeConflict);
@@ -296,10 +341,17 @@ impl McpOAuthBroker {
             || self.usable_record_at(server, account_id, allow_legacy_fallback, upstream_url);
         // A named account may still use the older single record, so the lock is the one of the record found.
         let lock_key = usable()?.storage_key();
+        let flight_key = Self::flight_key_for_storage_key(&lock_key);
         let _flight = self
             .lock_record(&lock_key)
             .await
             .map_err(|_| TokenFailure::Transient)?;
+        if !self
+            .refresh_flights
+            .is_epoch_current(&flight_key, captured_flight_epoch)
+        {
+            return Err(TokenFailure::Refused(McpOAuthErrorCode::Refresh));
+        }
         let mut rec = usable()?;
         if rec.storage_key() != lock_key {
             // The account got a record of its own while this waited.
@@ -315,20 +367,62 @@ impl McpOAuthBroker {
             self.mark_needs_sign_in(&mut rec);
             return Err(TokenFailure::Refused(McpOAuthErrorCode::Refresh));
         };
+        if let Some(remaining) = self.issuer_backoff_remaining(&rec.issuer) {
+            tracing::debug!(
+                server = %rec.server,
+                remaining_ms = remaining.as_millis() as u64,
+                "MCP OAuth refresh deferred by shared per-issuer 429 backoff"
+            );
+            return Err(TokenFailure::Transient);
+        }
+        let mut from_session = rec.session();
+        let captured_sign_in_epoch = self.sign_in_epoch(&lock_key);
+        let captured_revoke_gen = self.server_revoke_generation(&rec.server);
         let mut answer = self.send_refresh(&rec, &refresh_token).await;
         if matches!(answer, RefreshAnswer::UnknownClient)
             && rec.client_kind == McpOAuthClientKind::Dynamic
         {
             // Once: a server that lost its clients often still takes the refresh token.
             if self.register_again(&mut rec).await {
+                // `register_again` persisted the new dynamic client id under this lock.
+                from_session = rec.session();
                 answer = self.send_refresh(&rec, &refresh_token).await;
             }
             if matches!(answer, RefreshAnswer::UnknownClient) {
                 Self::forget_registration(&mut rec);
             }
         }
+        let epoch_stale = self.sign_in_epoch(&lock_key) != captured_sign_in_epoch
+            || self.server_revoke_generation(&rec.server) != captured_revoke_gen
+            || !self
+                .refresh_flights
+                .is_epoch_current(&flight_key, captured_flight_epoch);
+        if epoch_stale {
+            if let RefreshAnswer::Tokens(tokens) = answer {
+                rec.access_token = tokens.access_token;
+                rec.refresh_token = tokens.refresh_token;
+                self.revoke_upstream(&rec).await;
+            }
+            tracing::info!(
+                server = %rec.server,
+                "discarding stale MCP OAuth refresh after sign-out or session switch"
+            );
+            return Err(TokenFailure::Refused(McpOAuthErrorCode::Refresh));
+        }
         let tokens = match answer {
-            RefreshAnswer::Tokens(tokens) => tokens,
+            RefreshAnswer::Tokens(tokens) => {
+                self.clear_issuer_backoff(&rec.issuer);
+                tokens
+            }
+            RefreshAnswer::RateLimited(retry_after) => {
+                let wait = self.record_issuer_429(&rec.issuer, retry_after);
+                tracing::info!(
+                    server = %rec.server,
+                    wait_ms = wait.as_millis() as u64,
+                    "MCP OAuth refresh rate-limited (429); sharing per-issuer backoff"
+                );
+                return Err(TokenFailure::Transient);
+            }
             RefreshAnswer::UnknownClient => {
                 rec.spent_refresh = true;
                 self.mark_needs_sign_in(&mut rec);
@@ -359,7 +453,18 @@ impl McpOAuthBroker {
         }
         rec.updated_at_ms = now_ms();
         rec.last_error = None;
-        self.save_renewed(&rec).await?;
+        if self.save_renewed_session(&from_session, &rec).await? == RefreshSaved::Superseded {
+            tracing::info!(
+                server = %rec.server,
+                "MCP OAuth refresh superseded before commit; revoking stale tokens"
+            );
+            self.revoke_upstream(&rec).await;
+            return Err(TokenFailure::Refused(McpOAuthErrorCode::Refresh));
+        }
+        self.early_renewal_backoff
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&lock_key);
         self.register_live_secret(&format!("oauth:{lock_key}:access"), &rec.access_token);
         if let Some(ref rt) = rec.refresh_token {
             self.register_live_secret(&format!("oauth:{lock_key}:refresh"), rt);
@@ -382,6 +487,30 @@ impl McpOAuthBroker {
         self.refresh_for_account(server, None, true, rejected).await
     }
 
+    /// Stores a renewed record atomically only while the store still holds `from_session`, so a
+    /// concurrent sign-out or new sign-in (even in another process) is never overwritten.
+    async fn save_renewed_session(
+        &self,
+        from_session: &McpOAuthSession,
+        rec: &McpOAuthRecord,
+    ) -> Result<RefreshSaved, TokenFailure> {
+        let (mut tries, mut pause) = (1, SAVE_PAUSE);
+        loop {
+            match self.store.save_refreshed(from_session, rec) {
+                Err(_) if tries < SAVE_TRIES => {
+                    tries += 1;
+                    tokio::time::sleep(pause).await;
+                    pause *= 2;
+                }
+                Err(error) => {
+                    tracing::warn!(server = %rec.server, kind = error.kind(), "a renewed MCP OAuth token could not be stored");
+                    return Err(TokenFailure::of_store(error));
+                }
+                Ok(saved) => return Ok(saved),
+            }
+        }
+    }
+
     /// Stores a renewed record. The old refresh token may be spent, so after any error the store is asked again: another
     /// process can hold it or its key, and a full disk or a file another program has open can be free a moment later.
     pub(super) async fn save_renewed(&self, rec: &McpOAuthRecord) -> Result<(), TokenFailure> {
@@ -400,6 +529,118 @@ impl McpOAuthBroker {
                 Ok(()) => return Ok(()),
             }
         }
+    }
+
+    /// Unix ms timestamp at which `rec` becomes eligible for background idle early-renewal.
+    pub(super) fn early_renewal_due_at_ms(rec: &McpOAuthRecord) -> Option<i64> {
+        if rec.needs_sign_in || rec.refresh_token.is_none() {
+            return None;
+        }
+        let expires_at = rec.expires_at_ms?;
+        let lifetime = expires_at.saturating_sub(rec.updated_at_ms).max(0);
+        let lead = IDLE_EARLY_RENEWAL_LEAD_MS.min(lifetime / 2);
+        Some(expires_at.saturating_sub(lead))
+    }
+
+    fn early_renewal_cooldown_remaining(&self, storage_key: &str) -> Option<Duration> {
+        let now = tokio::time::Instant::now();
+        let mut map = self
+            .early_renewal_backoff
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let until = *map.get(storage_key)?;
+        if now < until {
+            Some(until.saturating_duration_since(now))
+        } else {
+            map.remove(storage_key);
+            None
+        }
+    }
+
+    fn eligible_early_renewal_records(&self) -> Vec<(String, McpOAuthRecord, i64)> {
+        let settings = self.settings.get();
+        let Ok(keys) = self.store.indexed_servers() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for key in keys {
+            let Ok(Some(rec)) = self.store.load(&key) else {
+                continue;
+            };
+            if !self.takes_sign_in(&rec.server) {
+                continue;
+            }
+            if Self::http_url(&settings, &rec.server).as_deref() != Some(rec.server_url.as_str()) {
+                continue;
+            }
+            if let Some(due_at) = Self::early_renewal_due_at_ms(&rec) {
+                out.push((key, rec, due_at));
+            }
+        }
+        out
+    }
+
+    /// Proactively renews near-expiry OAuth tokens during background idle passes through the
+    /// shared single-flight, epoch-fenced refresh path. Returns how many records were renewed.
+    pub async fn renew_expiring_records(&self) -> usize {
+        let now = now_ms();
+        let candidates = self.eligible_early_renewal_records();
+        let mut renewed = 0;
+        for (storage_key, rec, due_at) in candidates {
+            if due_at > now {
+                continue;
+            }
+            if self.issuer_backoff_remaining(&rec.issuer).is_some()
+                || self
+                    .early_renewal_cooldown_remaining(&storage_key)
+                    .is_some()
+            {
+                continue;
+            }
+            match self
+                .refresh_token(
+                    &rec.server,
+                    rec.account_id.as_deref(),
+                    rec.account_id.is_none(),
+                    Some(&rec.server_url),
+                    &rec.access_token,
+                )
+                .await
+            {
+                Ok(_) => {
+                    renewed += 1;
+                }
+                Err(TokenFailure::Transient) => {
+                    self.early_renewal_backoff
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(
+                            storage_key,
+                            tokio::time::Instant::now() + EARLY_RENEWAL_TRANSIENT_COOLDOWN,
+                        );
+                }
+                Err(TokenFailure::Refused(_) | TokenFailure::AuthModeConflict) => {}
+            }
+        }
+        renewed
+    }
+
+    /// Earliest delay until the next stored OAuth record becomes due for background idle
+    /// early-renewal, honoring active per-issuer 429 and transient failure backoffs.
+    pub(super) fn next_early_renewal_delay(&self) -> Option<Duration> {
+        let now = now_ms();
+        let mut earliest: Option<Duration> = None;
+        for (storage_key, rec, due_at) in self.eligible_early_renewal_records() {
+            let mut wait = Duration::from_millis(due_at.saturating_sub(now).max(100) as u64);
+            if let Some(backoff) = self.issuer_backoff_remaining(&rec.issuer) {
+                wait = wait.max(backoff);
+            }
+            if let Some(cooldown) = self.early_renewal_cooldown_remaining(&storage_key) {
+                wait = wait.max(cooldown);
+            }
+            earliest = Some(earliest.map_or(wait, |cur| cur.min(wait)));
+        }
+        earliest
     }
 
     fn mark_needs_sign_in(&self, rec: &mut McpOAuthRecord) {

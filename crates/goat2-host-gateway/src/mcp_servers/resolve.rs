@@ -133,6 +133,33 @@ impl McpServerStore {
         .await
     }
 
+    /// Resolves external MCP servers after applying project-level overrides (including bare
+    /// `{ "disabled": true }` tombstones that suppress inherited servers).
+    pub async fn resolve_for_driver_kind_with_project_overrides(
+        &self,
+        driver_kind: &str,
+        settings: &HostSettings,
+        project_overrides: &BTreeMap<String, goat2_contracts::ProjectMcpServerEntry>,
+        secret_reader: Option<&dyn ReferenceReader>,
+        approval_values: &Arc<ApprovalValues>,
+        gateway: &BTreeSet<String>,
+        caller_ctx: &ResolveCallerContext<'_>,
+    ) -> ResolvedExternalMcpBundle {
+        let mut effective = settings.clone();
+        effective.mcp_servers =
+            goat2_contracts::merge_project_mcp_servers(&settings.mcp_servers, project_overrides);
+        self.resolve_for_driver_kind_inner(
+            driver_kind,
+            &effective,
+            secret_reader,
+            approval_values,
+            MCP_SECRET_REFERENCE_TIMEOUT,
+            gateway,
+            caller_ctx,
+        )
+        .await
+    }
+
     /// Resolves a session's external MCP servers for `driver_kind`, passing both the OAuth
     /// gateway set and the real [`ResolveCallerContext`] (`McpSpawnCaller` + `run_id`) for
     /// `secretRef` env injection.
@@ -337,13 +364,26 @@ impl McpServerStore {
                         )
                         .await
                     {
-                        Ok((resolved_headers, candidates)) => (
-                            ExternalMcpTransport::Http {
-                                url: url.clone(),
-                                headers: resolved_headers,
-                            },
-                            candidates,
-                        ),
+                        Ok((resolved_headers, candidates)) => {
+                            if resolved_headers
+                                .values()
+                                .any(|v| goat2_contracts::contains_unresolved_secret_placeholder(v))
+                            {
+                                skipped.push(SkippedExternalMcpServer {
+                                    name: name.clone(),
+                                    reason: SkipReason::InvalidConfig,
+                                    detail: SkipReason::InvalidConfig.message().to_owned(),
+                                });
+                                continue;
+                            }
+                            (
+                                ExternalMcpTransport::Http {
+                                    url: url.clone(),
+                                    headers: resolved_headers,
+                                },
+                                candidates,
+                            )
+                        }
                         Err(reason) => {
                             skipped.push(SkippedExternalMcpServer {
                                 name: name.clone(),

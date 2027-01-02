@@ -86,6 +86,13 @@ fn harmless(name: &str, value: &str) -> Option<(HeaderName, HeaderValue)> {
     if !may_go_along(name) {
         return None;
     }
+    if goat2_contracts::contains_unresolved_secret_placeholder(value) {
+        tracing::warn!(
+            header = %super::refusal_text::plain(name, 64),
+            "a configured MCP header contains an unresolved secret placeholder; it is left out of OAuth requests"
+        );
+        return None;
+    }
     let plain =
         value.len() <= MAX_VALUE_BYTES && goat2_secret_redaction::redact_text(value) == value;
     let header = HeaderName::from_bytes(name.as_bytes())
@@ -102,6 +109,24 @@ fn harmless(name: &str, value: &str) -> Option<(HeaderName, HeaderValue)> {
 }
 
 impl McpOAuthBroker {
+    /// Returns `true` when any stored HTTP header value configured for `server` still contains an
+    /// unresolved `${...}` secret placeholder.
+    pub(super) fn has_unresolved_header_placeholder(&self, server: &str) -> bool {
+        let settings = self.settings.get();
+        let (Some(McpServerConfig::Http { headers, .. }), Some(store)) =
+            (settings.mcp_servers.get(server), &self.header_values)
+        else {
+            return false;
+        };
+        headers.keys().any(|name| {
+            matches!(
+                store.read_secret(server, McpSecretKind::Header, name),
+                Ok(Some(StoredMcpSecret::Value { value }))
+                    if goat2_contracts::contains_unresolved_secret_placeholder(&value)
+            )
+        })
+    }
+
     /// The configured headers of server that go with its OAuth requests. A value from a password manager is a secret.
     pub(super) fn server_headers(&self, server: &str) -> ServerHeaders {
         let settings = self.settings.get();

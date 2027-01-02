@@ -22,6 +22,12 @@ use super::errors::{
 };
 use super::grants::GatewayGrant;
 
+/// Dedicated connect deadline for opening upstream SSE streams before response headers arrive.
+/// Keeps stream-open transport stalls cleanly separated from 401/403 auth & scope step-up
+/// challenges while leaving post-open SSE streams and slow synchronous POST tool calls unbounded.
+pub(in crate::oauth) const SSE_CONNECT_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(15);
+
 /// Request headers passed upstream (everything else, including the gateway bearer and any
 /// cookie, stays here).
 const FORWARD_REQUEST_HEADERS: [&str; 5] = [
@@ -68,6 +74,19 @@ impl<'a> Upstream<'a> {
         self.dispatch(req).await
     }
 
+    fn is_sse_stream_open(&self) -> bool {
+        if self.method == &Method::GET {
+            return true;
+        }
+        self.incoming
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|accept| {
+                let lower = accept.to_ascii_lowercase();
+                lower.contains("text/event-stream") && !lower.contains("application/json")
+            })
+    }
+
     /// Sends a request [Self::prepare] built.
     pub(super) async fn dispatch(&self, prepared: Prepared) -> Result<reqwest::Response, Response> {
         let (client, req) = match prepared {
@@ -81,7 +100,22 @@ impl<'a> Upstream<'a> {
             }
         };
         let server = server_label(&self.grant.server);
-        client.execute(req).await.map_err(|error| {
+        let response = if self.is_sse_stream_open() {
+            let deadline = self.broker.sse_connect_deadline();
+            match tokio::time::timeout(deadline, client.execute(req)).await {
+                Ok(res) => res,
+                Err(_) => {
+                    return Err(refusal(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "mcp_gateway_sse_connect_timeout",
+                        format!("Timed out opening the SSE stream to MCP server '{server}'."),
+                    ));
+                }
+            }
+        } else {
+            client.execute(req).await
+        };
+        response.map_err(|error| {
             if let Some(lost) = self.lost.filter(|_| may_have_arrived(&error)) {
                 return lost.response();
             }
@@ -96,6 +130,25 @@ impl<'a> Upstream<'a> {
     /// Checks the address and builds the concrete request, sending nothing: every error a send
     /// could raise before it leaves the host surfaces here, before any receipt is spent.
     pub(super) async fn prepare(&self, authorization: Option<&str>) -> Result<Prepared, Response> {
+        let server = server_label(&self.grant.server);
+        let has_placeholder =
+            goat2_contracts::contains_unresolved_secret_placeholder(&self.grant.upstream_url)
+                || self
+                    .grant
+                    .headers
+                    .values()
+                    .any(|value| goat2_contracts::contains_unresolved_secret_placeholder(value))
+                || authorization
+                    .is_some_and(goat2_contracts::contains_unresolved_secret_placeholder);
+        if has_placeholder {
+            return Err(refusal(
+                StatusCode::BAD_REQUEST,
+                "mcp_gateway_unresolved_placeholder",
+                format!(
+                    "The MCP server '{server}' contains an unresolved secret placeholder and will not be contacted."
+                ),
+            ));
+        }
         if let Some(connector) = self.declarative {
             // Only a sign-in counts here. A header configured for the server is never sent for it.
             let token = authorization
@@ -107,7 +160,6 @@ impl<'a> Upstream<'a> {
                 .await
                 .map(Prepared::Declarative);
         }
-        let server = server_label(&self.grant.server);
         let unsafe_upstream = || {
             refusal(
                 StatusCode::FORBIDDEN,

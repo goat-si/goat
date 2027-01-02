@@ -32,6 +32,7 @@ impl McpOAuthBroker {
         storage_key: &str,
         rec: McpOAuthRecord,
     ) -> Result<(), McpOAuthErrorCode> {
+        self.clear_issuer_backoff(&rec.issuer);
         let pending = self.enqueue_pending_revocation(&rec)?;
         self.store.remove(storage_key).map_err(map_store_error)?;
         if let Some(mut pending) = pending {
@@ -44,6 +45,9 @@ impl McpOAuthBroker {
     /// server when it offers RFC 7009 (best effort). Holds the record's lock throughout,
     /// so a refresh in flight cannot write the tokens back after the record is gone.
     pub async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
+        // Fence in-flight refreshes immediately before waiting on the record lock so a concurrent
+        // token refresh never commits stale credentials after sign-out starts.
+        self.refresh_flights.bump_target_epoch(server);
         let _flight = self.lock_record(server).await?;
         let _changed = NoteOnDrop(self);
         let rec = self.store.load(server).map_err(map_store_error)?;
@@ -102,6 +106,8 @@ impl McpOAuthBroker {
             }
         };
         let storage_key = goat2_contracts::oauth_storage_key(server, Some(acct));
+        self.refresh_flights
+            .bump_account_epoch(&Self::flight_key_for_storage_key(&storage_key));
         let _server_flight = self.lock_record(server).await?;
         let _acct_flight = match storage_key != server {
             true => Some(self.lock_record(&storage_key).await?),

@@ -32,6 +32,7 @@ pub struct HttpRelay {
     client: reqwest::Client,
     endpoint: String,
     authorization: String,
+    connect_timeout: Duration,
     request_timeout: Duration,
     explicit_request_timeout: bool,
     state: Arc<Mutex<State>>,
@@ -78,6 +79,7 @@ impl HttpRelay {
             checks: Checks::of(&endpoint),
             endpoint,
             authorization: authorization.into(),
+            connect_timeout: timeouts.connect,
             request_timeout: timeouts.request,
             explicit_request_timeout,
             state: Arc::new(Mutex::new(State::default())),
@@ -122,22 +124,44 @@ impl HttpRelay {
         request
     }
     /// Sends one line in the current session, and returns that session with the answer.
-    async fn post(
-        &self,
-        line: &str,
-    ) -> Result<(reqwest::Response, Option<String>), reqwest::Error> {
+    async fn post(&self, line: &str) -> Result<(reqwest::Response, Option<String>), BridgeError> {
+        if crate::endpoint_url::has_unresolved_secret_placeholder(&self.endpoint)
+            || crate::endpoint_url::has_unresolved_secret_placeholder(&self.authorization)
+        {
+            return Err(BridgeError::new(
+                ErrorKind::Protocol,
+                "Refusing to dial MCP endpoint with an unresolved secret placeholder.",
+            ));
+        }
         let (session, version) = {
             let state = self.state();
             (state.session.clone(), state.version.clone())
         };
         let request = self.client.post(&self.endpoint);
-        let response = self
+        let builder = self
             .headers_of(request, session.as_deref(), version.as_deref())
-            .timeout(self.effective_request_timeout(line))
             .header("content-type", "application/json")
-            .body(line.to_owned())
-            .send()
-            .await?;
+            .body(line.to_owned());
+        let response = if is_subscriptions_listen(line) {
+            // Dedicated SSE stream-open connect deadline: bounds response-header arrival without
+            // truncating the open event stream body.
+            match tokio::time::timeout(self.connect_timeout, builder.send()).await {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(err)) => return Err(transport_error(err, false)),
+                Err(_) => {
+                    return Err(BridgeError::new(
+                        ErrorKind::Transport,
+                        "Timed out opening SSE stream to GOAT MCP endpoint.",
+                    ));
+                }
+            }
+        } else {
+            builder
+                .timeout(self.effective_request_timeout(line))
+                .send()
+                .await
+                .map_err(|err| transport_error(err, false))?
+        };
         Ok((response, session))
     }
     /// Opens a new session for the one the server ended, unless another call did, and sends line once more. None when
@@ -146,7 +170,7 @@ impl HttpRelay {
         &self,
         line: &str,
         ended: &str,
-    ) -> Option<Result<(reqwest::Response, Option<String>), reqwest::Error>> {
+    ) -> Option<Result<(reqwest::Response, Option<String>), BridgeError>> {
         {
             let mut breaker = self.recovery.lock().await;
             if self.state().session.as_deref() == Some(ended) {
@@ -362,14 +386,23 @@ impl HttpRelay {
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
     {
-        let failed = |e| End::Source(transport_error(e, changes));
-        let (mut response, mut session) = self.post(line).await.map_err(failed)?;
+        let map_err = |e: BridgeError| {
+            if changes
+                && e.kind == ErrorKind::Transport
+                && !e.message.contains("Timed out opening SSE")
+            {
+                End::Source(unknown_outcome(&e.message))
+            } else {
+                End::Source(e)
+            }
+        };
+        let (mut response, mut session) = self.post(line).await.map_err(map_err)?;
         if response.status().as_u16() == 404
             && let Some(ended) = &session
             && session_recovery::may_repeat(message)
             && let Some(again) = self.repeat_in_new_session(line, ended).await
         {
-            (response, session) = again.map_err(failed)?;
+            (response, session) = again.map_err(map_err)?;
         }
         let method = message.get("method").and_then(Value::as_str);
         {

@@ -68,13 +68,28 @@ impl McpOAuthBroker {
         found.map(|idx| pending.remove(idx))
     }
 
-    pub(super) fn sign_in_epoch(&self, server: &str) -> u64 {
+    pub(in crate::oauth) fn sign_in_epoch(&self, server: &str) -> u64 {
         self.sign_in_epochs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(server)
             .copied()
             .unwrap_or(0)
+    }
+
+    /// Maps an OAuth storage key (`server` or `server#account-<id>`) to its canonical
+    /// `(server, account)` flight isolation key.
+    pub(in crate::oauth) fn flight_key_for_storage_key(
+        storage_key: &str,
+    ) -> goat2_host_ports::connectors::token_flight::TokenFlightKey {
+        match storage_key.split_once("#account-") {
+            Some((server, acct)) => {
+                goat2_host_ports::connectors::token_flight::TokenFlightKey::new(server, Some(acct))
+            }
+            None => {
+                goat2_host_ports::connectors::token_flight::TokenFlightKey::new(storage_key, None)
+            }
+        }
     }
 
     /// Starts a new sign-in epoch for `server` (a login started or a sign-out) and returns it.
@@ -88,6 +103,12 @@ impl McpOAuthBroker {
             *epoch = epoch.wrapping_add(1);
             *epoch
         };
+        if let Some(target) = server.strip_prefix("\0revoke:") {
+            self.refresh_flights.bump_target_epoch(target);
+        } else {
+            self.refresh_flights
+                .bump_account_epoch(&Self::flight_key_for_storage_key(server));
+        }
         // After the bump: a failure recorded for the older epoch is always removed here.
         self.sign_in_failures
             .lock()
@@ -100,7 +121,7 @@ impl McpOAuthBroker {
         format!("\0revoke:{server}")
     }
 
-    pub(super) fn server_revoke_generation(&self, server: &str) -> u64 {
+    pub(in crate::oauth) fn server_revoke_generation(&self, server: &str) -> u64 {
         self.sign_in_epoch(&Self::server_revoke_gen_key(server))
     }
 

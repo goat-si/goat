@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE};
 use serde_json::Value;
 
 use super::net_guard::{EndpointPolicy, GuardRefusal, NetGuard};
@@ -28,6 +28,7 @@ pub enum FetchError {
 pub struct Fetched {
     pub status: u16,
     pub www_authenticate: Option<String>,
+    pub retry_after: Option<Duration>,
     pub body: Vec<u8>,
 }
 
@@ -104,6 +105,9 @@ async fn send_now(
     configured: &ServerHeaders,
     max_bytes: usize,
 ) -> Result<Fetched, FetchError> {
+    if goat2_contracts::contains_unresolved_secret_placeholder(url) {
+        return Err(FetchError::Guard(GuardRefusal::Shape));
+    }
     let checked = guard.check(url, policy).await.map_err(FetchError::Guard)?;
     let client = guard.client_for(&checked).map_err(FetchError::Guard)?;
     let mut req = client
@@ -136,6 +140,13 @@ async fn send_now(
         .get(WWW_AUTHENTICATE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    let retry_after = resp
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(
+            goat2_host_ports::connectors::token_flight::IssuerBackoffTable::parse_retry_after_now,
+        );
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|_| FetchError::Network)? {
         if body.len() + chunk.len() > max_bytes {
@@ -146,6 +157,7 @@ async fn send_now(
     Ok(Fetched {
         status,
         www_authenticate,
+        retry_after,
         body,
     })
 }

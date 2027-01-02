@@ -38,6 +38,7 @@ mod oauth_requests;
 mod preflight;
 mod private_content;
 mod records;
+mod resilience;
 mod server_requests;
 mod session_loss;
 mod tiers;
@@ -98,6 +99,14 @@ struct Fake {
     last_registration: Mutex<Value>,
     /// Answers every refresh with this (status, body) instead of tokens.
     refresh_override: Mutex<Option<(u16, String)>>,
+    /// Optional `Retry-After` header added to `refresh_override` / `dcr_override` 429 answers.
+    retry_after_override: Mutex<Option<String>>,
+    /// Optional `(status, body)` returned by `/register` instead of issuing a dynamic client.
+    dcr_override: Mutex<Option<(u16, String)>>,
+    /// Optional gate holding the next refresh at `/token` until the sender fires.
+    refresh_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// When true, `GET /mcp` accepts the connection and holds headers open until dropped.
+    mcp_get_hang: AtomicBool,
     /// Optional custom (status, body) answer of the MCP endpoint.
     mcp_body_override: Mutex<Option<(StatusCode, String)>>,
     /// The last request body of the MCP endpoint.
@@ -144,7 +153,15 @@ fn as_issuer(s: &S) -> String {
         .unwrap_or_else(|| base(s))
 }
 
-async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
+async fn mcp(
+    State(s): State<S>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if method == axum::http::Method::GET && s.mcp_get_hang.load(Ordering::SeqCst) {
+        futures_util::future::pending::<()>().await;
+    }
     let auth = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -345,6 +362,16 @@ async fn as_meta(State(s): State<S>) -> Response {
 }
 
 async fn register(State(s): State<S>, axum::Json(body): axum::Json<Value>) -> Response {
+    if let Some((status, resp_body)) = s.dcr_override.lock().unwrap().clone() {
+        let mut resp = (StatusCode::from_u16(status).unwrap(), resp_body).into_response();
+        if let Some(ra) = s.retry_after_override.lock().unwrap().clone() {
+            resp.headers_mut().insert(
+                header::RETRY_AFTER,
+                header::HeaderValue::from_str(&ra).unwrap(),
+            );
+        }
+        return resp;
+    }
     let n = 1 + s.registrations.fetch_add(1, Ordering::SeqCst);
     let n = if s.numbered_clients.load(Ordering::SeqCst) {
         n
@@ -448,11 +475,23 @@ async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Re
         }
         Some("refresh_token") => {
             s.refreshes.fetch_add(1, Ordering::SeqCst);
+            let gate = s.refresh_gate.lock().unwrap().take();
             s.refresh_entered.notify_one();
-            // Slow enough that concurrent callers overlap.
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            } else {
+                // Slow enough that concurrent callers overlap.
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            }
             if let Some((status, body)) = s.refresh_override.lock().unwrap().clone() {
-                return (StatusCode::from_u16(status).unwrap(), body).into_response();
+                let mut resp = (StatusCode::from_u16(status).unwrap(), body).into_response();
+                if let Some(ra) = s.retry_after_override.lock().unwrap().clone() {
+                    resp.headers_mut().insert(
+                        header::RETRY_AFTER,
+                        header::HeaderValue::from_str(&ra).unwrap(),
+                    );
+                }
+                return resp;
             }
             if s.refresh_refused.load(Ordering::SeqCst)
                 || f["refresh_token"] != *s.valid_refresh.lock().unwrap()

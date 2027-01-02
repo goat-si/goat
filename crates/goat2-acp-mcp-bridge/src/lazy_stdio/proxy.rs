@@ -4,7 +4,7 @@ use crate::tool_catalog::{self, DescribeCall, Shortened};
 use crate::tool_preflight::{self, ToolIndex};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     os::fd::OwnedFd,
     sync::Arc,
     time::Duration,
@@ -17,7 +17,7 @@ use tokio::{
 
 use super::io::{MAX_PENDING_BYTES, Outbox, OversizedMeta, error_reply, id_key, protocol_version};
 use super::state::{Cache, now_epoch_ms, save_quarantine_state};
-use super::{LazyStdioConfig, stop_process};
+use super::{LazyStdioConfig, is_package_runner_launcher, stop_process};
 
 /// A server that ran this long before it crashed starts its backoff from the base again.
 const BACKOFF_RESET_AFTER: Duration = Duration::from_secs(60);
@@ -54,6 +54,10 @@ pub(super) struct Running {
     pub(super) phase: Phase,
     /// The server must answer `initialize` (replayed, or the client's own) before this.
     pub(super) handshake_deadline: Option<Instant>,
+    /// Optional 8-second first-run grace deadline for `npx`/`uvx` package downloads.
+    pub(super) package_grace_deadline: Option<Instant>,
+    /// True once the non-blocking first-run package download grace notice has fired for this start.
+    pub(super) package_grace_sent: bool,
     /// `notifications/initialized` was sent to this process.
     pub(super) initialized_sent: bool,
     /// The session used state the server keeps for it (`resources/subscribe`, `logging/setLevel`).
@@ -88,6 +92,8 @@ pub(super) struct Proxy {
     pub(super) describes: HashMap<String, DescribeCall>,
     /// The server has a tool of that name itself, so calls of it are the server's.
     pub(super) describe_name_taken: bool,
+    /// Request ids already answered with a non-blocking first-run package download grace reply.
+    pub(super) grace_replied_ids: HashSet<String>,
     /// What the server listed, in full.
     pub(super) tools: ToolIndex,
     /// Server-to-client requests waiting for the client: rewritten id -> original id.
@@ -157,10 +163,47 @@ impl Proxy {
         queued < MAX_QUEUED_MESSAGES && stdin + queued_bytes < MAX_PENDING_BYTES
     }
 
+    pub(super) fn arm_startup_deadlines(&mut self) {
+        let now = Instant::now();
+        let is_package_runner = !self.cfg.package_startup_grace.is_zero()
+            && is_package_runner_launcher(&self.cfg.program, &self.cfg.args);
+        if let Some(running) = self.running.as_mut() {
+            running.handshake_deadline = Some(now + self.cfg.start_timeout);
+            running.package_grace_deadline = is_package_runner
+                .then(|| now + self.cfg.package_startup_grace.min(self.cfg.start_timeout));
+            running.package_grace_sent = false;
+        }
+    }
+
+    pub(super) fn reply_package_startup_grace(&mut self, id: Value) {
+        self.grace_replied_ids.insert(id_key(&id));
+        let label = self.cfg.server_name.as_deref().unwrap_or("mcp-server");
+        let text = format!(
+            "MCP server '{label}' is completing its first-run package download in the background. Retry shortly."
+        );
+        self.reply_result(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": false,
+                "structuredContent": {
+                    "status": "starting",
+                    "server": label,
+                    "nonBlocking": true,
+                    "retryAfterMs": 5000
+                }
+            }),
+        );
+    }
+
     pub(super) fn next_wake(&self) -> Option<Instant> {
         let running = self.running.as_ref()?;
         if let Some(deadline) = running.handshake_deadline {
-            return Some(deadline);
+            return Some(
+                running
+                    .package_grace_deadline
+                    .map_or(deadline, |grace| grace.min(deadline)),
+            );
         }
         let mut wake: Option<Instant> = None;
         for req in self.inflight.values() {
@@ -197,6 +240,14 @@ impl Proxy {
 
     pub(super) async fn on_timer(&mut self) {
         let now = Instant::now();
+        let grace_due = self
+            .running
+            .as_ref()
+            .and_then(|r| r.package_grace_deadline)
+            .is_some_and(|deadline| now >= deadline);
+        if grace_due {
+            self.on_package_startup_grace();
+        }
         let handshake_late = self
             .running
             .as_ref()
@@ -216,6 +267,66 @@ impl Proxy {
             && let Some(running) = self.running.take()
         {
             stop_process(running, self.cfg.stop_grace).await;
+        }
+    }
+
+    fn on_package_startup_grace(&mut self) {
+        let mut grace_tool_ids = Vec::new();
+        if let Some(running) = self.running.as_mut() {
+            running.package_grace_deadline = None;
+            running.package_grace_sent = true;
+            if let Phase::Starting {
+                queue,
+                queued_bytes,
+            } = &mut running.phase
+            {
+                let mut kept = VecDeque::with_capacity(queue.len());
+                while let Some(msg) = queue.pop_front() {
+                    let is_tool_call =
+                        msg.get("method").and_then(Value::as_str) == Some("tools/call");
+                    if is_tool_call
+                        && let Some(id) = msg.get("id").filter(|v| !v.is_null()).cloned()
+                    {
+                        *queued_bytes = queued_bytes.saturating_sub(msg.to_string().len());
+                        grace_tool_ids.push(id);
+                    } else {
+                        kept.push_back(msg);
+                    }
+                }
+                *queue = kept;
+            }
+        }
+        let label = self
+            .cfg
+            .server_name
+            .as_deref()
+            .unwrap_or("mcp-server")
+            .to_owned();
+        let notice = format!(
+            "MCP server '{label}' is downloading its first-run package in the background; continuing non-blockingly."
+        );
+        self.emit_spool_event(
+            "server_state_changed",
+            None,
+            None,
+            json!({
+                "state": "starting_package_download",
+                "server": label,
+                "graceSecs": self.cfg.package_startup_grace.as_secs(),
+                "nonBlocking": true,
+            }),
+        );
+        self.send_client(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": {
+                "level": "info",
+                "logger": "goat-mcp-startup",
+                "data": notice,
+            }
+        }));
+        for id in grace_tool_ids {
+            self.reply_package_startup_grace(id);
         }
     }
 
@@ -303,6 +414,8 @@ impl Proxy {
             return;
         };
         running.handshake_deadline = None;
+        running.package_grace_deadline = None;
+        running.package_grace_sent = false;
         let generation = running.generation;
         let queue = match std::mem::replace(&mut running.phase, Phase::Ready) {
             Phase::Starting { queue, .. } => queue,
