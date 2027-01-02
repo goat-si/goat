@@ -381,7 +381,6 @@ impl McpOAuthBroker {
             return Err(TokenFailure::Transient);
         }
         let mut from_session = rec.session();
-        let captured_sign_in_epoch = self.sign_in_epoch(&lock_key);
         let captured_revoke_gen = self.server_revoke_generation(&rec.server);
         let refresh_started_at = tokio::time::Instant::now();
         let mut answer = self.send_refresh(&rec, &refresh_token).await;
@@ -398,8 +397,7 @@ impl McpOAuthBroker {
                 Self::forget_registration(&mut rec);
             }
         }
-        let epoch_stale = self.sign_in_epoch(&lock_key) != captured_sign_in_epoch
-            || self.server_revoke_generation(&rec.server) != captured_revoke_gen
+        let epoch_stale = self.server_revoke_generation(&rec.server) != captured_revoke_gen
             || !self
                 .refresh_flights
                 .is_epoch_current(&flight_key, captured_flight_epoch);
@@ -907,7 +905,32 @@ pub(in crate::oauth) mod tests {
         let auth = spawn_mock_auth().await;
         let base = auth.base.lock().unwrap().clone();
         let dir = tempfile::tempdir().unwrap();
-        let (broker, settings, store) = seed_broker(dir.path(), &base, &["fake"]);
+        let (broker, settings, store) = seed_broker(dir.path(), &base, &["fake", "keep"]);
+
+        // An abandoned begin_login (pending-login supersession only) must not fence or revoke an
+        // in-flight refresh, and a default-account commit must not fence named accounts.
+        let (rel_keep, gate_keep) = oneshot::channel();
+        *auth.refresh_gate.lock().unwrap() = Some(gate_keep);
+        let bk = broker.clone();
+        let keeping = tokio::spawn(async move { bk.refresh("keep", "at-keep").await });
+        tokio::time::timeout(Duration::from_secs(5), auth.refresh_entered.notified())
+            .await
+            .unwrap();
+        let _abandoned = broker.bump_sign_in_epoch("keep");
+        let named_key = McpOAuthBroker::flight_key_for_storage_key("fake#account-work");
+        let named_epoch = broker.refresh_flights.epoch_of(&named_key);
+        broker
+            .refresh_flights
+            .bump_account_epoch(&McpOAuthBroker::flight_key_for_storage_key("fake"));
+        assert!(
+            broker
+                .refresh_flights
+                .is_epoch_current(&named_key, named_epoch)
+        );
+        let _ = rel_keep.send(());
+        let kept = keeping.await.unwrap().unwrap();
+        assert_ne!(kept, "at-keep");
+        assert_eq!(auth.revocations.load(Ordering::SeqCst), 0);
 
         let (release, gate) = oneshot::channel();
         *auth.refresh_gate.lock().unwrap() = Some(gate);

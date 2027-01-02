@@ -190,13 +190,10 @@ impl McpOAuthBroker {
                 self.revoke_upstream(&record).await;
                 return Err(map_store_error(error));
             }
-            // Fence any refresh flight started before this login committed and wake the
-            // background idle early-renewal worker so first-time sign-ins are scheduled.
+            // Fence any refresh flight started for this account before this login committed and
+            // wake the background idle early-renewal worker so first-time sign-ins are scheduled.
             let flight_key = Self::flight_key_for_storage_key(&p.storage_key);
             self.refresh_flights.bump_account_epoch(&flight_key);
-            if p.account_id.is_none() {
-                self.refresh_flights.bump_target_epoch(&p.server);
-            }
             self.revoke_wake.notify_one();
             self.clear_challenge(&p.storage_key);
             self.register_live_secret(

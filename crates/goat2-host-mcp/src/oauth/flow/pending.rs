@@ -92,8 +92,10 @@ impl McpOAuthBroker {
         }
     }
 
-    /// Starts a new sign-in epoch for `server` (a login started or a sign-out) and returns it.
-    pub(super) fn bump_sign_in_epoch(&self, server: &str) -> u64 {
+    /// Starts a new pending-login supersession epoch for `server` (a login started or a sign-out)
+    /// and returns it. Committed-session fencing lives separately on `self.refresh_flights` so an
+    /// abandoned `begin_login` never invalidates an in-flight refresh of the active session.
+    pub(in crate::oauth) fn bump_sign_in_epoch(&self, server: &str) -> u64 {
         let epoch = {
             let mut epochs = self
                 .sign_in_epochs
@@ -103,12 +105,6 @@ impl McpOAuthBroker {
             *epoch = epoch.wrapping_add(1);
             *epoch
         };
-        if let Some(target) = server.strip_prefix("\0revoke:") {
-            self.refresh_flights.bump_target_epoch(target);
-        } else {
-            self.refresh_flights
-                .bump_account_epoch(&Self::flight_key_for_storage_key(server));
-        }
         // After the bump: a failure recorded for the older epoch is always removed here.
         self.sign_in_failures
             .lock()
