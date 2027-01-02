@@ -590,10 +590,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
       throw new ScreenError('invalid_argument', 'unroute takes the pattern of a route, or nothing to remove every route; nothing was sent.', true);
     return call('tab_unroute', pattern === undefined ? {} : { pattern });
   },
-  readSiteNote: (origin) => {
-    if (!tab) throw new ScreenError('unsupported', 'Site notes are only available on tabs.', true);
-    return call('read_site_note', __siteNoteOrigin(origin));
-  },
+  readSiteNote: (origin) => __tabOnly(tab, 'Site notes are', () => call('read_site_note', __siteNoteOrigin(origin))),
   writeSiteNote: (text, origin) => {
     if (!tab) throw new ScreenError('unsupported', 'Site notes are only available on tabs.', true);
     if (typeof text !== 'string')
