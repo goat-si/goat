@@ -37,7 +37,8 @@ fn relay_host(url: &str) -> Option<String> {
 /// falls back to static primary-first ordering.
 pub(super) fn for_invite(node: &NodeInfo) -> Vec<&str> {
     let allowed = allowed_relays(node.channel);
-    let roles = crate::pen_snapshot::effective_roles_for(Some(node.channel), &node.node_id, None);
+    let (roles, _) =
+        crate::pen_snapshot::effective_roles_for(Some(node.channel), &node.node_id, None);
     if let Some(observed) =
         crate::pen_snapshot::snapshot_relays_for(Some(node.channel), &node.node_id)
         && observed.len() == node.relays.len()

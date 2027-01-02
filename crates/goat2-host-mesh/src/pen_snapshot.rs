@@ -29,6 +29,7 @@ fn channel_key(channel: PenChannel) -> u8 {
 #[derive(Default)]
 struct ObservedNodeState {
     relays: Vec<SnapshotRelay>,
+    observed_standby: HashSet<String>,
     selector: Option<(RelaySelector, Instant)>,
     wake: Option<Weak<tokio::sync::Notify>>,
     pen_home: Option<PathBuf>,
@@ -118,6 +119,13 @@ pub(crate) fn record_snapshot_relays(channel: PenChannel, self_id: &str, relays:
             && relays
                 .iter()
                 .any(|r| r.uplink == "up" && !prev_up.contains(&canonical_relay_key(&r.url)));
+        let present: HashSet<String> = relays.iter().map(|r| canonical_relay_key(&r.url)).collect();
+        entry.observed_standby.retain(|k| present.contains(k));
+        for r in relays {
+            if r.uplink.trim().eq_ignore_ascii_case("standby") {
+                entry.observed_standby.insert(canonical_relay_key(&r.url));
+            }
+        }
         entry.relays = relays.to_vec();
         if recovered {
             entry.wake.as_ref().and_then(Weak::upgrade)
@@ -127,6 +135,43 @@ pub(crate) fn record_snapshot_relays(channel: PenChannel, self_id: &str, relays:
     };
     if let Some(wake) = wake_to_notify {
         wake.notify_waiters();
+    }
+}
+
+pub(crate) fn observed_standby_for(channel: Option<PenChannel>, self_id: &str) -> HashSet<String> {
+    let map = observed_relays().lock().unwrap_or_else(|p| p.into_inner());
+    let state = if let Some(ch) = channel {
+        map.get(&(channel_key(ch), self_id.to_owned()))
+    } else {
+        map.iter()
+            .find(|((_, id), _)| id == self_id)
+            .map(|(_, state)| state)
+    };
+    state
+        .map(|s| s.observed_standby.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn clear_observed_standby_for(
+    channel: Option<PenChannel>,
+    self_id: &str,
+    keys: &[String],
+) {
+    if keys.is_empty() {
+        return;
+    }
+    let mut map = observed_relays().lock().unwrap_or_else(|p| p.into_inner());
+    let state = if let Some(ch) = channel {
+        map.get_mut(&(channel_key(ch), self_id.to_owned()))
+    } else {
+        map.iter_mut()
+            .find(|((_, id), _)| id == self_id)
+            .map(|(_, state)| state)
+    };
+    if let Some(state) = state {
+        for key in keys {
+            state.observed_standby.remove(key);
+        }
     }
 }
 
@@ -177,19 +222,20 @@ pub(crate) fn effective_roles_for(
     channel: Option<PenChannel>,
     self_id: &str,
     pen_home: Option<&Path>,
-) -> RelayRoles {
+) -> (RelayRoles, bool) {
     let Some(ch) = channel else {
-        return RelayRoles::new();
+        return (RelayRoles::new(), false);
     };
     if let Some(dir) = pen_home {
-        return effective_roles(ch, Some(dir));
+        return (effective_roles(ch, Some(dir)), true);
     }
     let cached_home = observed_relays()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .get(&(channel_key(ch), self_id.to_owned()))
         .and_then(|s| s.pen_home.clone());
-    effective_roles(ch, cached_home.as_deref())
+    let has_home = cached_home.is_some();
+    (effective_roles(ch, cached_home.as_deref()), has_home)
 }
 
 fn record_pen_home(channel: PenChannel, self_id: &str, dir: &Path) {

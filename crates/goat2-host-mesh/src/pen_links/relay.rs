@@ -331,23 +331,51 @@ impl PenLinks {
     fn snapshot_relay_candidates(
         &self,
         snapshot_relays: &[SnapshotRelay],
-    ) -> Vec<goat2_mesh::relay_health::RelayCandidate> {
-        let roles = crate::pen_snapshot::effective_roles_for(
+    ) -> (Vec<goat2_mesh::relay_health::RelayCandidate>, Vec<String>) {
+        let (roles, has_authoritative_home) = crate::pen_snapshot::effective_roles_for(
             self.pen_channel(),
             &self.self_id,
             self.pen_home(),
         );
-        snapshot_relays
+        let prior_standby = if has_authoritative_home {
+            HashSet::new()
+        } else {
+            crate::pen_snapshot::observed_standby_for(self.pen_channel(), &self.self_id)
+        };
+        let mut promoted_primaries = Vec::new();
+        let candidates = snapshot_relays
             .iter()
             .map(|r| {
-                let role = if roles.is_standby(&r.url) {
+                let key = goat2_mesh::relay_health::canonical_relay_key(&r.url);
+                let is_parked = r.uplink.trim().eq_ignore_ascii_case("standby");
+                let role = if roles.is_standby(&r.url)
+                    || is_parked
+                    || (!has_authoritative_home && prior_standby.contains(&key))
+                {
                     goat2_mesh::relay_health::RelayRole::Standby
                 } else {
+                    if has_authoritative_home {
+                        promoted_primaries.push(key);
+                    }
                     goat2_mesh::relay_health::RelayRole::Primary
                 };
                 goat2_mesh::relay_health::RelayCandidate::from_snapshot(r, role)
             })
-            .collect()
+            .collect();
+        if !promoted_primaries.is_empty() {
+            crate::pen_snapshot::clear_observed_standby_for(
+                self.pen_channel(),
+                &self.self_id,
+                &promoted_primaries,
+            );
+        }
+        (candidates, promoted_primaries)
+    }
+
+    fn apply_promoted_primaries(health: &mut RelaySelector, promoted_primaries: &[String]) {
+        for key in promoted_primaries {
+            health.clear_observed_standby(key);
+        }
     }
 
     /// Snapshot multi-relay EWMA latency, circuit-breaker, and failover telemetry.
@@ -361,17 +389,19 @@ impl PenLinks {
 
     /// Whether a link pinned on `current_relay` should probe `service.dial.primary` right now.
     ///
-    /// Separated from switching (`should_commit_relay_switch`): allows probing when failover is
-    /// recommended OR when another `Primary` relay is `HalfOpen` with an `Up` uplink (so recovery
-    /// verification always closes its circuit even while another primary is healthy).
+    /// Separated from switching (`should_commit_relay_switch`): allows probing the effective
+    /// primary whenever it differs from `current_relay`, is `Up`, and is not `Open`. Disk role
+    /// overlays are read before taking `relay_health` so no synchronous I/O runs under the lock.
     pub(super) fn should_attempt_primary_relay(&self, current_relay: &str) -> bool {
         let snapshot_relays = self.refresh_observed_snapshot_relays();
         let now_ms = self.relay_now_ms();
-        let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
         if !snapshot_relays.is_empty() {
-            let candidates = self.snapshot_relay_candidates(&snapshot_relays);
+            let (candidates, promoted) = self.snapshot_relay_candidates(&snapshot_relays);
+            let mut health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+            Self::apply_promoted_primaries(&mut health, &promoted);
             return health.should_probe_primary(current_relay, &candidates, now_ms);
         }
+        let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
         let cur_key = goat2_mesh::relay_health::canonical_relay_key(current_relay);
         let snap = health.telemetry(now_ms);
         let others: Vec<_> = snap.endpoints.iter().filter(|e| e.key != cur_key).collect();
@@ -399,8 +429,9 @@ impl PenLinks {
             return Some(FailoverReason::PrimaryRecovered);
         }
         let now_ms = self.relay_now_ms();
-        let candidates = self.snapshot_relay_candidates(&snapshot_relays);
-        let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+        let (candidates, promoted) = self.snapshot_relay_candidates(&snapshot_relays);
+        let mut health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+        Self::apply_promoted_primaries(&mut health, &promoted);
         let to_key = goat2_mesh::relay_health::canonical_relay_key(to_relay);
         if let Some((target, reason)) = health.should_failover(from_relay, &candidates, now_ms)
             && goat2_mesh::relay_health::canonical_relay_key(&target) == to_key
@@ -427,8 +458,9 @@ impl PenLinks {
             return None;
         }
         let now_ms = self.relay_now_ms();
-        let candidates = self.snapshot_relay_candidates(&snapshot_relays);
-        let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+        let (candidates, promoted) = self.snapshot_relay_candidates(&snapshot_relays);
+        let mut health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+        Self::apply_promoted_primaries(&mut health, &promoted);
         health
             .rank_candidates(&candidates, now_ms)
             .into_iter()
@@ -829,82 +861,78 @@ mod ha_and_direct_tests {
         );
         assert!(recovered.recoveries >= 1);
 
-        // Standby-first `[S standby, A primary, B current]`: parked S at index 0 must never
-        // block probing or committing onto effective primary A across Closed, Open, HalfOpen,
-        // AND the 60s make-before-break overlap (`S parked -> S up/current -> A up while S up`).
-        pen.sync_relays(&[
-            SnapshotRelay {
-                url: "https://sb.example".into(),
-                uplink: "standby".into(),
-            },
-            SnapshotRelay {
-                url: "https://r1.example".into(),
-                uplink: "up".into(),
-            },
-            SnapshotRelay {
-                url: "https://r2.example".into(),
-                uplink: "up".into(),
-            },
-        ]);
-        // 1. A Up/Closed -> probe & commit allowed.
-        assert!(pen.should_attempt_primary_relay("https://r2.example"));
+        let sr = |pairs: &[(&str, &str)]| -> Vec<SnapshotRelay> {
+            pairs
+                .iter()
+                .map(|(u, up)| SnapshotRelay {
+                    url: (*u).into(),
+                    uplink: (*up).into(),
+                })
+                .collect()
+        };
+        let (sb, r1, r2) = (
+            "https://sb.example",
+            "https://r1.example",
+            "https://r2.example",
+        );
+        // Standby-first `[S standby, A primary, B current]`: Closed, Open (probe+commit), HalfOpen,
+        // and the 60s make-before-break overlap (`S parked -> S up/current -> A up while S up`).
+        pen.sync_relays(&sr(&[(sb, "standby"), (r1, "up"), (r2, "up")]));
+        assert!(pen.should_attempt_primary_relay(r2));
         assert_eq!(
-            pen.should_commit_relay_switch("https://r2.example", "https://r1.example"),
+            pen.should_commit_relay_switch(r2, r1),
             Some(FailoverReason::PrimaryRecovered)
         );
-        // 2. A Open -> probe suppressed.
         for _ in 0..3 {
-            pen.record_relay_dial_failure("https://r1.example");
+            pen.record_relay_dial_failure(r1);
         }
-        assert!(!pen.should_attempt_primary_relay("https://r2.example"));
-        // 3. A HalfOpen (uplink flap -> up) while S is parked -> probe allowed.
-        pen.sync_relays(&[
-            SnapshotRelay {
-                url: "https://sb.example".into(),
-                uplink: "up".into(),
-            },
-            SnapshotRelay {
-                url: "https://r1.example".into(),
-                uplink: "connecting".into(),
-            },
-            SnapshotRelay {
-                url: "https://r2.example".into(),
-                uplink: "connecting".into(),
-            },
-        ]);
-        // 4. Make-before-break overlap: S still "up" (current) as A returns "up" (HalfOpen).
-        pen.sync_relays(&[
-            SnapshotRelay {
-                url: "https://sb.example".into(),
-                uplink: "up".into(),
-            },
-            SnapshotRelay {
-                url: "https://r1.example".into(),
-                uplink: "up".into(),
-            },
-            SnapshotRelay {
-                url: "https://r2.example".into(),
-                uplink: "up".into(),
-            },
-        ]);
-        assert!(pen.should_attempt_primary_relay("https://sb.example"));
-        assert!(pen.should_attempt_primary_relay("https://r2.example"));
-        pen.record_relay_dial_success("https://r1.example", Duration::from_millis(10));
+        assert!(!pen.should_attempt_primary_relay(r2));
+        assert_eq!(pen.should_commit_relay_switch(r2, r1), None);
+        pen.sync_relays(&sr(&[(sb, "up"), (r1, "connecting"), (r2, "connecting")]));
+        pen.sync_relays(&sr(&[(sb, "up"), (r1, "up"), (r2, "up")]));
+        assert!(pen.should_attempt_primary_relay(sb));
+        assert!(pen.should_attempt_primary_relay(r2));
+        pen.record_relay_dial_success(r1, Duration::from_millis(10));
         assert_eq!(
-            pen.should_commit_relay_switch("https://sb.example", "https://r1.example"),
+            pen.should_commit_relay_switch(sb, r1),
             Some(FailoverReason::PrimaryRecovered)
         );
 
-        // Disk-backed `relay-roles.json` override works immediately even if S was never seen parked.
+        // Disk-backed `relay-roles.json` on a real PenLinks home: overlap + removal promotion.
         let tmp = tempfile::tempdir().unwrap();
+        let roles_path = tmp.path().join("relay-roles.json");
         std::fs::write(
-            tmp.path().join("relay-roles.json"),
+            &roles_path,
             r#"{"primary":[],"standby":["https://sb.example"]}"#,
         )
         .unwrap();
-        let disk_roles = crate::pen_snapshot::effective_roles(PenChannel::Dev, Some(tmp.path()));
-        assert!(disk_roles.is_standby("https://sb.example"));
-        assert!(!disk_roles.is_standby("https://r1.example"));
+        let disk_pen = PenLinks::new(
+            PenNode {
+                dir: tmp.path().to_path_buf(),
+                channel: PenChannel::Dev,
+            },
+            PathBuf::from("/nonexistent-pen"),
+            "disk-self".into(),
+            RemoteLinks::new(),
+            Arc::new(Bindings::in_memory()),
+            Arc::new(IdentityAlerts::default()),
+        );
+        disk_pen.sync_relays(&sr(&[(sb, "standby"), (r1, "up")]));
+        disk_pen.sync_relays(&sr(&[(sb, "up"), (r1, "up")]));
+        assert!(disk_pen.should_attempt_primary_relay(sb));
+        assert_eq!(
+            disk_pen.should_commit_relay_switch(sb, r1),
+            Some(FailoverReason::PrimaryRecovered)
+        );
+        std::fs::remove_file(&roles_path).unwrap();
+        assert!(disk_pen.should_attempt_primary_relay(r1));
+        disk_pen.record_relay_dial_success(sb, Duration::from_millis(5));
+        disk_pen.record_relay_dial_success(r1, Duration::from_millis(20));
+        assert_eq!(
+            disk_pen.should_commit_relay_switch(r1, sb),
+            Some(FailoverReason::PrimaryRecovered)
+        );
+        disk_pen.stop();
 
         pen.record_direct_failure(A, DirectFailureReason::NoDirectAddress);
         assert!(pen.direct_upgrade_cached_absent(A));

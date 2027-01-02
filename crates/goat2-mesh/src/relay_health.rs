@@ -631,6 +631,14 @@ impl RelaySelector {
         uplink.is_up() && !matches!(circuit, CircuitState::Open { .. })
     }
 
+    /// Clear a previously learned `observed_standby` hint for `url` when authoritative role
+    /// configuration promotes `url` back to `Primary` (including removal of the last override).
+    pub fn clear_observed_standby(&mut self, url: &str) {
+        if let Some(entry) = self.endpoints.get_mut(&canonical_relay_key(url)) {
+            entry.observed_standby = false;
+        }
+    }
+
     /// Snapshot all tracked relay endpoints and failover counters.
     pub fn telemetry(&self, now_ms: u64) -> RelayFailoverTelemetry {
         let endpoints = self
@@ -945,47 +953,41 @@ mod tests {
         assert!(!sb_sel.should_probe_primary("https://b.example", &standby_first, 1_500));
         // 3. A HalfOpen (cooldown expired) -> probe allowed.
         assert!(sb_sel.should_probe_primary("https://b.example", &standby_first, 20_000));
-        // 4. Make-before-break 60s overlap: S parked -> S up/current -> A up while S still up.
+        // 4. Make-before-break 60s overlap & promotion back to Primary on the same `[S, A]` list.
         let mut overlap = RelaySelector::default();
-        overlap.sync_uplinks(
-            &snap(&[
-                ("https://s.example", "standby"),
-                ("https://a.example", "up"),
-            ]),
-            1_000,
-        );
-        overlap.sync_uplinks(
-            &snap(&[
-                ("https://s.example", "up"),
-                ("https://a.example", "connecting"),
-            ]),
-            2_000,
-        );
-        overlap.sync_uplinks(
-            &snap(&[("https://s.example", "up"), ("https://a.example", "up")]),
-            3_000,
-        );
-        let overlap_cands = vec![
-            cand("https://s.example", RelayRole::Primary, RelayUplink::Up),
-            cand("https://a.example", RelayRole::Primary, RelayUplink::Up),
+        let (s_url, a_url) = ("https://s.example", "https://a.example");
+        overlap.sync_uplinks(&snap(&[(s_url, "standby"), (a_url, "up")]), 1_000);
+        overlap.sync_uplinks(&snap(&[(s_url, "up"), (a_url, "connecting")]), 2_000);
+        overlap.sync_uplinks(&snap(&[(s_url, "up"), (a_url, "up")]), 3_000);
+        let oc = vec![
+            cand(s_url, RelayRole::Primary, RelayUplink::Up),
+            cand(a_url, RelayRole::Primary, RelayUplink::Up),
         ];
         assert_eq!(
-            overlap
-                .configured_primary(&overlap_cands)
-                .map(|c| c.url.as_str()),
-            Some("https://a.example")
+            overlap.configured_primary(&oc).map(|c| c.url.as_str()),
+            Some(a_url)
         );
-        assert!(overlap.should_probe_primary("https://s.example", &overlap_cands, 3_100));
+        assert!(overlap.should_probe_primary(s_url, &oc, 3_100));
         assert_eq!(
-            overlap.should_failover("https://s.example", &overlap_cands, 3_100),
-            Some(("https://a.example".into(), FailoverReason::PrimaryRecovered))
+            overlap.should_failover(s_url, &oc, 3_100),
+            Some((a_url.into(), FailoverReason::PrimaryRecovered))
         );
+        overlap.clear_observed_standby(s_url);
+        assert_eq!(
+            overlap.configured_primary(&oc).map(|c| c.url.as_str()),
+            Some(s_url)
+        );
+        assert!(overlap.should_probe_primary(a_url, &oc, 3_200));
 
         // Invalid RTT samples must not overwrite EWMA with 0.0.
-        sel.record_success("https://r2.example", 42.0, 3_100);
-        sel.record_success("https://r2.example", f64::NAN, 3_200);
-        sel.record_success("https://r2.example", -10.0, 3_300);
-        sel.record_success("https://r2.example", f64::INFINITY, 3_400);
+        for (rtt, ts) in [
+            (42.0, 3_100),
+            (f64::NAN, 3_200),
+            (-10.0, 3_300),
+            (f64::INFINITY, 3_400),
+        ] {
+            sel.record_success("https://r2.example", rtt, ts);
+        }
         assert_eq!(sel.ewma_latency_ms("https://r2.example"), Some(42.0));
     }
 }
