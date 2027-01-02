@@ -6,6 +6,8 @@
 use thiserror::Error;
 
 use super::nfc::to_nfc;
+use crate::cursor::utf16_len as utf16_len_u64;
+use crate::indexes::js_trim;
 
 /// Longest note path in UTF-16 units (`NOTE_PATH_MAX_LENGTH`).
 pub const NOTE_PATH_MAX_UTF16: usize = 300;
@@ -28,9 +30,6 @@ pub enum NotesWireError {
     #[error("note edit state conflict: {reason}")]
     InvalidTransition { reason: String },
 }
-
-use crate::cursor::utf16_len as utf16_len_u64;
-use crate::indexes::js_trim;
 
 fn bad_path(reason: impl Into<String>) -> NotesWireError {
     NotesWireError::InvalidPath {

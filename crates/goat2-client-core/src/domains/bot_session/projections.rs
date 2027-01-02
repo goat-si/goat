@@ -8,6 +8,7 @@ use crate::domains::bot_session::types::{
     BotChatTabRecord, BotChatTabsProjection, BotProfileRecord, BotRoutineProjection,
     BotSessionDomainError, RoutineRunOrigin, RoutineRunRecord, RoutineRunTone, RoutineScheduleKind,
 };
+use crate::text_util::non_empty_json_string as non_empty_str;
 
 /// Strips host-scoped (`env::thread`) and remote (`remote:<node>:<thread>`) prefixes to return
 /// the raw thread identifier.
@@ -270,8 +271,6 @@ pub fn run_status_presentation(
     };
     (normalized, label, tone)
 }
-
-use crate::text_util::non_empty_json_string as non_empty_str;
 
 fn decode_run_origin(raw: Option<&str>) -> Option<RoutineRunOrigin> {
     match raw?.trim().to_ascii_lowercase().as_str() {

@@ -7,7 +7,12 @@
 //! - Keys entries canonically by `(environment_id, raw_thread_id)` with remote/scoped ID unwrapping.
 //! - Suppresses re-delivery of a dismissed `source_run_id` on write (no spurious change events)
 //!   while allowing any subsequent run's suggestion to appear.
-//! - Bounds memory to [`MAX_TRACKED_PROMPT_SUGGESTION_THREADS`] (256) entries via LRU eviction.
+//! - Bounds memory to [`MAX_TRACKED_PROMPT_SUGGESTION_THREADS`] (256) entries via LRU eviction and
+//!   reports evicted keys so native UIs can refresh evicted rows.
+//!
+//! Staged Issue #7117 cutover: this PR exposes the pure-Rust core + UniFFI handle first (same
+//! Rust-first pattern as #7968); follow-up mobile PRs wire Swift/Kotlin to `PromptSuggestionStoreHandle`
+//! and delete the duplicated platform stores.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -52,6 +57,9 @@ pub struct PromptSuggestionApplyResult {
     pub changed: bool,
     pub key: Option<PromptSuggestionKey>,
     pub suggestion: Option<PromptSuggestionRecord>,
+    /// Keys whose active suggestion was dropped by LRU eviction during this operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evicted_keys: Vec<PromptSuggestionKey>,
 }
 
 impl PromptSuggestionApplyResult {
@@ -63,6 +71,7 @@ impl PromptSuggestionApplyResult {
             changed: false,
             key,
             suggestion,
+            evicted_keys: Vec::new(),
         }
     }
 }
@@ -73,25 +82,46 @@ pub fn prompt_suggestion_text_fits(text: &str) -> bool {
     PromptSuggestion::text_fits(text)
 }
 
+/// Validates and normalizes a [`PromptSuggestionRecord`]: keeps untrimmed `text` if it satisfies
+/// [`prompt_suggestion_text_fits`], trims `source_run_id` (required non-empty), and trims
+/// `generated_at`.
+fn validate_prompt_suggestion(record: PromptSuggestionRecord) -> Option<PromptSuggestionRecord> {
+    if !prompt_suggestion_text_fits(&record.text) {
+        return None;
+    }
+    let source_run_id = record.source_run_id.trim();
+    if source_run_id.is_empty() {
+        return None;
+    }
+    let source_run_id = if source_run_id.len() == record.source_run_id.len() {
+        record.source_run_id
+    } else {
+        source_run_id.to_owned()
+    };
+    let generated_at_trimmed = record.generated_at.trim();
+    let generated_at = if generated_at_trimmed.len() == record.generated_at.len() {
+        record.generated_at
+    } else {
+        generated_at_trimmed.to_owned()
+    };
+    Some(PromptSuggestionRecord {
+        text: record.text,
+        source_run_id,
+        generated_at,
+    })
+}
+
 /// Parses a `suggestion` JSON object using wire contract bounds. Preserves untrimmed `text` when
 /// valid, trims `sourceRunId` (required non-empty), and trims optional `generatedAt` (default `""`).
 pub fn parse_prompt_suggestion_value(value: &Value) -> Option<PromptSuggestionRecord> {
     let obj = value.as_object()?;
     let text = obj.get("text").and_then(Value::as_str)?;
-    if !prompt_suggestion_text_fits(text) {
-        return None;
-    }
-    let source_run_id = obj
-        .get("sourceRunId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
+    let source_run_id = obj.get("sourceRunId").and_then(Value::as_str)?;
     let generated_at = obj
         .get("generatedAt")
         .and_then(Value::as_str)
-        .map(str::trim)
         .unwrap_or_default();
-    Some(PromptSuggestionRecord {
+    validate_prompt_suggestion(PromptSuggestionRecord {
         text: text.to_owned(),
         source_run_id: source_run_id.to_owned(),
         generated_at: generated_at.to_owned(),
@@ -171,6 +201,8 @@ impl PromptSuggestionStore {
 
     /// Sets or clears the active suggestion for `(environment_id, thread_id)`.
     ///
+    /// - Validates `Some(suggestion)` against contract bounds (`prompt_suggestion_text_fits` +
+    ///   non-empty trimmed `source_run_id`); invalid records are ignored without mutating state.
     /// - Re-delivering a `source_run_id` already dismissed for this thread is suppressed without
     ///   mutating state (`changed: false`).
     /// - Setting `None` clears the active suggestion while preserving the dismissed `source_run_id`
@@ -185,7 +217,11 @@ impl PromptSuggestionStore {
             return PromptSuggestionApplyResult::unchanged(None, None);
         };
         match suggestion {
-            Some(next) => {
+            Some(raw_next) => {
+                let Some(next) = validate_prompt_suggestion(raw_next) else {
+                    let current = self.suggestions.get(&key).cloned();
+                    return PromptSuggestionApplyResult::unchanged(Some(key), current);
+                };
                 if self.dismissed_run_ids.get(&key).map(String::as_str)
                     == Some(next.source_run_id.as_str())
                 {
@@ -193,11 +229,12 @@ impl PromptSuggestionStore {
                 }
                 let changed = self.suggestions.get(&key) != Some(&next);
                 self.suggestions.insert(key.clone(), next.clone());
-                self.touch_key(&key);
+                let evicted_keys = self.touch_key(&key);
                 PromptSuggestionApplyResult {
                     changed,
                     key: Some(key),
                     suggestion: Some(next),
+                    evicted_keys,
                 }
             }
             None => {
@@ -206,6 +243,7 @@ impl PromptSuggestionStore {
                     changed: removed,
                     key: Some(key),
                     suggestion: None,
+                    evicted_keys: Vec::new(),
                 }
             }
         }
@@ -225,11 +263,12 @@ impl PromptSuggestionStore {
         };
         self.dismissed_run_ids
             .insert(key.clone(), existing.source_run_id);
-        self.touch_key(&key);
+        let evicted_keys = self.touch_key(&key);
         PromptSuggestionApplyResult {
             changed: true,
             key: Some(key),
             suggestion: None,
+            evicted_keys,
         }
     }
 
@@ -272,6 +311,7 @@ impl PromptSuggestionStore {
 
     /// Applies a raw JSON `HostFrame::PromptSuggestion` or `HostFrame::ThreadReset` frame.
     ///
+    /// Ignores any frame whose `"type"` is not `"prompt_suggestion"` or `"thread_reset"`.
     /// Routes to `machine.nodeId` when present and valid (`is_valid_host_environment_id`),
     /// otherwise `transport_environment_id`. Invalid suggestion payloads are ignored without
     /// clobbering existing state.
@@ -286,6 +326,12 @@ impl PromptSuggestionStore {
         let Ok(Value::Object(root)) = serde_json::from_str::<Value>(frame_json) else {
             return PromptSuggestionApplyResult::unchanged(None, None);
         };
+        let Some(frame_type) = root.get("type").and_then(Value::as_str) else {
+            return PromptSuggestionApplyResult::unchanged(None, None);
+        };
+        if !matches!(frame_type, "prompt_suggestion" | "thread_reset") {
+            return PromptSuggestionApplyResult::unchanged(None, None);
+        }
         let Some(raw_thread_id) = root
             .get("threadId")
             .and_then(Value::as_str)
@@ -304,7 +350,7 @@ impl PromptSuggestionStore {
             .filter(|id| !id.is_empty() && is_valid_host_environment_id(id));
         let target_env = remote_node.unwrap_or(transport_environment_id);
 
-        if root.get("type").and_then(Value::as_str) == Some("thread_reset") {
+        if frame_type == "thread_reset" {
             return self.clear_thread(target_env, raw_thread_id);
         }
 
@@ -321,17 +367,22 @@ impl PromptSuggestionStore {
         }
     }
 
-    fn touch_key(&mut self, key: &PromptSuggestionKey) {
+    fn touch_key(&mut self, key: &PromptSuggestionKey) -> Vec<PromptSuggestionKey> {
         if let Some(pos) = self.lru_order.iter().position(|k| k == key) {
             self.lru_order.remove(pos);
         }
         self.lru_order.push_back(key.clone());
+        let mut evicted_keys = Vec::new();
         while self.lru_order.len() > MAX_TRACKED_PROMPT_SUGGESTION_THREADS {
             if let Some(evicted) = self.lru_order.pop_front() {
-                self.suggestions.remove(&evicted);
+                let had_active = self.suggestions.remove(&evicted).is_some();
                 self.dismissed_run_ids.remove(&evicted);
+                if had_active {
+                    evicted_keys.push(evicted);
+                }
             }
         }
+        evicted_keys
     }
 }
 
@@ -374,6 +425,40 @@ mod tests {
         assert_eq!(rec.text, "  Run tests  ");
         assert_eq!(rec.source_run_id, "run_1");
         assert_eq!(rec.generated_at, "2026-12-20T00:00:00Z");
+
+        // Unrelated frames (e.g., thread_event) never clear the active suggestion.
+        let unrelated = r#"{"type":"thread_event","threadId":"thr_1","line":{"seq":9}}"#;
+        assert!(!store.apply_frame_json("env-hub", unrelated).changed);
+        assert_eq!(
+            store.get("env-hub", "thr_1").map(|s| s.text.as_str()),
+            Some("  Run tests  ")
+        );
+
+        // Direct update() enforces the same bounds and rejects multi-line or blank source_run_id.
+        let invalid_update = store.update(
+            "env-hub",
+            "thr_1",
+            Some(PromptSuggestionRecord {
+                text: "bad\nline".into(),
+                source_run_id: "run_x".into(),
+                generated_at: String::new(),
+            }),
+        );
+        assert!(!invalid_update.changed);
+        assert_eq!(
+            invalid_update.suggestion.as_ref().map(|s| s.text.as_str()),
+            Some("  Run tests  ")
+        );
+        let blank_run = store.update(
+            "env-hub",
+            "thr_1",
+            Some(PromptSuggestionRecord {
+                text: "Valid text".into(),
+                source_run_id: "   ".into(),
+                generated_at: String::new(),
+            }),
+        );
+        assert!(!blank_run.changed);
 
         // Re-delivering identical suggestion is a no-op.
         let dup = store.apply_frame_json("env-hub", frame1);
@@ -474,8 +559,9 @@ mod tests {
     }
 
     #[test]
-    fn lru_eviction_caps_at_256_and_clear_environment_ignores_blank() {
+    fn lru_eviction_caps_at_256_reports_evicted_and_clear_environment_ignores_blank() {
         let mut store = PromptSuggestionStore::new();
+        let mut last_evicted = Vec::new();
         for i in 0..=MAX_TRACKED_PROMPT_SUGGESTION_THREADS {
             let tid = format!("thr_{i}");
             let rec = PromptSuggestionRecord {
@@ -483,10 +569,19 @@ mod tests {
                 source_run_id: format!("run_{i}"),
                 generated_at: String::new(),
             };
-            assert!(store.update("env-a", &tid, Some(rec)).changed);
+            let res = store.update("env-a", &tid, Some(rec));
+            assert!(res.changed);
+            last_evicted = res.evicted_keys;
         }
         assert_eq!(store.len(), MAX_TRACKED_PROMPT_SUGGESTION_THREADS);
-        // Oldest thread (thr_0) was evicted; newest (thr_256) remains.
+        // Oldest thread (thr_0) was evicted and reported; newest (thr_256) remains.
+        assert_eq!(
+            last_evicted,
+            vec![PromptSuggestionKey {
+                environment_id: "env-a".into(),
+                thread_id: "thr_0".into(),
+            }]
+        );
         assert!(store.get("env-a", "thr_0").is_none());
         assert!(store.get("env-a", "thr_256").is_some());
 

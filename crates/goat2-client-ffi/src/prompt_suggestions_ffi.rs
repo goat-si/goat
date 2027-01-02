@@ -54,6 +54,7 @@ pub struct FfiPromptSuggestionApplyResult {
     pub changed: bool,
     pub key: Option<FfiPromptSuggestionKey>,
     pub suggestion: Option<FfiPromptSuggestion>,
+    pub evicted_keys: Vec<FfiPromptSuggestionKey>,
 }
 
 impl From<PromptSuggestionApplyResult> for FfiPromptSuggestionApplyResult {
@@ -62,6 +63,7 @@ impl From<PromptSuggestionApplyResult> for FfiPromptSuggestionApplyResult {
             changed: value.changed,
             key: value.key.map(Into::into),
             suggestion: value.suggestion.map(Into::into),
+            evicted_keys: value.evicted_keys.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -94,7 +96,7 @@ impl PromptSuggestionStoreHandle {
     }
 
     pub fn get(&self, environment_id: String, thread_id: String) -> Option<FfiPromptSuggestion> {
-        let guard = self.inner.lock().ok()?;
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .get(&environment_id, &thread_id)
             .cloned()
@@ -107,13 +109,7 @@ impl PromptSuggestionStoreHandle {
         thread_id: String,
         suggestion: Option<FfiPromptSuggestion>,
     ) -> FfiPromptSuggestionApplyResult {
-        let Ok(mut guard) = self.inner.lock() else {
-            return FfiPromptSuggestionApplyResult {
-                changed: false,
-                key: None,
-                suggestion: None,
-            };
-        };
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .update(&environment_id, &thread_id, suggestion.map(Into::into))
             .into()
@@ -124,13 +120,7 @@ impl PromptSuggestionStoreHandle {
         environment_id: String,
         thread_id: String,
     ) -> FfiPromptSuggestionApplyResult {
-        let Ok(mut guard) = self.inner.lock() else {
-            return FfiPromptSuggestionApplyResult {
-                changed: false,
-                key: None,
-                suggestion: None,
-            };
-        };
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.dismiss(&environment_id, &thread_id).into()
     }
 
@@ -139,20 +129,12 @@ impl PromptSuggestionStoreHandle {
         environment_id: String,
         thread_id: String,
     ) -> FfiPromptSuggestionApplyResult {
-        let Ok(mut guard) = self.inner.lock() else {
-            return FfiPromptSuggestionApplyResult {
-                changed: false,
-                key: None,
-                suggestion: None,
-            };
-        };
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.clear_thread(&environment_id, &thread_id).into()
     }
 
     pub fn clear_environment(&self, environment_id: String) -> Vec<FfiPromptSuggestionKey> {
-        let Ok(mut guard) = self.inner.lock() else {
-            return Vec::new();
-        };
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .clear_environment(&environment_id)
             .into_iter()
@@ -165,22 +147,15 @@ impl PromptSuggestionStoreHandle {
         transport_environment_id: String,
         frame_json: String,
     ) -> FfiPromptSuggestionApplyResult {
-        let Ok(mut guard) = self.inner.lock() else {
-            return FfiPromptSuggestionApplyResult {
-                changed: false,
-                key: None,
-                suggestion: None,
-            };
-        };
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .apply_frame_json(&transport_environment_id, &frame_json)
             .into()
     }
 
     pub fn reset(&self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.reset();
-        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reset();
     }
 }
 
@@ -204,6 +179,7 @@ mod tests {
         let frame = r#"{"type":"prompt_suggestion","threadId":"t1","suggestion":{"text":"Run tests","sourceRunId":"r1","generatedAt":"2026-12-20T00:00:00Z"}}"#;
         let res = store.apply_frame_json("env-1".into(), frame.into());
         assert!(res.changed);
+        assert!(res.evicted_keys.is_empty());
         assert_eq!(
             store.get("env-1".into(), "t1".into()).map(|s| s.text),
             Some("Run tests".to_owned())

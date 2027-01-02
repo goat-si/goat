@@ -7,6 +7,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 
+use goat2_client_core::utf16_len;
 use goat2_client_markdown::{BlockPatch, MarkdownStream, PatchBatch};
 
 use super::convert::{convert_block, convert_rich_document};
@@ -55,8 +56,6 @@ fn options_eq(a: &FfiRichMarkdownOptions, b: &FfiRichMarkdownOptions) -> bool {
         && a.enable_math == b.enable_math
         && a.enable_github_alerts == b.enable_github_alerts
 }
-
-use goat2_client_core::utf16_len;
 
 fn shift_span(span: &mut FfiMarkdownSpan, byte_off: u64, utf16_off: u64) {
     span.byte_start = span.byte_start.saturating_add(byte_off);
