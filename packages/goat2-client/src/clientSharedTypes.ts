@@ -1,5 +1,6 @@
 import type {
   AgentCursorSnapshot,
+  CardCursor,
   ClientAppearanceSettings,
   CommandError,
   DecisionItem,
@@ -99,6 +100,9 @@ export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Absent entry for cached lines means replay rule 0. */
   replayRules?: Record<string, number>;
   foldedTurns?: Record<string, FoldedTurnDigest[]>;
+  cardCursor?: CardCursor | null;
+  cardEventLogId?: string | null;
+  threadEventLogIds?: Record<string, string>;
 }
 export interface CacheStorage {
   load(): CacheSnapshot | null;

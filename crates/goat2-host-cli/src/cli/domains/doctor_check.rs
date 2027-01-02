@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::ServerProviderEntry;
-use goat2_host_diagnostics::doctor::{Area, Check, Report, Status, data_dir};
+use goat2_host_diagnostics::doctor::{Area, Check, Report, Status, data_dir, hook_validation};
 use goat2_thread_store::Store;
 
 use crate::cli::client::HostClient;
@@ -38,6 +38,32 @@ pub async fn execute(data_dir: &Path) -> CliOutcome {
             goat2_thread_store::sqlite_space::quick_check_at_rest(path).map_err(|e| e.to_string())
         };
         checks.extend(data_dir::database_checks(&dir, at_rest, &read_through));
+        if let Some(places) = hook_validation::StartupHookPlaces::from_system(None) {
+            checks.extend(hook_validation::doctor_hook_checks(
+                &places,
+                Some(&goat2_host_skills::parse_toml_to_json),
+            ));
+            let quarantined = goat2_host_skills::GlobalSkills::for_data_dir(&dir)
+                .quarantined_skills(&goat2_host_skills::SkillListOptions {
+                    cwd: places.cwd.as_deref(),
+                    home_dir: Some(&places.home),
+                    ..Default::default()
+                });
+            for report in quarantined {
+                checks.push(
+                    Check::new(
+                        Area::Host,
+                        "skills.quarantined",
+                        Status::Warn,
+                        report.format_report(),
+                    )
+                    .fix(format!(
+                        "Remove the flagged skill or add \"{}\" to approved-skill-hashes.json in the data folder after inspecting it.",
+                        report.tree_hash
+                    )),
+                );
+            }
+        }
         (host.answering, checks)
     });
     let machine = tokio::task::spawn_blocking(|| {

@@ -1,10 +1,10 @@
 //! Bound reads of external files. Never block on pipes or follow final links when opening.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use goat2_host_store::safe_files::open_regular;
+use goat2_host_kit::regular_file::{SymlinkPolicy, read_regular_bounded};
 
 /// Reject oversized configs in full because a prefix may change their meaning.
 pub(crate) const MAX_CONFIG_BYTES: usize = 1024 * 1024;
@@ -16,12 +16,11 @@ pub(crate) struct BoundedRead {
 
 /// Check the opened handle for a regular file to prevent swaps before reading.
 pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> io::Result<BoundedRead> {
-    let file = open_regular(path)?;
-    let mut bytes = Vec::new();
-    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
-    let truncated = bytes.len() > max_bytes;
-    bytes.truncate(max_bytes);
-    Ok(BoundedRead { bytes, truncated })
+    let read = read_regular_bounded(path, max_bytes, SymlinkPolicy::Refuse)?;
+    Ok(BoundedRead {
+        bytes: read.bytes,
+        truncated: read.truncated,
+    })
 }
 
 fn untrusted(path: &Path) -> bool {

@@ -1,6 +1,6 @@
 # Thread title regeneration
 
-`regenerate_thread_title` is a closed command. The host writes the pending `thread.changed` before answering `command_result`; the answer records the request, not the completion. The current real host returns `not_available` through normal command deduplication until the title service is wired.
+`regenerate_thread_title` is a closed command. The host writes the pending `thread.changed` before answering `command_result`; the answer records the request, not the completion.
 
 The pending record is `titleRegeneration {requestId, startedAt}`. Completion writes `lastTitleRegeneration {requestId, outcome, message?, completedAt}`; `renamed` also writes `title` and `titleSource: auto` in the same event. Only a matching completion clears pending. A stale rename is refused; a stale failed or unchanged result updates only the last result. The store persists these fields in cards and checkpoints. On host restart a pending request is completed once as failed with `The host restarted before the title was generated.`
 

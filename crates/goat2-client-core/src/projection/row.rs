@@ -101,6 +101,13 @@ impl TextLaneName {
             Self::Output => "output",
         }
     }
+
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Text => 0,
+            Self::Output => 1,
+        }
+    }
 }
 
 /// A held lane: `base` is the stream offset (UTF-16 units) of the first held unit.
@@ -430,23 +437,39 @@ impl FeedRow {
     }
 
     fn validate_with(&self, bound_lane_end: bool) -> Result<(), InvalidRow> {
+        Self::validate_parts(
+            &self.id,
+            &self.body,
+            self.text.as_ref(),
+            self.output.as_ref(),
+            bound_lane_end,
+        )
+    }
+
+    pub(crate) fn validate_parts(
+        id: &str,
+        body: &RowBody,
+        text: Option<&TextLane>,
+        output: Option<&TextLane>,
+        bound_lane_end: bool,
+    ) -> Result<(), InvalidRow> {
         let fail = |reason: InvalidRowReason| {
             Err(InvalidRow {
-                id: self.id.clone(),
+                id: id.to_owned(),
                 reason,
             })
         };
-        if self.id.is_empty() {
+        if id.is_empty() {
             return fail(InvalidRowReason::EmptyId);
         }
-        let kind = self.kind();
-        if self.text.is_some() && !kind.has_lane(TextLaneName::Text) {
+        let kind = body.kind();
+        if text.is_some() && !kind.has_lane(TextLaneName::Text) {
             return fail(InvalidRowReason::LaneNotOnKind);
         }
-        if self.output.is_some() && !kind.has_lane(TextLaneName::Output) {
+        if output.is_some() && !kind.has_lane(TextLaneName::Output) {
             return fail(InvalidRowReason::LaneNotOnKind);
         }
-        for lane in [&self.text, &self.output].into_iter().flatten() {
+        for lane in [text, output].into_iter().flatten() {
             if lane.base > MAX_SAFE_INTEGER {
                 return fail(InvalidRowReason::UnsafeInteger);
             }
@@ -455,7 +478,7 @@ impl FeedRow {
                 return fail(InvalidRowReason::UnsafeInteger);
             }
         }
-        match self.body.invalid_reason() {
+        match body.invalid_reason() {
             Some(reason) => fail(reason),
             None => Ok(()),
         }

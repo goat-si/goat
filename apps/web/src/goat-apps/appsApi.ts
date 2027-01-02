@@ -227,11 +227,11 @@ export function getGoatApp(appId: string, transport?: AppsHttpTransport | null) 
 }
 
 /** The apps, the revision of the last change of any app, and whether the host knows the threads of pages. */
-export function listGoatApps(transport?: AppsHttpTransport | null) {
+export function listGoatApps(transport?: AppsHttpTransport | null, signal?: AbortSignal) {
   return callAppsRpc("list", {}, json =>
     Array.isArray(json.apps) && json.apps.every(app => readApp({ app }))
       ? { apps: json.apps as InstalledGoatApp[], revision: readRevision(json), threads: json.threads === true } : undefined,
-    { transport });
+    { transport, signal });
 }
 
 export async function installGitHubApp(
@@ -262,13 +262,20 @@ export async function installLocalApp(
   );
 }
 
+/** Longer than the host itself waits for GitHub: with the account of this machine 10 seconds for each call of gh, 92 for the address and 120 for the archive. */
+const UPDATE_MS = 300_000;
+
 export async function updateAppSha(
   input: { readonly appId: string; readonly commitSha: string },
   transport?: AppsHttpTransport | null,
 ): Promise<AppsApiResult<InstalledGoatApp>> {
   if (!isValidCommitSha(input.commitSha)) return invalidSha;
   const body = { appId: input.appId, commitSha: input.commitSha.trim().toLowerCase() };
-  return callAppsRpc("update_sha", body, json => readApp(json, input.appId), { transport });
+  // Nobody can work in the open pages until this is over, so a host that hangs must not hold it for good.
+  const limit = new AbortController(), timer = setTimeout(() => limit.abort(), UPDATE_MS);
+  const res = await callAppsRpc("update_sha", body, json => readApp(json, input.appId), { transport, signal: limit.signal });
+  clearTimeout(timer);
+  return res.ok || !limit.signal.aborted ? res : { ok: false, code: "no_answer", message: "GOAT host did not answer in time. The update may still finish." };
 }
 
 export function uninstallGoatApp(appId: string, transport?: AppsHttpTransport | null) {
@@ -398,11 +405,12 @@ export async function closeGoatAppRender(
 
 /**
  * Says that a page only finishes what it stores, so that it gets no more calls, or that it goes on after all. False: the host
- * has no such page any more. One that does not know this call, or does not answer, says nothing of the page.
+ * has no such page any more. Null: it did not answer, and may not know it. An older host does not know this call and needs none.
  */
-export async function finishGoatAppRender(appId: string, frameGeneration: number, finishing: boolean, transport?: AppsHttpTransport | null): Promise<boolean> {
+export async function finishGoatAppRender(appId: string, frameGeneration: number, finishing: boolean, transport?: AppsHttpTransport | null): Promise<boolean | null> {
   const answer = await callAppsRpc("finish", { appId, frameGeneration, finishing }, (json) => json.isThere !== false, { transport });
-  return !answer.ok || answer.value;
+  if (answer.ok) return answer.value;
+  return answer.code === "unknown_op" ? true : null;
 }
 
 /**

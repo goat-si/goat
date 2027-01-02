@@ -444,6 +444,7 @@ impl Actor {
                 None,
             ))));
         }
+        run.wait.on_turn_end();
         let kept_wait = run.wait.view().filter(|w| {
             w.state == goat2_contracts::ProviderWaitState::Exhausted
                 && outcome != RunOutcome::Completed
@@ -458,6 +459,22 @@ impl Actor {
         if outcome == RunOutcome::Completed {
             // A run got through: the next unknown-reset usage limit starts its backoff again.
             self.usage_limit_recheck_streak = 0;
+        }
+        let crashed_resume =
+            matches!(outcome, RunOutcome::Failed | RunOutcome::KnownUnknown) && !keep_usage_limit;
+        if let Ok(Some(notice)) =
+            goat2_host_kit::auto_resume_breaker::AutoResumeBreaker::record_run_outcome_if_tracked(
+                &self.host.inner.opts.data_dir,
+                self.id.as_str(),
+                outcome == RunOutcome::Completed,
+                crashed_resume,
+                crate::thread_actions::now_ms(),
+                Some(&self.host.inner.settings),
+            )
+        {
+            events.push(
+                goat2_host_ports::core::usage_limit::auto_resume_stopped_notice_event(&notice),
+            );
         }
         if keep_usage_limit {
             // Keep open RequestKind::UsageLimit across a failed usage-limited run. If this run

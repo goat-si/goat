@@ -150,6 +150,7 @@ export interface PongFrame {
 
 export type LifecycleOp =
   | "open_tab"
+  | "get_tab"
   | "list_tabs"
   | "claim_user_tab"
   | "attach_tab"
@@ -299,10 +300,14 @@ export interface TabRemovedFrame {
   readonly tabId: number;
 }
 
+export type ExternalTabStatus = "loading" | "complete" | "unloaded";
+
 export interface ExternalTabSummary {
   readonly externalTabId: number;
   readonly windowId: number;
   readonly url: string;
+  readonly pendingUrl?: string;
+  readonly status: ExternalTabStatus;
   readonly origin: string;
   readonly title: string;
   readonly active: boolean;
@@ -367,6 +372,13 @@ export interface BridgeUiSnapshot {
   readonly wsPaired: boolean;
   /** Why the last pairing or connection over it failed. */
   readonly wsFailure: string | null;
+}
+
+export const POPUP_PORT_NAME = "goat.ui.popup";
+
+export interface PopupPushMessage {
+  readonly type: "goat.ui.snapshot";
+  readonly snapshot: BridgeUiSnapshot;
 }
 
 export type UiMessage =

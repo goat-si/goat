@@ -158,12 +158,19 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
 
     /** Stands in for the gesture when a test wants the real one. */
     var onSwipe: (suspend (List<Int>, TouchFence) -> Boolean)? = null
+    var onMultiStroke: (suspend (List<Pair<Int, Int>>, List<Pair<Int, Int>>, Int, TouchFence) -> Boolean)? = null
 
     override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, holdMs: Int, fence: TouchFence): Boolean {
         log += if (holdMs == 0) "swipe" else "hold $holdMs swipe"
         onTouch()
         onSwipe?.let { return it(listOf(x1, y1, x2, y2, durationMs, holdMs), fence) }
         return !fence.isLost
+    }
+
+    override suspend fun multiStroke(first: List<Pair<Int, Int>>, second: List<Pair<Int, Int>>, durationMs: Int, fence: TouchFence): Boolean {
+        log += "multiStroke"
+        onTouch()
+        return onMultiStroke?.invoke(first, second, durationMs, fence) ?: !fence.isLost
     }
 
     override fun handlerOf(url: String) = handler
@@ -367,7 +374,7 @@ class Rig(
     }
 
     /** The gestures and key presses that reached another app. */
-    val touches: List<String> get() = device.log.filter { it.startsWith("tap") || it.endsWith("swipe") || it == "type" || it.startsWith("press") }
+    val touches: List<String> get() = device.log.filter { it.startsWith("tap") || it.endsWith("swipe") || it == "multiStroke" || it == "type" || it.startsWith("press") }
 }
 
 val JSONObject.code: String? get() = optJSONObject("error")?.getString("code")

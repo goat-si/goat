@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://trygoat.ai/download/">Download Nightly</a></strong> ·
+  <strong><a href="https://trygoat.ai/download/">Download</a></strong> ·
   <a href="https://trygoat.ai/how-it-works/">How it works</a> ·
   <a href="https://trygoat.ai/download/#waitlist">Get 1.0 news</a> ·
   <a href="#headless-server">Install a server</a> ·
@@ -20,30 +20,32 @@
 
 Stay in one conversation while your bot delegates work. Child threads fold under the parent and report back when they finish. Each thread's log keeps its model and permission settings, and every later change to them, on the machine that runs the thread.
 
-## Start with Nightly
+## Get started
 
-Nightly builds are available now for macOS, Windows, and Linux, with iPhone and Android betas beside them. The [download page](https://trygoat.ai/download/) picks the file for your device and lists every other one. All files are also on [GitHub](https://github.com/goat-si/goat2-releases/releases). [Sign up for 1.0 news](https://trygoat.ai/download/#waitlist) if you would rather wait.
+Stable builds are available for macOS (Apple Silicon), Windows, and Linux. The iPhone and iPad app is on the [App Store](https://apps.apple.com/app/id6841968709), and the Android app is available as a Google Play test or an APK. The [download page](https://trygoat.ai/download/) picks the file for your device and lists every other one, Nightly included. Desktop, server and Android files are also on [GitHub](https://github.com/goat-si/goat2-releases/releases). [Sign up for 1.0 news](https://trygoat.ai/download/#waitlist) if you would rather wait.
 
 1. **Sign in to your agent.** Install a supported CLI such as Codex or Claude Code and sign in on the machine where you want it to work.
-2. **Open GOAT 2 (Nightly).** Give the [main bot](./docs/user-guides/bots-and-threads.md) a task in your project. Try “Find where we decide which requests to retry. Show me the tests before changing anything.”
+2. **Open GOAT 2.** Give the [main bot](./docs/user-guides/bots-and-threads.md) a task in your project. Try “Find where we decide which requests to retry. Show me the tests before changing anything.”
 3. **Add another machine when you need one.** Open **Settings → Machines → Add a machine** and follow the [pairing guide](./docs/user-guides/connecting-computers.md). The remote machine uses its own provider login.
 
 ### Headless server
 
-Install the Rust host (`goat2-host`) and CLI (`goat2`) on a machine without a desktop. Choose the Nightly channel explicitly.
+Install the Rust host (`goat2-host`) and CLI (`goat2`) on a machine without a desktop. The installer takes the Stable channel unless you name another.
 
 **macOS (Apple Silicon) and Linux (x64, arm64)**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --channel nightly
+curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh
 ```
 
 **Windows (x64, arm64) in PowerShell**
 
 ```powershell
 iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.ps1 -OutFile install-goat2-server.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -Channel nightly
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1
 ```
+
+For Nightly, end the first command with `sh -s -- --channel nightly`, or add `-Channel nightly` in PowerShell. Both channels keep server data in `~/.goat2` unless you choose another folder.
 
 Run `goat2-host status` to check the service. The [Pen 2 guide](./pen/README.md) covers joining a mesh by invite.
 
@@ -70,7 +72,7 @@ Each machine runs [`goat2-host`](./crates/goat2-host) independently of the windo
   </picture>
 </p>
 
-The 75 Rust crates in [`crates/`](./crates) form a directed acyclic graph across layers 0 through 9. The [layer checker](./scripts/check-layers.py) enforces dependency direction and explicit same-layer exceptions.
+The Rust crates in [`crates/`](./crates) form a directed acyclic graph across layers 0 through 9. The [layer checker](./scripts/check-layers.py) enforces dependency direction and explicit same-layer exceptions.
 
 | Client | What runs there |
 |---|---|
@@ -114,12 +116,12 @@ Discord ignores messages from other bots by default. Operators using their own D
 
 ## Release channels & isolation
 
-Each channel has its own app identity, data directory and host port, so you can install them side by side.
+Each desktop channel has its own app identity, data directory and host port, so you can install them side by side.
 
 | Channel | Status | Desktop App | Bundle ID | Data Directory | Host Port |
 |---|---|---|---|---|---|
-| **Nightly** | **Available now** | `GOAT 2 (Nightly)` | `si.goat.goat2.nightly` | `~/.goat2` | `3874` |
-| **Stable** | Upcoming (post-acceptance) | `GOAT 2` | `si.goat.goat2` | `~/.goat2-release` | `3875` |
+| **Nightly** | Early builds of new features | `GOAT 2 (Nightly)` | `si.goat.goat2.nightly` | `~/.goat2` | `3874` |
+| **Stable** | **Available now** | `GOAT 2` | `si.goat.goat2` | `~/.goat2-release` | `3875` |
 | **Dev** | Local source builds | `GOAT 2 (Dev)` | `si.goat.goat2.dev` | `~/.goat2-dev` | `3873` |
 
 [GOAT 2 releases](https://github.com/goat-si/goat2-releases/releases) include update feeds and checksums. For host updates, the [verification policy](./crates/goat2-host-service/src/update/pq.rs) always requires an Ed25519 signature on `SHA256SUMS`. Stable requires **Ed25519 + ML-DSA-65**. Nightly can accept Ed25519 alone when the second key or signature is absent. See the [release guide](./docs/RELEASE.md) for verification steps.
@@ -147,6 +149,10 @@ The [host](./crates/goat2-host) brings together the [wire contracts](./crates/go
 | [`packages/agent-cursor`](./packages/agent-cursor) | Agent cursor state and overlay primitives |
 | [`packages/secret-redaction`](./packages/secret-redaction) | Shared secret redaction ruleset (`rules.json`) |
 | [`packages/usage-model`](./packages/usage-model) | Token and cost usage models |
+| [`packages/browser-core`](./packages/browser-core) | `@goat2/browser-core`: page scripts and password masking for browser control |
+| [`packages/goat2-features`](./packages/goat2-features) | `@goat2/features`: compile-time feature manifest contract |
+| [`packages/motion`](./packages/motion) | `@goat2/motion`: motion tokens and timing (pure TypeScript) |
+| [`packages/channels-bridge`](./packages/channels-bridge) | Cloudflare Worker that relays channel webhooks to hosts |
 | [`packages/shared`](./packages/shared) | `@goat2/shared`: shared helpers (usage, projects, QR codes, media) |
 | [`packages/pen-protocol`](./packages/pen-protocol) | `@goat2/pen-protocol`: Pen wire and client (Noise, relay, tunnel) |
 | [`packages/goat2-client`](./packages/goat2-client) | `@goat2/client`: the web and desktop client core (pure TypeScript); the native apps use `crates/goat2-client-core` |

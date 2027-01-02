@@ -1,10 +1,13 @@
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
+import { hydrateCachedState } from "./cacheHydration.ts";
+import { apply } from "./hostStore.ts";
 import type { StoragePort } from "./ports.ts";
 import {
   CACHE_THREADS_MAX,
   SNAPSHOT_CACHE_LAZY_MS,
   buildSnapshotCachePayload,
+  buildSnapshotResumeQuery,
   createSnapshotCacheStore,
   utf8ByteLength,
   type CardWatchPorts,
@@ -195,5 +198,39 @@ describe("snapshot cache size cap, dirty-skip, and lazy cadence (P0-1)", () => {
     // Every key in replayRules/foldedTurns matches a kept thread in payload.lines.
     for (const id of Object.keys(payload.replayRules)) expect(payload.lines[id]).toBeDefined();
     for (const id of Object.keys(payload.foldedTurns)) expect(payload.lines[id]).toBeDefined();
+  });
+
+  it("persists (cardCursor, cardEventLogId) and per-thread eventLogId, hydrates them, and drops ghost turns on forced reset", () => {
+    const cards = { a: { ...tc("a", "2026-01-01"), epoch: "ep-t" } as unknown as ThreadCard };
+    const mkLine = (seq: number, runId: string) => ({ v: 1, seq, at: `2026-01-01T00:00:0${seq}Z`, type: "run.started", runId }) as unknown as LogLine;
+    const threads = { a: { threadId: "a", lines: [mkLine(1, "r1"), mkLine(2, "r2"), mkLine(3, "ghost-run")], replayRule: 5, eventLogId: "0123456789abcdef" } };
+    const { payload } = buildSnapshotCachePayload(
+      { cards, bots: {}, threads, cardCursor: { epoch: "ep-1", cardSeq: 42 }, cardEventLogId: "0123456789abcdef" },
+      { cards: 10, threads: 2, lines: 10 },
+    );
+    expect(payload.cardCursor).toEqual({ epoch: "ep-1", cardSeq: 42 });
+    expect(payload.cardEventLogId).toBe("0123456789abcdef");
+    expect(payload.threadEventLogIds).toEqual({ a: "0123456789abcdef" });
+    expect(buildSnapshotResumeQuery({ sequence: 42, eventLogId: "0123456789abcdef" })).toEqual({ resumeFrom: "42", eventLogId: "0123456789abcdef" });
+    expect(buildSnapshotResumeQuery({ sequence: 42, eventLogId: null })).toEqual({ resumeFrom: "42" });
+
+    const { state: hydrated } = hydrateCachedState(payload, 2);
+    expect(hydrated.cardEventLogId).toBe("0123456789abcdef");
+    expect(hydrated.threads.a?.eventLogId).toBe("0123456789abcdef");
+    expect(hydrated.threads.a?.lines).toHaveLength(3);
+
+    const active = { ...hydrated, cardsSubId: "c-1", threads: { ...hydrated.threads, a: { ...hydrated.threads.a!, subId: "t-1" } } };
+    const afterThreadReset = apply(active, { type: "thread_reset", subId: "t-1", threadId: "a", reason: "epoch_changed", epoch: "ep-t" }).state;
+    expect(afterThreadReset.threads.a?.lines).toEqual([]);
+    expect(afterThreadReset.threads.a?.cursor).toBeNull();
+    expect(afterThreadReset.threads.a?.eventLogId).toBeUndefined();
+
+    const afterThreadCaughtUp = apply(afterThreadReset, { type: "thread_caught_up", subId: "t-1", threadId: "a", cursor: { epoch: "ep-t", seq: 2 }, eventLogId: "fedcba9876543210" }).state;
+    expect(afterThreadCaughtUp.threads.a?.eventLogId).toBe("fedcba9876543210");
+
+    const afterCardsReset = apply(afterThreadCaughtUp, { type: "cards_reset", subId: "c-1", reason: "epoch_changed", epoch: "ep-2" }).state;
+    expect(afterCardsReset.cardEventLogId).toBeNull();
+    const afterCardsCaughtUp = apply(afterCardsReset, { type: "cards_caught_up", subId: "c-1", cursor: { epoch: "ep-2", cardSeq: 10 }, eventLogId: "fedcba9876543210" }).state;
+    expect(afterCardsCaughtUp.cardEventLogId).toBe("fedcba9876543210");
   });
 });

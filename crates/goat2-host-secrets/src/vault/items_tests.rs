@@ -23,6 +23,7 @@ fn login(name: &str, domain: Option<&str>, username: &str) -> VaultItem {
         password: CANARY_INITIAL.into(),
         totp: None,
         previous_passwords: Vec::new(),
+        custom_fields: Vec::new(),
     };
     item(name, domain, VaultPayload::Login(payload))
 }

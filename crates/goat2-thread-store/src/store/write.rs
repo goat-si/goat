@@ -139,12 +139,27 @@ impl Store {
             self.drop_writer(slot);
             return Err(quarantine(slot, e));
         }
-        // Dirty mark before the log changes.
-        if !slot.durable_dirty {
-            lock(&self.shared)
-                .index
-                .mark(slot.id.as_str(), true, false)?;
-            slot.durable_dirty = true;
+        // Dirty mark and per-thread boot sequence bound before the log changes.
+        if !slot.durable_dirty || (!slot.recorded_boot_bound && slot.boot_applied_seq > 0) {
+            let mut shared = lock(&self.shared);
+            if !slot.durable_dirty {
+                shared.index.mark(slot.id.as_str(), true, false)?;
+                slot.durable_dirty = true;
+            }
+            if !slot.recorded_boot_bound && slot.boot_applied_seq > 0 {
+                let run_seq = shared.event_log.current_run_seq();
+                if self.read_only.is_none() {
+                    shared.index.persist_thread_mutation_bound(
+                        slot.id.as_str(),
+                        run_seq,
+                        slot.boot_applied_seq,
+                    )?;
+                }
+                shared
+                    .event_log
+                    .note_thread_mutation_bound(slot.id.as_str(), slot.boot_applied_seq);
+                slot.recorded_boot_bound = true;
+            }
         }
         // Blobs before the lines that point at them.
         for (i, name, blobs) in pending_blobs {
@@ -218,9 +233,26 @@ impl Store {
         };
         slot.card = card;
         slot.fold = fold_state;
+        let staged_steps: Vec<_> = lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                LogEvent::ItemCompleted(completed) => {
+                    index::step_retention::classify_completed_step(
+                        slot.id.as_str(),
+                        line.seq,
+                        &line.at,
+                        completed,
+                    )
+                }
+                _ => None,
+            })
+            .collect();
         {
             let slot = &mut *slot;
             let mut shared = lock(&self.shared);
+            if !staged_steps.is_empty() {
+                shared.index.stage_steps(staged_steps);
+            }
             // One lock hold: a group read sees the news and the card together or neither.
             shared.cards.rollups.note_lines(slot.id.as_str(), &lines);
             shared.put(&mut slot.card, &slot.fold, card_changed);
@@ -364,21 +396,120 @@ impl Store {
         }
     }
 
-    /// Idle freelist reclaim when this flush had nothing to write. At most 64 batches or 20 ms,
-    /// then the host flusher is asked to come back while pages remain above the budget.
+    /// Idle freelist reclaim when this flush had nothing to write: runs duty-cycled incremental
+    /// vacuum one measured batch per lock hold and sleeps `3x` batch duration outside `self.shared`
+    /// so card reads/writes never stall behind vacuum rest periods.
     fn idle_index_reclaim(&self) {
+        let cfg = crate::sqlite_space::DutyCycledVacuumConfig {
+            batch_pages: crate::sqlite_space::RECLAIM_BATCH_SIZE,
+            max_batches: 64,
+            max_duration: std::time::Duration::from_millis(20),
+            rest_multiplier: crate::sqlite_space::DUTY_VACUUM_REST_MULTIPLIER,
+            max_rest: std::time::Duration::from_millis(10),
+        };
         let started = std::time::Instant::now();
-        let budget = std::time::Duration::from_millis(20);
-        for _ in 0..64 {
-            let step = lock(&self.shared).index.idle_reclaim();
-            if step == crate::sqlite_space::IdleStep::Done {
-                return;
-            }
-            if started.elapsed() >= budget {
+        let mut batches_run = 0u32;
+        let mut completed = false;
+        for _ in 0..cfg.max_batches {
+            if started.elapsed() >= cfg.max_duration {
                 break;
             }
+            let step = lock(&self.shared).index.idle_reclaim_step(cfg.batch_pages);
+            if step.done {
+                completed = step.completed;
+                break;
+            }
+            batches_run = batches_run.saturating_add(1);
+            let rest = step
+                .elapsed
+                .saturating_mul(cfg.rest_multiplier)
+                .min(cfg.max_rest);
+            let remaining = cfg.max_duration.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            if !rest.is_zero() {
+                std::thread::sleep(rest.min(remaining));
+            }
         }
-        self.want_flush();
+        if !completed && batches_run > 0 {
+            self.want_flush();
+        }
+    }
+
+    /// Drain pending writes (stale cards, rollups, staged step rows, and WAL checkpoint) within
+    /// `budget` (default [`SHUTDOWN_DRAIN_BUDGET`] = 3 s) during host shutdown so completed
+    /// answers flush cleanly before process exit.
+    pub fn drain_writes(&self, budget: std::time::Duration) -> DrainReport {
+        let started = std::time::Instant::now();
+        let deadline = started + budget;
+        let mut flushed_slots = 0usize;
+        let mut remaining_stale;
+        loop {
+            let slots: Vec<_> = self
+                .slots
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .values()
+                .cloned()
+                .collect();
+            let mut stale_this_pass = 0usize;
+            for (idx, slot) in slots.iter().enumerate() {
+                if std::time::Instant::now() >= deadline {
+                    stale_this_pass += slots.len() - idx;
+                    break;
+                }
+                match slot.try_lock() {
+                    Ok(mut guard) => {
+                        if matches!(guard.health, Health::Ready) && guard.stale {
+                            if self.persist(&mut guard).is_ok() {
+                                flushed_slots += 1;
+                            } else {
+                                stale_this_pass += 1;
+                            }
+                        }
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        stale_this_pass += 1;
+                    }
+                    Err(std::sync::TryLockError::Poisoned(e)) => {
+                        let mut guard = e.into_inner();
+                        if matches!(guard.health, Health::Ready) && guard.stale {
+                            if self.persist(&mut guard).is_ok() {
+                                flushed_slots += 1;
+                            } else {
+                                stale_this_pass += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if std::time::Instant::now() < deadline {
+                self.persist_rollups();
+            }
+            remaining_stale = stale_this_pass;
+            if remaining_stale == 0 || std::time::Instant::now() >= deadline {
+                break;
+            }
+            let wait = std::time::Duration::from_millis(5)
+                .min(deadline.saturating_duration_since(std::time::Instant::now()));
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+        }
+        let wal_checkpointed = if self.read_only.is_none() && std::time::Instant::now() < deadline {
+            let shared = lock(&self.shared);
+            let _ = shared.index.maintain();
+            shared.index.truncate_wal_if_idle()
+        } else {
+            false
+        };
+        DrainReport {
+            flushed_slots,
+            remaining_stale,
+            wal_checkpointed,
+            completed_in_budget: remaining_stale == 0 && started.elapsed() <= budget,
+        }
     }
 
     /// Flush and release the store.
@@ -397,4 +528,16 @@ impl Store {
         }
         flushed
     }
+}
+
+/// Default write-pipeline drain budget reserved during host shutdown (3 seconds).
+pub const SHUTDOWN_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Summary of a [`Store::drain_writes`] pass during shutdown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainReport {
+    pub flushed_slots: usize,
+    pub remaining_stale: usize,
+    pub wal_checkpointed: bool,
+    pub completed_in_budget: bool,
 }

@@ -37,6 +37,7 @@ const KNOWN: &[&str] = &[
     "audit",
     "auth",
     "auto-raft",
+    "auto-resume-breaker.json",
     "auto-update.json",
     "auto-update.log",
     "auto_hub",
@@ -158,6 +159,7 @@ const KNOWN: &[&str] = &[
     "push-relay.json",
     "push-seal.json",
     "push-seal.used",
+    "question-clock-freeze.json",
     "queue-revisions.json",
     "release-keyring.json",
     "remote-dispatch",
@@ -255,7 +257,7 @@ fn is_known(name: &str) -> bool {
 /// Names in [KNOWN] that a person's own folder can have just as well, with what a host keeps in them. Anything else in
 /// them is the person's (private keys, for one).
 const ORDINARY_NAMES: [(&str, &[&str]); 3] = [
-    ("apps", &["apps.sqlite", "blobs", "kv", "run"]),
+    ("apps", &["apps.sqlite", "assets", "blobs", "kv", "run"]),
     ("keys", &["mcp-lazy.key"]),
     (
         "settings",

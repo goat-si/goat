@@ -348,6 +348,35 @@ async fn drive_frames(cross_host: Option<&str>) {
         !whole.contains("Pay now"),
         "the widget's own checkout: {whole}"
     );
+    // In-page waits see admitted cross-origin OOPIF text while keeping fenced frames and passwords closed.
+    let (_, waited_admitted) = ok_parts(
+        act(
+            &port,
+            json!({"op": "wait_for", "condition": {"text": "Widget go"}, "timeoutMs": 2000}),
+            &tab,
+        )
+        .await,
+    );
+    assert_eq!(
+        waited_admitted.as_ref().map(|v| &v["met"]),
+        Some(&json!(true)),
+        "admitted OOPIF text wait: {waited_admitted:?}"
+    );
+    for blocked_text in ["Fenced button", "w1dget-pass", "Pay now"] {
+        let (_, waited_blocked) = ok_parts(
+            act(
+                &port,
+                json!({"op": "wait_for", "condition": {"text": blocked_text}, "timeoutMs": 250}),
+                &tab,
+            )
+            .await,
+        );
+        assert_eq!(
+            waited_blocked.as_ref().map(|v| &v["met"]),
+            Some(&json!(false)),
+            "blocked OOPIF text wait ({blocked_text}): {waited_blocked:?}"
+        );
+    }
     let widget_frame = find(&seen, "Widget go").unwrap()["frameId"].clone();
     // No browser id among them: the redaction takes some of those for card numbers.
     for frame in seen["frames"].as_array().unwrap() {

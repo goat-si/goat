@@ -8,6 +8,7 @@ import type { DebuggerManager } from "./debugger.ts";
 import type { DownloadGuardManager } from "./downloads.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { NativePortManager } from "./nativePort.ts";
+import { broadcastPopupSnapshot, notifyPopupPorts } from "./popupPortHub.ts";
 import {
   BridgeOperationError,
   MAX_UPLOAD_CHUNK_CHARS,
@@ -157,7 +158,89 @@ async function setAgentPaused(deps: BridgeRoutesDeps, paused: boolean): Promise<
   await Promise.all([savePause(deps), ...yields]);
 }
 
+async function handleAuthorizeVaultSession(
+  deps: BridgeRoutesDeps,
+  payload: Record<string, unknown>,
+): Promise<unknown> {
+  const sessionId = readRequiredString(payload, "sessionId");
+  const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+  const origin = readRequiredString(payload, "origin");
+  const ownerAuthorized = payload["ownerAuthorized"] === true;
+  const ttlMs = typeof payload["ttlMs"] === "number" ? payload["ttlMs"] : undefined;
+  const assertVaultEligible = (): void => {
+    const tabState = deps.debuggerManager.getTabState(tabId);
+    if (
+      tabState === "user_in_control" ||
+      tabState === "withheld" ||
+      tabState === "devtools_open" ||
+      tabState === "closed"
+    ) {
+      throw new BridgeOperationError({
+        code: "vault_permission_denied",
+        message: `Cannot authorize vault credentials while tab ${tabId} is in "${tabState}" state.`,
+        nothingSent: true,
+      });
+    }
+  };
+  if (deps.debuggerManager.getTabState(tabId) === "devtools_open") {
+    await deps.debuggerManager.probeDevtoolsClosed(tabId);
+  }
+  assertVaultEligible();
+  const originDecision = deps.urlGuard.checkUrl(origin, { allowAboutBlank: false });
+  if (!originDecision.allowed) {
+    throw new BridgeOperationError({
+      code: "vault_permission_denied",
+      message: originDecision.message,
+      nothingSent: true,
+    });
+  }
+  const liveTab = await deps.api.tabs.get(tabId).catch(() => null);
+  assertVaultEligible();
+  if (!liveTab || liveTab.discarded === true) {
+    throw new BridgeOperationError({
+      code: "vault_permission_denied",
+      message: `Cannot authorize vault credentials: tab ${tabId} is unavailable or discarded.`,
+      nothingSent: true,
+    });
+  }
+  const liveDecision = deps.urlGuard.checkTab(liveTab, { allowAboutBlank: false });
+  if (
+    !liveDecision.allowed ||
+    liveDecision.normalizedOrigin.toLowerCase() !== originDecision.normalizedOrigin.toLowerCase()
+  ) {
+    throw new BridgeOperationError({
+      code: "vault_permission_denied",
+      message: "Cannot authorize vault credentials: live tab origin does not match requested origin.",
+      nothingSent: true,
+    });
+  }
+  return deps.vaultGate.grantSession({
+    sessionId,
+    tabId,
+    origin: liveDecision.normalizedOrigin,
+    ownerAuthorized,
+    ...(ttlMs !== undefined ? { ttlMs } : {}),
+  });
+}
+
 export async function handleLifecycleReqHelper(
+  deps: BridgeRoutesDeps,
+  req: LifecycleReqFrame,
+): Promise<unknown> {
+  const result = await dispatchLifecycleReq(deps, req);
+  if (
+    req.op === "open_tab" ||
+    req.op === "claim_user_tab" ||
+    req.op === "attach_tab" ||
+    req.op === "detach_tab" ||
+    req.op === "close_tab"
+  ) {
+    if (deps.api) notifyPopupPorts(deps.api);
+  }
+  return result;
+}
+
+async function dispatchLifecycleReq(
   deps: BridgeRoutesDeps,
   req: LifecycleReqFrame,
 ): Promise<unknown> {
@@ -170,6 +253,10 @@ export async function handleLifecycleReqHelper(
       const made = await deps.tabLifecycle.openTab(threadKey, url);
       deps.humanYield.frames.openedByAgent(made.externalTabId);
       return made;
+    }
+    case "get_tab": {
+      const externalTabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      return deps.tabLifecycle.getTabSummary(externalTabId);
     }
     case "list_tabs":
       return deps.tabLifecycle.listTabs();
@@ -253,60 +340,8 @@ export async function handleLifecycleReqHelper(
       await deps.persistSessionState();
       return { count: deps.urlGuard.getAllowlistedPrivateHosts().length };
     }
-    case "authorize_vault_session": {
-      const sessionId = readRequiredString(payload, "sessionId");
-      const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
-      const origin = readRequiredString(payload, "origin");
-      const ownerAuthorized = payload["ownerAuthorized"] === true;
-      const ttlMs = typeof payload["ttlMs"] === "number" ? payload["ttlMs"] : undefined;
-      const tabState = deps.debuggerManager.getTabState(tabId);
-      if (
-        tabState === "user_in_control" ||
-        tabState === "withheld" ||
-        tabState === "devtools_open" ||
-        tabState === "closed"
-      ) {
-        throw new BridgeOperationError({
-          code: "vault_permission_denied",
-          message: `Cannot authorize vault credentials while tab ${tabId} is in "${tabState}" state.`,
-          nothingSent: true,
-        });
-      }
-      const originDecision = deps.urlGuard.checkUrl(origin, { allowAboutBlank: false });
-      if (!originDecision.allowed) {
-        throw new BridgeOperationError({
-          code: "vault_permission_denied",
-          message: originDecision.message,
-          nothingSent: true,
-        });
-      }
-      const liveTab = await deps.api.tabs.get(tabId).catch(() => null);
-      if (!liveTab || liveTab.discarded === true) {
-        throw new BridgeOperationError({
-          code: "vault_permission_denied",
-          message: `Cannot authorize vault credentials: tab ${tabId} is unavailable or discarded.`,
-          nothingSent: true,
-        });
-      }
-      const liveDecision = deps.urlGuard.checkTab(liveTab, { allowAboutBlank: false });
-      if (
-        !liveDecision.allowed ||
-        liveDecision.normalizedOrigin.toLowerCase() !== originDecision.normalizedOrigin.toLowerCase()
-      ) {
-        throw new BridgeOperationError({
-          code: "vault_permission_denied",
-          message: "Cannot authorize vault credentials: live tab origin does not match requested origin.",
-          nothingSent: true,
-        });
-      }
-      return deps.vaultGate.grantSession({
-        sessionId,
-        tabId,
-        origin: liveDecision.normalizedOrigin,
-        ownerAuthorized,
-        ...(ttlMs !== undefined ? { ttlMs } : {}),
-      });
-    }
+    case "authorize_vault_session":
+      return handleAuthorizeVaultSession(deps, payload);
     case "revoke_vault_session": {
       const sessionId = readOptionalString(payload, "sessionId");
       if (sessionId !== undefined && sessionId.length > 0) {
@@ -332,6 +367,18 @@ export async function handleLifecycleReqHelper(
 }
 
 export async function handleUiMessageHelper(
+  deps: BridgeRoutesDeps,
+  message: UiMessage,
+): Promise<BridgeUiSnapshot> {
+  const wasPauseSaved = deps.humanYield.isAgentPauseSaved;
+  const snapshot = await runUiMessage(deps, message);
+  if ((message.type !== "goat.ui.get_status" || wasPauseSaved !== deps.humanYield.isAgentPauseSaved) && deps.api) {
+    broadcastPopupSnapshot(deps.api, snapshot);
+  }
+  return snapshot;
+}
+
+async function runUiMessage(
   deps: BridgeRoutesDeps,
   message: UiMessage,
 ): Promise<BridgeUiSnapshot> {

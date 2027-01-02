@@ -1533,6 +1533,316 @@
     {
       "input": "open goat2://thread/abc or goat2pen1_",
       "output": "open goat2://thread/abc or goat2pen1_"
+    },
+    {
+      "inputParts": [
+        "truncated:\n-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nNextLine"
+      ],
+      "output": "truncated:\n[REDACTED]\nNextLine"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nVersion: GnuPG v2\nHash: SHA256\nCharset: UTF-8\nComment: test key\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nNextLine"
+      ],
+      "output": "[REDACTED]\nNextLine"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\nAborting"
+      ],
+      "output": "[REDACTED]\nAborting"
+    },
+    {
+      "inputParts": [
+        "{\"pem\":\"-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\\nProc-Type: 4,ENCRYPTED\\n\\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\"}"
+      ],
+      "output": "{\"pem\":\"[REDACTED]\"}"
+    },
+    {
+      "inputParts": [
+        "key=-----BE",
+        "GIN PRI",
+        "VATE KEY----- MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC -----EN",
+        "D PRI",
+        "VATE KEY----- ok"
+      ],
+      "output": "key=[REDACTED] ok"
+    },
+    {
+      "inputParts": [
+        "single: -----BE",
+        "GIN PRI",
+        "VATE KEY----- MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg NextLine"
+      ],
+      "output": "single: [REDACTED] NextLine"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN RSA PRI",
+        "VATE KEY----- Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,0123456789ABCDEF  MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== -----EN",
+        "D RSA PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Version: 1  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN RSA PRI",
+        "VATE KEY----- Comment: inline\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\n-----EN",
+        "D RSA PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nComment: 1\nComment: 2\nComment: 3\nComment: 4\nComment: 5\nComment: 6\nComment: 7\nComment: 8\nComment: 9\nComment: 10\nComment: 11\nComment: 12\nComment: 13\nComment: 14\nComment: 15\nComment: 16\nComment: 17\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\n-----EN",
+        "D PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nComment: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\n-----EN",
+        "D PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg\nComment: mid\n9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7o4==\n-----EN",
+        "D PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN RSA PRI",
+        "VATE KEY----- Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,0123456789ABCDEF  MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== NextLine"
+      ],
+      "output": "[REDACTED] NextLine"
+    },
+    {
+      "inputParts": [
+        "{\"a\":\"-----BE",
+        "GIN PRI",
+        "VATE KEY-----\",\"b\":\"keep\",\"c\":\"-----EN",
+        "D PRI",
+        "VATE KEY-----\"}"
+      ],
+      "outputParts": [
+        "{\"a\":\"[REDACTED]\",\"b\":\"keep\",\"c\":\"-----EN",
+        "D PRI",
+        "VATE KEY-----\"}"
+      ]
+    },
+    {
+      "inputParts": [
+        "{\"pem\":\"-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\\nVersion: 1\",\"status\":\"ok\",\"id\":5}"
+      ],
+      "output": "{\"pem\":\"[REDACTED]\",\"status\":\"ok\",\"id\":5}"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: foo -- bar\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Comment: foo -- bar  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== short== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: my key--\nComment: test key -\nComment: GPGTools - https://gpgtools.org\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Comment: GPGTools - https://gpgtools.org  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== short== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: Alice's key [prod] {b} a | b clé José\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Comment: Alice's key [prod] {b} a | b clé José  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== short== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: the \"main\" key\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Comment: the \"main\" key  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== short== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "{\"pem\":\"-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\\nComment: \\\"main\\\"\\n\\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----\"}"
+      ],
+      "output": "{\"pem\":\"[REDACTED]\"}"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: by \"Alice\", 2020\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\r\nComment: \"main\": prod\r\nComment: \"main\"-key\r\n\r\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\r\nshort==\r\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: {\"a\"}\nComment: [\"a\"]\nComment: ----- x -----\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\\nComment: the \"main\"\\n\\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "input": "{\"max_tokens\": 4096, \"min_tokens\": 16, \"max_new_tokens\": 256, \"max_tokens_to_sample\": 512, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"text_tokens\": 300, \"context_window_tokens\": 128000, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}",
+      "output": "{\"max_tokens\": 4096, \"min_tokens\": 16, \"max_new_tokens\": 256, \"max_tokens_to_sample\": 512, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"text_tokens\": 300, \"context_window_tokens\": 128000, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}"
+    },
+    {
+      "input": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"access_token\": \"tok-secret-123\", \"refresh_token\": \"ref-456\", \"otp\": 123456, \"cvv\": 999}",
+      "output": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"access_token\": \"[REDACTED]\", \"refresh_token\": \"[REDACTED]\", \"otp\": \"[REDACTED]\", \"cvv\": \"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"max_\\u0074okens\": 4096, \"\\u0061ccess_token\": \"tok-123\"}",
+      "output": "{\"max_\\u0074okens\": 4096, \"\\u0061ccess_token\": \"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"max_tokens\": \"opaque-secret-value\"}",
+      "output": "{\"max_tokens\": \"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"mfa_token\": 482913, \"verification_token\": 123456, \"sms_token\": 654321, \"2fa_token\": 111222, \"reset_token\": 333444, \"login_token\": 555666, \"auth_token\": 777888, \"access_token\": 999000, \"refresh_token\": 102030, \"bot_token\": 405060, \"admin_token\": 482913, \"adminToken\": 123456, \"sysadmin_token\": 654321, \"input_token\": 111222, \"context_token\": 333444}",
+      "output": "{\"mfa_token\": \"[REDACTED]\", \"verification_token\": \"[REDACTED]\", \"sms_token\": \"[REDACTED]\", \"2fa_token\": \"[REDACTED]\", \"reset_token\": \"[REDACTED]\", \"login_token\": \"[REDACTED]\", \"auth_token\": \"[REDACTED]\", \"access_token\": \"[REDACTED]\", \"refresh_token\": \"[REDACTED]\", \"bot_token\": \"[REDACTED]\", \"admin_token\": \"[REDACTED]\", \"adminToken\": \"[REDACTED]\", \"sysadmin_token\": \"[REDACTED]\", \"input_token\": \"[REDACTED]\", \"context_token\": \"[REDACTED]\"}"
+    },
+    {
+      "input": "postgres://db_admin:p,a;s&s(1)@db.internal:5432/prod",
+      "output": "postgres://db_admin:[REDACTED]@db.internal:5432/prod"
+    },
+    {
+      "input": "https://alice:a,b@one.example,https://bob:c;d&e(f)@two.example/p?q=1&r=2",
+      "output": "https://alice:[REDACTED]@one.example,https://bob:[REDACTED]@two.example/p?q=1&r=2"
+    },
+    {
+      "input": "https://alice:123456,pass@example.com/v1",
+      "output": "https://alice:[REDACTED]@example.com/v1"
+    },
+    {
+      "input": "http://localhost:8080;alice@example.com and redirect=http://localhost:3000&email=alice@example.com and (http://localhost:8080)alice@example.com",
+      "output": "http://localhost:8080;alice@example.com and redirect=http://localhost:3000&email=alice@example.com and (http://localhost:8080)alice@example.com"
+    },
+    {
+      "input": "https://alice:p,1/path@example.com",
+      "output": "https://alice:p,1/path@example.com"
     }
   ],
   "diagnosticTexts": [
@@ -1656,6 +1966,10 @@
     {
       "input": "turn 4111111111111111-1234 failed",
       "output": "turn 4111111111111111-1234 failed"
+    },
+    {
+      "input": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512}",
+      "output": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512}"
     }
   ]
 }

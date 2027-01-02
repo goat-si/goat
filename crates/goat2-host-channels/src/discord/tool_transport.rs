@@ -163,7 +163,16 @@ impl Session<'_> {
     }
 
     pub async fn send(&self, channel: &str, text: &str, reply: Option<&str>) -> ToolResult<Value> {
-        let chunks = crate::discord::chunk_discord_message(&strip_inline_marks(text), 2000);
+        let cleaned = strip_inline_marks(text);
+        goat2_host_secrets::scan_outbound_egress("discord_tool", channel, cleaned.as_bytes())
+            .map_err(|hold| {
+                DiscordToolError::new(
+                    DiscordToolErrorKind::Refused,
+                    hold.code,
+                    hold.confirmation_prompt,
+                )
+            })?;
+        let chunks = crate::discord::chunk_discord_message(&cleaned, 2000);
         let mut ids = Vec::new();
         for chunk in &chunks {
             let part = match self.current() {
@@ -210,6 +219,25 @@ impl Session<'_> {
         let upload = crate::channel_tools::read_upload(path, fenced)
             .await
             .map_err(DiscordToolError::invalid)?;
+        if let Some(caption) = caption.as_deref() {
+            goat2_host_secrets::scan_outbound_egress("discord_tool", channel, caption.as_bytes())
+                .map_err(|hold| {
+                DiscordToolError::new(
+                    DiscordToolErrorKind::Refused,
+                    hold.code,
+                    hold.confirmation_prompt,
+                )
+            })?;
+        }
+        goat2_host_secrets::scan_outbound_egress("discord_tool", channel, &upload.bytes).map_err(
+            |hold| {
+                DiscordToolError::new(
+                    DiscordToolErrorKind::Refused,
+                    hold.code,
+                    hold.confirmation_prompt,
+                )
+            },
+        )?;
         self.current()?;
         let file = DiscordOutboundFile {
             filename: upload.filename,

@@ -4,12 +4,14 @@
 use super::*;
 
 pub(crate) use goat2_host_ports::core::usage_limit::{
-    USAGE_LIMIT_REQ_PREFIX, USAGE_LIMIT_RESET_UNKNOWN_CONTEXT, active_usage_limit_request,
-    exhausted_windows_reset_ms, is_retry_input_for, latest_failed_run,
-    parse_usage_limit_request_id, parse_usage_limit_run_id, recorded_usage_limit_for,
-    retry_guard_events, retry_input_id, usage_limit_due_ms, usage_limit_recheck_ms,
-    usage_limit_request_opened, usage_limit_reset_unknown, usage_limit_retry_pending_in,
-    usage_limit_summary,
+    USAGE_LIMIT_REQ_PREFIX, active_usage_limit_request, exhausted_windows_reset_ms,
+    is_retry_input_for, latest_failed_run, parse_usage_limit_run_id, recorded_usage_limit_for,
+    retry_guard_events, retry_input_id, usage_limit_due_ms, usage_limit_reset_unknown,
+    usage_limit_retry_pending_in, usage_limit_summary,
+};
+#[cfg(test)]
+pub(crate) use goat2_host_ports::core::usage_limit::{
+    USAGE_LIMIT_RESET_UNKNOWN_CONTEXT, usage_limit_recheck_ms,
 };
 
 /// Outcome of an auto-resume attempt triggered by `thread_actions::timers`.
@@ -158,6 +160,7 @@ impl Actor {
         &mut self,
         turn_id: Option<String>,
         message: String,
+        code: Option<String>,
         reset_at: Option<String>,
     ) {
         let run_id = match (&turn_id, &self.phase) {
@@ -176,6 +179,14 @@ impl Actor {
         };
         let now_ms = crate::thread_actions::now_ms();
         let resolved_reset = self.resolve_usage_limit_reset_at(reset_at.as_deref(), now_ms);
+        if goat2_host_ports::core::usage_limit::is_transient_rate_limit(
+            &message,
+            code.as_deref(),
+            resolved_reset.as_deref(),
+            now_ms,
+        ) {
+            return;
+        }
         if let Phase::Running(run) = &mut self.phase
             && run_id.as_ref() == Some(&run.run_id)
         {
@@ -188,105 +199,39 @@ impl Actor {
             return;
         };
         let summary = usage_limit_summary(&message);
-        let existing: Vec<&RequestOpened> = fold
-            .open_requests
-            .iter()
-            .filter(|r| r.kind == RequestKind::UsageLimit)
-            .collect();
-        let mut events = Vec::new();
-        if existing.is_empty() {
-            let request_id = usage_limit_request_id(run_id.as_ref(), 1);
-            let opened = match &resolved_reset {
-                Some(reset) => {
-                    usage_limit_request_opened(request_id, summary, Some(reset.clone()), None)
-                }
-                None => {
-                    let recheck = usage_limit_recheck_ms(
-                        self.recheck_base_ms(),
-                        self.usage_limit_recheck_streak,
-                    );
-                    self.usage_limit_recheck_streak =
-                        self.usage_limit_recheck_streak.saturating_add(1);
-                    usage_limit_request_opened(
-                        request_id,
-                        summary,
-                        Some(crate::thread_actions::format_ms(
-                            now_ms.saturating_add(recheck),
-                        )),
-                        Some(USAGE_LIMIT_RESET_UNKNOWN_CONTEXT.to_owned()),
-                    )
-                }
-            };
-            events.push(LogEvent::RequestOpened(opened));
-        } else if let Some(ref next_reset) = resolved_reset {
-            let already_matches = existing.iter().any(|r| {
-                r.expires_at.as_deref() == Some(next_reset.as_str())
-                    && r.context.is_none()
-                    && parse_usage_limit_run_id(&r.request_id) == run_id
-            });
-            if !already_matches {
-                let next_gen = existing
-                    .iter()
-                    .filter_map(|r| parse_usage_limit_request_id(&r.request_id).map(|(g, _)| g))
-                    .max()
-                    .unwrap_or(0)
-                    .saturating_add(1);
-                let new_id = usage_limit_request_id(run_id.as_ref(), next_gen);
-                // Prefix-crash-safe order: write RequestOpened(new) BEFORE RequestResolved(old) so
-                // a mid-batch crash never leaves the thread without a durable usage_limit trigger.
-                events.push(LogEvent::RequestOpened(usage_limit_request_opened(
-                    new_id,
-                    summary,
-                    Some(next_reset.clone()),
-                    None,
-                )));
-                for old in &existing {
-                    events.push(LogEvent::RequestResolved(RequestResolved {
-                        request_id: old.request_id.clone(),
-                        outcome: RequestOutcome::Withdrawn,
-                        option_id: None,
-                        text: Some("usage limit reset time updated".to_owned()),
-                        answers: None,
-                    }));
-                }
-            }
-        }
-        if self.host.inner.settings.get().snooze_limited_threads
-            && let Some(ref until) = resolved_reset
-            && let Some(until_ms) = crate::thread_actions::rules::parse_ms(until)
-            && until_ms > now_ms
+        let recheck_base_ms = self.recheck_base_ms();
+        let mut events = goat2_host_ports::core::usage_limit::build_usage_limit_open_events(
+            &fold.open_requests,
+            run_id.as_ref(),
+            summary,
+            resolved_reset.as_deref(),
+            now_ms,
+            recheck_base_ms,
+            &mut self.usage_limit_recheck_streak,
+            usage_limit_request_id,
+        );
+        if let Some((until, snoozed_at)) =
+            goat2_host_ports::core::usage_limit::compute_usage_limit_snooze(
+                self.host.inner.settings.get().snooze_limited_threads,
+                &message,
+                code.as_deref(),
+                resolved_reset.as_deref(),
+                now_ms,
+                &card,
+                &fold,
+                self.usage_limit_snooze.is_some(),
+                self.usage_limit_snooze_attempted_until.as_deref(),
+            )
         {
-            let existing_snooze_ms = card
-                .snoozed_until
-                .as_deref()
-                .and_then(crate::thread_actions::rules::parse_ms);
-            let active_manual_snooze = self.usage_limit_snooze.is_none()
-                && existing_snooze_ms.is_some_and(|existing_ms| existing_ms > now_ms);
-            let already_snoozed_longer =
-                existing_snooze_ms.is_some_and(|existing_ms| existing_ms >= until_ms);
-            let blocking_open = fold
-                .open_requests
-                .iter()
-                .any(|r| !matches!(r.kind, RequestKind::Question | RequestKind::UsageLimit));
-            let already_attempted =
-                self.usage_limit_snooze_attempted_until.as_deref() == Some(until.as_str());
-            if card.archived_at.is_none()
-                && !blocking_open
-                && !active_manual_snooze
-                && !already_snoozed_longer
-                && !already_attempted
-            {
-                let snoozed_at = crate::thread_actions::format_ms(now_ms);
-                events.push(LogEvent::ThreadChanged(Box::new(
-                    goat2_contracts::ThreadChanged {
-                        snoozed_until: Some(Some(until.clone())),
-                        snoozed_at: Some(Some(snoozed_at.clone())),
-                        ..Default::default()
-                    },
-                )));
-                self.usage_limit_snooze = Some((until.clone(), snoozed_at));
-                self.usage_limit_snooze_attempted_until = Some(until.clone());
-            }
+            events.push(LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    snoozed_until: Some(Some(until.clone())),
+                    snoozed_at: Some(Some(snoozed_at.clone())),
+                    ..Default::default()
+                },
+            )));
+            self.usage_limit_snooze = Some((until.clone(), snoozed_at));
+            self.usage_limit_snooze_attempted_until = Some(until);
         }
         if !events.is_empty() {
             self.append(events);
@@ -297,35 +242,13 @@ impl Actor {
     /// on this thread, plus an optional snooze clear if the current snooze is still owned by this
     /// actor's usage-limit snooze.
     pub(super) fn withdraw_usage_limit_events(&mut self, why: &str) -> Vec<LogEvent> {
-        let mut events = Vec::new();
-        if let Some(fold) = self.host.inner.store.fold(&self.id) {
-            for r in &fold.open_requests {
-                if r.kind == RequestKind::UsageLimit {
-                    events.push(LogEvent::RequestResolved(RequestResolved {
-                        request_id: r.request_id.clone(),
-                        outcome: RequestOutcome::Withdrawn,
-                        option_id: None,
-                        text: Some(why.to_owned()),
-                        answers: None,
-                    }));
-                }
-            }
-        }
-        if let Some((owned_until, owned_at)) = self.usage_limit_snooze.take()
-            && let Some(card) = self.host.inner.store.card(&self.id)
-            && card.snoozed_until.as_deref() == Some(owned_until.as_str())
-            && card.snoozed_at.as_deref() == Some(owned_at.as_str())
-        {
-            events.push(LogEvent::ThreadChanged(Box::new(
-                goat2_contracts::ThreadChanged {
-                    snoozed_until: Some(None),
-                    snoozed_at: Some(None),
-                    ..Default::default()
-                },
-            )));
-        }
         self.usage_limit_snooze_attempted_until = None;
-        events
+        goat2_host_ports::core::usage_limit::build_withdraw_usage_limit_events(
+            self.host.inner.store.fold(&self.id).as_ref(),
+            self.host.inner.store.card(&self.id).as_ref(),
+            self.usage_limit_snooze.take(),
+            why,
+        )
     }
 
     /// Withdraw open `RequestKind::UsageLimit` requests (and any usage-limit-owned snooze) when
@@ -372,48 +295,16 @@ impl Actor {
             .store()
             .read_after(&self.id, 0)
             .map_err(|_| Refusal::new(Reason::Internal, "could not read the thread's log"))?;
-        let input_ids: Vec<InputId> = lines
-            .iter()
-            .find_map(|line| match &line.event {
-                LogEvent::RunStarted(started) if started.run_id == origin_run_id => {
-                    Some(started.input_ids.clone())
-                }
-                _ => None,
-            })
-            .unwrap_or_default();
-        let resent_clients: std::collections::HashSet<&str> = lines
-            .iter()
-            .filter_map(|line| match &line.event {
-                LogEvent::InputAccepted(accepted) => Some(accepted.client_request_id.as_str()),
-                _ => None,
-            })
-            .collect();
-        let resent_ids: std::collections::HashSet<&InputId> = lines
-            .iter()
-            .filter_map(|line| match &line.event {
-                LogEvent::InputAccepted(accepted) => Some(&accepted.input_id),
-                _ => None,
-            })
-            .collect();
-        let inputs: Vec<InputAccepted> = input_ids
-            .iter()
-            .filter_map(|id| {
-                lines.iter().find_map(|line| match &line.event {
-                    LogEvent::InputAccepted(accepted) if &accepted.input_id == id => {
-                        Some(accepted.clone())
-                    }
-                    _ => None,
-                })
-            })
-            .collect();
-        if inputs.is_empty() {
+        let (retry_ids, pending) =
+            goat2_host_ports::core::usage_limit::collect_pending_retry_inputs(
+                &lines,
+                &origin_run_id,
+            );
+        if retry_ids.is_empty() {
             return Ok(false);
         }
         if !automatic {
-            let retries = inputs
-                .iter()
-                .map(|a| retry_input_id(&origin_run_id, &a.input_id));
-            self.asked.extend(retries);
+            self.asked.extend(retry_ids);
         }
         let fold = self
             .host
@@ -428,13 +319,6 @@ impl Actor {
         if !guard.is_empty() && self.append(guard).is_none() {
             return Err(fenced_refusal());
         }
-        let pending: Vec<InputAccepted> = inputs
-            .into_iter()
-            .filter(|accepted| {
-                let rid = retry_input_id(&origin_run_id, &accepted.input_id);
-                !resent_ids.contains(&rid) && !resent_clients.contains(rid.as_str())
-            })
-            .collect();
         // Admit every missing retry input BEFORE withdrawing the UsageLimit request so every
         // JSONL crash prefix keeps the durable trigger open and suppresses premature starts.
         for accepted in pending {
@@ -528,6 +412,20 @@ impl Actor {
         if !self.host.inner.settings.get().auto_resume_limited_threads {
             return AutoResumeOutcome::Skip;
         }
+        let has_workflow = self
+            .native
+            .items()
+            .iter()
+            .any(|w| w.kind == goat2_contracts::LiveWorkKind::Workflow);
+        if goat2_host_kit::auto_resume_breaker::is_workflow_step_exempt(has_workflow, false) {
+            return AutoResumeOutcome::Skip;
+        }
+        let breaker = goat2_host_kit::auto_resume_breaker::AutoResumeBreaker::shared(
+            &self.host.inner.opts.data_dir,
+        );
+        if breaker.is_stopped() {
+            return AutoResumeOutcome::Skip;
+        }
         if self.deleted || self.is_fenced() || !matches!(self.phase, Phase::Idle) || self.held {
             return AutoResumeOutcome::Skip;
         }
@@ -572,6 +470,21 @@ impl Actor {
             self.maybe_start();
             return AutoResumeOutcome::Done;
         };
+        let durable_workflow = self
+            .host
+            .inner
+            .store
+            .read_after(&self.id, 0)
+            .ok()
+            .is_some_and(|lines| {
+                goat2_host_ports::core::usage_limit::run_has_durable_workflow_step(
+                    &lines,
+                    &origin_run_id,
+                )
+            });
+        if goat2_host_kit::auto_resume_breaker::is_workflow_step_exempt(false, durable_workflow) {
+            return AutoResumeOutcome::Skip;
+        }
         let pending = pending_in(&fold);
         let has_partial_retry = pending
             .iter()
@@ -583,6 +496,7 @@ impl Actor {
         if !has_partial_retry && person_waits {
             return AutoResumeOutcome::Skip;
         }
+        let _ = breaker.mark_resume_started(self.id.as_str(), Some(origin_run_id.as_str()), now_ms);
         match self
             .retry_usage_limited_run(
                 origin_run_id,
@@ -594,11 +508,13 @@ impl Actor {
         {
             Ok(true) => AutoResumeOutcome::Done,
             Ok(false) => {
+                let _ = breaker.clear_in_flight(self.id.as_str());
                 self.on_usage_limit_cleared("usage limit reset");
                 self.maybe_start();
                 AutoResumeOutcome::Done
             }
             Err(refusal) => {
+                let _ = breaker.clear_in_flight(self.id.as_str());
                 tracing::warn!(
                     thread = %self.id,
                     code = %refusal.code.as_str(),

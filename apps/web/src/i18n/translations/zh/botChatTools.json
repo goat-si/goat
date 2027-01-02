@@ -1,5 +1,6 @@
 {
-  "botChatTools.closedChats": "已关闭的聊天",
+  "botChatTools.allChats": "所有聊天",
+  "botChatTools.clearSearch": "清除搜索",
   "botChatTools.color.blue": "蓝色",
   "botChatTools.color.green": "绿色",
   "botChatTools.color.orange": "橙色",
@@ -9,6 +10,7 @@
   "botChatTools.color.teal": "青色",
   "botChatTools.color.yellow": "黄色",
   "botChatTools.colored": "{title}，{color}",
+  "botChatTools.currentChat": "当前",
   "botChatTools.export.app": "应用：{name}",
   "botChatTools.export.artifact": "工件：{name}",
   "botChatTools.export.attachment": "附件：{name}",
@@ -36,10 +38,14 @@
   "botChatTools.export.untitled": "无标题",
   "botChatTools.export.you": "你",
   "botChatTools.exportChat": "导出聊天…",
-  "botChatTools.noClosedMatch": "没有匹配的已关闭聊天。",
+  "botChatTools.noChatMatch": "没有匹配的聊天。",
   "botChatTools.noColor": "无颜色",
   "botChatTools.openLimit": "已打开 {count} 个聊天。请先关闭一个再打开新的。",
-  "botChatTools.searchClosed": "搜索已关闭的聊天",
+  "botChatTools.searchChats": "搜索聊天",
+  "botChatTools.sectionClosed": "已关闭的聊天",
+  "botChatTools.sectionOpen": "打开的聊天",
+  "botChatTools.statusClosed": "已关闭",
+  "botChatTools.statusOpen": "已打开",
   "botChatTools.tabColor": "标签页颜色",
   "botChatTools.tabMenu": "聊天标签页"
 }

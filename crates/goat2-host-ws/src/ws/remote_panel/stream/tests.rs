@@ -334,7 +334,7 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
         .terminal_inputs
         .lock()
         .unwrap()
-        .get(&(machine.node_id.clone(), "term-2".into()))
+        .get(&TerminalKey::new(&machine.node_id, "term-2"))
         .and_then(|(_, _, tx)| tx.pending_resize.lock().unwrap().clone());
     assert!(
         matches!(
@@ -353,18 +353,18 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
     let (cmd_tx, cmd_rx) = mpsc::channel(REMOTE_LIVE_VIEW_CMD_QUEUE_CAP);
     let priority_release = Arc::new(Mutex::new(None));
     let priority_notify = Arc::new(Notify::new());
-    let key = (
-        machine.node_id.clone(),
-        thread_id.as_str().to_owned(),
+    let key = guards::PreviewControlKey::new(
+        &machine.node_id,
+        thread_id.as_str(),
         PreviewFrameSurface::Browser,
     );
     conn.preview_controls
         .lock()
         .unwrap()
-        .entry(key.clone())
+        .entry(key)
         .or_default()
         .push((
-            "sub-lv-prio".into(),
+            Arc::from("sub-lv-prio"),
             1,
             PreviewCommandTx {
                 queue: cmd_tx,
@@ -373,12 +373,10 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
             },
         ));
     for i in 0..REMOTE_LIVE_VIEW_CMD_QUEUE_CAP {
-        assert!(route_remote_live_view_control(
+        assert!(route_live_view_or_error(
             &conn,
             &tx,
             &machine,
-            format!("in-{i}"),
-            key.clone(),
             ClientFrame::LiveViewInput {
                 req_id: format!("in-{i}"),
                 thread_id: thread_id.clone(),
@@ -387,16 +385,13 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
                 tab_id: None,
                 event: LiveViewInputEvent::Probe { x: 1, y: 1 },
             },
-            false,
         ));
     }
     assert!(
-        route_remote_live_view_control(
+        try_route_live_view_control(
             &conn,
             &tx,
-            &machine,
-            "rel-prio".into(),
-            key.clone(),
+            &machine.node_id,
             ClientFrame::LiveViewReleaseControl {
                 req_id: "rel-prio".into(),
                 client_request_id: "cid-rel-prio".into(),
@@ -405,8 +400,8 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
                 surface: PreviewFrameSurface::Browser,
                 tab_id: None,
             },
-            true,
-        ),
+        )
+        .is_ok(),
         "explicit release must succeed via 1-slot priority channel on full queue"
     );
     let mut cmds = StreamCommands::Preview {
@@ -418,22 +413,22 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
     assert_eq!(extract_live_view_req_id(&first), Some("rel-prio"));
 
     // A second priority release after the first was consumed must NOT emit a spurious error for the first.
-    assert!(route_remote_live_view_control(
-        &conn,
-        &tx,
-        &machine,
-        "rel-prio-2".into(),
-        key.clone(),
-        ClientFrame::LiveViewReleaseControl {
-            req_id: "rel-prio-2".into(),
-            client_request_id: "cid-rel-prio-2".into(),
-            thread_id: thread_id.clone(),
-            machine: None,
-            surface: PreviewFrameSurface::Browser,
-            tab_id: None,
-        },
-        true,
-    ));
+    assert!(
+        try_route_live_view_control(
+            &conn,
+            &tx,
+            &machine.node_id,
+            ClientFrame::LiveViewReleaseControl {
+                req_id: "rel-prio-2".into(),
+                client_request_id: "cid-rel-prio-2".into(),
+                thread_id: thread_id.clone(),
+                machine: None,
+                surface: PreviewFrameSurface::Browser,
+                tab_id: None,
+            },
+        )
+        .is_ok()
+    );
     assert!(
         rx.try_recv().is_err(),
         "consumed priority release must not trigger spurious overloaded error on next release"
@@ -443,10 +438,10 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
 
     // 3. Remote SubscribeWorkspace updates coalesce in O(1) watch slot to the latest folder set.
     let (ws_tx, ws_rx) = watch::channel(None);
-    conn.workspace_updates
-        .lock()
-        .unwrap()
-        .insert("sub-ws-1".into(), (machine.node_id.clone(), ws_tx));
+    conn.workspace_updates.lock().unwrap().insert(
+        Arc::from("sub-ws-1"),
+        (Arc::from(machine.node_id.as_str()), ws_tx),
+    );
     for i in 0..500 {
         handle_ui_frame(
             ClientFrame::SubscribeWorkspace {

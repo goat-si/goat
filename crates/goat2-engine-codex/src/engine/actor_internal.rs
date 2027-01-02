@@ -209,6 +209,21 @@ impl Actor {
             Internal::SteerAnswered { steer, result } => {
                 self.on_steer_answered(steer, result).await;
             }
+            Internal::CatalogRefreshed { generation, models } => {
+                if self.catalog_refresh.on_refreshed(
+                    generation,
+                    models.clone(),
+                    Instant::now(),
+                    self.options.catalog_refresh_debounce,
+                ) && let Some(models) = models
+                {
+                    self.model_catalog_cache.record_models(
+                        &self.instance,
+                        self.catalog_reconnect_epoch,
+                        models,
+                    );
+                }
+            }
         }
     }
 }

@@ -211,7 +211,7 @@ impl MemoryDreamEngine {
         if !service.is_enabled() || service.dream_require_l1_approval() {
             return Ok(0);
         }
-        if !self.leader_status().await.is_leader {
+        if !self.leader_status_bounded().await.is_leader {
             return Ok(0);
         }
         let _slot_guard = if already_holds_slot {
@@ -313,7 +313,7 @@ impl MemoryDreamEngine {
                 }
             };
             let write = prepared.into_family_write("dream-l1-auto-applied");
-            if !self.leader_status().await.is_leader {
+            if !self.leader_status_bounded().await.is_leader {
                 retry_items.push(pending);
                 retry_items.extend(items);
                 break;

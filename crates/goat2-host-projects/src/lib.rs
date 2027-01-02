@@ -7,9 +7,13 @@
 
 /// Lists and imports the conversations of the Codex apps (#7315).
 pub mod codex_import;
+/// Streaming UTF-16LE/BE child output decoding and baseline-relative file edit mojibake guard.
+pub mod encoding_guard;
 /// Local servers of projects that outlive the thread that started them.
 pub mod project_servers;
 mod projects;
+/// Windows shell helpers: Git Bash env transport, WindowsApps skip, System32 PowerShell, EOF settle.
+pub mod windows_shell;
 
 pub use projects::task_folder::check_secrets;
 pub use projects::*;

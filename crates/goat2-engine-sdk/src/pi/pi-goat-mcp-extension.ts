@@ -138,7 +138,7 @@ function toolInputSummary(name: string, input: unknown): string {
   let text: string;
   try { text = JSON.stringify(input, null, 2) ?? String(input); }
   catch { text = String(input); }
-  const write = /vault[._]|secret[._](?:set|save|create|rotate|delete|revoke)/i;
+  const write = /vault[._]|secret[._](?:set|save|create|rotate|update|delete|revoke)/i;
   const [path, ...aliases] = goatTargets(input);
   const resolved = path && aliases.every((alias) => alias === path) && !/(?:goat_call|surface[._]call)$/.test(path);
   const hide = name.startsWith("mcp__goat") && (write.test(name) ||

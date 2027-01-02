@@ -220,6 +220,7 @@ fn click_button(tab_ref: goat2_contracts::screen_relay::ScreenTabRef) -> ScreenT
         count: None,
         modifiers: None,
         timeout_ms: None,
+        hold_ms: None,
         checked: None,
     }
 }

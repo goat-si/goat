@@ -38,8 +38,8 @@ pub use create_dir::{
     valid_folder_name_on,
 };
 pub use read_file::{
-    ReadTargetError, ReadTargetOutcome, read, read_anchored, read_budget,
-    read_or_youtube_passthrough, read_with_scope, resolve_asset_file,
+    ReadTargetError, ReadTargetOutcome, read, read_anchored, read_anchored_bounded, read_budget,
+    read_or_youtube_passthrough, read_with_scope, read_with_scope_bounded, resolve_asset_file,
 };
 use read_file::{in_git_folder, libc_eloop, libc_enotdir, read_up_to, same_file_state};
 pub(crate) use read_file::{is_git_metadata_name, open_asset_file};

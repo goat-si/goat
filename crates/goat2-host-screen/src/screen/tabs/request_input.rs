@@ -3,6 +3,24 @@ use super::*;
 use crate::screen::child::tab_call::classify_tab_press_key_clipboard_chord;
 use goat2_contracts::screen_relay::{ScreenTabDragPath, ScreenTabDragSteps, ScreenTabObserveQuery};
 
+/// The longest a key or a button stays down.
+const MAX_HOLD_MS: u32 = 10_000;
+
+/// How long the input stays down. `alone`: nothing else of the call rules a hold out.
+fn hold_ms(args: &Value, alone: bool) -> Result<Option<u32>, (Value, bool)> {
+    match parse_u32_opt(args.get("holdMs")) {
+        Ok(None) => Ok(None),
+        Ok(Some(ms)) if alone && (1..=MAX_HOLD_MS).contains(&ms) => Ok(Some(ms)),
+        _ => Err((
+            invalid_arg(
+                "holdMs must be a whole number from 1 to 10000, and goes with one press only; nothing was sent.",
+                "Leave out count and checked, and do not hold a copy, cut or paste key.",
+            ),
+            false,
+        )),
+    }
+}
+
 /// The request for one of the navigation, observe, input and wait methods on a resolved tab.
 /// `Err` carries the refusal reply when an argument is invalid (nothing was sent).
 #[allow(clippy::too_many_arguments)] // reason: the call arguments plus the call_impl locals the request sets
@@ -318,6 +336,7 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            let alone = count.is_none_or(|count| count == 1) && checked.is_none();
             ScreenTabRequest::Click {
                 tab_ref: tab_ref.clone(),
                 target,
@@ -326,6 +345,7 @@ pub(super) fn input_request(
                 modifiers,
                 checked,
                 timeout_ms,
+                hold_ms: hold_ms(args, alone)?,
             }
         }
         TabMethod::Hover => {
@@ -370,6 +390,9 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            if let Err(err) = crate::secrets::refuse_vault_fill_marker(text.as_str()) {
+                return Err((refused(err.code, &err.to_string(), err.guidance), false));
+            }
             let replace = args.get("replace").map_or(Some(false), Value::as_bool);
             let (Ok(target), Some(replace)) = (parse_target(args), replace) else {
                 return Err((
@@ -403,6 +426,9 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            if let Err(err) = crate::secrets::refuse_vault_fill_marker(text.as_str()) {
+                return Err((refused(err.code, &err.to_string(), err.guidance), false));
+            }
             ScreenTabRequest::Paste(goat2_contracts::screen_relay::ScreenTabPaste {
                 tab_ref: tab_ref.clone(),
                 text,
@@ -460,6 +486,7 @@ pub(super) fn input_request(
                 key,
                 modifiers,
                 target,
+                hold_ms: hold_ms(args, chord.is_none())?,
             }
         }
         TabMethod::Scroll => {
@@ -524,6 +551,9 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            if let Err(err) = crate::secrets::refuse_vault_fill_marker(text.as_str()) {
+                return Err((refused(err.code, &err.to_string(), err.guidance), false));
+            }
             ScreenTabRequest::SetValue {
                 tab_ref: tab_ref.clone(),
                 target,
@@ -769,4 +799,38 @@ pub(super) fn input_request(
         }
         _ => unreachable!("call_impl routes only these tab methods here"),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn fill_marker_tests_reject_type_paste_and_set_value() {
+    let ctx = tests::direct_ctx(64 * 1024);
+    let tid = goat2_contracts::ThreadId::new("goat2-local:thr-1");
+    let tab_id = ScreenRelayTabId::new("t1").unwrap();
+    let tab = ScreenTabRef {
+        thread_id: tid,
+        tab_id,
+        generation: 1,
+    };
+    let (no_url, bad) = (|| None, || json!({}));
+    let cases = [
+        (TabMethod::TypeText, json!({"text": "[filled from vault]"})),
+        (TabMethod::Paste, json!({"text": "x [filled from login] y"})),
+        (
+            TabMethod::SetValue,
+            json!({"selector": "#p", "text": "[FILLED FROM ..]"}),
+        ),
+    ];
+    for (m, a) in cases {
+        let (mut ann, mut obs) = (false, None);
+        let r = input_request(m, &a, &ctx, &tab, &no_url, &bad, false, &mut ann, &mut obs);
+        let (err, started) = r.unwrap_err();
+        assert!(!started && err["error"]["code"] == "fill_marker_refused");
+        assert!(
+            err["error"]["nextStep"]
+                .as_str()
+                .unwrap_or("")
+                .contains("fillSecret")
+        );
+    }
 }

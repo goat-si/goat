@@ -444,6 +444,19 @@ pub fn sanitize_args_for_keying(path: &str, thread_id: &str, args: &Value) -> Va
             let digest = hash_for_keying(b"goat2-vault-secret\0", thread_id, &raw);
             *held = Value::String(digest);
         }
+        for key in ["customFields", "custom_fields"] {
+            if let Some(list) = cloned.get_mut(key).and_then(Value::as_array_mut) {
+                for item in list {
+                    if let Some(held) = item.get_mut("value") {
+                        let raw = held
+                            .as_str()
+                            .map_or_else(|| held.to_string(), str::to_owned);
+                        let digest = hash_for_keying(b"goat2-vault-secret\0", thread_id, &raw);
+                        *held = Value::String(digest);
+                    }
+                }
+            }
+        }
         return cloned;
     }
     if path != "provider.auth_respond" {
@@ -582,13 +595,23 @@ mod tests {
         let sanitized_other = sanitize_args_for_keying("provider.auth_respond", "thr_1", &other);
         assert_ne!(sanitized["secretRef"], sanitized_other["secretRef"]);
 
-        for path in ["secret.set", "secret.create", "secret.rotate"] {
+        for path in [
+            "secret.set",
+            "secret.create",
+            "secret.rotate",
+            "secret.update",
+        ] {
             let keyed = |value: Value| {
-                sanitize_args_for_keying(path, "thr_1", &json!({"name": "K", "value": value}))
+                sanitize_args_for_keying(
+                    path,
+                    "thr_1",
+                    &json!({"name": "K", "value": value, "customFields": [{"label": "PIN", "value": "9482"}]}),
+                )
             };
             let hidden = keyed(json!("canary-value"));
             assert_eq!(hidden["name"], "K");
             assert!(!hidden.to_string().contains("canary-value"), "{path}");
+            assert!(!hidden.to_string().contains("9482"), "{path}");
             assert_eq!(hidden, keyed(json!("canary-value")));
             let other = keyed(json!(12345678));
             assert!(

@@ -516,6 +516,7 @@ impl ArtifactKv {
         let mut rates = self.lock()?;
         if self.directory(false)? {
             remove_files(&path)?;
+            super::blobs::sync_dir(&self.inner.dir).map_err(io)?;
         }
         rates.remove(id);
         Ok(())

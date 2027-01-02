@@ -419,6 +419,7 @@ impl HostClient {
             include_remote: None,
             options: None,
             project_page: None,
+            event_log_id: None,
         })
         .await?;
 
@@ -861,6 +862,7 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         ),
         CliCommand::Doctor(cmd) => super::domains::history_cmd::execute_doctor(data_dir, cmd).await,
         CliCommand::Storage(cmd) => super::domains::storage_cmd::execute(data_dir, cmd).await,
+        CliCommand::Stats(cmd) => super::domains::stats_cmd::execute(data_dir, cmd).await,
         CliCommand::Dispatch(cmd) => super::domains::dispatch_cmd::execute(data_dir, cmd).await,
         CliCommand::Import(cmd) => super::domains::history_cmd::execute_import(data_dir, cmd).await,
         CliCommand::Auth(_) => CliOutcome::error(
@@ -878,6 +880,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::ThreadDeleteFinished(_) => CliOutcome::error(
             "unsupported_dispatch",
             "delete-finished must be executed via cli::domains::thread_cleanup_cmd::execute_output",
+        ),
+        CliCommand::ThreadTeleport(_) | CliCommand::ThreadMove(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "teleport and move must be executed via cli::domains::teleport_cmd",
         ),
         CliCommand::Board(_) => CliOutcome::error(
             "unsupported_dispatch",

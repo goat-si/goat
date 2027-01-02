@@ -48,6 +48,7 @@
   "agents.graph.legend": "Subagent (delegated or native)",
   "agents.graph.live": "Live Graph",
   "agents.graph.noSubs": "No active subagents",
+  "agents.graph.parentUnavailable": "Parent agent unavailable",
   "agents.graph.root": "Orchestrator",
   "agents.graph.stopDirect": "Stop this thread’s subagents",
   "agents.graph.subs": "Subagents only",

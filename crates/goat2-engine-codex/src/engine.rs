@@ -108,6 +108,8 @@ pub struct CodexEngineOptions {
     pub diagnostics: Option<DiagnosticsSink>,
     /// Recheck interval while background terminals keep the process busy.
     pub terminal_recheck: Duration,
+    /// Debounce window coalescing `model/list/changed` notifications into one `model/list` refresh.
+    pub catalog_refresh_debounce: Duration,
     /// Require kernel post-connect socket ownership proof (child PID/pgid) before delivering an
     /// OAuth callback to Codex's loopback listener. Always `true` in production; tests using an
     /// in-process mock HTTP server may opt out explicitly.
@@ -137,6 +139,7 @@ impl Default for CodexEngineOptions {
             auth_timeout: Duration::from_secs(300),
             diagnostics: None,
             terminal_recheck: terminal_watch::RECHECK,
+            catalog_refresh_debounce: crate::catalog_cache::DEFAULT_CATALOG_REFRESH_DEBOUNCE,
             verify_callback_owner: true,
             workspace_trust: None,
         }
@@ -272,6 +275,11 @@ enum Internal {
     /// The session's route read ([read_usage]); None when it failed or was unreadable.
     UsageRoute {
         route: Option<crate::probe::UsageRoute>,
+    },
+    /// Debounced `model/list` (`cursor: null`) refresh triggered by `model/list/changed`.
+    CatalogRefreshed {
+        generation: u64,
+        models: Option<Vec<goat2_contracts::ServerProviderModel>>,
     },
 }
 
@@ -643,6 +651,18 @@ struct Actor {
     ended: Arc<std::sync::atomic::AtomicBool>,
     /// A reason here ends the process at once ([CodexSession::force_shutdown]).
     force_stop: tokio::sync::watch::Receiver<Option<String>>,
+    /// Debounced `model/list/changed` refresh state.
+    catalog_refresh: crate::catalog_cache::CatalogRefreshState,
+    /// Per-instance `model_catalog_json` / models cache invalidated on client reconnect.
+    model_catalog_cache: Arc<crate::catalog_cache::ModelCatalogCache>,
+    /// Reconnect epoch this session owns inside `model_catalog_cache`.
+    catalog_reconnect_epoch: u64,
+    /// Incremental turn-end rollout reader capturing omitted remote-compaction usage.
+    rollout_usage: crate::rollout_usage::RolloutUsageTracker,
+    /// Shared grant coordinator tracking pending gateway logins and logout revocation epochs.
+    grants: crate::auth_hygiene::SharedGrantCoordinator,
+    /// Per-session grant binding: wakes and tears down this session when its grant is revoked on logout.
+    grant_binding: crate::auth_hygiene::GrantBinding,
     exited: bool,
 }
 
@@ -687,6 +707,9 @@ fn notification_thread(notification: &Notification) -> Option<&str> {
         Notification::GuardianWarning(n) => Some(&n.thread_id),
         Notification::ModelRerouted(n) => Some(&n.thread_id),
         Notification::SafetyBuffering(n) => Some(&n.thread_id),
+        Notification::AuthRecoveryStarted(n) | Notification::AuthRecoveryCompleted(n) => {
+            Some(&n.thread_id)
+        }
         Notification::McpStartupStatus(n) => n.thread_id.as_deref(),
         _ => None,
     }

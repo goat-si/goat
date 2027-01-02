@@ -116,6 +116,7 @@ pub fn clip_turn_diff(result: &mut SurfaceResult, max_bytes: usize) {
 }
 
 pub use super::host_status_budget::compact_host_status;
+pub use super::scheduler_status::compact_scheduler_status;
 
 fn collect_paging_metadata(
     value: &Value,

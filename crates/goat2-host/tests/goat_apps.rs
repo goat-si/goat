@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures_util::{SinkExt as _, StreamExt as _};
-use goat2_contracts::goat_app::GoatAppSource;
+use goat2_contracts::goat_app::{GoatAppSource, GoatAppWindowEvent};
 use goat2_contracts::{InputId, RequestKind, RuntimeMode, ThreadId};
 use goat2_host::api::{McpGrant, McpHost as _, SurfaceError, SurfaceResult, WsHost as _};
 use goat2_host::core::Host;
@@ -32,6 +32,7 @@ use goat2_host_ports::apps::{AppParts, AppsHub};
 use goat2_host_store::apps::AppStore;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 
 #[path = "goat_apps/bridge.rs"]
@@ -314,6 +315,16 @@ async fn hears(window: &mut Window, last: &str) -> Vec<String> {
     heard
 }
 
+/// The next request for the page of an app that the windows of this computer hear.
+async fn asked_for_page(window: &mut broadcast::Receiver<GoatAppWindowEvent>) -> Value {
+    loop {
+        let event = json!(window.recv().await.unwrap());
+        if event["type"] == "goat_apps.page" {
+            return event;
+        }
+    }
+}
+
 /// Asks a window something it is refused. The answer says that the server serves it, with all it hears of.
 async fn is_served(window: &mut Window) -> Vec<String> {
     window.send(Message::Text("{".into())).await.unwrap();
@@ -553,6 +564,32 @@ async fn the_owners_bot_reaches_an_app_until_the_owner_closes_it() {
     let close = json!({"appId": "canvas", "permissions": {"bots": false}});
     r.rpc("set_permissions", close).await;
     assert_eq!(as_bot().await, "app_not_available");
+
+    // The person stops the run while a page opens for its call. The page comes, but it does not get the call any more.
+    let open = json!({"appId": "canvas", "permissions": {"bots": true}});
+    r.rpc("set_permissions", open).await;
+    let mut window = r.apps.window_events();
+    let opens = async {
+        let asked = asked_for_page(&mut window).await;
+        r.rpc("answer_page", json!({"request": asked["request"]}))
+            .await;
+        let stop =
+            json!({"type": "stop_thread", "reqId": "s", "clientRequestId": "s", "threadId": bot});
+        let stop = serde_json::from_value(stop).unwrap();
+        r.host.command(stop).await.unwrap();
+        let shell = json!({"kind": "desktop", "origin": "goat2://app"});
+        let open = json!({"appId": "canvas", "shell": shell, "threadId": bot});
+        let page = r.rpc("open", open).await;
+        let waits = json!({"pages": [{
+            "bridgeHandle": page["bridgeHandle"], "frameGeneration": page["frameGeneration"], "since": 0
+        }]});
+        let heard = tokio::time::timeout(Duration::from_millis(500), r.rpc("events", waits)).await;
+        heard.ok()
+    };
+    let (refused, heard) = tokio::join!(as_bot(), opens);
+    assert_eq!((refused.as_str(), heard), ("no_active_run", None));
+    // Nor does one that the engine still sends after the stop, with the page open by now.
+    assert_eq!(as_bot().await, "no_active_run");
 }
 
 /// A client from outside GOAT with full access, through the router: no app, no name, until a person turns

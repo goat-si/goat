@@ -307,12 +307,12 @@ pub(crate) async fn probe_version(
 /// Pick once before running login or other one-shot actions. Explicit programs,
 /// single installations and vendor fallbacks keep their original launch behavior.
 pub(crate) async fn select_for_action(
-    program: &Path,
+    candidates: impl IntoIterator<Item = PathBuf>,
     env: &BTreeMap<String, String>,
     sensitive: &[String],
     timeout: Duration,
 ) -> Result<PathBuf, String> {
-    let mut candidates = cli_candidates(program, env).peekable();
+    let mut candidates = candidates.into_iter().peekable();
     let first = candidates.next().ok_or("Could not find the CLI on PATH.")?;
     if candidates.peek().is_none() {
         return Ok(first);

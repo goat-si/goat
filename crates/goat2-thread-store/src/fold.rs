@@ -14,10 +14,139 @@ mod restart_durability_tests;
 #[cfg(test)]
 mod tests;
 
+const RESEND_REQUEST_PREFIX: &str = "resend:";
+
 /// Request id of a run's resend request: an unknown run, an unknown or pending steer, or a run
 /// the engine could not start.
 pub fn resend_request_id(run: &RunId) -> RequestId {
-    RequestId::new(format!("resend:{}", run.as_str()))
+    let mut id = String::with_capacity(RESEND_REQUEST_PREFIX.len() + run.as_str().len());
+    id.push_str(RESEND_REQUEST_PREFIX);
+    id.push_str(run.as_str());
+    RequestId::new(id)
+}
+
+fn is_resend_request_id(request_id: &RequestId, run: &RunId) -> bool {
+    request_id
+        .as_str()
+        .strip_prefix(RESEND_REQUEST_PREFIX)
+        .is_some_and(|rest| rest == run.as_str())
+}
+
+fn clamp_chars_slice(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_index, _)) => &s[..byte_index],
+        None => s,
+    }
+}
+
+fn clamp_chars_in_place(s: &mut String, max_chars: usize) {
+    if let Some((byte_index, _)) = s.char_indices().nth(max_chars) {
+        s.truncate(byte_index);
+    }
+}
+
+fn assign_str(slot: &mut String, value: &str) {
+    if slot != value {
+        slot.clear();
+        slot.push_str(value);
+    }
+}
+
+fn assign_opt_str(slot: &mut Option<String>, value: Option<&str>) {
+    match (slot.as_mut(), value) {
+        (Some(existing), Some(next)) => assign_str(existing, next),
+        (None, Some(next)) => *slot = Some(next.to_owned()),
+        (Some(_), None) => *slot = None,
+        (None, None) => {}
+    }
+}
+
+fn assign_opt_iso(slot: &mut Option<goat2_contracts::IsoDateTime>, at: &str) {
+    if goat2_contracts::serde_util::is_rfc3339(at) {
+        match slot {
+            Some(existing) => assign_str(&mut existing.0, at),
+            None => *slot = Some(goat2_contracts::IsoDateTime(at.to_owned())),
+        }
+    } else {
+        *slot = None;
+    }
+}
+
+fn assign_some<T: PartialEq + Clone>(slot: &mut Option<T>, value: &T) {
+    match slot {
+        Some(existing) if *existing == *value => {}
+        Some(existing) => existing.clone_from(value),
+        None => *slot = Some(value.clone()),
+    }
+}
+
+fn apply_patch<T: PartialEq + Clone>(slot: &mut T, patch: &Option<T>) {
+    if let Some(value) = patch
+        && *slot != *value
+    {
+        slot.clone_from(value);
+    }
+}
+
+fn apply_some_patch<T: PartialEq + Clone>(slot: &mut Option<T>, patch: &Option<T>) {
+    if let Some(value) = patch {
+        assign_some(slot, value);
+    }
+}
+
+trait StringNewtype: Clone {
+    fn as_inner(&self) -> &str;
+    fn as_inner_mut(&mut self) -> &mut String;
+}
+
+macro_rules! impl_string_newtype {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl StringNewtype for $ty {
+                fn as_inner(&self) -> &str {
+                    &self.0
+                }
+
+                fn as_inner_mut(&mut self) -> &mut String {
+                    &mut self.0
+                }
+            }
+        )+
+    };
+}
+
+impl_string_newtype!(RunId, RequestId, ItemId, goat2_contracts::IsoDateTime,);
+
+fn sync_opt_newtype<T: StringNewtype>(slot: &mut Option<T>, next: Option<&T>) -> bool {
+    match (slot.as_mut(), next) {
+        (Some(existing), Some(next)) => {
+            if existing.as_inner() != next.as_inner() {
+                assign_str(existing.as_inner_mut(), next.as_inner());
+                true
+            } else {
+                false
+            }
+        }
+        (None, Some(next)) => {
+            *slot = Some(next.clone());
+            true
+        }
+        (Some(_), None) => {
+            *slot = None;
+            true
+        }
+        (None, None) => false,
+    }
+}
+
+fn shrink_if_empty<T>(vec: &mut Vec<T>) {
+    if vec.is_empty() && vec.capacity() > 0 {
+        vec.shrink_to_fit();
+    }
+}
+
+fn shared_request_id(id: &RequestId) -> Option<&RequestId> {
+    (!id.as_str().starts_with(ESCALATION_REQUEST_PREFIX)).then_some(id)
 }
 
 /// A line's `at` as an IsoDateTime, copied exactly. `LogLine.at` is unchecked, so a malformed
@@ -57,17 +186,18 @@ fn ordinary_input(card: &ThreadCard, text: &str, structured: bool) -> Option<boo
     }
 }
 
-fn note_delivery(card: &mut ThreadCard, input: Option<&QueuedInput>, delivered_as: &DeliveredAs) {
+fn ordinary_queued_input(card: &ThreadCard, input: &QueuedInput) -> Option<bool> {
+    ordinary_input(
+        card,
+        &input.text,
+        !input.attachments.is_empty() || !input.context_records.is_empty(),
+    )
+}
+
+fn note_delivery(card: &mut ThreadCard, ordinary: Option<bool>, delivered_as: &DeliveredAs) {
     if card.has_delivered_conversation == Some(true) {
         return;
     }
-    let ordinary = input.and_then(|input| {
-        ordinary_input(
-            card,
-            &input.text,
-            !input.attachments.is_empty() || !input.context_records.is_empty(),
-        )
-    });
     match ordinary {
         Some(true) if *delivered_as == DeliveredAs::Turn => {
             card.has_delivered_conversation = Some(true)
@@ -187,20 +317,31 @@ const NATIVE_TEXT_MAX_CHARS: usize = 200;
 /// thread's own engine driver when the slug is that driver's kind (an ACP registry agent writes
 /// `acpRegistry`; its agent id is on the thread's engine ref).
 fn native_driver(card: &ThreadCard, slug: &str) -> Option<EngineDriver> {
-    serde_json::from_value::<EngineDriver>(serde_json::Value::String(slug.to_owned()))
-        .ok()
-        .or_else(|| {
-            card.engine_ref
-                .as_ref()
-                .map(|r| &r.driver)
-                .filter(|d| d.driver_kind() == slug)
-                .cloned()
-        })
+    use serde::Deserialize;
+    use serde::de::IntoDeserializer;
+
+    let deserializer: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
+        slug.into_deserializer();
+    EngineDriver::deserialize(deserializer).ok().or_else(|| {
+        card.engine_ref
+            .as_ref()
+            .map(|r| &r.driver)
+            .filter(|d| d.driver_kind() == slug)
+            .cloned()
+    })
 }
 
-fn native_text(s: Option<&str>) -> Option<String> {
+fn native_text_slice(s: Option<&str>) -> Option<&str> {
     s.filter(|s| !s.is_empty())
-        .map(|s| clamp_chars(s, NATIVE_TEXT_MAX_CHARS))
+        .map(|s| clamp_chars_slice(s, NATIVE_TEXT_MAX_CHARS))
+}
+
+fn oldest_native_agent(agents: &[NativeAgentSummary]) -> Option<(usize, u64)> {
+    agents
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, a)| a.last_seq)
+        .map(|(i, a)| (i, a.last_seq))
 }
 
 /// Note a native subagent item (C5-8 store contract): one entry per (driver, subagentId), updated
@@ -228,39 +369,53 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
     let Some(driver) = native_driver(card, driver) else {
         return;
     };
-    let title = native_text(e.item.title.as_deref());
-    let task = native_text(Some(prompt));
+    let title = native_text_slice(e.item.title.as_deref());
+    let task = native_text_slice(Some(prompt));
     // C5-10: the item that last updated the entry, and the one that created it. An id the contract
     // cannot carry (empty, over 256 UTF-16 units) is left out rather than breaking card.json.
     let item_id = Some(&e.item.id)
-        .filter(|id| !id.as_str().is_empty() && id.as_str().encode_utf16().count() <= 256)
-        .cloned();
+        .filter(|id| !id.as_str().is_empty() && id.as_str().encode_utf16().count() <= 256);
     if let Some(entry) = fold
         .native_agents
         .iter_mut()
         .find(|a| a.driver == driver && &a.subagent_id == subagent_id)
     {
-        entry.run_id = e.run_id.clone();
-        entry.status = e.item.status.clone();
-        entry.title = title;
-        entry.task = task;
-        entry.child_thread_id = child_thread_id.clone();
+        assign_str(&mut entry.run_id.0, e.run_id.as_str());
+        if entry.status != e.item.status {
+            entry.status.clone_from(&e.item.status);
+        }
+        assign_opt_str(&mut entry.title, title);
+        assign_opt_str(&mut entry.task, task);
+        if entry.child_thread_id != *child_thread_id {
+            entry.child_thread_id.clone_from(child_thread_id);
+        }
         entry.last_seq = line.seq;
-        entry.last_at = line.at.clone();
-        entry.item_id = item_id;
+        assign_str(&mut entry.last_at, &line.at);
+        sync_opt_newtype(&mut entry.item_id, item_id);
         entry.item_ordinal = Some(e.item.ordinal);
         return;
     }
+    if fold.native_agents.len() == NATIVE_AGENTS_MAX
+        && let Some((oldest_idx, oldest_seq)) = oldest_native_agent(&fold.native_agents)
+    {
+        if line.seq < oldest_seq {
+            fold.native_agents_truncated = fold.native_agents_truncated.saturating_add(1);
+            return;
+        }
+        fold.native_agents.remove(oldest_idx);
+        fold.native_agents_truncated = fold.native_agents_truncated.saturating_add(1);
+    }
+    let first_item_id = item_id.cloned();
     fold.native_agents.push(NativeAgentSummary {
         driver,
         subagent_id: subagent_id.clone(),
         run_id: e.run_id.clone(),
         status: e.item.status.clone(),
-        title,
-        task,
+        title: title.map(str::to_owned),
+        task: task.map(str::to_owned),
         model: None,
-        item_id: item_id.clone(),
-        first_item_id: item_id,
+        item_id: first_item_id.clone(),
+        first_item_id,
         item_ordinal: Some(e.item.ordinal),
         child_thread_id: child_thread_id.clone(),
         first_seq: line.seq,
@@ -269,11 +424,7 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
         last_at: line.at.clone(),
     });
     while fold.native_agents.len() > NATIVE_AGENTS_MAX {
-        let oldest = fold
-            .native_agents
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, a)| a.last_seq)
+        let oldest = oldest_native_agent(&fold.native_agents)
             .map(|(i, _)| i)
             .unwrap_or(0);
         fold.native_agents.remove(oldest);
@@ -281,51 +432,65 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
     }
 }
 
-fn take_queued(fold: &mut Fold, id: &InputId) -> Option<QueuedInput> {
-    let pos = fold.queued_inputs.iter().position(|q| &q.input_id == id)?;
-    Some(fold.queued_inputs.remove(pos))
+fn take_input_by_id(list: &mut Vec<QueuedInput>, id: &InputId) -> Option<QueuedInput> {
+    let pos = list.iter().position(|q| &q.input_id == id)?;
+    let item = list.remove(pos);
+    shrink_if_empty(list);
+    Some(item)
 }
 
-fn take_pending_steer(fold: &mut Fold, id: &InputId) -> Option<QueuedInput> {
-    let pos = fold.pending_steers.iter().position(|q| &q.input_id == id)?;
-    Some(fold.pending_steers.remove(pos))
+fn resend_summary(run: &RunId) -> String {
+    const PREFIX: &str = "Run ";
+    const SUFFIX: &str = " may not have reached the engine. Resend or drop it.";
+    let mut summary = String::with_capacity(PREFIX.len() + run.as_str().len() + SUFFIX.len());
+    summary.push_str(PREFIX);
+    summary.push_str(run.as_str());
+    summary.push_str(SUFFIX);
+    clamp_chars_in_place(&mut summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
+    summary
+}
+
+fn make_resend_request(request_id: RequestId, run: &RunId, at: &str) -> RequestOpened {
+    RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
+        computer_use_app: None,
+        opened_at: Some(at.to_owned()),
+        request_id,
+        run_id: Some(run.clone()),
+        item_id: None,
+        kind: RequestKind::Resend,
+        summary: resend_summary(run),
+        options: None,
+        recommended: None,
+        context: None,
+        item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
+        handoff: None,
+        code_cell_approval: None,
+    }
 }
 
 /// Index of the hold for `run`, creating it and its `resend` request if needed.
 fn ensure_resend(fold: &mut Fold, run: &RunId, at: &str) -> usize {
-    let request_id = resend_request_id(run);
-    if !fold
+    let has_request = fold
         .open_requests
         .iter()
-        .any(|r| r.request_id == request_id)
-    {
-        fold.open_requests.push(RequestOpened {
-            response_mode: None,
-            restart_questions: None,
-            resumed_after_restart: None,
-            computer_use_app: None,
-            opened_at: Some(at.to_owned()),
-            request_id: request_id.clone(),
-            run_id: Some(run.clone()),
-            item_id: None,
-            kind: RequestKind::Resend,
-            summary: clamp_chars(
-                &format!("Run {run} may not have reached the engine. Resend or drop it."),
-                NEEDS_YOU_SUMMARY_MAX_CHARS,
-            ),
-            options: None,
-            recommended: None,
-            context: None,
-            item: None,
-            origin: None,
-            expires_at: None,
-            secret: None,
-            handoff: None,
-            code_cell_approval: None,
-        });
+        .any(|r| is_resend_request_id(&r.request_id, run));
+    if let Some(pos) = fold.held_inputs.iter().position(|h| &h.run_id == run) {
+        if !has_request {
+            fold.open_requests
+                .push(make_resend_request(resend_request_id(run), run, at));
+        }
+        return pos;
     }
-    if let Some(i) = fold.held_inputs.iter().position(|h| &h.run_id == run) {
-        return i;
+    let request_id = resend_request_id(run);
+    if !has_request {
+        fold.open_requests
+            .push(make_resend_request(request_id.clone(), run, at));
     }
     fold.held_inputs.push(HeldInputs {
         request_id,
@@ -346,7 +511,7 @@ fn record_activity(card: &mut ThreadCard, at: &str) {
             .and_then(timestamp)
             .is_none_or(|old| new > old)
     }) {
-        card.last_activity_at = Some(at.to_owned());
+        assign_opt_str(&mut card.last_activity_at, Some(at));
     }
 }
 
@@ -361,14 +526,27 @@ fn is_active(fold: &Fold, run: &RunId) -> bool {
 /// (its input waits for Retry, nothing runs; v1 marks that run failed, threadStatus.ts:105);
 /// queued inputs -> queued; last run failed -> failed; else idle.
 pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
-    refresh_counts(card, fold);
     if let Some(request) = fold.open_requests.last() {
         card.status = ThreadStatus::NeedsYou;
-        card.needs_you = Some(NeedsYou {
-            kind: request.kind.clone(),
-            summary: clamp_chars(&request.summary, NEEDS_YOU_SUMMARY_MAX_CHARS),
-            request_id: NeedsYou::shared_request_id(&request.request_id),
-        });
+        let summary = clamp_chars_slice(&request.summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
+        let next_req_id = shared_request_id(&request.request_id);
+        match card.needs_you.as_mut() {
+            Some(existing) => {
+                if existing.kind != request.kind {
+                    existing.kind.clone_from(&request.kind);
+                }
+                assign_str(&mut existing.summary, summary);
+                sync_opt_newtype(&mut existing.request_id, next_req_id);
+            }
+            None => {
+                card.needs_you = Some(NeedsYou {
+                    kind: request.kind.clone(),
+                    summary: summary.to_owned(),
+                    request_id: next_req_id.cloned(),
+                });
+            }
+        }
+        refresh_counts(card, fold);
         return;
     }
     card.needs_you = None;
@@ -387,6 +565,7 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     } else {
         ThreadStatus::Idle
     };
+    refresh_counts(card, fold);
 }
 
 /// The request counts on the card, derived from the fold: `openAsks` (open requests except the
@@ -395,77 +574,104 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
 /// fold decides (`needsYou.requestId` among them). Returns true when one
 /// changed, e.g. for a card cached by a build older than a count (step 3h-2 `openResends`).
 pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
-    let before = (
-        card.open_asks,
-        card.open_resends,
-        card.needs_you_at.clone(),
-        card.active_run_id.clone(),
-        card.active_run_started_at.clone(),
-        card.handoff_pending.clone(),
-        card.effective_cwd.clone(),
-        needs_you_request_id(card),
-    );
-    card.effective_cwd = card.resolved_cwd_option();
+    let mut changed = false;
+
+    let resolved = card.resolved_cwd();
+    let next_cwd = (!resolved.is_empty()).then_some(resolved);
+    if card.effective_cwd.as_deref() != next_cwd {
+        let next = next_cwd.map(str::to_owned);
+        card.effective_cwd = next;
+        changed = true;
+    }
+
     // The card names the request its `needsYou` summarises (the newest open one, as in
     // [refresh_status]), so a request already waiting when the host updates gets its id at load.
     if let Some(needs_you) = card.needs_you.as_mut() {
-        needs_you.request_id = fold
+        let next_req_id = fold
             .open_requests
             .last()
-            .and_then(|r| NeedsYou::shared_request_id(&r.request_id));
+            .and_then(|r| shared_request_id(&r.request_id));
+        changed |= sync_opt_newtype(&mut needs_you.request_id, next_req_id);
     }
+
     // C5-9: the card names the active run (absent when none), from the fold like the counts, so a
     // card cached by an older build is corrected wherever it is loaded.
-    card.active_run_id = fold.active_run_id.clone();
+    changed |= sync_opt_newtype(&mut card.active_run_id, fold.active_run_id.as_ref());
     // C5-25: and when it started (absent when unknown, e.g. a run resumed from an older checkpoint).
-    card.active_run_started_at = fold.active_run_started_at.clone();
-    // G16: the card names a pending provider move so the host finds it from the cards at start.
-    card.handoff_pending = fold.pending_handoff.as_ref().map(|p| HandoffPending {
-        context_handoff_id: p.context_handoff_id.clone(),
-    });
-    let counted = fold
-        .open_requests
-        .iter()
-        .filter(|r| r.kind != RequestKind::UsageLimit);
-    card.needs_you_at = if counted
-        .clone()
-        .any(|r| r.opened_at.as_deref().and_then(timestamp).is_none())
-    {
-        None
-    } else {
-        counted
-            .filter_map(|r| {
-                r.opened_at
-                    .as_ref()
-                    .and_then(|at| timestamp(at).map(|instant| (instant, at)))
-            })
-            .min_by_key(|(instant, _)| *instant)
-            .map(|(_, at)| at.clone())
-    };
-    card.open_asks = fold
-        .open_requests
-        .iter()
-        .filter(|r| r.kind != RequestKind::Resend && r.kind != RequestKind::UsageLimit)
-        .count() as u32;
-    let resends = fold
-        .open_requests
-        .iter()
-        .filter(|r| r.kind == RequestKind::Resend)
-        .count() as u32;
-    card.open_resends = (resends > 0).then_some(resends);
-    before
-        != (
-            card.open_asks,
-            card.open_resends,
-            card.needs_you_at.clone(),
-            card.active_run_id.clone(),
-            card.active_run_started_at.clone(),
-            card.handoff_pending.clone(),
-            card.effective_cwd.clone(),
-            needs_you_request_id(card),
-        )
-}
+    changed |= sync_opt_newtype(
+        &mut card.active_run_started_at,
+        fold.active_run_started_at.as_ref(),
+    );
 
-fn needs_you_request_id(card: &ThreadCard) -> Option<RequestId> {
-    card.needs_you.as_ref().and_then(|n| n.request_id.clone())
+    // G16: the card names a pending provider move so the host finds it from the cards at start.
+    match (card.handoff_pending.as_mut(), fold.pending_handoff.as_ref()) {
+        (Some(existing), Some(pending)) => {
+            if existing.context_handoff_id.as_str() != pending.context_handoff_id.as_str() {
+                assign_str(
+                    &mut existing.context_handoff_id.0,
+                    pending.context_handoff_id.as_str(),
+                );
+                changed = true;
+            }
+        }
+        (None, Some(pending)) => {
+            card.handoff_pending = Some(HandoffPending {
+                context_handoff_id: pending.context_handoff_id.clone(),
+            });
+            changed = true;
+        }
+        (Some(_), None) => {
+            card.handoff_pending = None;
+            changed = true;
+        }
+        (None, None) => {}
+    }
+
+    let mut open_asks = 0u32;
+    let mut resends = 0u32;
+    let mut earliest_needs_you: Option<(time::OffsetDateTime, &str)> = None;
+    let mut missing_opened_at = false;
+    for req in &fold.open_requests {
+        if req.kind == RequestKind::UsageLimit {
+            continue;
+        }
+        if req.kind == RequestKind::Resend {
+            resends += 1;
+        } else {
+            open_asks += 1;
+        }
+        if !missing_opened_at {
+            match req
+                .opened_at
+                .as_deref()
+                .and_then(|at| timestamp(at).map(|instant| (instant, at)))
+            {
+                Some((instant, at)) => {
+                    if earliest_needs_you.is_none_or(|(min_instant, _)| instant < min_instant) {
+                        earliest_needs_you = Some((instant, at));
+                    }
+                }
+                None => {
+                    missing_opened_at = true;
+                    earliest_needs_you = None;
+                }
+            }
+        }
+    }
+
+    let next_needs_you_at = earliest_needs_you.map(|(_, at)| at);
+    if card.needs_you_at.as_deref() != next_needs_you_at {
+        assign_opt_str(&mut card.needs_you_at, next_needs_you_at);
+        changed = true;
+    }
+    if card.open_asks != open_asks {
+        card.open_asks = open_asks;
+        changed = true;
+    }
+    let next_resends = (resends > 0).then_some(resends);
+    if card.open_resends != next_resends {
+        card.open_resends = next_resends;
+        changed = true;
+    }
+    changed
 }

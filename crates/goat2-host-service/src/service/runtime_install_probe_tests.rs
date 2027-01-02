@@ -5,6 +5,7 @@ use crate::service::fleet_updater::{FleetBackend, LiveFleetBackend, RoleRead};
 use crate::service::opencodex_home_links::HomeLinksRead;
 use crate::ssh::host_prepare::build_provider_diagnosis_command;
 use goat2_contracts::fleet_update::OpenCodexRole;
+use goat2_engine_api::macos_asks::MACOS_ASKS;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;

@@ -105,6 +105,8 @@ fn summary() -> ExternalTabSummary {
         external_tab_id: 7,
         window_id: 1,
         url: "https://shop.test/".into(),
+        pending_url: None,
+        status: Some("complete".into()),
         title: "Shop".into(),
         active: false,
         pinned: false,
@@ -146,7 +148,7 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
     // The event task drops every tab once its sender is gone; these tests feed events directly.
     browser.shutdown().await;
     browser
-        .register_external_tab(THREAD, TAB.to_owned(), &summary(), false)
+        .register_external_tab(THREAD, TAB.to_owned(), &summary(), None, false)
         .expect("registered");
     let port = DirectCdpTabPort::from_browser(
         browser.clone(),
@@ -635,7 +637,8 @@ async fn a_tab_update_or_a_gap_forgets_the_main_frame() {
 #[tokio::test]
 async fn a_tab_a_person_holds_is_never_registered_for_another_thread() {
     let (_, browser, port) = external_tab().await;
-    let take_over = || browser.register_external_tab("thr-b", TAB.to_owned(), &summary(), false);
+    let take_over =
+        || browser.register_external_tab("thr-b", TAB.to_owned(), &summary(), None, false);
     browser.with_tab(TAB, |t| t.live.active = true);
     assert_eq!(take_over(), Err("user_in_control"));
     assert_eq!(

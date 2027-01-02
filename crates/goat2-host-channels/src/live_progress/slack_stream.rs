@@ -161,6 +161,12 @@ async fn flush(live: &SlackLive, thread: &ThreadId, item: &mut LiveText) {
     if item.broken || item.skip || item.sent >= item.text.len() {
         return;
     }
+    if goat2_host_secrets::has_outbound_secret(item.text.as_bytes()) {
+        // Hold off live streaming so the outbox egress gate catches the final message, logs the
+        // redacted audit event, and emits the explicit human-review confirmation prompt.
+        (item.broken, item.skip) = (item.ts.is_some(), item.ts.is_none());
+        return;
+    }
     if item.ts.is_none() {
         if silence::could_be_no_reply_placeholder_prefix(&item.text) {
             return;
@@ -182,7 +188,16 @@ async fn flush(live: &SlackLive, thread: &ThreadId, item: &mut LiveText) {
         (item.broken, item.skip) = (item.ts.is_some(), item.ts.is_none());
         return;
     }
-    let Some(piece) = stream_piece(&item.text, item.sent, item.ended) else {
+    let stream_text = if item.ended {
+        item.text.as_str()
+    } else {
+        let safe_end = goat2_host_secrets::safe_stream_prefix_len(&item.text);
+        if item.sent >= safe_end {
+            return;
+        }
+        &item.text[..safe_end]
+    };
+    let Some(piece) = stream_piece(stream_text, item.sent, item.ended) else {
         return;
     };
     match item.ts.clone() {

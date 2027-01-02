@@ -118,6 +118,8 @@
   "settings.skillsMcp.secretCountEnvOne": "1 Umgebungsgeheimnis gespeichert",
   "settings.skillsMcp.secretCountHeaderMany": "{count} Header-Geheimnisse gespeichert",
   "settings.skillsMcp.secretCountHeaderOne": "1 Header-Geheimnis gespeichert",
+  "settings.skillsMcp.showPinnedInComposerDescription": "Zeigt bis zu drei angeheftete Skills als Schnellchips in der Eingabeleiste. Im /-Menü bleiben sie immer oben.",
+  "settings.skillsMcp.showPinnedInComposerTitle": "Angeheftete Skills im Eingabefeld anzeigen",
   "settings.skillsMcp.skillsFolderPrefix": "Lege einen Skill-Ordner mit einer SKILL.md im Skills-Ordner dieses Hosts ab und starte die Suche neu. Rufe ihn in einer Nachricht auf mit",
   "settings.skillsMcp.skillsFolderRescanHint": "Erneut suchen, um den Ordnerpfad anzuzeigen.",
   "settings.skillsMcp.skillsFolderTitle": "Skills-Ordner"

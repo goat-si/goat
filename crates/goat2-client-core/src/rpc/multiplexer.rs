@@ -522,6 +522,15 @@ impl RpcMultiplexer {
         }
     }
 
+    pub(crate) fn clear_desired_subscription_cursor(&mut self, subscription_id: &str) {
+        for desired in self.desired_subscriptions.values_mut() {
+            if desired.last_subscription_id == subscription_id {
+                desired.topic.cursor = None;
+                break;
+            }
+        }
+    }
+
     /// Unsubscribe one subscription by ID, returning an outbound unsubscribe frame if its attachment is active.
     pub fn unsubscribe(
         &mut self,

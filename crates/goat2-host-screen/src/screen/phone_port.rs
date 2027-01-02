@@ -346,6 +346,7 @@ struct PhoneErrorExtra {
     retry_after_ms: Option<std::num::NonZeroU32>,
     candidates: Vec<PhoneCandidateHint>,
     app_candidates: Vec<PhoneAppCandidate>,
+    changing_nodes: Vec<goat2_phone::WaitStableChangingNode>,
 }
 
 impl PhoneError {
@@ -478,6 +479,19 @@ impl PhoneError {
         self.extra
             .as_ref()
             .map_or(&[], |e| e.app_candidates.as_slice())
+    }
+
+    pub fn with_changing_nodes(mut self, nodes: Vec<goat2_phone::WaitStableChangingNode>) -> Self {
+        if !nodes.is_empty() {
+            self.extra_mut().changing_nodes = nodes;
+        }
+        self
+    }
+
+    pub fn changing_nodes(&self) -> &[goat2_phone::WaitStableChangingNode] {
+        self.extra
+            .as_ref()
+            .map_or(&[], |e| e.changing_nodes.as_slice())
     }
 
     /// True only when the engine is certain nothing reached the phone.

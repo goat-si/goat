@@ -30,6 +30,8 @@ pub enum FileFailure {
     /// Media asset URL: the file is empty, not a media type GOAT serves, or its bytes do not
     /// match its extension (`host_media.rs` `verify_host_media_fd`).
     UnsupportedMedia,
+    /// Bounded filesystem read timed out or targeted a path previously timed out in this session.
+    TimedOut,
     OperationFailed,
 }
 
@@ -52,6 +54,7 @@ impl FileFailure {
             Self::YouTubeSliceOptionsUnsupported => "youtube_slice_options_unsupported",
             Self::TooLarge => "too_large",
             Self::UnsupportedMedia => "unsupported_media",
+            Self::TimedOut => "operation_timed_out",
             Self::OperationFailed => "operation_failed",
         }
     }
@@ -83,6 +86,7 @@ impl FileFailure {
             Self::UnsupportedMedia => {
                 "The file is empty, in a format GOAT cannot show, or does not match its extension."
             }
+            Self::TimedOut => "Reading the file timed out.",
             Self::OperationFailed => "The file operation failed.",
         }
     }
@@ -104,6 +108,7 @@ impl FileFailure {
             | Self::InvalidYouTubeUrl
             | Self::YouTubeSliceOptionsUnsupported => AgentSurfaceErrorCode::InvalidRequest,
             Self::DeletedOnDisk => AgentSurfaceErrorCode::NotFound,
+            Self::TimedOut => AgentSurfaceErrorCode::Timeout,
             Self::OperationFailed => AgentSurfaceErrorCode::Internal,
         }
     }
@@ -113,7 +118,7 @@ impl FileFailure {
             code: self.code(),
             reason: self.tag().to_owned(),
             message: self.message().to_owned(),
-            retryable: false,
+            retryable: matches!(self, Self::TimedOut),
             details: matches!(self, Self::BinaryFile | Self::UnsupportedTextFormat)
                 .then(|| serde_json::json!({"non_text_reason": self.tag()})),
         }

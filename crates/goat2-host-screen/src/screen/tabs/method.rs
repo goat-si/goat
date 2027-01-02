@@ -47,7 +47,6 @@ pub(in crate::screen) enum TabMethod {
     WsFrames,
     Analyze,
     WaitForFunction,
-    /// Only a `tab_batch` step: `route` names no method for it, so a cell cannot call it on its own.
     DomSettle,
     Pdf,
     ExportHar,
@@ -90,6 +89,7 @@ impl TabMethod {
             "tab_ws_frames" => Self::WsFrames,
             "tab_analyze" => Self::Analyze,
             "tab_wait_for_function" => Self::WaitForFunction,
+            "tab_dom_settle" => Self::DomSettle,
             "tab_pdf" => Self::Pdf,
             "tab_export_har" => Self::ExportHar,
             "tab_route" => Self::Route,
@@ -171,5 +171,18 @@ impl TabMethod {
             | Self::WriteSiteNote
             | Self::Batch => true,
         }
+    }
+
+    /// Whether this tab call is a read-only or wait operation that blocks up to 25s while a human
+    /// is actively using the tab (`observe`, `read`, `screenshot`, `waitFor`, `collect`, etc.).
+    pub(in crate::screen) fn is_cobrowsing_read_wait(self, args: &serde_json::Value) -> bool {
+        if !self.effecting() {
+            return true;
+        }
+        // `tab.collect()` / `tab.extract()` dispatch a read-only extraction via `tab_evaluate`.
+        if self == Self::Evaluate && args.get("readOnly") == Some(&serde_json::Value::Bool(true)) {
+            return true;
+        }
+        false
     }
 }

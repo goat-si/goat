@@ -20,6 +20,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod delivery;
 mod ledger;
 mod pool;
+mod stewardship;
+
+pub use stewardship::{
+    DEFAULT_FAILING_ROUTINE_MIN_CONSECUTIVE, DEFAULT_IDLE_GOAL_MS, DEFAULT_STALLED_SUBAGENT_MS,
+    DEFAULT_STEWARDSHIP_SWEEP_MS, StewardshipCauseKind, StewardshipCauseRow, StewardshipCauseState,
+    StewardshipConfig,
+};
 
 pub(crate) use delivery::{Delivered, Delivery, MAX_RECOMMENDATIONS, Recommendation};
 
@@ -293,6 +300,7 @@ impl ProactiveStore {
                 .map_err(|e| format!("add {column} failed: {e}"))?;
             }
         }
+        stewardship::init_schema(conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|e| format!("set user_version failed: {e}"))?;
         Ok(())

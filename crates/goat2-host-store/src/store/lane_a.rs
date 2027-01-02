@@ -1,5 +1,22 @@
 use super::*;
 
+fn normalize_loaded_card(mut card: ThreadCard) -> ThreadCard {
+    let aside_style = card
+        .engine_ref
+        .as_ref()
+        .is_some_and(|r| r.driver == goat2_contracts::EngineDriver::Aside)
+        || card
+            .engine
+            .provider_instance_id
+            .as_str()
+            .eq_ignore_ascii_case("aside");
+    goat2_engine_api::service_tier_policy::normalize_saved_model_selection(
+        &mut card.engine.model_selection,
+        aside_style,
+    );
+    card
+}
+
 impl ThreadStore for LaneAStore {
     fn recover_thread(&self, id: &ThreadId) -> StoreResult<RecoveredThread> {
         let lock = self.write_lock(id);
@@ -8,7 +25,7 @@ impl ThreadStore for LaneAStore {
         Ok(RecoveredThread {
             settled: recovered.settled.map(|out| Appended {
                 lines: out.lines,
-                card: out.card,
+                card: normalize_loaded_card(out.card),
                 fold: out.fold,
             }),
             new_epoch: recovered.new_epoch,
@@ -55,6 +72,55 @@ impl ThreadStore for LaneAStore {
     }
     fn index_epoch(&self) -> Epoch {
         self.store.index_epoch()
+    }
+
+    fn event_log_id(&self) -> Option<String> {
+        Some(self.store.event_log_id())
+    }
+
+    fn holds_cursor(&self, sequence: u64, event_log_id: Option<&str>) -> bool {
+        self.store.holds_cursor(sequence, event_log_id)
+    }
+
+    fn holds_thread_cursor(
+        &self,
+        id: &ThreadId,
+        sequence: u64,
+        event_log_id: Option<&str>,
+    ) -> bool {
+        self.store.holds_thread_cursor(id, sequence, event_log_id)
+    }
+
+    fn cards_after_with_event_log(
+        &self,
+        after: Option<&CardCursor>,
+        event_log_id: Option<&str>,
+    ) -> CardsAfter {
+        let read = self.store.cards_after_with_event_log(after, event_log_id);
+        CardsAfter {
+            reset: read.reset,
+            cards: read.cards,
+            cursor: read.cursor,
+        }
+    }
+
+    fn thread_lineage(&self, id: &ThreadId) -> Option<ThreadLineage> {
+        self.store.thread_lineage(id)
+    }
+
+    fn prune_old_steps(
+        &self,
+        policy: &StepRetentionPolicy,
+        now_ms: i64,
+        max_batches: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> StoreResult<StepRetentionReport> {
+        self.store
+            .prune_old_steps(policy, now_ms, max_batches, stop)
+    }
+
+    fn drain_write_pipeline(&self, budget: std::time::Duration) -> DrainReport {
+        self.store.drain_writes(budget)
     }
 
     fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
@@ -139,11 +205,17 @@ impl ThreadStore for LaneAStore {
     }
 
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
-        self.store.card(id).ok().flatten()
+        self.store
+            .card(id)
+            .ok()
+            .flatten()
+            .map(normalize_loaded_card)
     }
 
     fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
-        self.store.card(id)
+        self.store
+            .card(id)
+            .map(|opt| opt.map(normalize_loaded_card))
     }
 
     fn fold(&self, id: &ThreadId) -> Option<Fold> {
@@ -151,7 +223,11 @@ impl ThreadStore for LaneAStore {
     }
 
     fn card_and_fold(&self, id: &ThreadId) -> Option<(ThreadCard, Fold)> {
-        self.store.card_and_fold(id).ok().flatten()
+        self.store
+            .card_and_fold(id)
+            .ok()
+            .flatten()
+            .map(|(card, fold)| (normalize_loaded_card(card), fold))
     }
 
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
@@ -165,7 +241,12 @@ impl ThreadStore for LaneAStore {
     }
 
     fn cards(&self) -> Vec<ThreadCard> {
-        self.store.cards_after(None).cards
+        self.store
+            .cards_after(None)
+            .cards
+            .into_iter()
+            .map(normalize_loaded_card)
+            .collect()
     }
 
     fn card_count(&self) -> usize {
@@ -177,11 +258,19 @@ impl ThreadStore for LaneAStore {
     }
 
     fn cards_where(&self, pred: &mut dyn FnMut(&ThreadCard) -> bool) -> Vec<ThreadCard> {
-        self.store.cards_where(pred)
+        self.store
+            .cards_where(pred)
+            .into_iter()
+            .map(normalize_loaded_card)
+            .collect()
     }
 
     fn cards_by_ids(&self, ids: &[ThreadId]) -> Vec<ThreadCard> {
-        self.store.cards_by_ids(ids)
+        self.store
+            .cards_by_ids(ids)
+            .into_iter()
+            .map(normalize_loaded_card)
+            .collect()
     }
 
     fn local_open_asks_count(&self) -> u32 {
@@ -192,7 +281,7 @@ impl ThreadStore for LaneAStore {
         let read = self.store.cards_after(after);
         CardsAfter {
             reset: read.reset,
-            cards: read.cards,
+            cards: read.cards.into_iter().map(normalize_loaded_card).collect(),
             cursor: read.cursor,
         }
     }
@@ -209,7 +298,7 @@ impl ThreadStore for LaneAStore {
         (
             CardsAfter {
                 reset: read.reset,
-                cards: read.cards,
+                cards: read.cards.into_iter().map(normalize_loaded_card).collect(),
                 cursor: read.cursor,
             },
             rx,
@@ -396,6 +485,16 @@ impl ThreadStore for LaneAStore {
     }
 
     fn stop_background_work(&self) -> bool {
+        // Reserve a 3 s write-pipeline drain inside host shutdown so completed answers flush
+        // cleanly to card.json and cards.sqlite before compaction stops and the host exits.
+        let drain = self.store.drain_writes(SHUTDOWN_DRAIN_BUDGET);
+        if !drain.completed_in_budget {
+            tracing::warn!(
+                remaining_stale = drain.remaining_stale,
+                flushed = drain.flushed_slots,
+                "shutdown write-pipeline drain reached its 3 s budget with stale slots remaining"
+            );
+        }
         // A running compaction finishes (its swap must not be cut short); queued ones are
         // dropped and planned again at the thread's next checkpoint after a restart.
         let stopped = self
@@ -404,7 +503,7 @@ impl ThreadStore for LaneAStore {
         if !stopped {
             tracing::warn!("a thread compaction was still running when the host stopped");
         }
-        stopped
+        stopped && drain.completed_in_budget
     }
 
     fn flush(&self) -> StoreResult<()> {
@@ -424,5 +523,41 @@ impl ThreadStore for LaneAStore {
     // for it there, and other threads are not held up.
     fn compact_cold_thread(&self, id: &ThreadId, policy: &ColdPolicy) -> StoreResult<ColdReport> {
         self.store.compact_cold_thread(id, policy)
+    }
+}
+
+#[cfg(test)]
+mod legacy_tier_load_tests {
+    use super::*;
+
+    #[test]
+    fn loaded_legacy_card_normalizes_disallowed_service_tier_for_guarded_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+        let id = ThreadId::new("legacy-astra");
+        let created: ThreadCreated = serde_json::from_value(serde_json::json!({
+            "kind": "user", "title": "Legacy", "followUpMode": "steer",
+            "engine": {
+                "providerInstanceId": "codex",
+                "modelSelection": {
+                    "instanceId": "codex", "model": "gpt-6.3-astra",
+                    "options": [
+                        {"id": "serviceTier", "value": "priority"},
+                        {"id": "fastMode", "value": true}
+                    ]
+                },
+                "runtimeMode": "full-access", "cwd": "/tmp"
+            }
+        }))
+        .unwrap();
+        store.create(&id, created).unwrap();
+        let loaded = store.card(&id).expect("loaded legacy card");
+        assert!(
+            goat2_engine_api::service_tier_policy::validate_model_selection(
+                &loaded.engine.model_selection
+            )
+            .is_ok(),
+            "loaded saved thread must be normalized to run turns safely"
+        );
     }
 }

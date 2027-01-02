@@ -110,8 +110,8 @@ impl Session {
         .unwrap_or_else(|(e, _, _)| panic!("start grok: {e}"))
     }
 
-    async fn send(&self, text: &str) -> String {
-        let input = EngineInput {
+    fn prompt_input(text: &str) -> EngineInput {
+        EngineInput {
             authored_text: None,
             authored_range: None,
             source_range: None,
@@ -120,16 +120,24 @@ impl Session {
             input_id: "i".into(),
             text: text.into(),
             attachments: vec![],
-        };
+        }
+    }
+
+    async fn send(&self, text: &str) -> String {
         match self
             .handle
             .session
-            .start_turn(vec![input], &self.settings)
+            .start_turn(vec![Self::prompt_input(text)], &self.settings)
             .await
         {
             TurnStartResult::Accepted { turn_id } => turn_id,
             other => panic!("{other:?}"),
         }
+    }
+
+    async fn steer(&self, tid: &str, text: &str) -> goat2_engine_api::SteerResult {
+        let inp = vec![Self::prompt_input(text)];
+        self.handle.session.steer(tid, inp).await
     }
 
     async fn next(&mut self) -> EngineEvent {
@@ -869,4 +877,88 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
         prompt.contains("\"$GOAT_ACP_MCP_CALL\" acp-mcp-call <path> '<json>'"),
         "missing acp-mcp-call hint: {prompt}"
     );
+}
+
+#[tokio::test]
+async fn interject_hook_denied_retry_notice_nested_spawn_and_usage_reset() {
+    use goat2_engine_acp::agents::grok::INTERJECT_METHOD;
+    use goat2_engine_api::{EngineEvent as Ev, SteerResult as Sr, SteerStatus as Ss};
+    const HANG_F: (&str, &str) = ("GOAT_ACP_HANG_PROMPT_FOREVER", "1");
+    let mut s = Session::start(&[HANG_F]).await;
+    let caps = s.handle.session.live_capabilities().unwrap();
+    assert!(caps.turns.supports_active_steering);
+    let tid = s.send("start").await;
+    s.until_text("partial before stall").await;
+    assert_eq!(s.steer(&tid, "pivot").await, Sr::Accepted);
+    let (mut ok_st, mut ok_tx) = (false, false);
+    for _ in 0..10 {
+        match s.next().await {
+            Ev::SteerUpdated {
+                status: Ss::Completed,
+                ..
+            } => ok_st = true,
+            Ev::TextDelta { text, .. } if text.contains("interjected: pivot") => ok_tx = true,
+            _ => {}
+        }
+        if ok_st && ok_tx {
+            break;
+        }
+    }
+    assert!(ok_st && ok_tx && logged(&s.shutdown_log().await, INTERJECT_METHOD).len() == 1);
+
+    let mut u = Session::start(&[HANG_F, ("GOAT_ACP_NO_INTERJECT", "1")]).await;
+    let tid = u.send("go").await;
+    u.until_text("partial before stall").await;
+    let (d1, d2) = (u.steer(&tid, "a").await, u.steer(&tid, "b").await);
+    assert!(matches!(d1, Sr::Declined { .. }) && matches!(d2, Sr::Declined { .. }));
+    let ucaps = u.handle.session.live_capabilities().unwrap();
+    assert!(!ucaps.turns.supports_active_steering);
+    assert_eq!(logged(&u.shutdown_log().await, INTERJECT_METHOD).len(), 1);
+
+    let (ev, out) = script_turn(&[], &[
+        json!({"notify": "_x.ai/session_notification", "params": {"sessionId": "$SESSION", "update": {"sessionUpdate": "retry_state", "status": "failed", "attempt": 2, "maxAttempts": 2, "code": "503", "error": "unavailable"}}}),
+        json!({"respond": {"stopReason": "cancelled", "cancelReason": "HookDenied", "agentResult": "Blocked by hook"}}),
+    ], "run", |_| None).await;
+    assert!(matches!(&out, Out::Failed { reason } if reason == "Blocked by hook"));
+    assert!(items(&ev).any(|i| matches!(&i.body, Body::SystemNotice { message, .. } if message.contains("2/2") && message.contains("503"))));
+
+    const C: &str = "11111111-2222-3333-4444-555555555555";
+    let (ev, out) = script_turn(&[], &[
+        json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "update": {"sessionUpdate": "tool_call", "toolCallId": "spawn-1", "title": "Task", "status": "pending", "rawInput": {"prompt": "outer"}}}}),
+        json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "spawn-1", "status": "completed", "rawOutput": {"text": format!("Subagent started in background.\nsubagent_id: {C}")}}}}),
+        json!({"notify": "session/update", "params": {"sessionId": C, "update": {"sessionUpdate": "tool_call_update", "toolCallId": "spawn-1", "title": "Task", "status": "failed", "rawInput": {"prompt": "nested"}}}}),
+        json!({"notify": "_x.ai/session_notification", "params": {"sessionId": "$SESSION", "update": {"sessionUpdate": "subagent_finished", "child_session_id": C, "status": "completed", "output": "outer ok"}}}),
+    ], "run", |_| None).await;
+    let sub = subagent_items(&ev);
+    assert!(out == Out::Done && sub == [(St::Completed, "outer".into(), Some("outer ok".into()))]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("u.jsonl");
+    let env = [
+        MODELS,
+        ("GOAT_ACP_GROK_CONTEXT_TOKENS", "256000"),
+        ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+    ];
+    let mut s = Session::start(&env).await;
+    for (inp, out_t, cached, want) in [
+        (35_271, 93, Some(23_424), Some(23_424)),
+        (1_200, 80, None, Some(0)),
+        (3_000, 100, Some(1_200), Some(1_200)),
+    ] {
+        let mut usage =
+            json!({"inputTokens": inp, "outputTokens": out_t, "totalTokens": inp + out_t});
+        if let Some(c) = cached {
+            usage["cachedReadTokens"] = json!(c);
+        }
+        let line = json!({"respond": {"stopReason": "end_turn", "usage": usage}}).to_string();
+        std::fs::write(&script, line).unwrap();
+        s.send("turn").await;
+        let ev = s.finish(|_| None).await.0;
+        let got = ev.iter().find_map(|e| match e {
+            Ev::TokenUsage { usage: u, .. } => Some((u.max_tokens, u.cached_input_tokens)),
+            _ => None,
+        });
+        assert_eq!(got, Some((Some(256_000), want)));
+    }
+    s.handle.session.shutdown().await;
 }

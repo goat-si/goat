@@ -27,7 +27,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::Instant;
 
 use goat2_contracts::{ProjectScript, RunId, ThreadId};
@@ -57,9 +57,9 @@ pub const OBSERVED_CHECKS_FILE_NAME: &str = "observed-checks.json";
 
 const OBSERVED_CHECKS_FILE_VERSION: u32 = 1;
 const OBSERVED_CHECKS_MAX: usize = 2_000;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const PARTIAL_LINE_MAX: usize = 4_096;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const EXIT_DRAIN: Duration = Duration::from_secs(1);
 /// How long a sandboxed script's launcher may take to exec the program (it reads the policy and
 /// applies the sandbox: milliseconds) before the start is reported as failed.
@@ -611,14 +611,12 @@ impl ProjectScripts {
         }
         let env_opts = crate::worktree::setup_script::SetupScriptEnvOptions {
             scratch_dir: scratch_dir.as_deref(),
-            home: home.as_deref(),
         };
-        let mut env_overrides = crate::worktree::setup_script::setup_script_env_off_runtime(
+        let mut env_overrides = crate::worktree::setup_script::setup_script_env_with_options(
             project_root,
             Some(&wt_path),
             &env_opts,
-        )
-        .await?;
+        );
         // Secrets last, so the project's own variables cannot replace them; zeroed after the spawn.
         let plain_vars = env_overrides.len();
         env_overrides.extend(secret_env.vars().map(|(k, v)| (k.to_owned(), v.to_owned())));
@@ -667,6 +665,10 @@ impl ProjectScripts {
                 ));
             }
         }
+        #[cfg(windows)]
+        let resolved_shell = crate::windows_shell::resolve_windows_shell(shell)?;
+        #[cfg(windows)]
+        let shell = resolved_shell.as_path();
         let mut sandbox_temp_dir = None;
         let mut sandboxed = if sandbox_cfg.mode.is_enabled() {
             let temp_dir = crate::sandbox::SandboxTempDir::create()
@@ -680,14 +682,36 @@ impl ProjectScripts {
                 &sandbox_cfg,
             )
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?;
-            let prepared = crate::sandbox::prepare_sandboxed_tokio_command(
-                shell,
-                ["-c", command],
-                &wt_path,
-                &env_overrides.vars,
-                &policy,
-                sandbox_cfg.launcher_bin.as_deref(),
-            )
+            let prepared = {
+                #[cfg(windows)]
+                {
+                    let inv =
+                        crate::windows_shell::windows_shell_args_and_env(shell, command, false)?;
+                    let mut extra_vars = env_overrides.vars.clone();
+                    if let Some((k, v)) = inv.env_var {
+                        extra_vars.push((k.to_owned(), v));
+                    }
+                    crate::sandbox::prepare_sandboxed_tokio_command(
+                        shell,
+                        &inv.args,
+                        &wt_path,
+                        &extra_vars,
+                        &policy,
+                        sandbox_cfg.launcher_bin.as_deref(),
+                    )
+                }
+                #[cfg(not(windows))]
+                {
+                    crate::sandbox::prepare_sandboxed_tokio_command(
+                        shell,
+                        ["-c", command],
+                        &wt_path,
+                        &env_overrides.vars,
+                        &policy,
+                        sandbox_cfg.launcher_bin.as_deref(),
+                    )
+                }
+            }
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?;
             sandbox_temp_dir = Some(temp_dir);
             Some(prepared)
@@ -708,15 +732,22 @@ impl ProjectScripts {
             plain_cmd.no_console_window();
             // As in runner.rs. The sandbox passes only an allow list of variables.
             goat2_engine_api::process::scrub_host_runtime_env(plain_cmd.as_std_mut());
-            plain_cmd
-                .arg("-c")
-                .arg(command)
-                .current_dir(&wt_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null());
             for (k, v) in &env_overrides.vars {
                 plain_cmd.env(k, v);
             }
+            #[cfg(windows)]
+            crate::windows_shell::apply_windows_shell_invocation(
+                plain_cmd.as_std_mut(),
+                shell,
+                command,
+                false,
+            )?;
+            #[cfg(not(windows))]
+            plain_cmd.arg("-c").arg(command);
+            plain_cmd
+                .current_dir(&wt_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
             &mut plain_cmd
         };
         cmd.stderr(Stdio::null()).kill_on_drop(true);

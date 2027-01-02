@@ -22,6 +22,7 @@ export interface FindSecretSpansOptions {
 }
 
 const secretName = new RegExp(rules.secretName.pattern, rules.secretName.flags);
+const exemptNumericTokenName = new RegExp(rules.exemptNumericTokenName.pattern, rules.exemptNumericTokenName.flags);
 
 const JSON_SIMPLE_ESCAPES: Record<string, string> = {
   '"': '"',
@@ -73,6 +74,7 @@ const ruleById = new Map<string, CompiledRule>(compiledTextRules.map((compiled) 
 const spanHelpers: SnapshotHelpers = {
   replacement: rules.replacement,
   secretName,
+  exemptNumericTokenName,
   decodeName,
   collectCardsInSlice: () => undefined,
   collectExposedCardAtStart: () => undefined,

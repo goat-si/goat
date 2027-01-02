@@ -1,4 +1,4 @@
-import type { FoldedTurnDigest, ThreadCard } from "@goat2/contracts-rs";
+import type { CardCursor, FoldedTurnDigest, ThreadCard } from "@goat2/contracts-rs";
 import { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 import { isEndedCardStatus, sameCardValue } from "./cardSync.ts";
 import { parseAccessRefusal, type HostAccessRefusal } from "./connectionLifecycle.ts";
@@ -157,6 +157,7 @@ export interface CacheableThreadView<Line> {
   readonly lines: readonly Line[];
   readonly replayRule?: number | undefined;
   readonly foldedTurns?: readonly FoldedTurnDigest[] | undefined;
+  readonly eventLogId?: string | null | undefined;
 }
 
 export interface SnapshotCacheLimits {
@@ -172,11 +173,36 @@ export interface SnapshotCachePayload<C, B, Line> {
   lines: Record<string, Line[]>;
   replayRules: Record<string, number>;
   foldedTurns: Record<string, FoldedTurnDigest[]>;
+  cardCursor?: CardCursor | null;
+  cardEventLogId?: string | null;
+  threadEventLogIds?: Record<string, string>;
+}
+
+/** Build URL query parameters carrying both `(resumeFrom, eventLogId)` for HTTP snapshot resume. */
+export function buildSnapshotResumeQuery(cursor: {
+  readonly sequence?: number | null | undefined;
+  readonly eventLogId?: string | null | undefined;
+}): Record<string, string> {
+  const query: Record<string, string> = {};
+  if (typeof cursor.sequence === "number" && Number.isFinite(cursor.sequence) && cursor.sequence >= 0) {
+    query.resumeFrom = String(Math.floor(cursor.sequence));
+  }
+  const eventLogId = cursor.eventLogId?.trim();
+  if (eventLogId) {
+    query.eventLogId = eventLogId;
+  }
+  return query;
 }
 
 // Sheds whole oldest lines/threads (never mutates lines) so cold-start cursor resume stays lossless; `sharesCards` signals copy-on-write is needed on next card mutation.
 export function buildSnapshotCachePayload<C extends ThreadCard, B, V extends CacheableThreadView<unknown>>(
-  state: { readonly cards: Record<string, C>; readonly bots: B; readonly threads: Readonly<Record<string, V>> },
+  state: {
+    readonly cards: Record<string, C>;
+    readonly bots: B;
+    readonly threads: Readonly<Record<string, V>>;
+    readonly cardCursor?: CardCursor | null | undefined;
+    readonly cardEventLogId?: string | null | undefined;
+  },
   limits: SnapshotCacheLimits,
 ): { payload: SnapshotCachePayload<C, B, V["lines"][number]>; sharesCards: boolean } {
   const maxBytes = limits.maxBytes ?? SNAPSHOT_CACHE_MAX_BYTES;
@@ -184,6 +210,7 @@ export function buildSnapshotCachePayload<C extends ThreadCard, B, V extends Cac
   const lines: Record<string, Array<V["lines"][number]>> = {};
   const replayRules: Record<string, number> = {};
   const foldedTurns: Record<string, FoldedTurnDigest[]> = {};
+  const threadEventLogIds: Record<string, string> = {};
   const selectedViews = selectCachedThreads(Object.values(state.threads), state.cards, limits.threads);
   const viewById = new Map<string, V>();
   const keptOrder: string[] = [];
@@ -193,11 +220,14 @@ export function buildSnapshotCachePayload<C extends ThreadCard, B, V extends Cac
       delete lines[threadId];
       delete replayRules[threadId];
       delete foldedTurns[threadId];
+      delete threadEventLogIds[threadId];
       return;
     }
     lines[threadId] = kept;
     if (view.replayRule !== undefined) replayRules[threadId] = view.replayRule;
     else delete replayRules[threadId];
+    if (view.eventLogId) threadEventLogIds[threadId] = view.eventLogId;
+    else delete threadEventLogIds[threadId];
     const first = kept[0] as { readonly seq?: unknown } | undefined;
     const digests = typeof first?.seq === "number" ? foldedTurnsFrom(view.foldedTurns, first.seq) : undefined;
     if (digests) foldedTurns[threadId] = digests;
@@ -223,7 +253,16 @@ export function buildSnapshotCachePayload<C extends ThreadCard, B, V extends Cac
     syncThreadMeta(view.threadId, view, kept);
   }
 
-  const payload: SnapshotCachePayload<C, B, V["lines"][number]> = { cards, bots: state.bots, lines, replayRules, foldedTurns };
+  const payload: SnapshotCachePayload<C, B, V["lines"][number]> = {
+    cards,
+    bots: state.bots,
+    lines,
+    replayRules,
+    foldedTurns,
+    ...(state.cardCursor != null ? { cardCursor: state.cardCursor } : {}),
+    ...(state.cardEventLogId ? { cardEventLogId: state.cardEventLogId } : {}),
+    ...(Object.keys(threadEventLogIds).length > 0 ? { threadEventLogIds } : {}),
+  };
   const payloadBytes = () => {
     try { return utf8ByteLength(JSON.stringify(payload)); } catch { return maxBytes + 1; }
   };

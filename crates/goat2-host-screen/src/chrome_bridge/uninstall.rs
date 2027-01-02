@@ -247,7 +247,7 @@ mod tests {
         let mine = env(home.path(), ".goat2", TargetOs::Windows);
         let shared = manifests(&mine);
         assert_eq!(shared.len(), 2, "one file per channel");
-        assert!(shared.values().all(|targets| targets.len() == 4));
+        assert!(shared.values().all(|targets| targets.len() == 10));
         // The install itself writes registry keys on Windows, so there only the grouping is checked.
         if cfg!(not(windows)) {
             register(&mine, BridgeChannel::Stable);

@@ -26,6 +26,74 @@ impl BoardHandle {
         stats: &StatsCounters,
     ) -> BoardResult<BoardReadResult> {
         let caller = self.resolve(principal)?;
+        let mut result = self.read_unbatched(&caller, input, stats)?;
+        if input.compact {
+            compact_read(&mut result)?;
+        } else if caller.author == BoardPrincipal::Person {
+            result.resolved_receipts = (result.events.iter())
+                .flat_map(|event| self.state.resolved_receipts(&event.event_id))
+                .collect();
+        }
+        if let (Some(id), Some(last)) = (caller.member_id(), result.events.last()) {
+            self.mark_read(id, last.seq);
+        }
+        Ok(result)
+    }
+
+    /// Shell-budgeted mailbox read returning explicit overflow metadata and continuation hint
+    /// within the 24,000 UTF-8 byte ceiling, leaving overflow events unread.
+    pub(super) fn read_mail_batch(
+        &mut self,
+        principal: &AuthenticatedPrincipal,
+        input: &BoardReadInput,
+        stats: &StatsCounters,
+    ) -> BoardResult<crate::mail_batch::BoardMailBatchResult> {
+        let caller = self.resolve(principal)?;
+        let mut raw_input = input.clone();
+        raw_input.compact = false;
+        let result = self.read_unbatched(&caller, &raw_input, stats)?;
+        let after = raw_input
+            .after_seq
+            .unwrap_or_else(|| result.events.first().map_or(0, |e| e.seq.saturating_sub(1)));
+        let mut batch = crate::mail_batch::pack_mail_batch(
+            result,
+            caller.member_id(),
+            after,
+            crate::mail_batch::MAIL_BATCH_MAX_UTF8_BYTES,
+        )?;
+        // Attach receipts only for delivered events (never leaking receipts of unread overflow
+        // events), keeping total serialized size within the 24,000 UTF-8 byte budget.
+        if caller.author == BoardPrincipal::Person {
+            let hint_bytes = batch.continuation_hint.as_deref().map_or(0, str::len);
+            let mut receipts = Vec::new();
+            for event in &batch.read.events {
+                for receipt in self.state.resolved_receipts(&event.event_id) {
+                    receipts.push(receipt);
+                    batch.read.resolved_receipts.clone_from(&receipts);
+                    let next_bytes = encoded_len(&batch.read)? + hint_bytes;
+                    if next_bytes > crate::mail_batch::MAIL_BATCH_MAX_UTF8_BYTES {
+                        receipts.pop();
+                        batch.read.resolved_receipts.clone_from(&receipts);
+                        break;
+                    }
+                    batch.delivered_utf8_bytes = next_bytes;
+                }
+            }
+        }
+        if let Some(id) = caller.member_id()
+            && batch.contiguous_read_seq > after
+        {
+            self.mark_read(id, batch.contiguous_read_seq);
+        }
+        Ok(batch)
+    }
+
+    fn read_unbatched(
+        &mut self,
+        caller: &Caller,
+        input: &BoardReadInput,
+        stats: &StatsCounters,
+    ) -> BoardResult<BoardReadResult> {
         if input.after_seq.is_some() && input.epoch.is_none() {
             return Err(BoardError::InvalidInput(
                 "afterSeq needs the epoch it belongs to".into(),
@@ -109,7 +177,6 @@ impl BoardHandle {
                 result.more = last.seq < high_water;
             }
         } else {
-            // Search backwards in bounded pages so a selective tail never holds the whole journal.
             let mut end = high_water;
             while end >= floor && result.events.len() < limit {
                 let width = if channel.is_none() && query.is_none() {
@@ -125,16 +192,6 @@ impl BoardHandle {
                 end = start - 1;
             }
             result.events.reverse();
-        }
-        if input.compact {
-            compact_read(&mut result)?;
-        } else if caller.author == BoardPrincipal::Person {
-            result.resolved_receipts = (result.events.iter())
-                .flat_map(|event| self.state.resolved_receipts(&event.event_id))
-                .collect();
-        }
-        if let (Some(id), Some(last)) = (caller.member_id(), result.events.last()) {
-            self.mark_read(id, last.seq);
         }
         Ok(result)
     }

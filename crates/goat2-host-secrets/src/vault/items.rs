@@ -27,6 +27,53 @@ use crate::store::to_wiped_json;
 /// How many earlier passwords a login keeps.
 const MAX_PREVIOUS_PASSWORDS: usize = 5;
 const MAX_ALLOWED_HOSTS: usize = 20;
+/// Maximum number of custom labeled secondary secret fields on one login (e.g. PINs, recovery codes).
+pub const MAX_LOGIN_CUSTOM_FIELDS: usize = 16;
+/// Maximum UTF-16 length of a custom secondary secret field label.
+pub const MAX_CUSTOM_FIELD_LABEL_UTF16: usize = 64;
+
+/// A custom labeled secondary secret stored on a login (for example a PIN or security answer).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoginCustomField {
+    pub label: String,
+    pub value: SecretPlaintext,
+}
+
+impl std::fmt::Debug for LoginCustomField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginCustomField")
+            .field("label", &self.label)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Validates and normalizes a custom secondary secret field label.
+pub fn validate_custom_field_label(raw: &str) -> Result<String, VaultError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.encode_utf16().count() > MAX_CUSTOM_FIELD_LABEL_UTF16
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(VaultError::InvalidName);
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if matches!(
+        lowered.as_str(),
+        "username"
+            | "password"
+            | "current-password"
+            | "current_password"
+            | "previous-password"
+            | "previous_password"
+            | "totp"
+            | "otp"
+    ) {
+        return Err(VaultError::InvalidName);
+    }
+    Ok(trimmed.to_owned())
+}
 
 /// A field this build does not know makes the item unreadable, so nothing is dropped when it is written again.
 #[derive(Debug, Serialize, Deserialize)]
@@ -58,9 +105,86 @@ pub struct LoginPayload {
     pub password: SecretPlaintext,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp: Option<AuthenticatorSetup>,
-    /// The latest first. Nothing fills them.
+    /// The latest first. Exposed only through agent-safe `previous-password` fills and rollback.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previous_passwords: Vec<SecretPlaintext>,
+    /// Custom labeled secondary secret fields (for example PINs or recovery codes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_fields: Vec<LoginCustomField>,
+}
+
+impl LoginPayload {
+    /// Returns the most recently replaced password, if one is stored.
+    pub fn previous_password(&self) -> Option<&SecretPlaintext> {
+        self.previous_passwords.first()
+    }
+
+    /// Swaps the active password with the most recently replaced password so rollback never
+    /// permanently destroys the current (potentially unseen, server-generated) password.
+    pub fn restore_previous_password(&mut self) -> Result<(), VaultError> {
+        if self.previous_passwords.is_empty() {
+            return Err(VaultError::NotFound);
+        }
+        let restored = self.previous_passwords.remove(0);
+        let replaced = std::mem::replace(&mut self.password, restored);
+        if replaced.as_str() != self.password.as_str() && !replaced.as_str().is_empty() {
+            self.previous_passwords
+                .retain(|prev| prev.as_str() != replaced.as_str());
+            self.previous_passwords.insert(0, replaced);
+            self.previous_passwords.truncate(MAX_PREVIOUS_PASSWORDS);
+        }
+        Ok(())
+    }
+
+    /// Looks up a custom secondary secret field by case-insensitive label.
+    pub fn custom_field(&self, label: &str) -> Option<&SecretPlaintext> {
+        let wanted = label.trim();
+        if wanted.is_empty() {
+            return None;
+        }
+        self.custom_fields
+            .iter()
+            .find(|f| f.label.eq_ignore_ascii_case(wanted))
+            .map(|f| &f.value)
+    }
+
+    /// Returns the labels of all configured custom secondary secret fields (no values).
+    pub fn custom_field_labels(&self) -> Vec<String> {
+        self.custom_fields.iter().map(|f| f.label.clone()).collect()
+    }
+
+    /// Sets or updates a custom secondary secret field by case-insensitive label.
+    pub fn set_custom_field(
+        &mut self,
+        label: String,
+        value: SecretPlaintext,
+    ) -> Result<(), VaultError> {
+        let label = validate_custom_field_label(&label)?;
+        validate_plaintext(&value)?;
+        if let Some(existing) = self
+            .custom_fields
+            .iter_mut()
+            .find(|f| f.label.eq_ignore_ascii_case(&label))
+        {
+            existing.label = label;
+            existing.value = value;
+            return Ok(());
+        }
+        if self.custom_fields.len() >= MAX_LOGIN_CUSTOM_FIELDS {
+            return Err(VaultError::CapacityReached);
+        }
+        self.custom_fields.push(LoginCustomField { label, value });
+        Ok(())
+    }
+
+    /// Removes a custom secondary secret field by case-insensitive label.
+    pub fn remove_custom_field(&mut self, label: &str) -> bool {
+        let wanted = label.trim();
+        let before = self.custom_fields.len();
+        self.custom_fields
+            .retain(|f| !f.label.eq_ignore_ascii_case(wanted));
+        self.custom_fields.len() != before
+    }
 }
 
 /// A card without its security code, which is never stored: there is no field for it, and an item that has one does not open.
@@ -189,6 +313,25 @@ impl VaultItem {
         }
     }
 
+    /// Every sensitive value carried by this item for live outbound-egress fingerprinting (regardless
+    /// of agent-access policy, including `NeverShare` items, logins, cards, and TOTP setup seeds).
+    pub(super) fn fingerprint_values(&self) -> Vec<&str> {
+        match &self.payload {
+            VaultPayload::Login(login) => {
+                let mut vals = vec![login.password.as_str()];
+                vals.extend(login.previous_passwords.iter().map(SecretPlaintext::as_str));
+                if let Some(totp) = &login.totp {
+                    vals.push(totp.secret.as_str());
+                }
+                vals
+            }
+            VaultPayload::PaymentCard(card) => vec![card.number.as_str()],
+            VaultPayload::ApiKey(key) => vec![key.value.as_str()],
+            VaultPayload::TotpOnly(totp) => vec![totp.secret.as_str()],
+            VaultPayload::Secret(value) => vec![value.as_str()],
+        }
+    }
+
     pub(super) fn allowed_hosts(&self) -> &[String] {
         match &self.payload {
             VaultPayload::ApiKey(key) => &key.allowed_hosts,
@@ -276,6 +419,17 @@ impl VaultItem {
                     return Err(VaultError::ValueTooLarge);
                 }
                 login.previous_passwords.truncate(MAX_PREVIOUS_PASSWORDS);
+                if login.custom_fields.len() > MAX_LOGIN_CUSTOM_FIELDS {
+                    return Err(VaultError::CapacityReached);
+                }
+                let mut seen_labels = BTreeSet::new();
+                for field in &mut login.custom_fields {
+                    field.label = validate_custom_field_label(&field.label)?;
+                    validate_plaintext(&field.value)?;
+                    if !seen_labels.insert(field.label.to_ascii_lowercase()) {
+                        return Err(VaultError::AlreadyExists);
+                    }
+                }
             }
             VaultPayload::ApiKey(key) => {
                 let hosts = key.allowed_hosts.iter();
@@ -421,6 +575,7 @@ impl ManagedSecretsVault {
                 password,
                 totp: authenticator_setup_key.map(setup).transpose()?,
                 previous_passwords: Vec::new(),
+                custom_fields: Vec::new(),
             }),
             NewVaultItemContent::PaymentCard {
                 number,

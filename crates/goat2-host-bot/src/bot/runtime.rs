@@ -252,6 +252,7 @@ impl BotRuntime for BotService {
         // Before the loop reads its settings.
         proactive::migrate_defaults(host);
         proactive::start(host);
+        super::approval_rules::start(host);
         super::cache_lifecycle::start(host);
     }
 
@@ -265,6 +266,7 @@ impl BotRuntime for BotService {
         }
         watchdog::shutdown(host);
         proactive::shutdown(host);
+        super::approval_rules::shutdown(host);
         super::cache_lifecycle::shutdown(host);
     }
 

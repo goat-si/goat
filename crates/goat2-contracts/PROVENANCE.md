@@ -1,5 +1,7 @@
 # Provenance
 
+Status 2027-01-02: this is a record. Notes such as "the real host refuses until ..." describe the day they were written.
+
 ## C5-40 subagent details (G25 phase 2C)
 
 v1 @ `916b5ccc1b2` records a nullable model on subagents (`packages/contracts/src/orchestrationV2.ts:799-820`) and model/durationMs on workflow agents (`orchestrationV2ThreadFields.ts:14`, `orchestrationV2.ts:764`); its subagent turn item (`orchestrationV2.ts:1668-1682`) has no child session id or activity. GOAT 2 adds absent-only child session, model and duration and reply-only activity, requested by P2-B / E2. P2-B plans an engine-side transcript reader, not present in contracts. The planned driver reads its own transcript at `<profile>/antigravity-acp/brain/<child>/.system_generated/logs/transcript.jsonl`, validates child UUID, bounds the read, redacts and skips system messages. The activity is never logged or sent live. UTF-16 unit limits and the serialized activity byte limit are serde-only: JSON Schema counts Unicode code points and cannot bound serialized bytes. Boundary tests cover both.

@@ -299,11 +299,34 @@ fn drain_failed_live_view_reqs(
     }
 }
 
+fn extract_initial_sub_id(frame: &ClientFrame) -> &str {
+    match frame {
+        ClientFrame::SubscribeTerminal { sub_id, .. }
+        | ClientFrame::SubscribeWorkspace { sub_id, .. }
+        | ClientFrame::SubscribePreviewFrames { sub_id, .. }
+        | ClientFrame::SubscribePullRequest { sub_id, .. }
+        | ClientFrame::SubscribeVcsStatus { sub_id, .. }
+        | ClientFrame::SubscribeVcsBranch { sub_id, .. } => sub_id.as_str(),
+        _ => "",
+    }
+}
+
+fn take_initial_sub_id(frame: ClientFrame) -> String {
+    match frame {
+        ClientFrame::SubscribeTerminal { sub_id, .. }
+        | ClientFrame::SubscribeWorkspace { sub_id, .. }
+        | ClientFrame::SubscribePreviewFrames { sub_id, .. }
+        | ClientFrame::SubscribePullRequest { sub_id, .. }
+        | ClientFrame::SubscribeVcsStatus { sub_id, .. }
+        | ClientFrame::SubscribeVcsBranch { sub_id, .. } => sub_id,
+        _ => String::new(),
+    }
+}
+
 pub(super) async fn forward_panel_stream(
     host: Arc<dyn WsHost>,
     tx: Tx,
     machine: MachineRef,
-    sub_id: String,
     initial: ClientFrame,
     mut commands: Option<StreamCommands>,
     kind: StreamKind,
@@ -316,9 +339,12 @@ pub(super) async fn forward_panel_stream(
         _ => None,
     };
     let preview = match (&kind, &subscribed_thread_id) {
-        (StreamKind::Preview | StreamKind::BrowserPreview, Some(thread_id)) => Some(
-            crate::ws::PreviewRelay::new(sub_id.clone(), thread_id.clone()),
-        ),
+        (StreamKind::Preview | StreamKind::BrowserPreview, Some(thread_id)) => {
+            Some(crate::ws::PreviewRelay::new(
+                extract_initial_sub_id(&initial).to_owned(),
+                thread_id.clone(),
+            ))
+        }
         _ => None,
     };
     let mut pending_control_reqs: HashSet<String> = HashSet::new();
@@ -329,7 +355,8 @@ pub(super) async fn forward_panel_stream(
     };
     // A preview's every wait in the loop ends by its silence deadline (fail closed on expiry).
     let bounded = preview.is_some();
-    let fail = |code: &str,
+    let fail = |sub_id_str: &str,
+                code: &str,
                 message: String,
                 pending_reqs: &mut HashSet<String>,
                 cmds: &mut Option<StreamCommands>| {
@@ -345,11 +372,18 @@ pub(super) async fn forward_panel_stream(
             kind,
             (code, &message),
         );
-        error(&tx.unbounded(), Some(sub_id.clone()), None, code, message);
+        error(
+            &tx.unbounded(),
+            Some(sub_id_str.to_owned()),
+            None,
+            code,
+            message,
+        );
     };
     let offline = || format!("{} is offline or unreachable", machine_label(&machine));
     let Some(dialer) = host.peer_dialer() else {
         fail(
+            extract_initial_sub_id(&initial),
             "remote_unreachable",
             offline(),
             &mut pending_control_reqs,
@@ -398,6 +432,7 @@ pub(super) async fn forward_panel_stream(
                     _ => "remote Files, terminal and Git",
                 };
                 fail(
+                    extract_initial_sub_id(&initial),
                     "remote_outdated",
                     format!(
                         "{} runs an older GOAT 2; update it to use {what}",
@@ -410,6 +445,7 @@ pub(super) async fn forward_panel_stream(
             }
             _ => {
                 fail(
+                    extract_initial_sub_id(&initial),
                     "remote_unreachable",
                     offline(),
                     &mut pending_control_reqs,
@@ -420,6 +456,7 @@ pub(super) async fn forward_panel_stream(
         };
     let Ok(encoded) = serde_json::to_string(&initial) else {
         fail(
+            extract_initial_sub_id(&initial),
             "remote_unreachable",
             offline(),
             &mut pending_control_reqs,
@@ -427,9 +464,11 @@ pub(super) async fn forward_panel_stream(
         );
         return;
     };
+    let sub_id = take_initial_sub_id(initial);
     let initial_deadline = tokio::time::Instant::now() + silence;
     if !within(bounded, initial_deadline, write_text(&mut socket, encoded)).await {
         fail(
+            &sub_id,
             "remote_unreachable",
             offline(),
             &mut pending_control_reqs,
@@ -446,7 +485,7 @@ pub(super) async fn forward_panel_stream(
         tokio::select! {
             biased;
             _ = &mut deadline => {
-                fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                 break;
             }
             cmd = async {
@@ -496,7 +535,7 @@ pub(super) async fn forward_panel_stream(
                 }
                 let Ok(encoded) = serde_json::to_string(&cmd) else { continue };
                 if !within(bounded, deadline.deadline(), write_text(&mut socket, encoded)).await {
-                    fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                    fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                     break;
                 }
             }
@@ -515,7 +554,7 @@ pub(super) async fn forward_panel_stream(
                     Some(Ok(Message::Ping(payload))) => {
                         deadline.as_mut().reset(tokio::time::Instant::now() + silence);
                         if !within(bounded, deadline.deadline(), write_message(&mut socket, Message::Pong(payload))).await {
-                            fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                            fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                             break;
                         }
                         continue;
@@ -525,12 +564,12 @@ pub(super) async fn forward_panel_stream(
                         continue;
                     }
                     _ => {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     }
                 };
                 let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
-                    fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                    fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                     break;
                 };
                 let frame_type = value.get("type").and_then(Value::as_str).unwrap_or("");
@@ -539,7 +578,7 @@ pub(super) async fn forward_panel_stream(
                     deadline.as_mut().reset(tokio::time::Instant::now() + silence);
                     let pong = write_text(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string());
                     if !within(bounded, deadline.deadline(), pong).await {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     }
                     continue;
@@ -558,7 +597,7 @@ pub(super) async fn forward_panel_stream(
                     ),
                 };
                 if !allowed {
-                    fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                    fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                     break;
                 }
                 let frame_sub = value.get("subId").and_then(Value::as_str);
@@ -569,7 +608,7 @@ pub(super) async fn forward_panel_stream(
                     && !unsubscribed_control_reply
                     && frame_sub != Some(sub_id.as_str())
                 {
-                    fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                    fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                     break;
                 }
                 if frame_type == "error" && frame_sub.is_some() && frame_sub != Some(sub_id.as_str()) {
@@ -593,7 +632,7 @@ pub(super) async fn forward_panel_stream(
                     && is_command_result
                 {
                     let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
                     let HostFrame::CommandResult {
@@ -603,17 +642,17 @@ pub(super) async fn forward_panel_stream(
                         ..
                     } = frame
                     else {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
                     let Some(expected_tid) = subscribed_thread_id.as_ref() else {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
                     if !pending_control_reqs.remove(req_id)
                         || (ok && !is_allowed_remote_live_view_value(value.as_ref(), expected_tid))
                     {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     }
                     send(&tx.unbounded(), frame);
@@ -624,15 +663,15 @@ pub(super) async fn forward_panel_stream(
                     && is_control_changed
                 {
                     let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
                     let HostFrame::LiveViewControlChanged { control, .. } = frame else {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
                     if subscribed_thread_id.as_ref() != Some(&control.thread_id) {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     }
                     send(
@@ -652,7 +691,7 @@ pub(super) async fn forward_panel_stream(
                     // from the owner (Paused, Private, Stopped, ...) closes the gate first, so a
                     // queued JPEG from before it is dropped here too. One whose write has begun ends first.
                     let Ok(frame) = serde_json::from_value::<HostFrame>(value) else {
-                        fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
+                        fail(&sub_id, "remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
                     relay.put(&tx.unbounded(), frame);

@@ -84,6 +84,7 @@ async fn handoff_create_blocks_raw_login_when_vault_matches_until_fill_login_or_
         password: "unused-canary-value".into(),
         totp: None,
         previous_passwords: Vec::new(),
+        custom_fields: Vec::new(),
     };
     let item = VaultItem {
         name: "acme_staging_login".to_owned(),

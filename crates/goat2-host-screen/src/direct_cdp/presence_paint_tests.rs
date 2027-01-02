@@ -405,6 +405,8 @@ async fn human_input_allows_recovery_reload_and_key_release_on_discarded_tab_but
         external_tab_id: 77,
         window_id: 1,
         url: "https://example.test".into(),
+        pending_url: None,
+        status: Some("unloaded".into()),
         title: "Example".into(),
         active: true,
         pinned: false,

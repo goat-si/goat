@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio covers src/main/java/si/goat/mobile/features/{threads,usage}/ capability projection and sanitizer (separate tree from src/test/)
 package si.goat.mobile
 
 import java.security.MessageDigest
@@ -122,6 +123,40 @@ class Beta24ModelApprovalsTest : Beta23BranchingHarness() {
         assertTrue(unavailable(""""installed":false,"auth":{"status":"unknown"}"""))
         assertFalse(unavailable(""""installed":true,"auth":{"status":"authenticated"}"""))
         assertFalse("Not known is not signed out", unavailable(""""installed":true,"auth":{"status":"unknown"}"""))
+    }
+
+    @Test
+    fun catalogProjectsNormalizedCapabilitySummaryAndExactEfforts() {
+        val rich = """{
+            "slug":"model-rich","name":"Model Rich",
+            "capabilities":{
+                "contextWindowTokens":1048576,"maxOutputTokens":65536,
+                "inputModalities":{"image":true,"pdf":true},
+                "videoInput":{"maxBytes":1024},"audioInput":{"maxBytes":1024},
+                "supportsWebSearch":true,"supportsMultiAgent":true,
+                "retirementAt":"2027-06-01T00:00:00Z","upgradeTargetSlug":"model-v2",
+                "optionDescriptors":[
+                    {"id":"reasoningEffort","label":"Reasoning","type":"select","role":"reasoning",
+                     "options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium","isDefault":true},
+                                {"id":"ultrathink","label":"Ultrathink"},{"id":"persistent","label":"Persistent"}],
+                     "promptInjectedValues":["ultrathink"]},
+                    {"id":"fastMode","label":"Fast Mode","type":"boolean","currentValue":false}
+                ]
+            }
+        }"""
+        val option = models(provider("codex", rich)).single()
+        val caps = option.capabilities
+        assertEquals("1M", caps.contextLabel)
+        assertEquals("64K", caps.maxOutputLabel)
+        assertEquals(listOf("image", "video", "audio", "pdf"), caps.modalities)
+        assertTrue(caps.hasReasoning)
+        assertTrue(caps.hasFast)
+        assertTrue(caps.hasWebSearch)
+        assertTrue(caps.hasMultiAgent)
+        assertTrue(caps.isRetiring)
+        assertEquals("model-v2", caps.upgradeTargetSlug)
+        assertEquals(listOf("low", "medium"), caps.effortOptions.map { it.id })
+        assertEquals("medium", caps.defaultEffortId)
     }
 
     // ---- GP-11 and GP-12: approval choices ----

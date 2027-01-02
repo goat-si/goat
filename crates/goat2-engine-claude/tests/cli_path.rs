@@ -8,6 +8,7 @@ use std::path::Path;
 
 use goat2_contracts::{RuntimeMode, ServerProviderState};
 use goat2_engine_api::EngineFactory;
+use goat2_engine_api::macos_asks::test_support::ask_about;
 use goat2_engine_claude::{ClaudeEngineFactory, ClaudeEngineOptions};
 use support::Run;
 
@@ -60,7 +61,12 @@ esac
 #[tokio::test]
 async fn cli_path_pins_version_winner_for_status_and_logout() {
     let (_dir, run) = fixture();
-    let options = candidates(&run.dir, BROKEN, WORKS);
+    let mut options = candidates(&run.dir, BROKEN, WORKS);
+    let asks = run.dir.join("asks/claude");
+    std::fs::create_dir(asks.parent().unwrap()).unwrap();
+    test_script::write_script(&asks, "#!/bin/sh\necho started >> \"$MARK\"\nexit 1\n");
+    options.launch.env[0].1 = format!("{0}/first:{0}/asks:{0}/second", run.dir.display());
+    let _asks = ask_about(&asks);
     let workspace =
         goat2_engine_claude::probe::probe_workspace(&options.launch, run.dir.to_str().unwrap())
             .await;
@@ -72,6 +78,7 @@ async fn cli_path_pins_version_winner_for_status_and_logout() {
         probe.binary_path,
         Some(run.dir.join("second/claude").display().to_string())
     );
+    assert!(!run.dir.join("mark").exists(), "nobody asked for a check");
     let spec = run.spec("claude-sonnet-5-5", RuntimeMode::ApprovalRequired, None);
     factory
         .auth_logout(spec.instance.as_ref().unwrap())
@@ -79,7 +86,8 @@ async fn cli_path_pins_version_winner_for_status_and_logout() {
         .unwrap();
     assert_eq!(
         std::fs::read_to_string(run.dir.join("mark")).unwrap(),
-        "logout\n"
+        "started\nlogout\n",
+        "a person asked for this one"
     );
 }
 

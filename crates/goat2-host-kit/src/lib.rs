@@ -1,6 +1,7 @@
 //! GOAT 2 host kit: small leaf modules moved out of goat2-host (PART_HOT Wave 0a,
 //! `docs/structure/41_host_crates.md`). goat2-host re-exports each module at its old path.
 
+pub mod agent_control;
 pub mod agent_listener;
 pub mod alias;
 // Opening and publishing files relative to held folders, without following links.
@@ -14,11 +15,14 @@ pub mod appearance_theme_set;
 pub mod archive_teardown;
 pub mod armed_timer;
 pub mod auth;
+pub mod auto_resume_breaker;
+pub mod awake_clock;
 pub mod background_text;
 pub mod backoff;
 pub mod build_info;
 pub mod cancel;
 pub mod channel_ssrf;
+pub mod checksums;
 pub mod chromium;
 pub mod pinned_fetch;
 pub mod workspace_policy;
@@ -41,6 +45,7 @@ pub mod held_tree;
 // Proof receipts, repeated-call and markup guards, terminal usage failures, the restart note.
 pub mod harness;
 pub mod heap;
+pub mod hook_validation;
 pub mod http_guard;
 pub mod idle_reclaim;
 pub use goat2_contracts::inline_marks;
@@ -53,8 +58,10 @@ pub mod locked;
 pub mod low_memory_watchdog;
 pub mod media_turn;
 pub mod net;
+pub mod outbound;
 pub mod output_spill;
 pub mod owner_log;
+pub mod regular_file;
 pub mod remote_audit;
 // Moved to goat2-engine-api (layer 0) so engine drivers share it; re-exported at its old path.
 #[cfg(windows)]
@@ -79,8 +86,10 @@ pub mod process_bg;
 // Next-prompt suggestions: the silence filter, the background prompt and its run context.
 pub mod prompt_suggestion;
 pub mod push;
+pub mod question_lifecycle;
 pub mod reply_files;
 pub mod safe_delete;
+pub mod save_path;
 pub mod scan_loop;
 pub mod settings;
 pub mod shell_environment;

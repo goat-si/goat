@@ -164,6 +164,7 @@ async fn a_picked_login_or_card_fills_like_a_typed_one() {
         password: " pass word ".into(),
         totp: crate::authenticator::parse_setup_key(KEY),
         previous_passwords: Vec::new(),
+        custom_fields: Vec::new(),
     }));
     let card = PaymentCardPayload::new("4242424242424242", "7", "31", "A Person").unwrap();
     let card_id = save(VaultPayload::PaymentCard(card));

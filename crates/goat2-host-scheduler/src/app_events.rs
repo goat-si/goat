@@ -22,7 +22,7 @@ use goat2_host_ports::scheduled_tasks::store::{AppEventBatch, AttemptRecord};
 
 use crate::core::Host;
 use crate::gateway::store::{GatewayStore, PendingWebhook};
-use crate::runner::Runner;
+use crate::runner::{HELD_RETRY_MS, Runner};
 use crate::{ScheduleError, StoredSchedule, TaskRecord};
 
 /// Longest sleep of the drain loop between checks.
@@ -377,13 +377,13 @@ impl Runner {
             Ok(task) => task,
             Err(err) => {
                 tracing::warn!(%err, "app event routine unreadable; batch kept");
-                self.retry_later(&batch);
+                self.retry_later(&batch, BUSY_RETRY_MS);
                 return;
             }
         };
         match self.pre_run_gate(host, task.as_ref(), &batch) {
             Gate::Run => {}
-            Gate::Wait => return self.retry_later(&batch),
+            Gate::Wait => return self.retry_later(&batch, BUSY_RETRY_MS),
             Gate::Reject(reason) => {
                 if let Some(task) = &task {
                     self.record(task, &batch, AppEventAttemptOutcome::Rejected, Some(reason));
@@ -402,7 +402,7 @@ impl Runner {
             Ok(routing) => routing.unwrap_or_default(),
             Err(err) => {
                 tracing::warn!(%err, "app event routine routing unreadable; batch kept");
-                return self.retry_later(&batch);
+                return self.retry_later(&batch, BUSY_RETRY_MS);
             }
         };
         let nonce = uuid::Uuid::new_v4().simple().to_string();
@@ -445,7 +445,7 @@ impl Runner {
             .set_app_event_batch_target(&batch.id, &target);
         if let Err(err) = recorded {
             tracing::warn!(%err, "app event target not recorded; batch kept");
-            return self.retry_later(&batch);
+            return self.retry_later(&batch, BUSY_RETRY_MS);
         }
         let mut batch = batch;
         batch.target_thread_id = Some(target);
@@ -496,13 +496,8 @@ impl Runner {
                 }
                 self.finish(&batch);
             }
-            Err(ScheduleError::Conflict(_)) => {
-                let _ = self
-                    .store()
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .retry_app_event_batch(&batch.id, now_ms() + BUSY_RETRY_MS);
-            }
+            Err(ScheduleError::Conflict(_)) => self.retry_later(&batch, BUSY_RETRY_MS),
+            Err(ScheduleError::Held(_)) => self.retry_later(&batch, HELD_RETRY_MS),
             Err(ScheduleError::Internal(err)) => {
                 // An internal failure may follow input admission: reconcile against the records
                 // before deciding, so the batch never runs twice.
@@ -524,12 +519,12 @@ impl Runner {
         }
     }
 
-    fn retry_later(&self, batch: &AppEventBatch) {
+    fn retry_later(&self, batch: &AppEventBatch, after_ms: i64) {
         let _ = self
             .store()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retry_app_event_batch(&batch.id, now_ms() + BUSY_RETRY_MS);
+            .retry_app_event_batch(&batch.id, now_ms() + after_ms);
     }
 
     /// What the records say about a firing. Unknown (a log could not be read) never leads to a
@@ -589,7 +584,7 @@ impl Runner {
                     }
                     self.finish(batch);
                 }
-                Recorded::Nothing => self.retry_later(batch),
+                Recorded::Nothing => self.retry_later(batch, BUSY_RETRY_MS),
                 Recorded::Unknown => {}
             },
             Ok(None) => self.finish(batch),

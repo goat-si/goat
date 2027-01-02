@@ -83,8 +83,7 @@ pub(super) async fn stop_tracked_child(
 
 pub type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
 
-// Only the Unix runner produces outcomes; elsewhere run_shell_script always returns an error.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
 pub enum ScriptOutcome {
     Completed {
         exit_code: Option<i32>,
@@ -95,7 +94,7 @@ pub enum ScriptOutcome {
     },
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink and both timeouts are separate inputs
 pub async fn run_shell_script(
     shell: &Path,
@@ -122,6 +121,69 @@ pub async fn run_shell_script(
     .await
 }
 
+/// Shared Unix/Windows command preparation so `runner.rs` keeps a single `Command::new` site
+/// with identical environment scrubbing, scratch-dir provisioning, and project secret injection.
+#[cfg(any(unix, windows))]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, project paths and secrets are separate inputs
+fn prepare_shell_command(
+    shell: &Path,
+    command: &str,
+    project_root: &Path,
+    worktree: Option<&Path>,
+    cwd: &Path,
+    data_dir: &Path,
+    secret_env: &goat2_host_secrets::ProjectSecretEnv,
+) -> std::io::Result<tokio::process::Command> {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+
+    #[cfg(windows)]
+    let resolved = crate::windows_shell::resolve_windows_shell(shell)?;
+    #[cfg(unix)]
+    let resolved = shell.to_path_buf();
+
+    let mut cmd = tokio::process::Command::new(&resolved);
+    cmd.no_console_window();
+    // As for setup scripts: this host's own wiring and a folder inherited from GOAT 1 stay out.
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+    cmd.current_dir(cwd);
+    let home = goat2_engine_api::home::home_dir();
+    let scratch_target = worktree.unwrap_or(cwd);
+    let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
+        home.as_deref(),
+        &data_dir.join("worktrees"),
+        scratch_target,
+    )
+    .ok();
+    if let Some(scratch) = &scratch_dir {
+        let _ = fs::create_dir_all(scratch);
+    }
+    let env_opts = crate::worktree::setup_script::SetupScriptEnvOptions {
+        scratch_dir: scratch_dir.as_deref(),
+    };
+    let vars = crate::worktree::setup_script::setup_script_env_with_options(
+        project_root,
+        worktree,
+        &env_opts,
+    );
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
+    // Secrets last, so the project's own variables cannot replace them.
+    for (key, value) in secret_env.vars() {
+        cmd.env(key, value);
+    }
+    #[cfg(unix)]
+    cmd.arg("-l").arg("-c").arg(command);
+    #[cfg(windows)]
+    crate::windows_shell::apply_windows_shell_invocation(
+        cmd.as_std_mut(),
+        &resolved,
+        command,
+        true,
+    )?;
+    Ok(cmd)
+}
+
 /// [run_shell_script] with the project's secrets (P15-PR5): only in the child's environment, never
 /// a file; registered for redaction for the whole run, and taken out of every output line too.
 #[cfg(unix)]
@@ -145,40 +207,15 @@ pub async fn run_shell_script_with_env(
         .inspect_err(|error| {
             goat2_host_kit::fenced_start::log_refusal("project script", error);
         })?;
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    let mut cmd = tokio::process::Command::new(shell);
-    cmd.no_console_window();
-    // As for setup scripts: this host's own wiring and a folder inherited from GOAT 1 stay out.
-    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
-    cmd.arg("-l").arg("-c").arg(command).current_dir(cwd);
-    let home = goat2_engine_api::home::home_dir();
-    let scratch_target = worktree.unwrap_or(cwd);
-    let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
-        home.as_deref(),
-        &data_dir.join("worktrees"),
-        scratch_target,
-    )
-    .ok();
-    if let Some(scratch) = &scratch_dir {
-        let _ = fs::create_dir_all(scratch);
-    }
-    let env_opts = crate::worktree::setup_script::SetupScriptEnvOptions {
-        scratch_dir: scratch_dir.as_deref(),
-        home: home.as_deref(),
-    };
-    let vars = crate::worktree::setup_script::setup_script_env_off_runtime(
+    let mut cmd = prepare_shell_command(
+        shell,
+        command,
         project_root,
         worktree,
-        &env_opts,
-    )
-    .await?;
-    for (k, v) in vars {
-        cmd.env(k, v);
-    }
-    // Secrets last, so the project's own variables cannot replace them.
-    for (key, value) in secret_env.vars() {
-        cmd.env(key, value);
-    }
+        cwd,
+        data_dir,
+        &secret_env,
+    )?;
     let _live_secrets = secret_env.register_live();
     drop(secret_env);
     let (mut child, mut group_guard, mut reader) = if let Some(request) = request {
@@ -323,7 +360,212 @@ pub async fn run_shell_script_with_env(
     }
 }
 
-#[cfg(not(unix))]
+/// Windows project script runner: resolves POSIX/WindowsApps/bare PowerShell paths, uses Git Bash
+/// env-var transport or System32 PowerShell flags, decodes streaming UTF-16LE/UTF-16BE/UTF-8 stdout
+/// and stderr, redacts every line (matching Unix credential-cut hiding), and settles on BOTH shell
+/// exit and stdout/stderr EOF inside a kill-on-close process tree.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink, timeouts and secrets are separate inputs
+pub async fn run_shell_script_with_env(
+    shell: &Path,
+    command: &str,
+    project_root: &Path,
+    worktree: Option<&Path>,
+    cwd: &Path,
+    data_dir: &Path,
+    on_line: Option<LineSink>,
+    (timeout, timeout_after_output): (Option<Duration>, bool),
+    secret_env: goat2_host_secrets::ProjectSecretEnv,
+) -> std::io::Result<ScriptOutcome> {
+    use goat2_engine_api::spawn_guard::{ProcessTree, spawn_locked};
+    use tokio::io::AsyncReadExt;
+
+    let started = Instant::now();
+    let mut cmd = prepare_shell_command(
+        shell,
+        command,
+        project_root,
+        worktree,
+        cwd,
+        data_dir,
+        &secret_env,
+    )?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
+
+    let _live_secrets = secret_env.register_live();
+    drop(secret_env);
+    let (mut child, tree) = ProcessTree::spawn(&mut cmd, |c| spawn_locked(|| c.spawn()))?;
+    drop(cmd);
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("the script has no stdout pipe"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| std::io::Error::other("the script has no stderr pipe"))?;
+
+    let forward = Arc::new(AtomicBool::new(true));
+    let state = Arc::new(Mutex::new(crate::worktree::redact::LineState::default()));
+    let (first_output_tx, first_output_rx) = tokio::sync::oneshot::channel::<()>();
+    let first_tx = Arc::new(Mutex::new(Some(first_output_tx)));
+
+    let spawn_reader =
+        |mut reader: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
+         on_line: Option<LineSink>,
+         forward: Arc<AtomicBool>,
+         state: Arc<Mutex<crate::worktree::redact::LineState>>,
+         first_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>| {
+            tokio::spawn(async move {
+                let mut splitter =
+                    crate::encoding_guard::StreamingDecodedLineSplitter::new(PARTIAL_LINE_MAX);
+                let mut buf = vec![0u8; 8192];
+                let mut sink = |raw: &str, cut: bool| {
+                    if let Some(tx) = first_tx.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                        let _ = tx.send(());
+                    }
+                    let Some(cb) = &on_line else {
+                        return;
+                    };
+                    let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+                    if cut {
+                        // A live secret could straddle the 4096-byte cut boundary; hide the cut
+                        // fragment itself and everything following on this stream.
+                        st.hide_rest();
+                        return;
+                    }
+                    let line = crate::worktree::redact::redact_log_line(raw, &mut st);
+                    let line = goat2_secret_redaction::redact_live_values(
+                        &line,
+                        goat2_secret_redaction::replacement(),
+                    );
+                    if !line.trim().is_empty() && forward.load(Ordering::SeqCst) {
+                        cb(&line);
+                    }
+                };
+                loop {
+                    match reader.read(&mut buf).await {
+                        Ok(0) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                        Ok(n) => {
+                            splitter.push(&buf[..n], &mut sink);
+                            if splitter.partial_names_credential() {
+                                state.lock().unwrap_or_else(|p| p.into_inner()).hide_rest();
+                            }
+                        }
+                    }
+                }
+                splitter.finish(&mut sink);
+                Ok::<(), std::io::Error>(())
+            })
+        };
+
+    let out_task = spawn_reader(
+        Box::new(stdout),
+        on_line.clone(),
+        forward.clone(),
+        state.clone(),
+        first_tx.clone(),
+    );
+    let err_task = spawn_reader(
+        Box::new(stderr),
+        on_line,
+        forward.clone(),
+        state.clone(),
+        first_tx.clone(),
+    );
+    let out_abort = out_task.abort_handle();
+    let err_abort = err_task.abort_handle();
+    let drain_fut = async move {
+        let (r1, r2) = tokio::join!(out_task, err_task);
+        r1.map_err(|e| std::io::Error::other(format!("stdout reader task failed: {e}")))??;
+        r2.map_err(|e| std::io::Error::other(format!("stderr reader task failed: {e}")))??;
+        Ok::<(), std::io::Error>(())
+    };
+    tokio::pin!(drain_fut);
+
+    let wait_res = match timeout {
+        Some(limit) if timeout_after_output => {
+            let ready = async {
+                let _ = tokio::time::timeout(Duration::from_secs(10), first_output_rx).await;
+            };
+            tokio::select! {
+                res = child.wait() => Ok(res?),
+                () = ready => match tokio::time::timeout(limit, child.wait()).await {
+                    Ok(res) => Ok(res?),
+                    Err(_) => Err(limit),
+                },
+            }
+        }
+        Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
+            Ok(res) => Ok(res?),
+            Err(_) => Err(limit),
+        },
+        None => Ok(child.wait().await?),
+    };
+
+    match wait_res {
+        Ok(status) => {
+            let drain_res = match tokio::time::timeout(EXIT_DRAIN, &mut drain_fut).await {
+                Ok(res) => res,
+                Err(_) => {
+                    tree.terminate();
+                    match tokio::time::timeout(EXIT_DRAIN, &mut drain_fut).await {
+                        Ok(res) => res,
+                        Err(_) => {
+                            out_abort.abort();
+                            err_abort.abort();
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "script stdout/stderr did not reach EOF after shell exit",
+                            ))
+                        }
+                    }
+                }
+            };
+            tree.close();
+            {
+                let _st = state.lock().unwrap_or_else(|p| p.into_inner());
+                forward.store(false, Ordering::SeqCst);
+            }
+            drain_res?;
+            Ok(ScriptOutcome::Completed {
+                exit_code: status.code(),
+                duration: started.elapsed(),
+            })
+        }
+        Err(limit) => {
+            tree.terminate();
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let drain_err = match tokio::time::timeout(EXIT_DRAIN, &mut drain_fut).await {
+                Ok(Ok(())) => None,
+                Ok(Err(err)) => Some(err),
+                Err(_) => {
+                    out_abort.abort();
+                    err_abort.abort();
+                    None
+                }
+            };
+            tree.close();
+            {
+                let _st = state.lock().unwrap_or_else(|p| p.into_inner());
+                forward.store(false, Ordering::SeqCst);
+            }
+            if let Some(err) = drain_err {
+                return Err(err);
+            }
+            Ok(ScriptOutcome::TimedOut { duration: limit })
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 #[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink and both timeouts are separate inputs
 pub async fn run_shell_script(
     _shell: &Path,
@@ -338,11 +580,11 @@ pub async fn run_shell_script(
 ) -> std::io::Result<ScriptOutcome> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "Project lifecycle scripts run on macOS and Linux for now; this host cannot run them yet.",
+        "Project lifecycle scripts are not supported on this host yet.",
     ))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 #[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink, timeouts and secrets are separate inputs
 pub async fn run_shell_script_with_env(
     shell: &Path,

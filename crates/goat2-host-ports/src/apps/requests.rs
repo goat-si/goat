@@ -4,8 +4,8 @@
 use base64::Engine as _;
 use goat2_contracts::ArtifactRenderShell;
 use goat2_contracts::goat_app::{
-    GoatAppBridge, GoatAppNetwork, GoatAppRemoteMcp, GoatAppSlot, GoatAppSource,
-    GoatAppWebhookTarget,
+    GoatAppBridge, GoatAppNetwork, GoatAppReleaseSource, GoatAppRemoteMcp, GoatAppSlot,
+    GoatAppSource, GoatAppWebhookTarget, repository_of_url,
 };
 use goat2_host_assets::artifact_render::PageWait;
 use goat2_host_store::apps::{AppRecord, AppStoreError, PinSlot, Remix};
@@ -31,6 +31,104 @@ pub(super) struct GitHubRef {
 impl GitHubRef {
     pub fn source(&self) -> Result<GoatAppSource, Box<SurfaceError>> {
         GoatAppSource::from_url(&self.repo_url, &self.commit_sha).map_err(invalid)
+    }
+}
+
+/// No tag: the latest stable release. No assetName: its one `<id>-<tag>.zip`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ReleaseRef {
+    repo_url: String,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub asset_name: Option<String>,
+}
+
+impl ReleaseRef {
+    pub fn repository(&self) -> Result<(&str, &str), Box<SurfaceError>> {
+        repository_of_url(&self.repo_url).map_err(invalid)
+    }
+}
+
+/// The file of a release and the code in it, as somebody was shown them.
+pub(super) struct ReleaseFile {
+    pub tag: String,
+    pub asset_name: String,
+    pub asset_sha256: String,
+    pub bundle_id: String,
+}
+
+impl ReleaseFile {
+    /// The file as somebody agrees to it.
+    pub fn in_words(&self) -> String {
+        format!(
+            "from the file {:?} of its release {:?}, with the SHA-256 {:?}, in the version {:?}.",
+            self.asset_name, self.tag, self.asset_sha256, self.bundle_id
+        )
+    }
+
+    /// Refused when it can be no file of a release of `owner/repo`.
+    pub fn of(&self, owner: &str, repo: &str) -> Result<GoatAppReleaseSource, Box<SurfaceError>> {
+        let source = GoatAppReleaseSource {
+            owner: owner.into(),
+            repo: repo.into(),
+            tag: self.tag.clone(),
+            asset_name: self.asset_name.clone(),
+            asset_sha256: self.asset_sha256.clone(),
+            target: None,
+            commit_sha: None,
+        };
+        source.validate().map_err(invalid)?;
+        Ok(source)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct InstallRelease {
+    repo_url: String,
+    tag: String,
+    asset_name: String,
+    asset_sha256: String,
+    bundle_id: String,
+}
+
+impl InstallRelease {
+    pub fn repository(&self) -> Result<(&str, &str), Box<SurfaceError>> {
+        repository_of_url(&self.repo_url).map_err(invalid)
+    }
+
+    pub fn file(&self) -> ReleaseFile {
+        ReleaseFile {
+            tag: self.tag.clone(),
+            asset_name: self.asset_name.clone(),
+            asset_sha256: self.asset_sha256.clone(),
+            bundle_id: self.bundle_id.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct UpdateRelease {
+    pub app_id: String,
+    tag: String,
+    asset_name: String,
+    asset_sha256: String,
+    bundle_id: String,
+    #[serde(default)]
+    pub allow_downgrade: bool,
+}
+
+impl UpdateRelease {
+    pub fn file(&self) -> ReleaseFile {
+        ReleaseFile {
+            tag: self.tag.clone(),
+            asset_name: self.asset_name.clone(),
+            asset_sha256: self.asset_sha256.clone(),
+            bundle_id: self.bundle_id.clone(),
+        }
     }
 }
 

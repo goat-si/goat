@@ -607,7 +607,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       if (retain && !existingHandle) throw new UpdateDiagnostic("updateConfirmFailed");
       const prepareWindows = async () => {
         if (!installingOnQuit && options.rendererRestart &&
-            !await options.rendererRestart.prepare().catch(() => false)) throw new UpdateDiagnostic("updateDraftNotReady");
+            !await options.rendererRestart.prepare(automatic).catch(() => false)) throw new UpdateDiagnostic("updateDraftNotReady");
       };
       const beforeHandoff = async (): Promise<boolean> => {
         if (!personAway()) return false;

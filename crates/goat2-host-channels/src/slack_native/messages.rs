@@ -66,15 +66,11 @@ fn truncate_fallback_text(text: &str) -> String {
     if utf16_len(text) <= MARKDOWN_FALLBACK_TEXT_CHARS {
         return text.to_owned();
     }
-    let mut units = 0;
-    let head: String = text
-        .chars()
-        .take_while(|c| {
-            units += c.len_utf16();
-            units < MARKDOWN_FALLBACK_TEXT_CHARS
-        })
-        .collect();
-    format!("{head}…")
+    let end = goat2_host_kit::primitives::utf16_prefix_byte_len(
+        text,
+        MARKDOWN_FALLBACK_TEXT_CHARS.saturating_sub(1),
+    );
+    format!("{}…", &text[..end])
 }
 
 /// `SlackPostMessageParams`.

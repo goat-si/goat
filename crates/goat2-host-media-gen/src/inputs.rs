@@ -203,6 +203,7 @@ fn open_fenced(
             &refusal,
             "Media input file is missing or is not a regular file.",
         )
+        .into()
     })
 }
 

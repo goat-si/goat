@@ -50,6 +50,12 @@ impl Actor {
         gate: Option<Arc<dyn SendGate>>,
         reply: oneshot::Sender<TurnStartResult>,
     ) {
+        if let Err(err) = runtime::validate_model_selection(&settings.model_selection) {
+            let _ = reply.send(TurnStartResult::Declined {
+                reason: err.to_string(),
+            });
+            return;
+        }
         self.subagents
             .set_default_model(&settings.model_selection.model);
         if self.owned.is_some() || self.dispatch.is_some() {

@@ -13,7 +13,7 @@ pub mod inputs;
 pub mod library;
 pub mod provider_prefs;
 pub mod providers;
-pub mod save_path;
+pub use goat2_host_kit::save_path;
 pub mod service;
 pub mod validate;
 

@@ -6,6 +6,7 @@ import type { PageWaitArgs, PageWitnessArgs } from "@goat2/secret-redaction";
 export const CENTER_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/center_by_id.js", import.meta.url), "utf8");
 export const QUERY_SELECTOR_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/query_selector.js", import.meta.url), "utf8");
 export const FILL_FIELDS_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/fill_fields.js", import.meta.url), "utf8");
+export const FILLED_INPUT_WATCHER_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/filled_input_watcher.js", import.meta.url), "utf8");
 const CHALLENGE_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/challenge_probe.js", import.meta.url), "utf8");
 const PAGE_WAIT_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/page_wait.js", import.meta.url), "utf8");
 const PAGE_WITNESS_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/page_witness.js", import.meta.url), "utf8");

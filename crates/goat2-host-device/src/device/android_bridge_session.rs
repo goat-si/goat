@@ -439,6 +439,99 @@ impl AndroidBridgeSession {
         .await
     }
 
+    /// Two-finger pinch around `center`. Validates center and both finger paths before dispatch.
+    pub async fn pinch(
+        &self,
+        center: (f64, f64),
+        scale: f64,
+        span_pt: Option<f64>,
+        duration: Duration,
+        epoch: u64,
+    ) -> Result<(), BridgeError> {
+        if !center.0.is_finite()
+            || !center.1.is_finite()
+            || !scale.is_finite()
+            || scale <= 0.0
+            || span_pt.is_some_and(|v| !v.is_finite() || v <= 0.0)
+        {
+            return Err(BridgeError::refused("invalid_params"));
+        }
+        let pass = self.client.admit(epoch)?;
+        let _one = self.input.lock().await;
+        let (_, now) = self.fresh_screen(None, pass).await?;
+        Self::check_path(&now, center, center)?;
+        let default_span = (f64::from(now.width.min(now.height)) * 0.25).clamp(40.0, 240.0);
+        let r0 = span_pt.unwrap_or(default_span) * 0.5;
+        let r1 = r0 * scale;
+        if !r0.is_finite() || !r1.is_finite() {
+            return Err(BridgeError::refused("invalid_params"));
+        }
+        Self::check_path(&now, (center.0 - r0, center.1), (center.0 - r1, center.1))?;
+        Self::check_path(&now, (center.0 + r0, center.1), (center.0 + r1, center.1))?;
+        let ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.act(
+            BridgeCommand::Pinch {
+                center_x: center.0,
+                center_y: center.1,
+                scale,
+                span_pt,
+                duration_ms: ms.clamp(50, MAX_SWIPE_MS),
+            },
+            pass,
+        )
+        .await
+    }
+
+    /// Two-finger rotation around `center`. Validates center and both finger arcs before dispatch.
+    pub async fn rotate(
+        &self,
+        center: (f64, f64),
+        angle_radians: f64,
+        radius_pt: Option<f64>,
+        duration: Duration,
+        epoch: u64,
+    ) -> Result<(), BridgeError> {
+        if !center.0.is_finite()
+            || !center.1.is_finite()
+            || !angle_radians.is_finite()
+            || radius_pt.is_some_and(|v| !v.is_finite() || v <= 0.0)
+        {
+            return Err(BridgeError::refused("invalid_params"));
+        }
+        let pass = self.client.admit(epoch)?;
+        let _one = self.input.lock().await;
+        let (_, now) = self.fresh_screen(None, pass).await?;
+        Self::check_path(&now, center, center)?;
+        let default_radius = (f64::from(now.width.min(now.height)) * 0.15).clamp(24.0, 140.0);
+        let r = radius_pt.unwrap_or(default_radius);
+        if !r.is_finite() {
+            return Err(BridgeError::refused("invalid_params"));
+        }
+        let steps =
+            ((angle_radians.abs() / (std::f64::consts::PI / 16.0)).ceil() as usize).clamp(8, 64);
+        for base in [0.0_f64, std::f64::consts::PI] {
+            let mut prev = (center.0 + r * base.cos(), center.1 + r * base.sin());
+            for i in 1..=steps {
+                let theta = base + angle_radians * (i as f64 / steps as f64);
+                let next = (center.0 + r * theta.cos(), center.1 + r * theta.sin());
+                Self::check_path(&now, prev, next)?;
+                prev = next;
+            }
+        }
+        let ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.act(
+            BridgeCommand::Rotate {
+                center_x: center.0,
+                center_y: center.1,
+                angle_radians,
+                radius_pt,
+                duration_ms: ms.clamp(50, MAX_SWIPE_MS),
+            },
+            pass,
+        )
+        .await
+    }
+
     /// Types plain text into `ref_id`, or into the focused field. Never into a password field, and
     /// not at all when the focused field is not known.
     pub async fn type_text(

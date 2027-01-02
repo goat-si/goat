@@ -10,6 +10,7 @@ use goat2_contracts::{
 use goat2_engine_api::SkillScope;
 
 use super::budget::{BUILTIN_SKILL_TURN_BUDGET_CHARS, MAX_BUILTIN_SKILLS_PER_TURN};
+use super::code_scanner::scan_skill_dir_with_approvals;
 use super::disk::{
     FoundDiskSkill, is_disk_skill_disabled, read_skill_file_nofollow, sanitize_skill_body,
     skill_file,
@@ -48,6 +49,7 @@ impl GlobalSkills {
         let mut blocks: Vec<String> = Vec::new();
         let mut omitted: Vec<&str> = Vec::new();
         let mut truncated: Vec<&str> = Vec::new();
+        let approved = self.approved_hashes_snapshot();
 
         for &name in &selected {
             let Some(folder) = directory_name(name) else {
@@ -59,6 +61,22 @@ impl GlobalSkills {
                 omitted.push(name);
                 continue;
             };
+            let report = scan_skill_dir_with_approvals(&dir, None, &approved);
+            if report.quarantined {
+                tracing::warn!(
+                    scanner_version = report.scanner_version,
+                    skill = %name,
+                    findings = report.findings.len(),
+                    report = %report.format_report(),
+                    "blocked quarantined skill during turn resolution"
+                );
+                let block = quarantined_skill_block(name, &report).block;
+                let worst_notice = read_in_full_notice(&root_str, &selected);
+                if joined_utf16_len(&blocks, Some(&block), Some(&worst_notice)) <= MAX_TOTAL {
+                    blocks.push(block);
+                }
+                continue;
+            }
             let attr_path = escape_xml_attr(&dir.to_string_lossy());
             let (slice, was_truncated) = slice_utf16(&text, MAX_SKILL);
             let safe_slice = sanitize_skill_body(slice);
@@ -330,7 +348,9 @@ impl GlobalSkills {
             dir: Option<PathBuf>,
             source: SkillSource,
             block: Option<BoundedSkillBlock>,
+            quarantined: bool,
         }
+        let approved = self.approved_hashes_snapshot();
         let prepared: Vec<Prepared> = resolved
             .into_iter()
             .map(|item| match item {
@@ -342,6 +362,7 @@ impl GlobalSkills {
                         dir: None,
                         source: SkillSource::Builtin,
                         block: Some(block),
+                        quarantined: false,
                     }
                 }
                 ResolvedSource::File {
@@ -350,10 +371,27 @@ impl GlobalSkills {
                     confinement_boundary,
                     source,
                 } => {
+                    let mut quarantined = false;
                     let block =
                         read_skill_file_nofollow(&dir, confinement_boundary.as_deref(), MAX_FILE)
                             .ok()
                             .map(|text| {
+                                let report = scan_skill_dir_with_approvals(
+                                    &dir,
+                                    confinement_boundary.as_deref(),
+                                    &approved,
+                                );
+                                if report.quarantined {
+                                    tracing::warn!(
+                                        scanner_version = report.scanner_version,
+                                        skill = %name,
+                                        findings = report.findings.len(),
+                                        report = %report.format_report(),
+                                        "blocked quarantined skill during turn resolution"
+                                    );
+                                    quarantined = true;
+                                    return quarantined_skill_block(&name, &report);
+                                }
                                 let open_tag = format!(
                                     "<goat_skill name=\"{}\" path=\"{}\">",
                                     escape_xml_attr(&name),
@@ -366,6 +404,7 @@ impl GlobalSkills {
                         source,
                         dir: Some(dir),
                         block,
+                        quarantined,
                     }
                 }
             })
@@ -403,11 +442,13 @@ impl GlobalSkills {
             );
             for (item, keep) in prepared.iter().zip(selected) {
                 let Some(bounded) = item.block.as_ref().filter(|_| keep) else {
-                    unread.push((item.name.clone(), item.dir.clone()));
+                    if !item.quarantined {
+                        unread.push((item.name.clone(), item.dir.clone()));
+                    }
                     continue;
                 };
                 blocks.push(bounded.block.clone());
-                if bounded.truncated {
+                if bounded.truncated && !item.quarantined {
                     unread.push((item.name.clone(), item.dir.clone()));
                 }
             }
@@ -494,6 +535,28 @@ struct BoundedSkillBlock {
     block: String,
     units: usize,
     truncated: bool,
+}
+
+fn quarantined_skill_block(
+    name: &str,
+    report: &super::code_scanner::SkillScanReport,
+) -> BoundedSkillBlock {
+    let open_tag = format!(
+        "<goat_skill_quarantined name=\"{}\" scanner_version=\"{}\" tree_hash=\"{}\">",
+        escape_xml_attr(name),
+        report.scanner_version,
+        escape_xml_attr(&report.tree_hash),
+    );
+    let raw = report.format_report();
+    let (slice, truncated) = slice_utf16(&raw, MAX_SKILL.min(4_096));
+    let safe = sanitize_skill_body(slice);
+    let block = format!("{open_tag}\n{safe}\n</goat_skill_quarantined>");
+    let units = block.encode_utf16().count();
+    BoundedSkillBlock {
+        block,
+        units,
+        truncated,
+    }
 }
 
 /// Escaping can expand the body. Trim at least the overflow on every retry to meet `MAX_SKILL`.

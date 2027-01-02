@@ -94,7 +94,13 @@ fn exec_command(
     if let Some(off) = &mcp_off {
         args.extend(["--config".into(), off.clone()]);
     }
-    args.extend(launch_args.iter().cloned());
+    let mut sanitized_launch: Vec<String> = launch_args.to_vec();
+    let guarded_model =
+        goat2_engine_api::service_tier_policy::is_priority_tier_disallowed_model(model);
+    if guarded_model {
+        goat2_engine_api::service_tier_policy::strip_codex_fast_cli_args(&mut sanitized_launch);
+    }
+    args.extend(sanitized_launch);
     args.extend(NO_PLUGIN_ARGS.iter().map(|a| a.to_string()));
     if let (Some(off), true) = (&mcp_off, sets_mcp_table) {
         args.extend(["--config".into(), off.clone()]);
@@ -114,6 +120,9 @@ fn exec_command(
     args.push(model.to_owned());
     let mut set = |setting: String| args.extend(["--config".into(), setting]);
     set(format!("model_reasoning_effort=\"{effort}\""));
+    if guarded_model {
+        set("service_tier=\"default\"".into());
+    }
     set("features.codex_hooks=false".into());
     set("features.hooks=false".into());
     if let Some(isolation) = isolation {
@@ -629,6 +638,8 @@ async fn run(
         _ => None,
     };
     let exec_args = exec_launch_args(&launch_args);
+    goat2_engine_api::service_tier_policy::validate_codex_cli_args(&request.model, &exec_args)
+        .map_err(|e| EngineError::NotAllowed(e.to_string()))?;
 
     // Without a folder of its own it runs behind the fence, when there is one, and sees only an ordinary folder.
     let scratch = match &own_folder {
@@ -654,7 +665,7 @@ async fn run(
         .reasoning_effort
         .as_deref()
         .unwrap_or(DEFAULT_REASONING_EFFORT);
-    let mut attempts = crate::program_fallback::ProgramAttempts::new(&base);
+    let mut attempts = crate::program_fallback::ProgramAttempts::for_a_check(&base);
     let (status, stdout, stderr) = loop {
         let Some(candidate) = attempts.next() else {
             unreachable!("first attempt always exists")

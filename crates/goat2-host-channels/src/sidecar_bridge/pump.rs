@@ -485,79 +485,95 @@ impl SidecarBridge {
                 metadata: Some(metadata),
             };
             let rejected = Some(SidecarDeliveryFailureReason::Rejected);
-            let (state, failure, status, external_id, stop) = match slot.send_message(message).await
-            {
-                Ok(ack) => {
-                    let ack_fields = gate::allowlisted_ack(ack.body.as_ref());
-                    if ack_fields.accepted == Some(false) {
-                        (
-                            SidecarDeliveryReceiptState::Failed,
-                            rejected,
-                            Some(ack.status),
-                            ack_fields.external_message_id,
-                            false,
-                        )
-                    } else {
-                        (
-                            SidecarDeliveryReceiptState::SidecarAccepted,
-                            None,
-                            Some(ack.status),
-                            ack_fields.external_message_id,
-                            false,
-                        )
-                    }
-                }
-                Err(SidecarError::Unauthorized { status }) => {
-                    self.alert_once(
-                        slot_id,
-                        format!("The sidecar refused the bearer token (HTTP {status}). Replies are held until the token is updated."),
-                    );
-                    (
-                        SidecarDeliveryReceiptState::Failed,
-                        Some(SidecarDeliveryFailureReason::Unauthorized),
-                        Some(status),
-                        None,
-                        true,
-                    )
-                }
-                Err(SidecarError::UnexpectedStatus { status, .. })
-                    if (400..500).contains(&status) && !matches!(status, 408 | 425 | 429) =>
-                {
-                    (
-                        SidecarDeliveryReceiptState::Failed,
-                        rejected,
-                        Some(status),
-                        None,
-                        false,
-                    )
-                }
-                // Our own message cannot be sent as it is: retrying the same bytes cannot help.
-                Err(SidecarError::RequestTooLarge { .. } | SidecarError::Serialization(_)) => (
+            let (state, failure, status, external_id, stop) = if let Err(hold) =
+                crate::unified_runtime::check_channel_egress(
+                    "sidecar",
+                    slot_id,
+                    &row.request_id,
+                    &row.text,
+                ) {
+                self.alert_once(slot_id, hold.confirmation_prompt);
+                (
                     SidecarDeliveryReceiptState::Failed,
                     rejected,
                     None,
                     None,
                     false,
-                ),
-                Err(err) if row.attempts.saturating_add(1) >= MAX_SEND_ATTEMPTS => {
-                    tracing::warn!(slot_id = %slot_id, error = %err, "sidecar reply given up after repeated failures");
-                    (
+                )
+            } else {
+                match slot.send_message(message).await {
+                    Ok(ack) => {
+                        let ack_fields = gate::allowlisted_ack(ack.body.as_ref());
+                        if ack_fields.accepted == Some(false) {
+                            (
+                                SidecarDeliveryReceiptState::Failed,
+                                rejected,
+                                Some(ack.status),
+                                ack_fields.external_message_id,
+                                false,
+                            )
+                        } else {
+                            (
+                                SidecarDeliveryReceiptState::SidecarAccepted,
+                                None,
+                                Some(ack.status),
+                                ack_fields.external_message_id,
+                                false,
+                            )
+                        }
+                    }
+                    Err(SidecarError::Unauthorized { status }) => {
+                        self.alert_once(
+                        slot_id,
+                        format!("The sidecar refused the bearer token (HTTP {status}). Replies are held until the token is updated."),
+                    );
+                        (
+                            SidecarDeliveryReceiptState::Failed,
+                            Some(SidecarDeliveryFailureReason::Unauthorized),
+                            Some(status),
+                            None,
+                            true,
+                        )
+                    }
+                    Err(SidecarError::UnexpectedStatus { status, .. })
+                        if (400..500).contains(&status) && !matches!(status, 408 | 425 | 429) =>
+                    {
+                        (
+                            SidecarDeliveryReceiptState::Failed,
+                            rejected,
+                            Some(status),
+                            None,
+                            false,
+                        )
+                    }
+                    // Our own message cannot be sent as it is: retrying the same bytes cannot help.
+                    Err(SidecarError::RequestTooLarge { .. } | SidecarError::Serialization(_)) => (
                         SidecarDeliveryReceiptState::Failed,
                         rejected,
                         None,
                         None,
                         false,
-                    )
-                }
-                Err(err) => {
-                    tracing::debug!(slot_id = %slot_id, error = %err, "sidecar reply send will be retried");
-                    (
-                        SidecarDeliveryReceiptState::PendingSend,
-                        None,
-                        None,
-                        None,
-                        true,
-                    )
+                    ),
+                    Err(err) if row.attempts.saturating_add(1) >= MAX_SEND_ATTEMPTS => {
+                        tracing::warn!(slot_id = %slot_id, error = %err, "sidecar reply given up after repeated failures");
+                        (
+                            SidecarDeliveryReceiptState::Failed,
+                            rejected,
+                            None,
+                            None,
+                            false,
+                        )
+                    }
+                    Err(err) => {
+                        tracing::debug!(slot_id = %slot_id, error = %err, "sidecar reply send will be retried");
+                        (
+                            SidecarDeliveryReceiptState::PendingSend,
+                            None,
+                            None,
+                            None,
+                            true,
+                        )
+                    }
                 }
             };
             let backoff = SEND_RETRY_BASE_MS

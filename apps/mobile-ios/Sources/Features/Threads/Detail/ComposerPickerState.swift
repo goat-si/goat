@@ -28,10 +28,37 @@ public struct ComposerModelTraits: Sendable, Equatable, Hashable {
         self.isDefault = isDefault
     }
 
-    /// Traits implied by `ComposerModelOption` alone: every effort step when it reasons, plus `isDefault`.
+    /// Traits implied by `ComposerModelOption`: descriptor-derived efforts whenever present, falling back to
+    /// legacy effort steps only when a model has no explicit descriptors at all.
     public static func inferred(from model: ComposerModelOption?) -> ComposerModelTraits {
         guard let model else {
             return ComposerModelTraits(effortLevels: [])
+        }
+        if !model.capabilities.effortOptions.isEmpty || model.capabilities.hasExplicitOptionDescriptors {
+            let derived = ComposerModelCapabilitiesResolver.effortLevels(
+                from: model.capabilities, supportsReasoningFallback: false
+            )
+            return ComposerModelTraits(
+                effortLevels: derived.levels,
+                defaultEffort: derived.defaultEffort,
+                isDefault: model.isDefault
+            )
+        }
+        if !model.optionDescriptors.isEmpty {
+            let extracted = ComposerModelCapabilitiesResolver.effortOptions(from: model.optionDescriptors)
+            let caps = ComposerModelCapabilities(
+                effortOptions: extracted.options,
+                defaultEffortID: extracted.defaultID,
+                hasExplicitOptionDescriptors: true
+            )
+            let derived = ComposerModelCapabilitiesResolver.effortLevels(
+                from: caps, supportsReasoningFallback: false
+            )
+            return ComposerModelTraits(
+                effortLevels: derived.levels,
+                defaultEffort: derived.defaultEffort,
+                isDefault: model.isDefault
+            )
         }
         guard model.supportsReasoningEffort else {
             return ComposerModelTraits(effortLevels: [], isDefault: model.isDefault)
@@ -351,13 +378,18 @@ public struct ComposerPickerState: Sendable, Equatable {
         !effortSteps.isEmpty
     }
 
-    /// The model's selectable reasoning steps (from its reasoning descriptor, or legacy traits fallback).
+    /// The model's selectable reasoning steps (from its reasoning descriptor, projected capabilities, or legacy traits).
     public var effortSteps: [ComposerEffortStep] {
         if let effortModel {
             return effortModel.steps
         }
         if hasReasoningDescriptor {
             return []
+        }
+        if let projected = selectedModel?.capabilities.effortOptions, !projected.isEmpty {
+            return projected.map {
+                ComposerEffortStep(id: $0.id, label: $0.label, isDefault: $0.isDefault)
+            }
         }
         return activeTraits.effortLevels.map {
             ComposerEffortStep(
@@ -386,6 +418,20 @@ public struct ComposerPickerState: Sendable, Equatable {
         }
         if hasReasoningDescriptor {
             return nil
+        }
+        if let projected = selectedModel?.capabilities.effortOptions, !projected.isEmpty {
+            let steps = effortSteps
+            if let exact = steps.firstIndex(where: { Self.effortLevel(matchingStep: $0) == config.effort }) {
+                return exact
+            }
+            if let defID = selectedModel?.capabilities.defaultEffortID,
+               let defIdx = steps.firstIndex(where: { $0.id.caseInsensitiveCompare(defID) == .orderedSame }) {
+                return defIdx
+            }
+            if let defIdx = steps.firstIndex(where: \.isDefault) {
+                return defIdx
+            }
+            return steps.count - 1
         }
         let steps = activeTraits.effortLevels
         guard !steps.isEmpty else { return nil }
@@ -486,6 +532,21 @@ public struct ComposerPickerState: Sendable, Equatable {
             return
         }
         guard !hasReasoningDescriptor else { return }
+        if let projected = selectedModel?.capabilities.effortOptions, projected.indices.contains(index) {
+            let step = ComposerEffortStep(id: projected[index].id, label: projected[index].label, isDefault: projected[index].isDefault)
+            if let matched = Self.effortLevel(matchingStep: step) {
+                config.effort = matched
+            }
+            let existingID = config.optionSelections.first(where: {
+                LiveThreadEngineConfig.reasoningOptionIDs.contains($0.id.lowercased())
+            })?.id ?? "reasoningEffort"
+            config.optionSelections.removeAll { LiveThreadEngineConfig.reasoningOptionIDs.contains($0.id.lowercased()) }
+            config.optionSelections.append(ProviderOptionSelection(id: existingID, value: .string(step.id)))
+            if showsPersistentButton && isPersistent {
+                upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(false)))
+            }
+            return
+        }
         let steps = activeTraits.effortLevels
         guard steps.indices.contains(index) else { return }
         setEffort(steps[index])

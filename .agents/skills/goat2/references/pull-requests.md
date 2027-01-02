@@ -1,6 +1,7 @@
 # Pull requests
 
-Rules: `AGENTS.md` "Landing and review (owner 2026-12-07)"; template: `.github/PULL_REQUEST_TEMPLATE.md`.
+Rules: `AGENTS.md` "Review and landing" and [landing speed](../../../../docs/operations/landing-speed.md); template:
+`.github/PULL_REQUEST_TEMPLATE.md`.
 
 1. Fetch `origin/goat2` and branch from it in your own worktree. Keep changes focused; run the focused checks from
    [build and test](build-and-test.md) and record exact commands and results.
@@ -12,7 +13,8 @@ Rules: `AGENTS.md` "Landing and review (owner 2026-12-07)"; template: `.github/P
    preceding line.
 4. Open one final PR against `goat2` and fill every applicable section of the template: Summary, exact Verification
    results with unrun checks, and Checklist. On an open PR there are no review rounds, no review-fix pushes and no
-   `ci:*` labels; fast CI is the merge gate. Fixing a red check or a conflict is pushed to the same PR.
+   `ci:*` labels; `PR Fast Gate` and `Repo Ratchets & Bloat Gate` are the required checks. Fixing a red check or a
+   conflict is pushed to the same PR.
 5. Never rebase or force-push a PR branch. On a conflict, merge `goat2` into the branch once, resolve and push.
 
 ## Screenshots and evidence
@@ -32,12 +34,13 @@ Rules: `AGENTS.md` "Landing and review (owner 2026-12-07)"; template: `.github/P
 
 ## CI slices
 
-PRs run the fast Linux subset by default. Draft PRs run only `Repo Hygiene`, `Detect changed areas` and
-`PR Fast Gate` until marked ready. Maintainer labels opt into slices: `ci:run` (fast checks on a draft),
-`ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:render`, `ci:mobile`, `ci:login`, `ci:mesh`, `ci:full`,
-`ci:windows`. Ready PRs touching Pen or login paths run Pen critical or Login critical automatically. PR slices do
-not certify a release: full CI is dispatched on an exact `goat2` SHA with `scripts/ci-full.sh <sha>`. Do not request
-labels or merge without authorization.
+PRs run the fast subset by default. Draft PRs run only `Repo Hygiene`, `Detect changed areas` and `PR Fast Gate` until
+marked ready. Maintainer labels opt into slices: `ci:run` (fast checks on a draft), `ci:rust-test`, `ci:rust-full`,
+`ci:web`, `ci:macos`, `ci:mobile` and `ci:full`; `ci:train` is for the coordinator's train only. Pen, login and mesh
+have no label: run the affected suites locally ([CI
+routing](../../../../docs/operations/landing-speed.md#ci-routing)). PR slices do not certify a release: full CI is
+dispatched on an exact `goat2` SHA with `scripts/ci-full.sh <sha>`. Do not request labels or merge without
+authorization.
 
 ## Credit
 

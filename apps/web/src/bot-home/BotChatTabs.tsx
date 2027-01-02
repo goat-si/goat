@@ -61,6 +61,15 @@ function waitForComposer(bar: HTMLElement, session: string, request: AbortContro
   };
 }
 
+const OPEN_LIMIT_HOST_ERROR = /^a bot keeps at most (\d+) open chats; close an old chat first$/;
+
+function formatTabError(message: string | undefined, webT: ReturnType<typeof useWebT>): string {
+  if (!message) return webT("app.hostRefused");
+  const openLimit = OPEN_LIMIT_HOST_ERROR.exec(message);
+  if (openLimit?.[1]) return webT("botChatTools.openLimit", { count: Number(openLimit[1]) });
+  return localizeHostError(message);
+}
+
 export function BotChatTabs({ bot, activeThreadId, target, split }: BotChatTabsProps) {
   const client = useClient();
   const machine = target?.machine;
@@ -76,14 +85,21 @@ export function BotChatTabs({ bot, activeThreadId, target, split }: BotChatTabsP
   const colorOf = (threadId: string) => colors[threadKey(threadId, machine)] ?? null;
   const [closedAnchor, setClosedAnchor] = useState<HTMLElement | null>(null);
   const [exporting, setExporting] = useState<BotChatExportTarget | null>(null);
-  // Reopen brings back the last closed chat by itself; the list is for the ones before it.
-  const closedChats = (bot.chatTabs?.filter((tab) => tab.closedAt).length ?? 0) > 1;
+  const hasClosed = hasClosedBotChat(bot);
+  // Show the searchable open + closed chats picker whenever the bot has more than its single session chat (#6599).
+  const hasPastChats = tabs.length > 1 || hasClosed;
+  const atOpenLimit = !canOpenBotChat(bot, cards, machine);
   const bar = useRef<HTMLDivElement | null>(null);
   const pending = useRef<AbortController | null>(null);
+  const selectTab = (threadId: string) => {
+    pending.current?.abort();
+    setError(null);
+    rememberBotChat(chatKey, threadId === bot.sessionThreadId ? null : threadId);
+  };
   const run = async (action: Action) => {
     pending.current?.abort();
     // Only open chats count (#6599): the closed ones are the history, however many there are.
-    if (action.op !== "close" && !canOpenBotChat(bot)) {
+    if (action.op !== "close" && !canOpenBotChat(bot, client.getSnapshot().state.cards, machine)) {
       setError(webT("botChatTools.openLimit", { count: BOT_CHAT_TABS_OPEN_MAX }));
       return;
     }
@@ -99,7 +115,7 @@ export function BotChatTabs({ bot, activeThreadId, target, split }: BotChatTabsP
       .finally(() => setBusy(false));
     if (!r.ok) {
       request?.abort();
-      setError(r.error?.message ? localizeHostError(r.error.message) : webT("app.hostRefused"));
+      setError(formatTabError(r.error?.message, webT));
       return;
     }
     if (machine) poolMainReaderFor(client).refresh();
@@ -111,14 +127,14 @@ export function BotChatTabs({ bot, activeThreadId, target, split }: BotChatTabsP
   };
   const rename = async (threadId: string, title: string) => {
     const r = await client.command({ type: "rename_thread", threadId, title, ...(machine ? { machine } : {}) });
-    if (!r.ok) setError(r.error?.message ? localizeHostError(r.error.message) : webT("app.hostRefused"));
+    if (!r.ok) setError(formatTabError(r.error?.message, webT));
   };
   return (
     <>
       <BotChatTabBar
         tabs={tabs}
         activeThreadId={activeThreadId}
-        canReopen={hasClosedBotChat(bot)}
+        canReopen={hasClosed}
         busy={busy}
         shownTitle={split ? undefined : bot.name}
         labels={{
@@ -127,7 +143,7 @@ export function BotChatTabs({ bot, activeThreadId, target, split }: BotChatTabsP
           close: webT("app.botChatTabs.close"),
           reopen: webT("app.botChatTabs.reopen"),
           rename: webT("app.botChatTabs.rename"),
-          closedChats: webT("botChatTools.closedChats"),
+          closedChats: webT("botChatTools.allChats"),
         }}
         shortcuts={{ newChat: chordOf("botTab.new"), reopen: chordOf("botTab.reopen") }}
         onMount={(node) => {
@@ -137,10 +153,7 @@ export function BotChatTabs({ bot, activeThreadId, target, split }: BotChatTabsP
             bar.current = null;
           };
         }}
-        onSelect={(threadId) => {
-          pending.current?.abort();
-          rememberBotChat(chatKey, threadId === bot.sessionThreadId ? null : threadId);
-        }}
+        onSelect={selectTab}
         onNew={() => void run({ op: "open" })}
         onClose={(threadId) => void run({ op: "close", threadId })}
         onReopen={() => void run({ op: "reopen" })}
@@ -151,13 +164,17 @@ export function BotChatTabs({ bot, activeThreadId, target, split }: BotChatTabsP
         }}
         onColor={(threadId, color) => setBotTabColor(threadKey(threadId, machine), color)}
         onExport={(threadId) => setExporting({ threadId, machine: machine ?? null, botId: bot.botId, botName: bot.name })}
-        onClosedChats={closedChats ? setClosedAnchor : undefined}
+        onClosedChats={hasPastChats ? setClosedAnchor : undefined}
         closedChatsOpen={closedAnchor !== null}
       />
       <BotClosedChatsPicker
         anchor={closedAnchor}
-        chats={closedAnchor ? closedBotChatRows(bot, cards, machine) : []}
+        openChats={closedAnchor ? tabs : []}
+        closedChats={closedAnchor ? closedBotChatRows(bot, cards, machine) : []}
+        activeThreadId={activeThreadId}
+        atOpenLimit={atOpenLimit}
         colorOf={colorOf}
+        onSelect={selectTab}
         onReopen={(threadId) => void run({ op: "reopen", threadId })}
         onDismiss={() => setClosedAnchor(null)}
       />

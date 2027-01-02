@@ -427,6 +427,7 @@ impl OpencodeFactory {
                 Err(detail) => return Ok(external_failure_report(detail)),
             }
         } else {
+            params.launch.get_or_insert_default().is_check = true;
             match select::local(&mut params.launch, params.cwd.as_deref()).await {
                 Ok(found) => found,
                 Err(failure) => return Ok(crate::v1::version_failure(failure)),
@@ -814,6 +815,13 @@ impl EngineFactory for OpencodeFactory {
 
     fn screen_approval_identity(&self) -> bool {
         true
+    }
+
+    async fn checked_program(&self, target: &ProviderTarget) -> Option<PathBuf> {
+        if external(target).is_some() {
+            return None;
+        }
+        select::Cli::from(target.launch.clone().unwrap_or_default()).first_program()
     }
 
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {

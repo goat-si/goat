@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 
 use super::webhook::Intake;
 use super::webhook_dedupe::{Gate, overdue};
-use super::webhook_ledger::{DEFAULT_RETRY_WINDOW_MS, Ledger, Retry, Window};
+use super::webhook_ledger::{DEFAULT_RETRY_WINDOW_MS, Ledger, Miss, Retry, Window};
 use super::*;
 
 use crate::gateway::store::{
@@ -62,6 +62,15 @@ impl Work {
             Self::Deliver(delivery) | Self::GiveUp { delivery, .. } => &delivery.delivery_id,
             Self::Fire { holder, .. } => &holder.delivery_id,
             Self::Drop(id) | Self::Forget(id) => id,
+        }
+    }
+
+    /// Since when it could have run.
+    fn due_at_ms(&self, ledger: &Ledger) -> Option<i64> {
+        match self {
+            Self::Deliver(delivery) => i64::try_from(delivery.received_at_ms).ok(),
+            Self::Fire { key, .. } => ledger.windows().get(key).map(|window| window.due_at_ms),
+            _ => None,
         }
     }
 }
@@ -350,10 +359,17 @@ impl Worker {
                     Ok(Some(minutes)) => i64::from(minutes) * 60_000,
                     _ => DEFAULT_RETRY_WINDOW_MS,
                 };
-                let waiting = matches!(err, ScheduleError::Conflict(_));
+                let now = self.runner.now_ms();
+                let miss = match &err {
+                    ScheduleError::Conflict(_) => Miss::Busy,
+                    ScheduleError::Held(_) => Miss::Held {
+                        since_ms: work.due_at_ms(&ledger).unwrap_or(now),
+                    },
+                    _ => Miss::Failed,
+                };
                 let error = goat2_secret_redaction::redact_text(&err.to_string());
                 let error = clamp_chars(&error, MAX_ERROR_CHARS);
-                ledger.note_failure(work.subject(), &error, waiting, limit, self.runner.now_ms());
+                ledger.note_failure(work.subject(), &error, miss, limit, now);
             }
         }
         (task_id, ledger)
@@ -486,7 +502,7 @@ impl Consumer {
                     ledger.note_failure(
                         &delivery,
                         "the delivery worker stopped unexpectedly",
-                        false,
+                        Miss::Failed,
                         DEFAULT_RETRY_WINDOW_MS,
                         self.worker.runner.now_ms(),
                     );
@@ -673,7 +689,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ledger = Ledger::load(dir.path(), "t");
         let rows = [row("a", 1), row("b", 2)];
-        ledger.note_failure("a", "down", false, DEFAULT_RETRY_WINDOW_MS, 100);
+        ledger.note_failure("a", "down", Miss::Failed, DEFAULT_RETRY_WINDOW_MS, 100);
         let at = ledger.retry("a").unwrap().next_at_ms;
         assert_eq!(next(&rows, &ledger, i64::MAX, 100), format!("at {at}"));
         assert_eq!(next(&rows, &ledger, i64::MAX, at), "deliver a");

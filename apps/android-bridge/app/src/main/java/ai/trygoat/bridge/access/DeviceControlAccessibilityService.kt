@@ -274,6 +274,24 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         return touch.runHeld(start, holdMs.toLong(), path, durationMs.toLong(), fence)
     }
 
+    override suspend fun multiStroke(
+        first: List<Pair<Int, Int>>,
+        second: List<Pair<Int, Int>>,
+        durationMs: Int,
+        fence: TouchFence,
+    ): Boolean {
+        if (first.isEmpty() || second.isEmpty()) return false
+        return touch.runMulti(pathOf(first), pathOf(second), durationMs.toLong(), fence)
+    }
+
+    private fun pathOf(points: List<Pair<Int, Int>>): Path = Path().apply {
+        val head = points.first()
+        moveTo(head.first.toFloat(), head.second.toFloat())
+        for (index in 1 until points.size) {
+            lineTo(points[index].first.toFloat(), points[index].second.toFloat())
+        }
+    }
+
     override fun focusedInput(deadline: PassDeadline): UiNode? {
         deadline.check()
         val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)

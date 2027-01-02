@@ -228,15 +228,9 @@ fn rich_text(blocks: Option<&Value>) -> String {
             break;
         }
     }
-    let mut units = 0;
-    lines
-        .join("\n")
-        .chars()
-        .take_while(|c| {
-            units += c.len_utf16();
-            units <= 8000
-        })
-        .collect()
+    let joined = lines.join("\n");
+    let end = goat2_host_kit::primitives::utf16_prefix_byte_len(&joined, 8000);
+    joined[..end].to_owned()
 }
 /// Mirrors `routeSlackEvent` in `routing.ts`.
 pub fn route_slack_event(

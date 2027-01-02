@@ -53,12 +53,18 @@ impl SlackStreamedText {
 
 /// A request card Slack confirmed: where it is and what it shows (so settling it can clear its
 /// buttons after a restart).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SlackPostedCard {
     pub channel_id: String,
     pub ts: String,
     pub text: String,
     pub question: Option<UserInputQuestion>,
+    /// Authorized Slack approver user ID when an execution approval card was routed to DM.
+    pub approver_user_id: Option<String>,
+    /// Originating shared channel holding the minimal "Waiting for approver confirmation in DM" notice.
+    pub notice_channel_id: Option<String>,
+    /// Message timestamp of the minimal shared-channel notice (settled when the DM card resolves).
+    pub notice_ts: Option<String>,
 }
 
 /// The answer of [SlackConversationStore::claim_card].
@@ -68,7 +74,9 @@ pub enum SlackCardClaim {
     Claimed,
     /// A card was claimed before (by this host before a restart, or a post whose outcome is
     /// unknown): never posted again. `posted` holds it once Slack confirmed it.
-    Held { posted: Option<SlackPostedCard> },
+    Held {
+        posted: Option<Box<SlackPostedCard>>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -313,7 +321,8 @@ impl SlackConversationStore {
         )?;
         let held = tx
             .query_row(
-                "SELECT channel_id, ts, text, question_json FROM slack_cards
+                "SELECT channel_id, ts, text, question_json, approver_user_id, notice_channel_id, notice_ts
+                 FROM slack_cards
                  WHERE thread_id = ?1 AND request_id = ?2",
                 params![thread_id, request_id],
                 |row| {
@@ -322,18 +331,32 @@ impl SlackConversationStore {
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
                     ))
                 },
             )
             .optional()?;
         let claim = match held {
-            Some((Some(channel_id), Some(ts), text, question)) => SlackCardClaim::Held {
-                posted: Some(SlackPostedCard {
+            Some((
+                Some(channel_id),
+                Some(ts),
+                text,
+                question,
+                approver_user_id,
+                notice_channel_id,
+                notice_ts,
+            )) => SlackCardClaim::Held {
+                posted: Some(Box::new(SlackPostedCard {
                     channel_id,
                     ts,
                     text: text.unwrap_or_default(),
                     question: question.map(|q| serde_json::from_str(&q)).transpose()?,
-                }),
+                    approver_user_id,
+                    notice_channel_id,
+                    notice_ts,
+                })),
             },
             Some(_) => SlackCardClaim::Held { posted: None },
             None => {
@@ -360,7 +383,8 @@ impl SlackConversationStore {
         let tx = conn.transaction()?;
         let rows = {
             let mut stmt = tx.prepare(
-                "SELECT request_id, channel_id, ts, text, question_json FROM slack_cards
+                "SELECT request_id, channel_id, ts, text, question_json, approver_user_id, notice_channel_id, notice_ts
+                 FROM slack_cards
                  WHERE thread_id = ?1",
             )?;
             let rows = stmt.query_map(params![thread_id], |row| {
@@ -370,12 +394,17 @@ impl SlackConversationStore {
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
                 ))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
         let mut posted = Vec::new();
-        for (id, channel_id, ts, text, question) in rows {
+        for (id, channel_id, ts, text, question, approver_user_id, notice_channel_id, notice_ts) in
+            rows
+        {
             if open.contains(&id) {
                 continue;
             }
@@ -391,12 +420,70 @@ impl SlackConversationStore {
                     ts,
                     text,
                     question,
+                    approver_user_id,
+                    notice_channel_id,
+                    notice_ts,
                 };
                 posted.push((id, card));
             }
         }
         tx.commit()?;
         Ok(posted)
+    }
+
+    /// Looks up a confirmed posted card and its owning `thread_id` by `request_id` (used to map
+    /// DM approval clicks back to their originating shared-channel conversation across restarts).
+    pub fn card_by_request_id(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<(String, SlackPostedCard)>, SlackConversationError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT thread_id, channel_id, ts, text, question_json, approver_user_id, notice_channel_id, notice_ts
+                 FROM slack_cards
+                 WHERE request_id = ?1 AND channel_id IS NOT NULL AND ts IS NOT NULL
+                 LIMIT 1",
+                params![request_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            thread_id,
+            channel_id,
+            ts,
+            text,
+            question,
+            approver_user_id,
+            notice_channel_id,
+            notice_ts,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        Ok(Some((
+            thread_id,
+            SlackPostedCard {
+                channel_id,
+                ts,
+                text: text.unwrap_or_default(),
+                question: question.map(|q| serde_json::from_str(&q)).transpose()?,
+                approver_user_id,
+                notice_channel_id,
+                notice_ts,
+            },
+        )))
     }
 
     /// Records the card Slack confirmed for a claimed request.
@@ -412,7 +499,9 @@ impl SlackConversationStore {
             .map(serde_json::to_string)
             .transpose()?;
         self.lock().execute(
-            "UPDATE slack_cards SET channel_id = ?3, ts = ?4, text = ?5, question_json = ?6
+            "UPDATE slack_cards
+             SET channel_id = ?3, ts = ?4, text = ?5, question_json = ?6,
+                 approver_user_id = ?7, notice_channel_id = ?8, notice_ts = ?9
              WHERE thread_id = ?1 AND request_id = ?2",
             params![
                 thread_id,
@@ -420,7 +509,10 @@ impl SlackConversationStore {
                 card.channel_id,
                 card.ts,
                 card.text,
-                question
+                question,
+                card.approver_user_id,
+                card.notice_channel_id,
+                card.notice_ts,
             ],
         )?;
         Ok(())
@@ -476,10 +568,27 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             ts TEXT,
             text TEXT,
             question_json TEXT,
+            approver_user_id TEXT,
+            notice_channel_id TEXT,
+            notice_ts TEXT,
             created_at_ms INTEGER NOT NULL,
             PRIMARY KEY (thread_id, request_id)
         );",
-    )
+    )?;
+    for col in ["approver_user_id", "notice_channel_id", "notice_ts"] {
+        let has_col: bool = conn
+            .prepare("PRAGMA table_info(slack_cards)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == col);
+        if !has_col {
+            conn.execute(
+                &format!("ALTER TABLE slack_cards ADD COLUMN {col} TEXT"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 type RowResult = Result<SlackConversation, SlackConversationError>;
@@ -611,7 +720,7 @@ mod tests {
             channel_id: "C0123456789".into(),
             ts: "1700000000.000200".into(),
             text: "Restart the worker?".into(),
-            question: None,
+            ..Default::default()
         };
         store.card_posted("thr_a", "req_posted", &card).unwrap();
         // Outcome unknown: claimed, never confirmed.
@@ -624,7 +733,9 @@ mod tests {
         let store = SlackConversationStore::open(&path).unwrap();
         assert_eq!(
             held(&store, "req_posted", 2_000),
-            SlackCardClaim::Held { posted: Some(card) }
+            SlackCardClaim::Held {
+                posted: Some(Box::new(card))
+            }
         );
         assert_eq!(
             held(&store, "req_unknown", 2_000),

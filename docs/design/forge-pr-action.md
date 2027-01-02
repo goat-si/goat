@@ -52,7 +52,7 @@ Run `cargo test --locked --lib -p goat2-host-ports -p goat2-host-mcp-dispatch -p
 
 > Historical context. Since Forge Track B Step 6B (2026-12-11) the Node forge helper (`apps/forge-helper`) and the `packages/v1/source-control-*` packages this page refers to are gone; every forge provider runs natively in `crates/goat2-host-forge/src/forge/native/`. Their paths below resolve at `82fda87602`.
 
-Status: design, 2026-12-07, lane `goat2_forge_pr_action_mcp`. Owner brief: forge large item L1
+Status: shipped 2026-12-07 (#4218), lane `goat2_forge_pr_action_mcp`. Owner brief: forge large item L1
 (`docs/design/forge-benchmark.md` "Also open: agents cannot change PR state through GOAT 2's MCP").
 
 ## Problem
@@ -90,11 +90,6 @@ Input (`deny_unknown_fields`):
 | Field | Type | Notes |
 |---|---|---|
 | `threadId`, `url`, `repository`, `number` | as `pull_request.read` | Same target rules. |
-
-`merge` and `close` must name their target in the call (`url`, or `repository` and `number`);
-the thread's linked PR is never used for them (review R2 P1). Their approval card is bound to that
-target, and the handler resolves it again from the same arguments with the same pure parser, so
-relinking the thread between approval and dispatch cannot move the write to another PR.
 | `action` | `merge` \| `approve` \| `request_changes` \| `comment` \| `rerun_failed_checks` \| `ready` \| `draft` \| `close` \| `reopen` \| `add_labels` \| `remove_labels` \| `request_reviewers` \| `remove_reviewers` | required |
 | `headSha` | full 40/64 hex | **Required** for `merge`, `approve`, `request_changes`, `rerun_failed_checks`; optional for `comment`; refused elsewhere. Must be the head from `pull_request.read`. |
 | `mergeMethod` | `merge` \| `squash` \| `rebase` | `merge` only; omitted = first method the PR allows with a head pin. |
@@ -102,6 +97,11 @@ relinking the thread between approval and dispatch cannot move the write to anot
 | `labels` | 1..25 names | `add_labels` / `remove_labels` only. |
 | `reviewers` | 1..25 `{id, kind?: user\|team}` | `request_reviewers` / `remove_reviewers` only; on GitHub `id` is a login or team slug. |
 | `clientRequestId` | 1..256 | required |
+
+`merge` and `close` must name their target in the call (`url`, or `repository` and `number`);
+the thread's linked PR is never used for them (review R2 P1). Their approval card is bound to that
+target, and the handler resolves it again from the same arguments with the same pure parser, so
+relinking the thread between approval and dispatch cannot move the write to another PR.
 
 Mapping to the existing host methods (pure function `plan_pull_request_action` in
 `goat2-host-ports`, unit-tested):
