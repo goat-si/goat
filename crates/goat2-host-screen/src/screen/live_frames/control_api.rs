@@ -42,7 +42,6 @@ impl BrowserLiveFramesHub {
         key: (String, String),
         thread_id: ThreadId,
         tab_id: String,
-        delay_ms: u64,
         expected_turn: u64,
         expected_deadline: u64,
     ) {
@@ -51,7 +50,6 @@ impl BrowserLiveFramesHub {
             key,
             thread_id,
             tab_id,
-            delay_ms,
             expected_turn,
             expected_deadline,
         );

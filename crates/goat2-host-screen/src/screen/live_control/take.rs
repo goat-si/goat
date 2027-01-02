@@ -216,14 +216,11 @@ impl LiveControlTable {
                     },
                 );
                 if let Some(until) = take_outcome.decay_until_ms {
-                    let now = hub.cobrowsing().now_ms();
-                    let delay = until.saturating_sub(now).max(50);
                     self.schedule_decay_check(
                         hub,
                         key.clone(),
                         thread_id.clone(),
                         tab_ref.tab_id.as_str().to_owned(),
-                        delay,
                         take_outcome.turn,
                         until,
                     );

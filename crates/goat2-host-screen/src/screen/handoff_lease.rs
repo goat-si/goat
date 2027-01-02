@@ -571,12 +571,10 @@ impl RoutingTabPort {
             } else if let Some(cobrowsing) = self.cobrowsing()
                 && let Some((turn, until)) = cobrowsing.clear_explicit_handover(thread, tab_id)
             {
-                let delay = until.saturating_sub(cobrowsing.now_ms()).max(50);
                 frames.control_schedule_decay(
                     (thread.as_str().to_owned(), tab_id.to_owned()),
                     thread.clone(),
                     tab_id.to_owned(),
-                    delay,
                     turn,
                     until,
                 );

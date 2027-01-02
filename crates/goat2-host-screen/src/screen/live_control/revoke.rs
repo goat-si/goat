@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRef};
+use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRef, ScreenTabRequest};
 use goat2_contracts::{LiveViewControlState, LiveViewController, PreviewFrameSurface, ThreadId};
+use tokio::time::Instant;
 
 use super::{ControlLease, LiveControlTable, PendingReleasesMap, TabControlKey};
 use crate::screen::live_frames::BrowserLiveFramesHub;

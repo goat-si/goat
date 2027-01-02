@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 #[cfg(test)]
-use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabOutcome, ScreenTabRefusalReason};
-use goat2_contracts::screen_relay::{ScreenTabRef, ScreenTabRequest};
+use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRefusalReason};
+use goat2_contracts::screen_relay::{ScreenTabOutcome, ScreenTabRef, ScreenTabRequest};
 use goat2_contracts::{LiveViewControlState, LiveViewRemoteState, LiveViewRemoteViewer, ThreadId};
 #[cfg(test)]
 use goat2_contracts::{LiveViewController, LiveViewInputEvent, LiveViewMouseAction};
@@ -24,7 +24,6 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::live_frames::BrowserLiveFramesHub;
-#[cfg(test)]
 use super::relay::TabSend;
 
 const CONTROL_OP_DEADLINE: Duration = Duration::from_secs(3);
@@ -287,7 +286,6 @@ impl LiveControlTable {
         key: TabControlKey,
         thread_id: ThreadId,
         tab_id: String,
-        delay_ms: u64,
         expected_turn: u64,
         expected_deadline: u64,
     ) {
@@ -295,6 +293,9 @@ impl LiveControlTable {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        let delay_ms = expected_deadline
+            .saturating_sub(hub.cobrowsing().now_ms())
+            .max(50);
         let weak = Arc::downgrade(hub);
         let key_clone = key.clone();
         let handle = runtime.spawn(async move {
@@ -336,10 +337,8 @@ impl LiveControlTable {
                                 crate::screen::cobrowsing::HumanInputEvent::UserDialogOpened,
                             );
                             if let Some(until) = out.decay_until_ms {
-                                let next_ms =
-                                    until.saturating_sub(hub.cobrowsing().now_ms()).max(50);
                                 hub.control_schedule_decay(
-                                    key_clone, thread_id, tab_id, next_ms, out.turn, until,
+                                    key_clone, thread_id, tab_id, out.turn, until,
                                 );
                             }
                             return;
@@ -350,10 +349,8 @@ impl LiveControlTable {
                                 crate::screen::cobrowsing::HumanInputEvent::UserDialogClosed,
                             );
                             if let Some(until) = out.decay_until_ms {
-                                let next_ms =
-                                    until.saturating_sub(hub.cobrowsing().now_ms()).max(50);
                                 hub.control_schedule_decay(
-                                    key_clone, thread_id, tab_id, next_ms, out.turn, until,
+                                    key_clone, thread_id, tab_id, out.turn, until,
                                 );
                             }
                             return;
@@ -371,18 +368,11 @@ impl LiveControlTable {
                     hub.yield_tab_control(&thread_id, &tab_id);
                 }
                 crate::screen::cobrowsing::DecayExpiryOutcome::Reschedule {
-                    delay_ms,
                     turn,
                     deadline_ms,
+                    ..
                 } => {
-                    hub.control_schedule_decay(
-                        key_clone,
-                        thread_id,
-                        tab_id,
-                        delay_ms,
-                        turn,
-                        deadline_ms,
-                    );
+                    hub.control_schedule_decay(key_clone, thread_id, tab_id, turn, deadline_ms);
                 }
                 crate::screen::cobrowsing::DecayExpiryOutcome::NoOp => {}
             }
