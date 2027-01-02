@@ -1667,8 +1667,106 @@
       ]
     },
     {
-      "input": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}",
-      "output": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}"
+      "inputParts": [
+        "{\"pem\":\"-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\\nVersion: 1\",\"status\":\"ok\",\"id\":5}"
+      ],
+      "output": "{\"pem\":\"[REDACTED]\",\"status\":\"ok\",\"id\":5}"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: foo -- bar\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Comment: foo -- bar  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== short== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: my key--\nComment: test key -\nComment: GPGTools - https://gpgtools.org\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Comment: GPGTools - https://gpgtools.org  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== short== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: Alice's key [prod] {b} a | b clé José\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Comment: Alice's key [prod] {b} a | b clé José  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== short== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: the \"main\" key\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Comment: the \"main\" key  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== short== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "{\"pem\":\"-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\\nComment: \\\"main\\\"\\n\\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----\"}"
+      ],
+      "output": "{\"pem\":\"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"max_tokens\": 4096, \"min_tokens\": 16, \"max_new_tokens\": 256, \"max_tokens_to_sample\": 512, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"text_tokens\": 300, \"context_window_tokens\": 128000, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}",
+      "output": "{\"max_tokens\": 4096, \"min_tokens\": 16, \"max_new_tokens\": 256, \"max_tokens_to_sample\": 512, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"text_tokens\": 300, \"context_window_tokens\": 128000, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}"
     },
     {
       "input": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"access_token\": \"tok-secret-123\", \"refresh_token\": \"ref-456\", \"otp\": 123456, \"cvv\": 999}",
@@ -1683,8 +1781,8 @@
       "output": "{\"max_tokens\": \"[REDACTED]\"}"
     },
     {
-      "input": "{\"mfa_token\": 482913, \"verification_token\": 123456, \"sms_token\": 654321, \"2fa_token\": 111222, \"reset_token\": 333444, \"login_token\": 555666, \"auth_token\": 777888, \"access_token\": 999000, \"refresh_token\": 102030, \"bot_token\": 405060}",
-      "output": "{\"mfa_token\": \"[REDACTED]\", \"verification_token\": \"[REDACTED]\", \"sms_token\": \"[REDACTED]\", \"2fa_token\": \"[REDACTED]\", \"reset_token\": \"[REDACTED]\", \"login_token\": \"[REDACTED]\", \"auth_token\": \"[REDACTED]\", \"access_token\": \"[REDACTED]\", \"refresh_token\": \"[REDACTED]\", \"bot_token\": \"[REDACTED]\"}"
+      "input": "{\"mfa_token\": 482913, \"verification_token\": 123456, \"sms_token\": 654321, \"2fa_token\": 111222, \"reset_token\": 333444, \"login_token\": 555666, \"auth_token\": 777888, \"access_token\": 999000, \"refresh_token\": 102030, \"bot_token\": 405060, \"admin_token\": 482913, \"adminToken\": 123456, \"sysadmin_token\": 654321, \"input_token\": 111222, \"context_token\": 333444}",
+      "output": "{\"mfa_token\": \"[REDACTED]\", \"verification_token\": \"[REDACTED]\", \"sms_token\": \"[REDACTED]\", \"2fa_token\": \"[REDACTED]\", \"reset_token\": \"[REDACTED]\", \"login_token\": \"[REDACTED]\", \"auth_token\": \"[REDACTED]\", \"access_token\": \"[REDACTED]\", \"refresh_token\": \"[REDACTED]\", \"bot_token\": \"[REDACTED]\", \"admin_token\": \"[REDACTED]\", \"adminToken\": \"[REDACTED]\", \"sysadmin_token\": \"[REDACTED]\", \"input_token\": \"[REDACTED]\", \"context_token\": \"[REDACTED]\"}"
     },
     {
       "input": "postgres://db_admin:p,a;s&s(1)@db.internal:5432/prod",

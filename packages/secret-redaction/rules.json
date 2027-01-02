@@ -34,7 +34,7 @@
     "flags": "i"
   },
   "exemptNumericTokenName": {
-    "pattern": "^tokens$|(?:^|[^a-z])n[-_]?tokens$|(?:max|min|used|input|output|prompt|completion|cached|total|remaining|available|context|budget|reasoning|thinking|num|billable|audio|image|processed|prediction)[-_]?tokens?$|tokens?[-_]?(?:count|counts|limit|limits|budget|usage|size|bytes|len|length|window|rate|price|cost|used|remaining|per[-_]?(?:sec|second|min|minute|turn|request)|tps|tpm)$",
+    "pattern": "^tokens$|(?:^|[^a-z])(?:n|min)[-_]?tokens$|(?:max|used|input|output|prompt|completion|cached|total|remaining|available|context|budget|reasoning|thinking|num|billable|audio|image|text|new|window|processed|prediction)[-_]?tokens$|tokens?[-_]?(?:count|counts|limit|limits|budget|usage|size|bytes|len|length|window|rate|price|cost|used|remaining|to[-_]?sample|per[-_]?(?:sec|second|min|minute|turn|request)|tps|tpm)$",
     "flags": "i"
   },
   "text": [
@@ -184,7 +184,7 @@
     {
       "id": "pem-private-key-block",
       "kind": "regex",
-      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n \\t])+(?:[A-Za-z0-9+/=:,._()@<>!?;&*#$%~^]+(?:-[A-Za-z0-9+/=:,._()@<>!?;&*#$%~^]+)*))*(?:\\\\r\\\\n|\\\\n|[\\r\\n \\t])+-----END (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----",
+      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:\\\\r\\\\n|\\\\n|[\\r\\n \\t])(?:[^\"\\\\-]|\\\\[^-]|\"[^,}\\]:\\\\-]|-{1,4}(?:[^\"\\\\-]|\\\\[^-]|\"[^,}\\]:\\\\-]))*-----END (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----",
       "flags": "",
       "keep": [],
       "separator": ""
@@ -192,7 +192,7 @@
     {
       "id": "pem-private-key-header",
       "kind": "regex",
-      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]*)+(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[^-\\r\\n\\\\]*(?:-[^-\\r\\n\\\\]+)*|[ \\t]+(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[ \\t]*[A-Za-z0-9+/=,._()@<>!?;&*#$%~^]+(?:-[A-Za-z0-9+/=,._()@<>!?;&*#$%~^]+)*|(?:[ \\t]*(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]{0,16})+|[ \\t]+)[A-Za-z0-9+/=]{32,})*",
+      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]*)+(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[^\"\\r\\n\\\\-]*(?:-[^\"\\r\\n\\\\-]+)*|[ \\t]+(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[ \\t]*[A-Za-z0-9+/=,._()@<>!?;&*#$%~^]+(?:-[A-Za-z0-9+/=,._()@<>!?;&*#$%~^]+)*|(?:[ \\t]*(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]{0,16})+|[ \\t]+)[A-Za-z0-9+/=]{32,})*",
       "flags": "",
       "keep": [],
       "separator": ""
