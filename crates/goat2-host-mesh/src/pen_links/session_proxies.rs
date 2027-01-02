@@ -316,6 +316,7 @@ mod tests {
             }
         };
         let incoming = StoppedAwayDelta {
+            epoch: 1,
             since_seq: 0,
             latest_seq: 2,
             truncated: false,

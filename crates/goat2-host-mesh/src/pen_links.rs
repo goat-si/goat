@@ -915,8 +915,7 @@ impl PenLinks {
             pool.conns.remove(pen_node_id)
         };
         if let Some(conn) = removed.as_ref() {
-            self.session_proxies
-                .remove_proxy_if_generation_le(&format!("mux:{pen_node_id}"), conn.member_gen);
+            self.remove_active_session_proxy(&format!("mux:{pen_node_id}:{}", conn.member_gen));
         }
         removed.is_some()
     }

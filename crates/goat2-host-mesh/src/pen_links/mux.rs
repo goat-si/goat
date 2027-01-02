@@ -20,7 +20,7 @@ impl PenLinks {
             && !self.session_proxies.is_host_blocked(device_id)
             && self
                 .session_proxies
-                .proxy(&format!("mux:{pen_node_id}"))
+                .proxy(&format!("mux:{pen_node_id}:{member_gen}"))
                 .is_none_or(|p| p.state.is_active())
             && pool.active_members.get(pen_node_id).copied() == Some(member_gen)
             && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
@@ -162,18 +162,23 @@ impl PenLinks {
         let seq = self.next_activity_seq();
         let conn = MuxPeerConn::from_socket(socket, hello, member_gen, seq);
         let focus_nodes = self.focus_pen_nodes();
-        let proxy =
-            self.register_active_session_proxy(format!("mux:{pen_node_id}"), device_id, member_gen);
-        if !proxy.state.is_active() {
-            drop(conn);
-            return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
-        }
         let mut evicted_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
         {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
             if !self.mux_member_authorized_locked(&pool, pen_node_id, device_id, member_gen)
                 || pool.peer_gen.get(pen_node_id).copied().unwrap_or(0) != gen_before
             {
+                drop(pool);
+                drop(conn);
+                return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+            }
+            let pairing_gen = self.session_proxies.current_pairing_generation(device_id);
+            let proxy = self.register_active_session_proxy(
+                format!("mux:{pen_node_id}:{member_gen}"),
+                device_id,
+                pairing_gen,
+            );
+            if !proxy.state.is_active() {
                 drop(pool);
                 drop(conn);
                 return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));

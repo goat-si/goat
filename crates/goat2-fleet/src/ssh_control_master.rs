@@ -85,12 +85,16 @@ pub enum MasterOpenOutcome {
     Opened,
 }
 
-/// Whether `path` fits inside `sockaddr_un::sun_path` with OpenSSH's 17-byte rename reserve.
+/// Whether `path` fits inside `sockaddr_un::sun_path` with OpenSSH's 17-byte rename reserve,
+/// is valid UTF-8, and contains no control characters or unexpanded OpenSSH `%` tokens.
 pub fn control_path_fits(path: &Path) -> bool {
-    let raw = path.as_os_str().to_string_lossy();
+    let Some(raw) = path.to_str() else {
+        return false;
+    };
     !raw.is_empty()
+        && !raw.contains('%')
         && !raw.chars().any(char::is_control)
-        && path.as_os_str().len() + OPENSSH_TEMP_RESERVE < CONTROL_PATH_SUN_BUDGET
+        && raw.len() + OPENSSH_TEMP_RESERVE < CONTROL_PATH_SUN_BUDGET
 }
 
 fn is_safe_ssh_token(value: &str) -> bool {
@@ -503,31 +507,27 @@ pub fn control_master_open_args(
         return Err(SshControlError::InvalidTarget);
     }
     let timeout = clamp_connect_timeout(connect_timeout_secs);
-    Ok(vec![
-        "-M".to_owned(),
-        "-N".to_owned(),
-        "-f".to_owned(),
-        "-o".to_owned(),
-        "BatchMode=yes".to_owned(),
-        "-o".to_owned(),
-        "ControlMaster=auto".to_owned(),
-        "-o".to_owned(),
-        format!("ControlPersist={persist}"),
-        "-o".to_owned(),
-        format!("ConnectTimeout={timeout}"),
-        "-o".to_owned(),
-        "ForwardAgent=no".to_owned(),
-        "-o".to_owned(),
-        "ForwardX11=no".to_owned(),
-        "-o".to_owned(),
-        "ClearAllForwardings=yes".to_owned(),
-        "-o".to_owned(),
-        "PermitLocalCommand=no".to_owned(),
-        "-S".to_owned(),
-        control_path.display().to_string(),
-        "--".to_owned(),
-        target.to_owned(),
-    ])
+    let sock = control_path
+        .to_str()
+        .ok_or(SshControlError::InvalidControlPath)?;
+    let mut args = vec!["-M".to_owned(), "-N".to_owned(), "-f".to_owned()];
+    let persist_opt = format!("ControlPersist={persist}");
+    let timeout_opt = format!("ConnectTimeout={timeout}");
+    for opt in [
+        "BatchMode=yes",
+        "ControlMaster=auto",
+        persist_opt.as_str(),
+        timeout_opt.as_str(),
+        "ForwardAgent=no",
+        "ForwardX11=no",
+        "ClearAllForwardings=yes",
+        "PermitLocalCommand=no",
+    ] {
+        args.push("-o".to_owned());
+        args.push(opt.to_owned());
+    }
+    args.extend(["-S", sock, "--", target].into_iter().map(str::to_owned));
+    Ok(args)
 }
 
 /// Fixed non-shell argv for probing whether a ControlMaster already serves `control_path`.
@@ -541,16 +541,22 @@ pub fn control_master_check_args(
     if !control_path_fits(control_path) {
         return Err(SshControlError::ControlPathTooLong);
     }
-    Ok(vec![
-        "-O".to_owned(),
-        "check".to_owned(),
-        "-o".to_owned(),
-        "BatchMode=yes".to_owned(),
-        "-S".to_owned(),
-        control_path.display().to_string(),
-        "--".to_owned(),
-        target.to_owned(),
-    ])
+    let sock = control_path
+        .to_str()
+        .ok_or(SshControlError::InvalidControlPath)?;
+    Ok([
+        "-O",
+        "check",
+        "-o",
+        "BatchMode=yes",
+        "-S",
+        sock,
+        "--",
+        target,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect())
 }
 
 /// Spawn `ssh` with scrubbed host runtime env under the workspace spawn lock.
@@ -740,8 +746,10 @@ impl ControlMasterCoordinator {
         if let Some(expected) = expected_binding {
             validate_master_binding(expected, &resolved)?;
             if let Some(want_cp) = &expected.control_path {
-                let requested = control_path.to_string_lossy();
-                if requested != *want_cp {
+                let Some(requested) = control_path.to_str() else {
+                    return Err(SshControlError::InvalidControlPath);
+                };
+                if requested != want_cp {
                     return Err(SshControlError::EndpointMismatch(format!(
                         "requested controlpath {requested} != {want_cp}"
                     )));
@@ -918,30 +926,17 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            resolve_connect_timeout_for_host(home.path(), "prod-web", DEFAULT_CONNECT_TIMEOUT_SECS),
-            25
-        );
-        assert_eq!(
-            resolve_connect_timeout_for_host(
-                home.path(),
-                "prod-bastion",
-                DEFAULT_CONNECT_TIMEOUT_SECS
-            ),
-            7
-        );
-        assert_eq!(
-            resolve_connect_timeout_for_host(home.path(), "slow-box", DEFAULT_CONNECT_TIMEOUT_SECS),
-            45
-        );
-        assert_eq!(
-            resolve_connect_timeout_for_host(
-                home.path(),
-                "other-box",
-                DEFAULT_CONNECT_TIMEOUT_SECS
-            ),
-            18
-        );
+        for (host, want) in [
+            ("prod-web", 25),
+            ("prod-bastion", 7),
+            ("slow-box", 45),
+            ("other-box", 18),
+        ] {
+            assert_eq!(
+                resolve_connect_timeout_for_host(home.path(), host, DEFAULT_CONNECT_TIMEOUT_SECS),
+                want
+            );
+        }
         assert_eq!(
             parse_ssh_g_connect_timeout("hostname foo\nconnecttimeout 33\n"),
             Some(33)
@@ -977,6 +972,10 @@ mod tests {
         let long_path = PathBuf::from(format!("/tmp/{}", "a".repeat(95)));
         assert!(matches!(
             control_master_open_args(&long_path, "fleet-1", 10, None),
+            Err(SshControlError::ControlPathTooLong)
+        ));
+        assert!(matches!(
+            control_master_open_args(Path::new("/tmp/cm-%h.sock"), "fleet-1", 10, None),
             Err(SshControlError::ControlPathTooLong)
         ));
     }

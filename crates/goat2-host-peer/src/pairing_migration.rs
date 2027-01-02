@@ -85,6 +85,10 @@ pub struct StoppedRemoteResource {
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoppedAwayDelta {
+    /// Monotonic incarnation epoch of the producer; advances on restart/re-pair so returning
+    /// clients distinguish a sequence reset from a delayed stale response.
+    #[serde(default)]
+    pub epoch: u64,
     pub since_seq: u64,
     pub latest_seq: u64,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -101,9 +105,11 @@ fn is_false(v: &bool) -> bool {
 struct TrackerState {
     hosts: BTreeMap<String, HostTrustStatus>,
     proxies: BTreeMap<String, ActiveSessionProxy>,
+    stopped_epoch: u64,
     stopped_seq: u64,
     stopped_log: VecDeque<StoppedRemoteResource>,
-    client_cursors: BTreeMap<String, u64>,
+    /// Per-host acknowledged `(epoch, cursor)` for returning-client delta ingestion.
+    client_cursors: BTreeMap<String, (u64, u64)>,
 }
 
 /// Tracks paired-host generations, active session proxies, revocation/forget blocks, and
@@ -115,7 +121,24 @@ pub struct SessionProxyTracker {
 
 impl SessionProxyTracker {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_epoch(1)
+    }
+
+    pub fn with_epoch(epoch: u64) -> Self {
+        Self {
+            state: Mutex::new(TrackerState {
+                stopped_epoch: epoch.max(1),
+                ..TrackerState::default()
+            }),
+        }
+    }
+
+    /// Current pairing generation for `host_id`, or `1` if not yet paired.
+    pub fn current_pairing_generation(&self, host_id: &str) -> u64 {
+        match self.lock().hosts.get(host_id).copied() {
+            Some(HostTrustStatus::Paired { generation }) => generation,
+            _ => 1,
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, TrackerState> {
@@ -151,21 +174,6 @@ impl SessionProxyTracker {
             self.lock().hosts.get(host_id),
             Some(HostTrustStatus::Revoked { .. } | HostTrustStatus::Forgotten { .. })
         )
-    }
-
-    /// Remove a proxy only if its tracked pairing generation is at most `max_generation`, so
-    /// closing a superseded transport never deletes a proxy already migrated to a newer generation.
-    pub fn remove_proxy_if_generation_le(
-        &self,
-        proxy_id: &str,
-        max_generation: u64,
-    ) -> Option<ActiveSessionProxy> {
-        let mut st = self.lock();
-        let should_remove = st
-            .proxies
-            .get(proxy_id)
-            .is_some_and(|p| p.pairing_generation <= max_generation);
-        should_remove.then(|| st.proxies.remove(proxy_id)).flatten()
     }
 
     /// Current trust status of `host_id`.
@@ -399,25 +407,34 @@ impl SessionProxyTracker {
         self.lock().stopped_seq
     }
 
-    /// Last acknowledged stopped-while-away cursor received from remote `host_id`.
+    /// Last acknowledged stopped-while-away sequence cursor received from remote `host_id`.
     pub fn client_stopped_cursor(&self, host_id: &str) -> u64 {
         self.lock()
             .client_cursors
             .get(host_id)
-            .copied()
-            .unwrap_or(0)
+            .map_or(0, |(_, seq)| *seq)
     }
 
-    /// Ingest a returning-client `StoppedAwayDelta` received over mux from `host_id`, advancing
-    /// the host cursor monotonically (and recovering when the remote sequence resets after restart
-    /// or truncation) while recording newly stopped remote sessions and terminals.
+    /// Ingest a returning-client `StoppedAwayDelta` received over mux from `host_id`.
+    /// Discards superseded/delayed responses from an older `(epoch, cursor)` and recovers cleanly
+    /// when a remote host restarts into a higher `epoch` or signals `truncated`.
     pub fn ingest_remote_stopped_delta(&self, host_id: &str, delta: &StoppedAwayDelta) -> usize {
         let mut st = self.lock();
-        let prev = st.client_cursors.get(host_id).copied().unwrap_or(0);
-        let effective_prev = if delta.truncated || delta.latest_seq < prev {
+        let (cur_epoch, cur_seq) = st.client_cursors.get(host_id).copied().unwrap_or((0, 0));
+        if delta.epoch < cur_epoch {
+            return 0;
+        }
+        let new_epoch = delta.epoch > cur_epoch;
+        let max_seen = delta
+            .latest_seq
+            .max(delta.stopped.iter().map(|e| e.seq).max().unwrap_or(0));
+        if !new_epoch && !delta.truncated && max_seen < cur_seq {
+            return 0;
+        }
+        let effective_prev = if new_epoch || delta.truncated {
             0
         } else {
-            prev
+            cur_seq
         };
         let mut added = 0usize;
         for entry in &delta.stopped {
@@ -439,15 +456,15 @@ impl SessionProxyTracker {
             });
             added += 1;
         }
-        let max_seen = delta
-            .latest_seq
-            .max(delta.stopped.iter().map(|e| e.seq).max().unwrap_or(0));
-        let next_cursor = effective_prev.max(max_seen);
-        st.client_cursors.insert(host_id.to_owned(), next_cursor);
+        let next_seq = effective_prev.max(max_seen);
+        st.client_cursors
+            .insert(host_id.to_owned(), (delta.epoch, next_seq));
         added
     }
 
     /// Build the returning-client delta of remote sessions and terminals stopped after `since_seq`.
+    /// When `since_seq > latest_seq` (producer restarted with a fresh sequence), replays all
+    /// retained entries from `0` and marks `truncated = true` so no post-restart stops are skipped.
     pub fn stopped_away_delta(
         &self,
         since_seq: u64,
@@ -455,19 +472,23 @@ impl SessionProxyTracker {
     ) -> StoppedAwayDelta {
         let st = self.lock();
         let latest_seq = st.stopped_seq;
-        let truncated = st
-            .stopped_log
-            .front()
-            .is_some_and(|oldest| oldest.seq > since_seq.saturating_add(1));
+        let reset = since_seq > latest_seq;
+        let effective_since = if reset { 0 } else { since_seq };
+        let truncated = reset
+            || st
+                .stopped_log
+                .front()
+                .is_some_and(|oldest| oldest.seq > effective_since.saturating_add(1));
         let stopped = st
             .stopped_log
             .iter()
             .filter(|entry| {
-                entry.seq > since_seq && host_filter.is_none_or(|host| entry.host_id == host)
+                entry.seq > effective_since && host_filter.is_none_or(|host| entry.host_id == host)
             })
             .cloned()
             .collect();
         StoppedAwayDelta {
+            epoch: st.stopped_epoch,
             since_seq,
             latest_seq,
             truncated,
@@ -603,5 +624,23 @@ mod tests {
         let host_a_only = tracker.stopped_away_delta(client_cursor, Some("host-a"));
         assert_eq!(host_a_only.stopped.len(), 1);
         assert_eq!(host_a_only.stopped[0].resource_id, "term-9");
+
+        // Producer restart (since_seq > latest_seq) replays from 0 and flags truncated; delayed
+        // responses from an older epoch or lower sequence never roll back the client cursor.
+        let restarted = SessionProxyTracker::with_epoch(2);
+        restarted.record_stopped_remote(StoppedResourceKind::Session, "host-a", "s-post", 20, None);
+        let reset_delta = restarted.stopped_away_delta(10, Some("host-a"));
+        assert!(reset_delta.truncated);
+        assert_eq!(reset_delta.stopped.len(), 1);
+        assert_eq!(
+            tracker.ingest_remote_stopped_delta("host-a", &reset_delta),
+            1
+        );
+        assert_eq!(tracker.client_stopped_cursor("host-a"), 1);
+        assert_eq!(
+            tracker.ingest_remote_stopped_delta("host-a", &host_a_only),
+            0
+        );
+        assert_eq!(tracker.client_stopped_cursor("host-a"), 1);
     }
 }
