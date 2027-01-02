@@ -9,6 +9,7 @@ async fn revalidates_rebound_host_after_relative_redirect() {
     let result = follow(
         "https://example.org/file",
         &[],
+        |_| Ok(()),
         |name| {
             assert_eq!(name, "example.org");
             let ip = if lookups.replace(lookups.get() + 1) == 0 {
@@ -57,6 +58,7 @@ async fn literal_redirect_is_validated_without_a_dns_lookup() {
     let result = follow(
         "http://8.8.8.8/a",
         &[],
+        |_| Ok(()),
         |_| std::future::ready(Err(FetchError::Resolution)),
         |_, _| {
             sent.set(sent.get() + 1);
@@ -66,4 +68,70 @@ async fn literal_redirect_is_validated_without_a_dns_lookup() {
     .await;
     assert!(matches!(result, Err(FetchError::ForbiddenAddress)));
     assert_eq!(sent.get(), 1);
+}
+
+/// A redirect is held to the same list as the first address, before anything is looked up for it.
+#[tokio::test]
+async fn every_hop_has_to_be_on_the_list() {
+    const HOSTS: [&str; 2] = ["github.com", "release-assets.githubusercontent.com"];
+    let hosts_asked = async |start: &str, location: &str| {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let done = follow(
+            start,
+            &[],
+            |url| https_allowed(url, &HOSTS),
+            |name| {
+                asked.borrow_mut().push(name);
+                std::future::ready(Ok(vec!["8.8.8.8".parse::<IpAddr>().unwrap()]))
+            },
+            |url, _| {
+                let first = url.host_str() == Some("github.com");
+                let to = location.to_owned();
+                std::future::ready(Ok(if first {
+                    Hop::Redirect(to)
+                } else {
+                    Hop::Done(())
+                }))
+            },
+        )
+        .await;
+        (done.is_ok(), asked.into_inner())
+    };
+    let start = "https://github.com/goat-si/app/releases/download/v1/app.zip";
+    let (reached, asked) = hosts_asked(
+        start,
+        "https://release-assets.githubusercontent.com/1?sig=x",
+    )
+    .await;
+    assert!(reached && asked == HOSTS);
+    for elsewhere in [
+        "http://release-assets.githubusercontent.com/1",
+        "https://release-assets.githubusercontent.com:8443/1",
+        "https://release-assets.githubusercontent.com.evil.example/1",
+        "https://evil.release-assets.githubusercontent.com/1",
+        "https://release-assets.githubusercontent.com./1",
+        "https://user@release-assets.githubusercontent.com/1",
+        "https://8.8.8.8/1",
+        "https://[2001:4860:4860::8888]/1",
+        "//raw.githubusercontent.com/1",
+    ] {
+        let (reached, asked) = hosts_asked(start, elsewhere).await;
+        assert!(!reached && asked == ["github.com"], "{elsewhere}");
+        let (reached, asked) = hosts_asked(elsewhere, "").await;
+        assert!(!reached && asked.is_empty(), "{elsewhere}");
+    }
+}
+
+#[test]
+fn a_public_fetch_takes_no_credential() {
+    for name in [
+        "authorization",
+        "Cookie",
+        "proxy-authorization",
+        "HOST",
+        "a b",
+    ] {
+        let refused = public_headers(&[(name, "x")]);
+        assert!(matches!(refused, Err(FetchError::InvalidHeader)), "{name}");
+    }
 }

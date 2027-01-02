@@ -19,6 +19,7 @@ pub mod backoff;
 pub mod build_info;
 pub mod cancel;
 pub mod channel_ssrf;
+pub mod checksums;
 pub mod chromium;
 pub mod pinned_fetch;
 pub mod workspace_policy;

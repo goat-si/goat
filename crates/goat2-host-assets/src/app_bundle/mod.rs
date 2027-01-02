@@ -6,7 +6,7 @@ mod collect;
 pub mod document;
 mod folder;
 
-pub use archive::{pack, unpack};
+pub use archive::{pack, unpack, unpack_release};
 pub use collect::Unpacked;
 pub use document::{AppPage, app_page, check_page};
 pub use folder::{read_folder, write_folder};

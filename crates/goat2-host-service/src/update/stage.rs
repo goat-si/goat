@@ -1,5 +1,6 @@
 //! Verified unpacking of a release archive into a private staging directory.
 use super::*;
+use goat2_host_kit::checksums::{expected_checksum_from_sums, validate_sha256_hex};
 
 /// A private staging directory on the destination filesystem; removed on drop.
 #[derive(Debug)]
@@ -36,31 +37,6 @@ pub(super) fn digest(path: &Path) -> Result<String, String> {
         h.update(&buf[..n]);
     }
     Ok(format!("{:x}", h.finalize()))
-}
-
-pub(super) fn expected_checksum_from_sums(archive: &Path, sums: &str) -> Result<String, String> {
-    let name = archive
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or("archive name is not UTF-8")?;
-    let matches: Vec<_> = sums
-        .lines()
-        .filter_map(|line| {
-            let (hash, name_in_sums) = line.split_once(char::is_whitespace)?;
-            (name_in_sums.trim().trim_start_matches('*') == name).then_some(hash)
-        })
-        .collect();
-    if matches.len() != 1 {
-        return Err("missing or duplicate checksum".into());
-    }
-    validate_sha256_hex(matches[0])
-}
-
-pub(super) fn validate_sha256_hex(hash: &str) -> Result<String, String> {
-    if !goat2_host_kit::primitives::is_sha256_hex(hash) {
-        return Err("invalid SHA256".into());
-    }
-    Ok(hash.to_ascii_lowercase())
 }
 
 pub(super) fn expected_checksum(archive: &Path, sha: Option<&str>) -> Result<String, String> {

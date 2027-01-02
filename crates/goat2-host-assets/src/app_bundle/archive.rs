@@ -1,9 +1,11 @@
-//! Repository archives (`git archive` zip files) of GOAT apps. An archive is written by a stranger: its
+//! Repository archives (`git archive` zip files) and release files of GOAT apps. An archive is written by a stranger: its
 //! names, sizes and links are checked before a byte is kept, and nothing is unpacked onto the disk.
 
+use std::collections::HashSet;
 use std::io::{Cursor, Read as _, Write as _};
 
 use goat2_contracts::goat_app::{GOAT_APP_MANIFEST_FILE, GoatAppInvalid};
+use goat2_host_kit::primitives::sha256_hex;
 use goat2_host_store::apps::AppFile;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -14,7 +16,7 @@ fn damaged<E>(_: E) -> GoatAppInvalid {
     invalid("the archive is damaged")
 }
 
-/// The files under the one folder of an archive, `<repo>-<sha>/`.
+/// The files of an archive under `root`: `<repo>-<sha>/`, the one folder of a release file, or nothing.
 struct Repository<'a> {
     archive: ZipArchive<Cursor<&'a [u8]>>,
     root: String,
@@ -52,6 +54,83 @@ pub fn unpack(bytes: &[u8], commit_sha: &str) -> Result<Unpacked, GoatAppInvalid
         root,
         names,
     })
+}
+
+/// The app in a release file, of exactly these bytes and in the version its tag names.
+pub fn unpack_release(
+    bytes: &[u8],
+    expected_sha256: &str,
+    expected_tag: &str,
+) -> Result<Unpacked, GoatAppInvalid> {
+    if sha256_hex(bytes) != expected_sha256 {
+        return Err(invalid("the release file does not have its SHA-256"));
+    }
+    let archive = ZipArchive::new(Cursor::new(bytes)).map_err(damaged)?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(invalid("the release file holds too many files"));
+    }
+    let names = checked_names(&archive)?;
+    let root = release_root(&names)?;
+    let app = collect(&mut Repository {
+        archive,
+        root,
+        names,
+    })?;
+    let version = expected_tag.strip_prefix('v').unwrap_or(expected_tag);
+    if app.manifest.version != version {
+        return Err(invalid(format!(
+            "goat-app.json has the version {:?}, and the release has {version:?}",
+            app.manifest.version
+        )));
+    }
+    Ok(app)
+}
+
+/// The name of every entry, once all of them are known to be one plain file or folder of their own on every system.
+fn checked_names(archive: &ZipArchive<Cursor<&[u8]>>) -> Result<Vec<String>, GoatAppInvalid> {
+    const TYPE: u32 = 0o170_000;
+    const LINK: u32 = 0o120_000;
+    let twice = || invalid("the archive holds a path twice, if upper and lower case are the same");
+    // The reader keeps the last of several entries with one name, where another reader takes the first.
+    if archive.has_duplicate_names() {
+        return Err(twice());
+    }
+    let mut seen = HashSet::new();
+    let mut names = Vec::with_capacity(archive.len());
+    for at in 0..archive.len() {
+        let entry = archive.by_index_data(at).map_err(damaged)?;
+        let name = entry.name().map_err(damaged)?.into_owned();
+        if name.starts_with('/')
+            || name.contains(['\\', '\0', ':'])
+            || name.split('/').any(|part| part == "..")
+        {
+            return Err(invalid("the archive holds a path that leaves its folder"));
+        }
+        // The mode counts whatever system the archive says it comes from.
+        if entry.is_symlink() || (entry.external_attributes() >> 16) & TYPE == LINK {
+            return Err(invalid("an app may not hold links"));
+        }
+        if !seen.insert(name.trim_end_matches('/').to_lowercase()) {
+            return Err(twice());
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// Nothing when the manifest is at the top of the archive, or else the one folder that holds it and everything else.
+fn release_root(names: &[String]) -> Result<String, GoatAppInvalid> {
+    let holds = |path: &str| names.iter().any(|name| name == path);
+    if holds(GOAT_APP_MANIFEST_FILE) {
+        return Ok(String::new());
+    }
+    let folder = (names.first()).and_then(|name| name.split_once('/'));
+    let root = folder.map(|(folder, _)| format!("{folder}/"));
+    root.filter(|root| names.iter().all(|name| name.starts_with(root)))
+        .filter(|root| holds(&format!("{root}{GOAT_APP_MANIFEST_FILE}")))
+        .ok_or_else(|| {
+            invalid("goat-app.json must be at the top of the archive, or in the one folder that holds everything")
+        })
 }
 
 impl Place for Repository<'_> {
@@ -107,6 +186,18 @@ pub fn repository_zip(commit_sha: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
             SimpleFileOptions::default(),
         )
         .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// A release file with these entries, for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn release_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (path, bytes) in entries {
+        let options = SimpleFileOptions::default();
+        zip.start_file(*path, options).unwrap();
         zip.write_all(bytes).unwrap();
     }
     zip.finish().unwrap().into_inner()
@@ -200,5 +291,129 @@ mod tests {
             .unwrap();
         let zip = linked.finish().unwrap().into_inner();
         assert!(refused(&zip).contains("links"));
+    }
+    fn released(version: &str) -> Vec<u8> {
+        let mut manifest: serde_json::Value = serde_json::from_slice(&manifest(100)).unwrap();
+        manifest["version"] = version.into();
+        manifest.to_string().into_bytes()
+    }
+
+    fn read(zip: &[u8], tag: &str) -> Result<Unpacked, String> {
+        unpack_release(zip, &sha256_hex(zip), tag).map_err(|e| e.0)
+    }
+
+    #[test]
+    fn a_release_file_has_the_app_at_its_top_or_in_its_one_folder() {
+        let (app, page) = (released("1.2.0"), b"<p>app</p>".as_slice());
+        for root in ["", "app/"] {
+            let path = |name: &str| format!("{root}{name}");
+            let zip = release_zip(&[
+                (&path("goat-app.json"), &app),
+                (&path("dist/index.html"), page),
+                (&path("README.md"), b"read me"),
+            ]);
+            for tag in ["v1.2.0", "1.2.0"] {
+                let unpacked = read(&zip, tag).unwrap();
+                let paths: Vec<_> = unpacked.files.iter().map(|f| f.path.as_str()).collect();
+                assert_eq!(paths, ["dist/index.html"]);
+            }
+            for other in ["v1.2.1", "vv1.2.0"] {
+                assert!(read(&zip, other).unwrap_err().contains("version"));
+            }
+            let moved = unpack_release(&zip, &"0".repeat(64), "v1.2.0").unwrap_err();
+            assert!(moved.0.contains("SHA-256"));
+        }
+        // Refused for its digest, before it is read as an archive.
+        let broken = unpack_release(b"no zip", &"0".repeat(64), "v1.2.0").unwrap_err();
+        assert!(broken.0.contains("SHA-256"));
+        assert!(read(b"no zip", "v1.2.0").unwrap_err().contains("damaged"));
+    }
+
+    #[test]
+    fn a_release_file_with_an_unsafe_or_ambiguous_entry_is_refused() {
+        let (app, page) = (released("1.0.0"), b"<p>app</p>".as_slice());
+        let good: [(&str, &[u8]); 2] = [("goat-app.json", &app), ("dist/index.html", page)];
+        let with = |path: &str| {
+            let mut entries = good.to_vec();
+            entries.push((path, b"x"));
+            read(&release_zip(&entries), "v1.0.0")
+        };
+        assert!(with("docs/help.md").is_ok());
+        for (path, why) in [
+            ("/etc/x.js", "leaves its folder"),
+            ("dist/../../x.js", "leaves its folder"),
+            ("docs\\x.js", "leaves its folder"),
+            ("C:x.js", "leaves its folder"),
+            ("docs/a\0.js", "leaves its folder"),
+            ("GOAT-app.json", "twice"),
+            ("Dist/Index.html", "twice"),
+            ("dist/index.html/", "twice"),
+        ] {
+            assert!(with(path).unwrap_err().contains(why), "{path}");
+        }
+
+        // The writer makes no such archive, so the name of an entry is changed afterwards.
+        for (path, twin) in [
+            ("goat-app.jsoX", "goat-app.json"),
+            ("dist/index.htmX", "dist/index.html"),
+        ] {
+            let mut entries = good.to_vec();
+            entries.push((path, b"x"));
+            let mut zip = release_zip(&entries);
+            let at = |zip: &[u8]| zip.windows(path.len()).position(|w| w == path.as_bytes());
+            while let Some(at) = at(&zip) {
+                zip[at..at + twin.len()].copy_from_slice(twin.as_bytes());
+            }
+            assert!(
+                read(&zip, "v1.0.0").unwrap_err().contains("twice"),
+                "{twin}"
+            );
+        }
+
+        for (entries, why) in [
+            (
+                vec![("app/goat-app.json", app.as_slice()), ("other/x.js", b"x")],
+                "one folder",
+            ),
+            (
+                vec![("app/goat-app.json", app.as_slice()), ("x.js", b"x")],
+                "one folder",
+            ),
+            (
+                vec![("app/sub/goat-app.json", app.as_slice())],
+                "one folder",
+            ),
+            (vec![], "one folder"),
+        ] {
+            let refused = read(&release_zip(&entries), "v1.0.0");
+            assert!(refused.unwrap_err().contains(why), "{entries:?}");
+        }
+
+        let mut linked = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default();
+        for (path, bytes) in good {
+            linked.start_file(path, options).unwrap();
+            linked.write_all(bytes).unwrap();
+        }
+        linked
+            .add_symlink("docs/hosts", "/etc/hosts", options)
+            .unwrap();
+        let mut zip = linked.finish().unwrap().into_inner();
+        assert!(read(&zip, "v1.0.0").unwrap_err().contains("links"));
+        // The same link in an archive that says it was made on Windows.
+        let central = zip.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        zip[central + 5] = 0;
+        assert!(read(&zip, "v1.0.0").unwrap_err().contains("links"));
+
+        let many: Vec<_> = (0..=MAX_ENTRIES).map(|at| format!("docs/{at}")).collect();
+        let many: Vec<_> = many
+            .iter()
+            .map(|path| (path.as_str(), b"".as_slice()))
+            .collect();
+        assert!(
+            read(&release_zip(&many), "v1.0.0")
+                .unwrap_err()
+                .contains("too many")
+        );
     }
 }
