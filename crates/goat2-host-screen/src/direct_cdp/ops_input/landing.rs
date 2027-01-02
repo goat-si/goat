@@ -1,7 +1,7 @@
 //! Where an input lands: the point of a target, and for a click whether the target takes it there.
 
 use super::super::oopif::{self, OOPIF_ID_OFFSET};
-use super::super::ops::race_with_dialog;
+use super::super::ops::{on_heap, race_with_dialog};
 use super::super::outcome::{lost_channel, refused};
 use super::super::pierce::{self, CLOSED_SHADOW_ID_OFFSET};
 use super::super::scripts;
@@ -442,7 +442,7 @@ pub(super) async fn resolve_point(
     // A hover or a drag presses where it is told to. Its two ends are scrolled one after the other, so a wait for the
     // second would let the page change around the first.
     if let Some(hit) = hit {
-        settle(&on, (element, id), hit, effect).await?;
+        on_heap(|| settle(&on, (element, id), hit, effect)).await?;
     }
     if expired(&on) {
         return Err(effect.fail("expired"));

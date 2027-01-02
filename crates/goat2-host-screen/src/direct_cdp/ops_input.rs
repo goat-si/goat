@@ -6,7 +6,7 @@
 //! Effect semantics follow the TS: a refusal before anything touched the page, `unknown
 //! lost_channel` once the effect may have started (scrolling an element into view counts).
 
-use super::ops::race_with_dialog;
+use super::ops::{on_heap, race_with_dialog};
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::tab::TabHandle;
 use serde_json::{Map, Value, json};
@@ -324,13 +324,13 @@ pub(crate) async fn run(
     }
     let mut effect = Effect::default();
     match op {
-        "click" => actions::run_click(handle, request, &mut effect).await,
+        "click" => on_heap(|| actions::run_click(handle, request, &mut effect)).await,
         "hover" => actions::run_hover(handle, request, &mut effect).await,
-        "type_text" => actions::run_type_text(handle, request, &mut effect).await,
-        "paste" => paste(handle, request, &mut effect).await,
-        "press_key" => actions::run_press_key(handle, request, &mut effect).await,
+        "type_text" => on_heap(|| actions::run_type_text(handle, request, &mut effect)).await,
+        "paste" => on_heap(|| paste(handle, request, &mut effect)).await,
+        "press_key" => on_heap(|| actions::run_press_key(handle, request, &mut effect)).await,
         "scroll" => actions::run_scroll(handle, request, &mut effect).await,
-        "set_value" => set_value::run(handle, request, &mut effect).await,
+        "set_value" => on_heap(|| set_value::run(handle, request, &mut effect)).await,
         "select" => actions::run_select(handle, request).await,
         "select_text" => actions::run_select_text(handle, request).await,
         "drag" => drag::run(handle, request).await,

@@ -1,4 +1,4 @@
-use super::super::ops::race_with_dialog;
+use super::super::ops::{on_heap, race_with_dialog};
 use super::super::ops_keys::key_def;
 use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::scripts;
@@ -293,7 +293,7 @@ pub(super) async fn run_type_text(
         return refused("params_not_allowed");
     };
     if replace {
-        return super::replace_field(handle, target, &text, None, effect).await;
+        return on_heap(|| super::replace_field(handle, target, &text, None, effect)).await;
     }
     let keyboard = match target {
         Some(target) => match focus_by_click(handle, &target, target.pinned(), effect).await {

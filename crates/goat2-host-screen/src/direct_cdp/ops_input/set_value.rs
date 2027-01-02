@@ -1,6 +1,6 @@
 //! set_value: the new text in place of all that a field held, and an answer that says whether the field holds it.
 
-use super::super::ops::race_with_dialog;
+use super::super::ops::{on_heap, race_with_dialog};
 use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::{pierce, scripts, tab::TabHandle};
 use super::actions::{Documents, documents_of, focus_by_click, text_param};
@@ -155,14 +155,16 @@ pub(super) async fn run(
                 keys: translate_tab,
                 pinned,
             };
-            let wrote =
-                super::replace_field(handle, Some(target.clone()), &text, Some(set), effect).await;
+            let wrote = on_heap(|| {
+                super::replace_field(handle, Some(target.clone()), &text, Some(set), effect)
+            })
+            .await;
             if effect.started || wrote != refused("field_mismatch") {
                 return wrote;
             }
             // A code editor keeps its text to itself: it takes keys, and nothing says what it holds then.
             let translation = Some((translate_enter, translate_tab));
-            replace_text(handle, &target, pinned, &text, translation, effect).await
+            on_heap(|| replace_text(handle, &target, pinned, &text, translation, effect)).await
         }
         Ok(_) => refused("field_mismatch"),
         Err(_) => lost_channel(),
