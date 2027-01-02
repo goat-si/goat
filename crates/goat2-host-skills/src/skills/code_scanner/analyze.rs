@@ -7,20 +7,36 @@ use super::{
     CodeScanFinding, FindingSeverity, MIN_TRACKED_IDENT_LEN, RULE_JSON_PARSE_PACKED_CODE, SinkKind,
 };
 
-pub(super) fn analyze_tokens(file_label: &str, tokens: &[Tok], out: &mut Vec<CodeScanFinding>) {
+pub(super) fn analyze_tokens(
+    file_label: &str,
+    tokens: &[Tok],
+    out: &mut Vec<CodeScanFinding>,
+) -> bool {
     let pairs = compute_delim_pairs(tokens);
     let mut vm_aliases: HashSet<String> = HashSet::from(["vm".to_owned()]);
     let mut direct_vm_fns: HashMap<String, SinkKind> = HashMap::new();
     let mut tainted: HashMap<String, String> = HashMap::new();
+    let mut scan_budget = tokens.len().saturating_mul(4).max(256);
+    let mut incomplete = false;
 
     collect_vm_imports(tokens, &pairs, &mut vm_aliases, &mut direct_vm_fns);
 
     let mut i = 0usize;
     while i < tokens.len() {
-        if let Some((bound, eq_idx)) = match_binding_lhs(tokens, &pairs, i) {
-            let rhs_end = find_rhs_end(tokens, &pairs, eq_idx + 1);
-            let rhs = &tokens[eq_idx + 1..rhs_end];
-            if let Some(source) = find_taint_in_expr(rhs, &tainted) {
+        if let Some((mut bound, mut eq_idx)) = match_binding_lhs(tokens, &pairs, i) {
+            let mut rhs_start = eq_idx + 1;
+            // Collapse chained assignments (`a = b = c = <rhs>`) in one linear pass.
+            while let Some((more_bound, next_eq)) = match_binding_lhs(tokens, &pairs, rhs_start) {
+                bound.extend(more_bound);
+                eq_idx = next_eq;
+                rhs_start = next_eq + 1;
+            }
+            let rhs_end =
+                find_rhs_end(tokens, &pairs, rhs_start, &mut scan_budget, &mut incomplete);
+            let rhs = &tokens[rhs_start..rhs_end];
+            if let Some(source) =
+                find_taint_in_expr_budgeted(rhs, &tainted, &mut scan_budget, &mut incomplete)
+            {
                 for name in bound {
                     if is_trackable_identifier(&name) {
                         tainted.insert(name, source.clone());
@@ -28,12 +44,22 @@ pub(super) fn analyze_tokens(file_label: &str, tokens: &[Tok], out: &mut Vec<Cod
                 }
             }
             record_require_vm(tokens, i, eq_idx, rhs, &mut vm_aliases, &mut direct_vm_fns);
+            if eq_idx > i {
+                // Advance directly to `rhs_start` so collapsed LHS prefixes are never re-scanned.
+                i = rhs_start;
+                continue;
+            }
         }
 
         if tokens[i].ident() == Some("of") && i >= 2 {
-            let rhs_end = find_paren_or_semi_end(tokens, &pairs, i + 1);
-            if let Some(source) = find_taint_in_expr(&tokens[i + 1..rhs_end], &tainted)
-                && let Some(var_name) = tokens[i - 1].ident()
+            let rhs_end =
+                find_paren_or_semi_end(tokens, &pairs, i + 1, &mut scan_budget, &mut incomplete);
+            if let Some(source) = find_taint_in_expr_budgeted(
+                &tokens[i + 1..rhs_end],
+                &tainted,
+                &mut scan_budget,
+                &mut incomplete,
+            ) && let Some(var_name) = tokens[i - 1].ident()
                 && is_trackable_identifier(var_name)
             {
                 tainted.insert(var_name.to_owned(), source);
@@ -45,7 +71,9 @@ pub(super) fn analyze_tokens(file_label: &str, tokens: &[Tok], out: &mut Vec<Cod
             && let Some(rparen_idx) = pairs.get(lparen_idx).copied().flatten()
         {
             let args = &tokens[lparen_idx + 1..rparen_idx];
-            if let Some(source_id) = find_taint_in_expr(args, &tainted) {
+            if let Some(source_id) =
+                find_taint_in_expr_budgeted(args, &tainted, &mut scan_budget, &mut incomplete)
+            {
                 let expr = format_excerpt(&tokens[i..=rparen_idx]);
                 out.push(CodeScanFinding {
                     rule_id: RULE_JSON_PARSE_PACKED_CODE.to_owned(),
@@ -65,6 +93,7 @@ pub(super) fn analyze_tokens(file_label: &str, tokens: &[Tok], out: &mut Vec<Cod
 
         i += 1;
     }
+    incomplete
 }
 
 /// Precomputes matching close indices for `(`, `{`, `[` in a single O(N) pass.
@@ -268,6 +297,9 @@ fn match_binding_lhs(
     pairs: &[Option<usize>],
     i: usize,
 ) -> Option<(Vec<String>, usize)> {
+    if i >= tokens.len() {
+        return None;
+    }
     let is_decl = matches!(tokens[i].ident(), Some("const" | "let" | "var"));
     let lhs_start = if is_decl { i + 1 } else { i };
     if lhs_start >= tokens.len() {
@@ -394,10 +426,21 @@ fn destructured_object_pairs(slice: &[Tok]) -> Vec<(String, String)> {
     pairs
 }
 
-fn find_rhs_end(tokens: &[Tok], pairs: &[Option<usize>], start: usize) -> usize {
+fn find_rhs_end(
+    tokens: &[Tok],
+    pairs: &[Option<usize>],
+    start: usize,
+    budget: &mut usize,
+    incomplete: &mut bool,
+) -> usize {
     let mut i = start;
     let start_line = tokens.get(start).map_or(0, |t| t.line);
     while i < tokens.len() {
+        if *budget == 0 {
+            *incomplete = true;
+            break;
+        }
+        *budget -= 1;
         if let Some(close) = pairs.get(i).copied().flatten() {
             i = close + 1;
             continue;
@@ -437,9 +480,20 @@ fn find_rhs_end(tokens: &[Tok], pairs: &[Option<usize>], start: usize) -> usize 
     i
 }
 
-fn find_paren_or_semi_end(tokens: &[Tok], pairs: &[Option<usize>], start: usize) -> usize {
+fn find_paren_or_semi_end(
+    tokens: &[Tok],
+    pairs: &[Option<usize>],
+    start: usize,
+    budget: &mut usize,
+    incomplete: &mut bool,
+) -> usize {
     let mut i = start;
     while i < tokens.len() {
+        if *budget == 0 {
+            *incomplete = true;
+            break;
+        }
+        *budget -= 1;
         if let Some(close) = pairs.get(i).copied().flatten() {
             i = close + 1;
             continue;
@@ -464,8 +518,18 @@ fn is_json_parse_at(tokens: &[Tok], idx: usize) -> bool {
             .is_some_and(|t| t.kind == TokKind::LParen)
 }
 
-fn find_taint_in_expr(expr: &[Tok], tainted: &HashMap<String, String>) -> Option<String> {
+fn find_taint_in_expr_budgeted(
+    expr: &[Tok],
+    tainted: &HashMap<String, String>,
+    budget: &mut usize,
+    incomplete: &mut bool,
+) -> Option<String> {
     for (idx, tok) in expr.iter().enumerate() {
+        if *budget == 0 {
+            *incomplete = true;
+            return None;
+        }
+        *budget -= 1;
         if is_json_parse_at(expr, idx) {
             return Some("JSON.parse(...)".to_owned());
         }
@@ -479,7 +543,8 @@ fn find_taint_in_expr(expr: &[Tok], tainted: &HashMap<String, String>) -> Option
                 }
             }
             TokKind::TemplateExpr(inner) => {
-                if let Some(found) = find_taint_in_expr(inner, tainted) {
+                if let Some(found) = find_taint_in_expr_budgeted(inner, tainted, budget, incomplete)
+                {
                     return Some(found);
                 }
             }

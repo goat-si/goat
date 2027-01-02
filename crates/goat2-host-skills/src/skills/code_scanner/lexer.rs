@@ -71,7 +71,15 @@ impl Tok {
 
 pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> LexOutput {
     let mut incomplete = false;
-    let tokens = lex_js_bounded(input, start_line, contraction_safe, 0, &mut incomplete);
+    let mut regex_probe_budget = input.len().saturating_mul(2).max(256);
+    let tokens = lex_js_bounded(
+        input,
+        start_line,
+        contraction_safe,
+        0,
+        &mut regex_probe_budget,
+        &mut incomplete,
+    );
     LexOutput { tokens, incomplete }
 }
 
@@ -80,6 +88,7 @@ fn lex_js_bounded(
     start_line: usize,
     contraction_safe: bool,
     depth: usize,
+    regex_probe_budget: &mut usize,
     incomplete: &mut bool,
 ) -> Vec<Tok> {
     if depth >= MAX_LEX_DEPTH {
@@ -131,7 +140,8 @@ fn lex_js_bounded(
         }
         if b == b'/'
             && can_start_regex_literal(&out)
-            && let Some(after_regex) = skip_regex_literal(bytes, i)
+            && *regex_probe_budget > 0
+            && let Some(after_regex) = skip_regex_literal(bytes, i, regex_probe_budget)
         {
             i = after_regex;
             out.push(Tok {
@@ -225,7 +235,14 @@ fn lex_js_bounded(
                         *incomplete = true;
                     } else if input.is_char_boundary(expr_start) && input.is_char_boundary(i) {
                         let slice = &input[expr_start..i];
-                        let inner = lex_js_bounded(slice, expr_line, false, depth + 1, incomplete);
+                        let inner = lex_js_bounded(
+                            slice,
+                            expr_line,
+                            false,
+                            depth + 1,
+                            regex_probe_budget,
+                            incomplete,
+                        );
                         out.push(Tok {
                             kind: TokKind::TemplateExpr(inner),
                             line: tok_line,
@@ -367,12 +384,16 @@ fn can_start_regex_literal(prev: &[Tok]) -> bool {
     }
 }
 
-/// Skips a single-line JS regex literal `/pattern/flags`, returning the byte offset after it.
-fn skip_regex_literal(bytes: &[u8], start: usize) -> Option<usize> {
+/// Skips a single-line JS regex literal `/pattern/flags` within the shared linear probe budget.
+fn skip_regex_literal(bytes: &[u8], start: usize, budget: &mut usize) -> Option<usize> {
     let len = bytes.len();
     let mut i = start + 1;
     let mut in_class = false;
     while i < len {
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
         let c = bytes[i];
         if c == b'\n' || c == b'\r' {
             return None;

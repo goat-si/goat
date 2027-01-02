@@ -28,6 +28,8 @@ const MAX_SCAN_FILES: usize = 64;
 const MAX_SCAN_DEPTH: usize = 4;
 const MAX_SCAN_FILE_BYTES: usize = 256 * 1024;
 const MAX_SCAN_CACHE_ENTRIES: usize = 512;
+const MAX_FINDINGS_PER_REPORT: usize = 32;
+const MAX_FORMATTED_FINDINGS: usize = 12;
 
 const SCANNED_EXTENSIONS: &[&str] = &["md", "js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx"];
 
@@ -130,7 +132,7 @@ impl SkillScanReport {
             self.files_scanned,
             self.tree_hash
         )];
-        for finding in &self.findings {
+        for finding in self.findings.iter().take(MAX_FORMATTED_FINDINGS) {
             lines.push(format!(
                 "  {}:{} [{}] {} <- {}: {}",
                 finding.file,
@@ -139,6 +141,12 @@ impl SkillScanReport {
                 finding.sink.as_str(),
                 finding.source_identifier,
                 finding.message
+            ));
+        }
+        if self.findings.len() > MAX_FORMATTED_FINDINGS {
+            lines.push(format!(
+                "  ... and {} more finding(s)",
+                self.findings.len() - MAX_FORMATTED_FINDINGS
             ));
         }
         lines.join("\n")
@@ -333,6 +341,10 @@ pub fn scan_skill_dir_with_approvals(
         }
     }
 
+    if findings.len() > MAX_FINDINGS_PER_REPORT {
+        findings.truncate(MAX_FINDINGS_PER_REPORT);
+        incomplete = true;
+    }
     let digest = format!("{:x}", hasher.finalize());
     let tree_hash = digest[..16].to_owned();
     let approved = !tree_hash.is_empty() && approved_hashes.contains(&tree_hash);
@@ -381,8 +393,8 @@ fn scan_text_detailed(file_label: &str, text: &str) -> (Vec<CodeScanFinding>, bo
         scan_markdown(file_label, text, &mut findings)
     } else {
         let lexed = lex_js(text, 1, false);
-        analyze_tokens(file_label, &lexed.tokens, &mut findings);
-        lexed.incomplete
+        let analyzed_incomplete = analyze_tokens(file_label, &lexed.tokens, &mut findings);
+        lexed.incomplete || analyzed_incomplete
     };
     (dedup_findings(findings), incomplete)
 }
@@ -415,7 +427,7 @@ fn scan_markdown(file_label: &str, text: &str, out: &mut Vec<CodeScanFinding>) -
             if is_fence_closer(trimmed, fence_char, fence_len) {
                 let lexed = lex_js(&block, block_start_line, false);
                 incomplete |= lexed.incomplete;
-                analyze_tokens(file_label, &lexed.tokens, out);
+                incomplete |= analyze_tokens(file_label, &lexed.tokens, out);
                 in_fence = false;
                 block.clear();
             } else {
@@ -428,13 +440,13 @@ fn scan_markdown(file_label: &str, text: &str, out: &mut Vec<CodeScanFinding>) -
     if in_fence && !block.is_empty() {
         let lexed = lex_js(&block, block_start_line, false);
         incomplete |= lexed.incomplete;
-        analyze_tokens(file_label, &lexed.tokens, out);
+        incomplete |= analyze_tokens(file_label, &lexed.tokens, out);
     }
     if !prose.trim().is_empty() {
         let unwrapped = prose.replace('`', " ");
         let lexed = lex_js(&unwrapped, 1, true);
         incomplete |= lexed.incomplete;
-        analyze_tokens(file_label, &lexed.tokens, out);
+        incomplete |= analyze_tokens(file_label, &lexed.tokens, out);
     }
     incomplete
 }
@@ -523,6 +535,10 @@ mod tests {
         assert!(scan_text("scripts/utf8-kr.js", "/*한").is_empty());
         let many_parens = "(".repeat(20_000);
         assert!(scan_text("scripts/parens.js", &many_parens).is_empty());
+        let repeated_regex = "/[".repeat(20_000);
+        assert!(scan_text("scripts/re-bomb.js", &repeated_regex).is_empty());
+        let chained_assign = "a=".repeat(20_000);
+        assert!(scan_text("scripts/assign-bomb.js", &chained_assign).is_empty());
         let regex_then_eval =
             "const re = /`/;\nconst payload = JSON.parse(raw);\neval(payload.code);\n";
         assert_eq!(scan_text("scripts/re.js", regex_then_eval).len(), 1);

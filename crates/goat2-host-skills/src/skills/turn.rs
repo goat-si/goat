@@ -70,7 +70,11 @@ impl GlobalSkills {
                     report = %report.format_report(),
                     "blocked quarantined skill during turn resolution"
                 );
-                blocks.push(quarantined_skill_block(name, &report));
+                let block = quarantined_skill_block(name, &report).block;
+                let worst_notice = read_in_full_notice(&root_str, &selected);
+                if joined_utf16_len(&blocks, Some(&block), Some(&worst_notice)) <= MAX_TOTAL {
+                    blocks.push(block);
+                }
                 continue;
             }
             let attr_path = escape_xml_attr(&dir.to_string_lossy());
@@ -344,7 +348,7 @@ impl GlobalSkills {
             dir: Option<PathBuf>,
             source: SkillSource,
             block: Option<BoundedSkillBlock>,
-            quarantine_notice: Option<String>,
+            quarantined: bool,
         }
         let approved = self.approved_hashes_snapshot();
         let prepared: Vec<Prepared> = resolved
@@ -358,7 +362,7 @@ impl GlobalSkills {
                         dir: None,
                         source: SkillSource::Builtin,
                         block: Some(block),
-                        quarantine_notice: None,
+                        quarantined: false,
                     }
                 }
                 ResolvedSource::File {
@@ -367,11 +371,11 @@ impl GlobalSkills {
                     confinement_boundary,
                     source,
                 } => {
-                    let mut quarantine_notice = None;
+                    let mut quarantined = false;
                     let block =
                         read_skill_file_nofollow(&dir, confinement_boundary.as_deref(), MAX_FILE)
                             .ok()
-                            .and_then(|text| {
+                            .map(|text| {
                                 let report = scan_skill_dir_with_approvals(
                                     &dir,
                                     confinement_boundary.as_deref(),
@@ -385,23 +389,22 @@ impl GlobalSkills {
                                         report = %report.format_report(),
                                         "blocked quarantined skill during turn resolution"
                                     );
-                                    quarantine_notice =
-                                        Some(quarantined_skill_block(&name, &report));
-                                    return None;
+                                    quarantined = true;
+                                    return quarantined_skill_block(&name, &report);
                                 }
                                 let open_tag = format!(
                                     "<goat_skill name=\"{}\" path=\"{}\">",
                                     escape_xml_attr(&name),
                                     escape_xml_attr(&dir.to_string_lossy())
                                 );
-                                Some(bounded_skill_block(&open_tag, &text))
+                                bounded_skill_block(&open_tag, &text)
                             });
                     Prepared {
                         name,
                         source,
                         dir: Some(dir),
                         block,
-                        quarantine_notice,
+                        quarantined,
                     }
                 }
             })
@@ -438,16 +441,14 @@ impl GlobalSkills {
                 },
             );
             for (item, keep) in prepared.iter().zip(selected) {
-                if let Some(notice) = &item.quarantine_notice {
-                    blocks.push(notice.clone());
-                    continue;
-                }
                 let Some(bounded) = item.block.as_ref().filter(|_| keep) else {
-                    unread.push((item.name.clone(), item.dir.clone()));
+                    if !item.quarantined {
+                        unread.push((item.name.clone(), item.dir.clone()));
+                    }
                     continue;
                 };
                 blocks.push(bounded.block.clone());
-                if bounded.truncated {
+                if bounded.truncated && !item.quarantined {
                     unread.push((item.name.clone(), item.dir.clone()));
                 }
             }
@@ -536,15 +537,26 @@ struct BoundedSkillBlock {
     truncated: bool,
 }
 
-fn quarantined_skill_block(name: &str, report: &super::code_scanner::SkillScanReport) -> String {
-    let body = sanitize_skill_body(&report.format_report());
-    format!(
-        "<goat_skill_quarantined name=\"{}\" scanner_version=\"{}\" tree_hash=\"{}\">\n{}\n</goat_skill_quarantined>",
+fn quarantined_skill_block(
+    name: &str,
+    report: &super::code_scanner::SkillScanReport,
+) -> BoundedSkillBlock {
+    let open_tag = format!(
+        "<goat_skill_quarantined name=\"{}\" scanner_version=\"{}\" tree_hash=\"{}\">",
         escape_xml_attr(name),
         report.scanner_version,
         escape_xml_attr(&report.tree_hash),
-        body
-    )
+    );
+    let raw = report.format_report();
+    let (slice, truncated) = slice_utf16(&raw, MAX_SKILL.min(4_096));
+    let safe = sanitize_skill_body(slice);
+    let block = format!("{open_tag}\n{safe}\n</goat_skill_quarantined>");
+    let units = block.encode_utf16().count();
+    BoundedSkillBlock {
+        block,
+        units,
+        truncated,
+    }
 }
 
 /// Escaping can expand the body. Trim at least the overflow on every retry to meet `MAX_SKILL`.
