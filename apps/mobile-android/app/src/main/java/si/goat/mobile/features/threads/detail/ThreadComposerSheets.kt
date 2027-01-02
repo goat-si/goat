@@ -629,6 +629,7 @@ private fun ModelListRow(
     val blockText = modelBlockText(option)
     val accountName = option.accountNameIfShared().takeIf { showProviderIcon }
     val detail = listOfNotNull(option.subtitle?.takeIf { it.isNotBlank() }, blockText).joinToString(" · ")
+    val capDescription = modelCapabilityContentDescription(option.capabilities)
     val starTint = when {
         marking.selectedFill -> rowColors.content
         isFavorite -> colors.foreground
@@ -659,7 +660,7 @@ private fun ModelListRow(
                 .selectable(selected = marking.selectedFill, enabled = !inert, role = Role.RadioButton, onClick = onClick)
                 .semantics {
                     contentDescription = (
-                        listOfNotNull(option.label, detail.ifEmpty { null }, option.provider.takeIf { showProviderIcon }) + tags
+                        listOfNotNull(option.label, detail.ifEmpty { null }, capDescription, option.provider.takeIf { showProviderIcon }) + tags
                     ).joinToString(", ")
                 },
         ) {
@@ -704,6 +705,13 @@ private fun ModelListRow(
                         color = rowColors.secondaryContent,
                         maxLines = if (blockText == null) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (option.capabilities.hasVisibleMetadata) {
+                    ModelCapabilityStrip(
+                        capabilities = option.capabilities,
+                        secondaryColor = rowColors.secondaryContent,
+                        warningColor = if (marking.selectedFill) rowColors.content else colors.warning,
                     )
                 }
             }

@@ -599,6 +599,16 @@ impl EngineSession for FakeSession {
         shared.background_work.contains(&self.thread_id)
     }
 
+    async fn keep_detached(
+        &self,
+    ) -> Result<Option<goat2_engine_api::agent_memory_limit::AgentScope>, String> {
+        let shared = self.engine.lock_shared();
+        match shared.ends_detached.contains(&self.thread_id) {
+            true => Err("the fake engine keeps a daemon".into()),
+            false => Ok(None),
+        }
+    }
+
     /// P0-01.8: recorded at once; then waits in
     /// [FakeEngine::hold_withdrawals](super::FakeEngine::hold_withdrawals) when set and answers an
     /// error for a thread in [FakeEngine::fail_withdrawals](super::FakeEngine::fail_withdrawals).

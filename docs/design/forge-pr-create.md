@@ -1,5 +1,7 @@
 # Open a pull request through GOAT
 
+Status: shipped 2026-12-15 (#6047). "Proof and rollout" is the plan it was built from.
+
 An agent with a pushed branch calls `pull_request.create` on the host that owns its
 thread. The host supplies forge authentication. No connector, credential argument,
 push, checkout change, stack operation or remote-machine routing is involved.

@@ -186,7 +186,7 @@ async fn the_watched_thread_keeps_its_engine_longer_than_an_unwatched_one() {
 /// mailbox ran on the same live process: nothing was stopped or restarted.
 async fn kept_through_an_idle_check(t: &T, id: &ThreadId, checks: usize) {
     until("idle checks", || t.fake.resumable_queries(id) >= checks).await;
-    send(t, id, "follow-up").await;
+    send(t, id, &format!("follow-up {checks}")).await;
     until("the follow-up runs", || t.fake.active_turn(id).is_some()).await;
     assert!(!shut_down(t, id), "not stopped for idleness");
     assert_eq!(starts(t, id).len(), 1, "the same process takes the turn");
@@ -205,16 +205,23 @@ async fn a_non_resumable_engine_is_never_reclaimed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_engine_with_background_work_is_never_reclaimed() {
-    let t = open(false, |_| {}).await;
+    let t = open(false, |o| o.idle_stop = o.idle_stop_unfocused).await;
     let id = start(&t, "background").await;
     until("running", || t.fake.active_turn(&id).is_some()).await;
     t.fake.set_background_work(&id, true);
     t.fake.finish_turn(&id, "done");
     // Three checks: the first two found the background work and looked again.
     kept_through_an_idle_check(&t, &id, 3).await;
-    t.fake.finish_turn(&id, "done again");
+    // goat-si/goat#8154: nor is one whose stop would end what its commands left running on their own. It is looked
+    // at again as well.
     t.fake.set_background_work(&id, false);
-    until("reclaimed once the work ended", || shut_down(&t, &id)).await;
+    t.fake.set_ends_detached(&id, true);
+    let next = t.fake.resumable_queries(&id) + 2;
+    t.fake.finish_turn(&id, "done again");
+    kept_through_an_idle_check(&t, &id, next).await;
+    t.fake.set_ends_detached(&id, false);
+    t.fake.finish_turn(&id, "done for good");
+    until("reclaimed once nothing needs it", || shut_down(&t, &id)).await;
     t.host.shutdown().await;
 }
 

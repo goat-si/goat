@@ -1,5 +1,9 @@
 # Remote commands (R-L2 S6b, 2026-12-01)
 
+> Status 2027-01-02: section 1 shipped. Section 2 was not built: only the wire types exist
+> (`crates/goat2-contracts/src/peer.rs`, `placement.start/1`), no host sends, receives or advertises them, and a start on
+> another machine goes through `ui_start_remote` (`crates/goat2-host-core/src/mcp/remote_dispatch/ui_start.rs`).
+
 ## 1. Opening machines and interest
 
 Only UI connections contribute interest. `open_machine` and `set_machine_interest` fold each

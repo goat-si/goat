@@ -3,6 +3,7 @@ import { key, createHarness } from "./test/surfaceHarness";
 import { GhosttyTerminalCore } from "./core";
 import type { GhosttyTerminalSurface } from "./surface";
 import { orderTerminalInput } from "../../state/terminalInputOrder";
+import { contrastRatio } from "../../lib/colorLuminance";
 
 const LINUX = { platform: "Linux x86_64" };
 const MAC = { platform: "MacIntel" };
@@ -675,5 +676,48 @@ describe("GhosttyTerminalSurface visibility", () => {
     harness.flushFrame();
     surface.selectAll();
     expect(surface.getSelection().trim()).toBe("안녕🚀OK");
+  });
+
+  it("flushes Ctrl+C separately during input batching, strips trailing newlines on text drop, and enforces Light ANSI white contrast", async () => {
+    const lightBg = { r: 251, g: 252, b: 253 };
+    const { harness, surface, sent } = await setupSurface(LINUX, {
+      ...ALLOW_KEYS,
+      inputBatchMs: 4,
+      theme: {
+        background: lightBg, foreground: { r: 21, g: 23, b: 27 }, cursor: { r: 17, g: 94, b: 166 },
+        palette: Array.from({ length: 16 }, (_, i) => (i === 7 || i === 15 ? { r: 255, g: 255, b: 255 } : { r: 165, g: 165, b: 165 })),
+      },
+    });
+    key(surface, "a", "KeyA"); key(surface, "b", "KeyB");
+    expect(sent()).toEqual([]);
+    key(surface, "c", "KeyC", { ctrlKey: true });
+    expect(sent()).toEqual(["ab", "\x03"]);
+    key(surface, "d", "KeyD"); key(surface, "e", "KeyE");
+    vi.advanceTimersByTime(4);
+    expect(sent()).toEqual(["ab", "\x03", "de"]);
+
+    harness.onData.mockClear();
+    surface.write("\x1b[?2004h\x1b[37mW\x1b[97mB");
+    harness.flushFrame();
+    const row = harness.renderedSnapshot.rowData[0]!;
+    expect(contrastRatio(row.cells[0]!.foreground, lightBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(row.cells[1]!.foreground, lightBg)).toBeGreaterThanOrEqual(4.5);
+
+    const dragOver = Object.assign(new Event("dragover", { cancelable: true, bubbles: true }), { dataTransfer: { types: ["text/plain"], dropEffect: "none" } });
+    harness.mount.dispatchEvent(dragOver);
+    expect(dragOver.defaultPrevented).toBe(true);
+    expect(dragOver.dataTransfer.dropEffect).toBe("copy");
+
+    const dispatchDrop = (types: string[], text: string) => {
+      const ev = Object.assign(new Event("drop", { cancelable: true, bubbles: true }), { dataTransfer: { types, getData: (t: string) => (t === "text/plain" ? text : "") } });
+      harness.mount.dispatchEvent(ev);
+      return ev;
+    };
+    expect(dispatchDrop(["text/plain"], "echo one\necho two\r\n\n").defaultPrevented).toBe(true);
+    expect(sent()).toEqual(["\x1b[200~echo one\necho two\x1b[201~"]);
+    harness.onData.mockClear();
+    dispatchDrop(["text/plain"], "\r\n\n");
+    expect(dispatchDrop(["application/x-goat-thread-context", "text/plain"], "thread-ref\n").defaultPrevented).toBe(false);
+    expect(sent()).toEqual([]);
   });
 });

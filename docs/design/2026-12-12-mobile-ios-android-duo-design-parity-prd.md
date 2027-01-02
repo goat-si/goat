@@ -1,5 +1,7 @@
 # Stage 3 PRD — Cross-Platform Mobile Design Parity (iPhone, Android, Galaxy Z Fold & iPhone Duo)
 
+> **Status 2027-01-02:** Historical: the React Native app this PRD changes was retired on 2026-12-23 (tag `archive-rn-mobile-legacy-20261223`), so the source paths below are in that archive. The phone apps are now `apps/mobile-ios` and `apps/mobile-android`.
+
 ## 1. Objective & Classification
 - **Class**: C3 (crosses shared layout geometry, theme runtime variables, Android/iOS header contracts, composer chrome, and cross-OS typography/touch floors; zero persisted state or wire-protocol changes).
 - **Base Stack**: `perf/android-oneui-foldable-opt` (PR #5330, `137aaed8a2e`).

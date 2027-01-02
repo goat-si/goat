@@ -194,6 +194,8 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     public let canHide: Bool
     /// RN `ModelOption.isUnavailable` (`ThreadSettingsModelStage.tsx:193`, inert row).
     public let isUnavailable: Bool
+    /// Normalized model capability summary projected from wire `capabilities` via `goat2-client-core`.
+    public let capabilities: ComposerModelCapabilities
     /// Wire `provider.driver` ("codex"): decides the brand mark and which accounts belong together.
     public let providerDriver: String?
     /// `#RRGGBB` of the account's corner dot; nil draws none (`ProviderAccentStore`).
@@ -235,6 +237,7 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         isHidden: Bool = false,
         canHide: Bool = true,
         isUnavailable: Bool = false,
+        capabilities: ComposerModelCapabilities = .empty,
         providerDriver: String? = nil,
         providerAccentColor: String? = nil,
         providerAccountLabel: String? = nil
@@ -255,6 +258,7 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         self.isHidden = isHidden
         self.canHide = canHide
         self.isUnavailable = isUnavailable
+        self.capabilities = capabilities
         self.providerDriver = providerDriver
         self.providerAccentColor = providerAccentColor
         self.providerAccountLabel = providerAccountLabel

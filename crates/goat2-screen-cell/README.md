@@ -17,7 +17,7 @@ cell. Limits are optional positive lowering-only ceilings no higher than the
 mode's defaults, except a Screen Mode `cellWallMs`, which may also rise to 120000
 for slow physical phones:
 - Screen Mode (`mode: "screen"`, default): `sourceBytes` 65536, `heapBytes`
-  16777216, `stackBytes` 262144, `cellWallMs` 30000 (up to 120000), `callsPerCell` 16,
+  16777216, `stackBytes` 262144, `cellWallMs` 30000 (up to 120000), `callsPerCell` 64,
   `pendingCalls` 4, `argBytes` 65536, `returnBytes` 65536, and `consoleBytes`
   16384 (64 lines).
 - Code Mode (`mode: "code"`): `sourceBytes` 65536, `heapBytes` 16777216,
@@ -79,4 +79,5 @@ frozen; replace a value to change it. This prevents later nested writes from
 bypassing the byte limit. `screen.state` remains mutable across cells.
 
 See [the isolation gap](../../docs/gaps/screen-cell-isolation.md) for platform
-controls and limitations. This executable is not yet wired to the GOAT host.
+controls and limitations. The host starts this executable through the supervisor in
+`crates/goat2-host-screen/src/screen/supervisor/`.

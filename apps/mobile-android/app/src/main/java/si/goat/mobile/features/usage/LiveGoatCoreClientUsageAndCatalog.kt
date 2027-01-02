@@ -13,6 +13,7 @@ import si.goat.mobile.features.settings.provideraccounts.ProviderAccentPreferenc
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelBlock
+import si.goat.mobile.features.threads.ComposerModelCapabilitiesResolver
 import si.goat.mobile.features.threads.ComposerModelDetails
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerOptionValue
@@ -124,11 +125,13 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                     val label = rawModel.optNonNullString("name").trim().ifEmpty { rawModel.optNonNullString("displayName").trim() }
                         .ifEmpty { rawModel.optNonNullString("label").trim() }.ifEmpty { slug }
                     val subProvider = rawModel.optNonNullString("subProvider").trim().ifEmpty { null }
+                    val capabilities = ComposerModelCapabilitiesResolver.summarize(rawModel, desc)
                     modelOptions.add(ComposerModelOption(
                         id = slug, label = label, provider = providerLabel, providerInstanceId = instanceId, efforts = desc.uiEffortLabels(), modes = desc.uiModes(),
                         isDefault = rawModel.optBoolean("isDefault", false), isLegacy = rawModel.optBoolean("isLegacy", false),
                         subtitle = subProvider, subProvider = subProvider, providerSources = providerSources, isUnavailable = block != null,
                         defaultEffort = desc.defaultEffortLabel(), details = ComposerModelDetails(desc.traits(), block),
+                        capabilities = capabilities,
                         providerDriver = driver, providerAccountLabel = accountLabel,
                         providerMaskedEmail = maskedEmail, providerHasSiblings = look.hasSiblings,
                     ))

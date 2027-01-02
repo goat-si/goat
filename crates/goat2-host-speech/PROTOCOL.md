@@ -1,8 +1,8 @@
 # Speech worker stdio protocol
 
-goat2-host-speech starts `goat2-host --speech-worker <engine dir>` per live session or one-shot transcription, as GOAT 1
-does (`apps/server/src/speech/native.ts:177-342` @ 916b5ccc1b2). Requests arrive on stdin, replies leave on stdout, one
-JSON object per line, one request at a time. stderr is a log only.
+goat2-host-speech starts `goat2-host --speech-worker <engine dir>` and may keep a worker with its model loaded for the
+next turn (`src/speech/warm_pool.rs`; GOAT 1 started one per use, `apps/server/src/speech/native.ts:177-342` @ 916b5ccc1b2).
+Requests arrive on stdin, replies leave on stdout, one JSON object per line, one request at a time. stderr is a log only.
 
 | request | reply |
 |---|---|

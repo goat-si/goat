@@ -151,12 +151,12 @@ export class BridgeController {
     });
 
     this.debuggerManager = new DebuggerManager(
-      buildDebuggerApi(resolvedApi, isAllowedFileScheme,
+      this.humanYield.releasingInputOnDetach(buildDebuggerApi(resolvedApi, isAllowedFileScheme,
         (tabId) =>
           this.tabLifecycle.getTrackedTabIds().has(tabId) ||
           this.debuggerManager.isPassiveMirrored(tabId),
         (tabId) => this.humanYield.isPaused(tabId),
-      ),
+      )),
       this.urlGuard,
       this.humanYield,
       {

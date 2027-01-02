@@ -701,6 +701,14 @@ impl DirectCdpTabPort {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
+        let asks = matches!(op, "human_take_control" | "close");
+        if asks {
+            // An input that is held down ends for it at once. A call that is given up must not cut later ones.
+            browser.with_tab(tab_id, |t| {
+                t.live.wanted_until = Some(deadline.min(Instant::now() + Duration::from_secs(3)));
+                t.changed.notify_waiters();
+            });
+        }
         let lock_deadline = if op == "live_frame" {
             deadline.min(Instant::now() + LIVE_FRAME_LOCK_WAIT)
         } else {
@@ -709,6 +717,9 @@ impl DirectCdpTabPort {
         let Ok(guard) = tokio::time::timeout_at(lock_deadline, op_lock.lock()).await else {
             return refused("expired");
         };
+        if asks {
+            browser.with_tab(tab_id, |t| t.live.wanted_until = None);
+        }
         let (
             session_id,
             controller,
