@@ -96,7 +96,7 @@ test.describe("places", () => {
     await page.locator('[data-open-dock="goat-novel"]').click();
     await ready(await frameOf(page, NOVEL), NOVEL);
     const dock = page.locator('[data-goat-app-slot="right_dock"]');
-    await page.locator('[data-right-panel-tab] button, [data-right-panel-tabbar] [aria-label*="GOAT Novel"]').last().click();
+    await page.locator("[data-right-panel-tab]", { hasText: "GOAT Novel" }).locator("button").last().click();
     for (const title of threads) {
       await page.getByText(title, { exact: true }).first().click();
       await expect(dock).toHaveCount(0);
