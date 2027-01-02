@@ -171,11 +171,10 @@ describe("the pages of apps", () => {
     press("mouseMove");
     for (const name of ["Meta", "Shift", "NumLock"]) key("keyDown", name), key("keyUp", name);
     const h = (type: string, meta: boolean) => now.page.emit("before-input-event", {}, { type, key: "h", code: "KeyH", meta });
-    for (const isHeldLonger of [true, false]) h("keyDown", true), h("keyUp", isHeldLonger);
-    h("keyDown", true), now.page.emit("blur");
+    h("keyDown", true);
     assert.deepEqual(acts, [], "they go to another program, or hide GOAT");
     h("keyUp", false);
-    assert.deepEqual(acts.splice(0), ["pointer", "key"], "a letter for the input method, once GOAT is back");
+    assert.deepEqual(acts.splice(0), ["pointer", "key"], "the first letter after that, on the same key, which an input method takes");
     key("keyDown"), press("mouseDown");
     assert.deepEqual(acts, ["pointer", "key", "pointer"]);
     key("keyUp");

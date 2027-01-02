@@ -92,21 +92,12 @@ export function watchPerson(page: PersonPage, { hasLeft, isKept, overtakes }: {
     if (page.shown) page.actedAt = Date.now();
     looking ??= setInterval(look, STILL_THERE_MS);
   });
-  /** The key that hid or minimized GOAT, until it goes up. Command can be up before it. */
-  let ofProgram: string | undefined;
-  contents.on("blur", () => { ofProgram = undefined; });
   contents.on("before-input-event", (_event, input) => {
-    if (isInputOverCdp(contents)) return;
-    if (input.type === "keyUp" && ofProgram !== undefined && input.code === ofProgram) {
-      ofProgram = undefined;
-      return;
-    }
-    // Who hides or minimizes GOAT does nothing in the page. An agent goes on there.
-    const isOfProgram = appActionOf(input) !== undefined;
-    if (input.type === "keyDown") ofProgram = isOfProgram ? input.code : undefined;
     // macOS shows a key that its input method takes, as every key of a Korean text, only when it goes up.
     const isKey = input.type === "keyDown" ? !isModifier(input.key) : input.type === "keyUp" && input.key.length === 1 && !input.meta;
-    if (!isKey || isOfProgram) return;
+    // Who hides or minimizes GOAT does nothing in the page, and an agent goes on there. GOAT takes that key, so Chromium does not show
+    // that it goes up. The next one that does is a letter of the person, also on the same key.
+    if (!isKey || isInputOverCdp(contents) || appActionOf(input)) return;
     if (input.type === "keyDown" && input.key === "Tab") page.tabbedAt = Date.now();
     // Whoever types there has the focus there, as after a press.
     acts("pointer");
