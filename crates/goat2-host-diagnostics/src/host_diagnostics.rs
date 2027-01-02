@@ -148,6 +148,9 @@ pub struct HostDiagnosticsSnapshot {
     /// Windows registry entries lack state. Only a user rescan queries `wsl.exe`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wsl_distros: Vec<goat2_host_kit::wsl::WslDistro>,
+    /// Read-only event-loop stall watchdog counters and latest worktree/build-artifact disk GC summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<crate::maintenance_health::MaintenanceHealthSnapshot>,
 }
 
 /// One forge credential's quota and pauses (no secret, no token fingerprint).
@@ -315,6 +318,9 @@ impl From<goat2_engine_api::agent_memory_limit::LimitStatus> for AgentMemoryLimi
     }
 }
 
+type WatchdogHealthProbe =
+    Arc<dyn Fn() -> crate::maintenance_health::EventLoopWatchdogHealth + Send + Sync>;
+
 struct Inner {
     started_at: Instant,
     host_log: HostLogWriter,
@@ -323,6 +329,8 @@ struct Inner {
     data_dir_volume: OnceLock<DataDirVolumeProblem>,
     pen: Mutex<Option<PenProblem>>,
     agent_loads: crate::agent_load::AgentLoads,
+    watchdog_probe: Mutex<Option<WatchdogHealthProbe>>,
+    disk_gc: Mutex<Option<crate::maintenance_health::DiskGcHealth>>,
 }
 
 /// Unified host diagnostics service bundling structured logs, stray monitoring, and storage guard.
@@ -359,6 +367,8 @@ impl HostDiagnostics {
                 data_dir_volume: OnceLock::new(),
                 pen: Mutex::new(None),
                 agent_loads: Default::default(),
+                watchdog_probe: Mutex::new(None),
+                disk_gc: Mutex::new(None),
             }),
         }
     }
@@ -434,6 +444,56 @@ impl HostDiagnostics {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Attach a read-only event-loop stall watchdog probe evaluated on each diagnostics snapshot.
+    pub fn attach_event_loop_watchdog(
+        &self,
+        probe: Arc<dyn Fn() -> crate::maintenance_health::EventLoopWatchdogHealth + Send + Sync>,
+    ) {
+        *self
+            .inner
+            .watchdog_probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(probe);
+    }
+
+    /// Detach any registered event-loop stall watchdog probe.
+    pub fn clear_event_loop_watchdog(&self) {
+        *self
+            .inner
+            .watchdog_probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Record the latest read-only worktree/build-artifact disk GC summary for snapshots.
+    pub fn report_disk_gc(&self, report: crate::maintenance_health::DiskGcHealth) {
+        *self.inner.disk_gc.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+    }
+
+    /// Collect the current read-only maintenance health without holding any lock during callbacks.
+    pub fn maintenance_health(
+        &self,
+    ) -> Option<crate::maintenance_health::MaintenanceHealthSnapshot> {
+        let probe = self
+            .inner
+            .watchdog_probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let event_loop_watchdog = probe.map(|read| read());
+        let disk_gc = self
+            .inner
+            .disk_gc
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let snapshot = crate::maintenance_health::MaintenanceHealthSnapshot {
+            event_loop_watchdog,
+            disk_gc,
+        };
+        (!snapshot.is_empty()).then_some(snapshot)
     }
 
     /// What the live agents' processes use ([crate::agent_load]).
@@ -581,6 +641,7 @@ impl HostDiagnostics {
             device_storage,
             storage_hygiene,
             wsl_distros,
+            maintenance: self.maintenance_health(),
         }
     }
 }

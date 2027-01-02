@@ -1,0 +1,155 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use goat2_host_kit::cancel::CancellationToken;
+
+use super::*;
+
+struct FakeWatchdogClock {
+    base: Instant,
+    monotonic_ms: AtomicU64,
+    unix_ms: AtomicU64,
+}
+
+impl FakeWatchdogClock {
+    fn new(start_unix_ms: u64) -> Self {
+        Self {
+            base: Instant::now(),
+            monotonic_ms: AtomicU64::new(0),
+            unix_ms: AtomicU64::new(start_unix_ms),
+        }
+    }
+
+    fn advance_ms(&self, delta_ms: u64) {
+        self.monotonic_ms.fetch_add(delta_ms, Ordering::SeqCst);
+        self.unix_ms.fetch_add(delta_ms, Ordering::SeqCst);
+    }
+}
+
+impl WatchdogClock for FakeWatchdogClock {
+    fn now_monotonic(&self) -> Instant {
+        self.base + Duration::from_millis(self.monotonic_ms.load(Ordering::SeqCst))
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        self.unix_ms.load(Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn observe_wakeup_detects_stalls_tracks_high_water_mark_and_bounds_ring() {
+    let config = StallWatchdogConfig {
+        interval: Duration::from_millis(500),
+        stall_threshold: Duration::from_millis(250),
+        recent_capacity: 3,
+    };
+    let metrics = StallWatchdogMetrics::new(config);
+    let origin = Instant::now();
+    let mut expected = origin + Duration::from_millis(500);
+
+    let (next, stall) =
+        metrics.observe_wakeup(expected + Duration::from_millis(249), expected, 1000);
+    assert_eq!(stall, None);
+    assert_eq!(next, origin + Duration::from_millis(1000));
+    assert_eq!(metrics.probe_ticks(), 1);
+    assert_eq!(metrics.stall_count(), 0);
+    expected = next;
+
+    // 700ms lag crosses a full 500ms period; next expected aligns with MissedTickBehavior::Skip.
+    let (next, stall) =
+        metrics.observe_wakeup(expected + Duration::from_millis(700), expected, 2000);
+    assert_eq!(stall, Some(700));
+    assert_eq!(next, origin + Duration::from_millis(2000));
+    expected = next;
+
+    for (lag_ms, ts) in [(250, 3000), (420, 4000), (310, 5000)] {
+        let (next, stall) =
+            metrics.observe_wakeup(expected + Duration::from_millis(lag_ms), expected, ts);
+        assert_eq!(stall, Some(lag_ms));
+        expected = next;
+    }
+
+    let snap = metrics.snapshot();
+    assert_eq!(snap.probe_ticks, 5);
+    assert_eq!(snap.stall_count, 4);
+    assert_eq!(snap.max_stall_ms, 700);
+    assert_eq!(snap.last_stall_ms, 310);
+    assert_eq!(
+        snap.recent_stalls,
+        vec![
+            StallSample {
+                observed_at_unix_ms: 3000,
+                lag_ms: 250,
+            },
+            StallSample {
+                observed_at_unix_ms: 4000,
+                lag_ms: 420,
+            },
+            StallSample {
+                observed_at_unix_ms: 5000,
+                lag_ms: 310,
+            },
+        ]
+    );
+}
+
+#[test]
+fn config_normalization_prevents_busy_spin_and_unbounded_rings() {
+    let cfg = StallWatchdogConfig {
+        interval: Duration::ZERO,
+        stall_threshold: Duration::ZERO,
+        recent_capacity: 10_000,
+    }
+    .normalized();
+    assert_eq!(cfg.interval, MIN_WATCHDOG_INTERVAL);
+    assert_eq!(cfg.stall_threshold, Duration::from_millis(1));
+    assert_eq!(cfg.recent_capacity, MAX_RECENT_CAPACITY);
+
+    let min_cap = StallWatchdogConfig {
+        recent_capacity: 0,
+        ..StallWatchdogConfig::default()
+    }
+    .normalized();
+    assert_eq!(min_cap.recent_capacity, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn spawned_watchdog_records_deterministic_stalls_and_stops_cleanly() {
+    let fake_clock = Arc::new(FakeWatchdogClock::new(1_800_000_000_000));
+    let cancel = CancellationToken::new();
+    let handle = StallWatchdog::spawn_with_clock(
+        StallWatchdogConfig {
+            interval: Duration::from_millis(500),
+            stall_threshold: Duration::from_millis(250),
+            recent_capacity: 4,
+        },
+        cancel.clone(),
+        fake_clock.clone(),
+    );
+
+    // Let the watchdog consume the immediate baseline tick.
+    tokio::task::yield_now().await;
+    assert_eq!(handle.probe_ticks(), 0);
+
+    // Healthy wakeup: 500ms virtual advance + 510ms fake monotonic clock (10ms lag < 250ms).
+    fake_clock.advance_ms(510);
+    tokio::time::advance(Duration::from_millis(500)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(handle.probe_ticks(), 1);
+    assert_eq!(handle.stall_count(), 0);
+
+    // Stalled wakeup: virtual interval fires, fake monotonic clock shows 380ms late wakeup.
+    fake_clock.advance_ms(500 + 380);
+    tokio::time::advance(Duration::from_millis(500)).await;
+    tokio::task::yield_now().await;
+
+    let snap = handle.snapshot();
+    assert_eq!(snap.probe_ticks, 2);
+    assert_eq!(snap.stall_count, 1);
+    assert_eq!(snap.max_stall_ms, 390);
+    assert_eq!(snap.last_stall_ms, 390);
+    assert_eq!(snap.recent_stalls.len(), 1);
+
+    handle.stop().await.expect("watchdog task exits cleanly");
+}

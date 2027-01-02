@@ -16,6 +16,7 @@ pub mod device_audit;
 pub mod doctor;
 pub mod host_diagnostics;
 pub mod host_log;
+pub mod maintenance_health;
 pub mod mcp_telemetry;
 pub mod memtrace;
 pub mod otlp;
@@ -46,6 +47,9 @@ pub use host_diagnostics::{
 pub use host_log::{
     DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,
     HostLogLevel, HostLogStats, HostLogWriter, rotated_log_path,
+};
+pub use maintenance_health::{
+    DiskGcHealth, EventLoopStallSample, EventLoopWatchdogHealth, MaintenanceHealthSnapshot,
 };
 pub use mcp_telemetry::{
     LiveEngine, McpLaunch, McpServerLaunch, McpSessionConfig, McpTelemetry, McpTelemetrySnapshot,

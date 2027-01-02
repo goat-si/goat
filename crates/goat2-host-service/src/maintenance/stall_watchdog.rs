@@ -1,0 +1,361 @@
+//! Zero-busy-spin Tokio event-loop stall watchdog.
+//!
+//! Schedules a periodic `tokio::time::interval` with [`tokio::time::MissedTickBehavior::Skip`] and
+//! measures actual monotonic wakeup lag against the expected tick instant. Counters live in
+//! lock-free atomics and recent stall timestamps are stored in a fixed-capacity ring buffer that
+//! is only locked when a stall breaches the threshold.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use goat2_host_kit::cancel::CancellationToken;
+use serde::{Deserialize, Serialize};
+use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
+
+/// Default periodic probe interval (500 ms; 2 Hz without busy spinning).
+pub const DEFAULT_WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
+/// Floor on the probe interval so misconfiguration can never spin a Tokio worker.
+pub const MIN_WATCHDOG_INTERVAL: Duration = Duration::from_millis(50);
+/// Default wakeup lag threshold above which a stall is recorded and logged.
+pub const DEFAULT_STALL_THRESHOLD: Duration = Duration::from_millis(250);
+/// Default capacity of the bounded recent-stall ring buffer.
+pub const DEFAULT_RECENT_CAPACITY: usize = 32;
+/// Hard upper bound on the recent-stall ring buffer to keep memory strictly bounded.
+pub const MAX_RECENT_CAPACITY: usize = 256;
+
+/// Configuration for [`StallWatchdog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StallWatchdogConfig {
+    pub interval: Duration,
+    pub stall_threshold: Duration,
+    pub recent_capacity: usize,
+}
+
+impl Default for StallWatchdogConfig {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_WATCHDOG_INTERVAL,
+            stall_threshold: DEFAULT_STALL_THRESHOLD,
+            recent_capacity: DEFAULT_RECENT_CAPACITY,
+        }
+    }
+}
+
+impl StallWatchdogConfig {
+    /// Clamp interval, threshold, and ring capacity into safe non-spinning bounds.
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        Self {
+            interval: self.interval.max(MIN_WATCHDOG_INTERVAL),
+            stall_threshold: self.stall_threshold.max(Duration::from_millis(1)),
+            recent_capacity: self.recent_capacity.clamp(1, MAX_RECENT_CAPACITY),
+        }
+    }
+}
+
+/// One recorded stall entry in the bounded recent-stall ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StallSample {
+    pub observed_at_unix_ms: u64,
+    pub lag_ms: u64,
+}
+
+/// Point-in-time read-only snapshot of the event-loop stall watchdog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StallWatchdogSnapshot {
+    pub interval_ms: u64,
+    pub threshold_ms: u64,
+    pub probe_ticks: u64,
+    pub stall_count: u64,
+    pub max_stall_ms: u64,
+    pub last_stall_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_stalls: Vec<StallSample>,
+}
+
+/// Clock source used by [`StallWatchdog`] to measure monotonic lag and timestamp stall samples.
+pub trait WatchdogClock: Send + Sync + 'static {
+    fn now_monotonic(&self) -> Instant;
+    fn now_unix_ms(&self) -> u64;
+}
+
+/// Production OS clock backed by monotonic [`Instant`] and wall-clock [`SystemTime`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemWatchdogClock;
+
+impl WatchdogClock for SystemWatchdogClock {
+    fn now_monotonic(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn now_unix_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+}
+
+/// Lock-free counters and bounded recent-stall ring shared between the watchdog task and readers.
+pub struct StallWatchdogMetrics {
+    interval: Duration,
+    threshold: Duration,
+    recent_capacity: usize,
+    probe_ticks: AtomicU64,
+    stall_count: AtomicU64,
+    max_stall_ms: AtomicU64,
+    last_stall_ms: AtomicU64,
+    recent: Mutex<VecDeque<StallSample>>,
+}
+
+impl std::fmt::Debug for StallWatchdogMetrics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StallWatchdogMetrics")
+            .field("interval_ms", &duration_ms(self.interval))
+            .field("threshold_ms", &duration_ms(self.threshold))
+            .field("probe_ticks", &self.probe_ticks())
+            .field("stall_count", &self.stall_count())
+            .field("max_stall_ms", &self.max_stall_ms())
+            .field("last_stall_ms", &self.last_stall_ms())
+            .finish()
+    }
+}
+
+impl StallWatchdogMetrics {
+    #[must_use]
+    pub fn new(config: StallWatchdogConfig) -> Self {
+        let cfg = config.normalized();
+        Self {
+            interval: cfg.interval,
+            threshold: cfg.stall_threshold,
+            recent_capacity: cfg.recent_capacity,
+            probe_ticks: AtomicU64::new(0),
+            stall_count: AtomicU64::new(0),
+            max_stall_ms: AtomicU64::new(0),
+            last_stall_ms: AtomicU64::new(0),
+            recent: Mutex::new(VecDeque::with_capacity(cfg.recent_capacity)),
+        }
+    }
+
+    pub fn probe_ticks(&self) -> u64 {
+        self.probe_ticks.load(Ordering::Relaxed)
+    }
+
+    pub fn stall_count(&self) -> u64 {
+        self.stall_count.load(Ordering::Relaxed)
+    }
+
+    pub fn max_stall_ms(&self) -> u64 {
+        self.max_stall_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn last_stall_ms(&self) -> u64 {
+        self.last_stall_ms.load(Ordering::Relaxed)
+    }
+
+    /// Observe one interval wakeup at monotonic instant `now` when `expected` was scheduled.
+    ///
+    /// Returns `(next_expected, Some(lag_ms))` when lag met or exceeded the threshold, or
+    /// `(next_expected, None)` for a healthy wakeup.
+    pub fn observe_wakeup(
+        &self,
+        now: Instant,
+        expected: Instant,
+        observed_at_unix_ms: u64,
+    ) -> (Instant, Option<u64>) {
+        self.probe_ticks.fetch_add(1, Ordering::Relaxed);
+        let lag = now.saturating_duration_since(expected);
+        let next_expected = next_expected_after(expected, now, self.interval);
+
+        if lag < self.threshold {
+            return (next_expected, None);
+        }
+
+        let lag_ms = duration_ms(lag);
+        let stall_count = self.stall_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let max_stall_ms = self
+            .max_stall_ms
+            .fetch_max(lag_ms, Ordering::Relaxed)
+            .max(lag_ms);
+        self.last_stall_ms.store(lag_ms, Ordering::Relaxed);
+
+        {
+            let mut ring = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+            if ring.len() >= self.recent_capacity {
+                ring.pop_front();
+            }
+            ring.push_back(StallSample {
+                observed_at_unix_ms,
+                lag_ms,
+            });
+        }
+
+        tracing::warn!(
+            target: "goat2::maintenance::stall_watchdog",
+            lag_ms,
+            threshold_ms = duration_ms(self.threshold),
+            interval_ms = duration_ms(self.interval),
+            stall_count,
+            max_stall_ms,
+            observed_at_unix_ms,
+            "tokio event-loop stall detected"
+        );
+
+        (next_expected, Some(lag_ms))
+    }
+
+    /// Capture a read-only snapshot of all atomic counters and bounded recent stall timestamps.
+    #[must_use]
+    pub fn snapshot(&self) -> StallWatchdogSnapshot {
+        let recent_stalls = self
+            .recent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect();
+        StallWatchdogSnapshot {
+            interval_ms: duration_ms(self.interval),
+            threshold_ms: duration_ms(self.threshold),
+            probe_ticks: self.probe_ticks(),
+            stall_count: self.stall_count(),
+            max_stall_ms: self.max_stall_ms(),
+            last_stall_ms: self.last_stall_ms(),
+            recent_stalls,
+        }
+    }
+}
+
+/// Handle to a running [`StallWatchdog`] task.
+pub struct StallWatchdogHandle {
+    metrics: Arc<StallWatchdogMetrics>,
+    cancel: CancellationToken,
+    task: JoinHandle<()>,
+}
+
+impl StallWatchdogHandle {
+    /// Shared read-only metrics handle suitable for attaching to host diagnostics probes.
+    #[must_use]
+    pub fn metrics(&self) -> Arc<StallWatchdogMetrics> {
+        self.metrics.clone()
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> StallWatchdogSnapshot {
+        self.metrics.snapshot()
+    }
+
+    pub fn probe_ticks(&self) -> u64 {
+        self.metrics.probe_ticks()
+    }
+
+    pub fn stall_count(&self) -> u64 {
+        self.metrics.stall_count()
+    }
+
+    pub fn max_stall_ms(&self) -> u64 {
+        self.metrics.max_stall_ms()
+    }
+
+    pub fn last_stall_ms(&self) -> u64 {
+        self.metrics.last_stall_ms()
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Cancel the watchdog task and await its clean exit.
+    pub async fn stop(self) -> Result<(), tokio::task::JoinError> {
+        self.cancel.cancel();
+        self.task.await
+    }
+}
+
+/// Entrypoint for spawning the Tokio event-loop stall watchdog.
+pub struct StallWatchdog;
+
+impl StallWatchdog {
+    /// Spawn the watchdog on the current Tokio runtime using the system monotonic clock.
+    #[must_use]
+    pub fn spawn(config: StallWatchdogConfig, cancel: CancellationToken) -> StallWatchdogHandle {
+        Self::spawn_with_clock(config, cancel, Arc::new(SystemWatchdogClock))
+    }
+
+    /// Spawn the watchdog with an injected clock (deterministic tests).
+    #[must_use]
+    pub fn spawn_with_clock(
+        config: StallWatchdogConfig,
+        cancel: CancellationToken,
+        clock: Arc<dyn WatchdogClock>,
+    ) -> StallWatchdogHandle {
+        let normalized = config.normalized();
+        let metrics = Arc::new(StallWatchdogMetrics::new(normalized));
+        let task_metrics = metrics.clone();
+        let task_cancel = cancel.clone();
+        let interval = normalized.interval;
+
+        let task = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+            // Consume the immediate first tick to establish the baseline wakeup schedule.
+            tokio::select! {
+                biased;
+                _ = task_cancel.cancelled() => return,
+                _ = ticker.tick() => {}
+            }
+
+            let mut expected = clock.now_monotonic() + interval;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = task_cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let now = clock.now_monotonic();
+                        let unix_ms = clock.now_unix_ms();
+                        let (next_expected, _) = task_metrics.observe_wakeup(now, expected, unix_ms);
+                        expected = next_expected;
+                    }
+                }
+            }
+        });
+
+        StallWatchdogHandle {
+            metrics,
+            cancel,
+            task,
+        }
+    }
+}
+
+/// Advance `expected` in exact phase-aligned `period` steps matching `MissedTickBehavior::Skip`.
+fn next_expected_after(expected: Instant, now: Instant, period: Duration) -> Instant {
+    let period_nanos = period.as_nanos().max(1);
+    let steps = if now >= expected {
+        let lag_nanos = now.saturating_duration_since(expected).as_nanos();
+        (lag_nanos / period_nanos).saturating_add(1)
+    } else {
+        1
+    };
+    let delta_nanos = steps.saturating_mul(period_nanos);
+    if let Ok(secs) = u64::try_from(delta_nanos / 1_000_000_000) {
+        let sub_nanos = (delta_nanos % 1_000_000_000) as u32;
+        if let Some(next) = expected.checked_add(Duration::new(secs, sub_nanos)) {
+            return next;
+        }
+    }
+    now + period
+}
+
+fn duration_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+#[path = "stall_watchdog_tests.rs"]
+mod tests;

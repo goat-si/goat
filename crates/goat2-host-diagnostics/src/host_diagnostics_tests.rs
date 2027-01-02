@@ -478,3 +478,61 @@ fn the_agent_memory_limit_report_is_additive() {
     let read: AgentMemoryLimitReport = serde_json::from_value(value).unwrap();
     assert_eq!(read, report);
 }
+
+#[tokio::test]
+async fn maintenance_health_is_optional_and_reads_attached_watchdog_and_disk_gc() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_data_dir(dir.path());
+    let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "env-maint".into()).unwrap();
+
+    let before = diagnostics
+        .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
+        .await;
+    assert!(before.maintenance.is_none());
+    assert!(
+        serde_json::to_value(&before)
+            .unwrap()
+            .get("maintenance")
+            .is_none()
+    );
+
+    diagnostics.attach_event_loop_watchdog(Arc::new(|| EventLoopWatchdogHealth {
+        interval_ms: 500,
+        threshold_ms: 250,
+        probe_ticks: 42,
+        stall_count: 2,
+        max_stall_ms: 686,
+        last_stall_ms: 310,
+        recent_stalls: vec![EventLoopStallSample {
+            observed_at_unix_ms: 1_800_000_000_500,
+            lag_ms: 310,
+        }],
+    }));
+    diagnostics.report_disk_gc(DiskGcHealth {
+        scanned_at: "2027-01-02T00:00:00Z".into(),
+        dry_run: true,
+        low_disk_triggered: false,
+        free_bytes_before: Some(90_000_000_000),
+        free_bytes_after: Some(90_000_000_000),
+        scanned_roots: 1,
+        scanned_worktrees: 3,
+        reclaimable_bytes: 1_048_576,
+        reclaimed_bytes: 0,
+        removed_entries: 0,
+        skipped_entries: 1,
+        refused_entries: 1,
+    });
+
+    let after = diagnostics
+        .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
+        .await;
+    let wire = serde_json::to_value(&after).unwrap();
+    assert_eq!(wire["maintenance"]["eventLoopWatchdog"]["maxStallMs"], 686);
+    assert_eq!(wire["maintenance"]["eventLoopWatchdog"]["stallCount"], 2);
+    assert_eq!(wire["maintenance"]["diskGc"]["reclaimableBytes"], 1_048_576);
+
+    diagnostics.clear_event_loop_watchdog();
+    let cleared = diagnostics.maintenance_health().expect("disk gc remains");
+    assert!(cleared.event_loop_watchdog.is_none());
+    assert!(cleared.disk_gc.is_some());
+}
