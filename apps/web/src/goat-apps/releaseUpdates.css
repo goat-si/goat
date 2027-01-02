@@ -1,0 +1,64 @@
+.goat-app-update-line {
+  align-items: center;
+  color: var(--fg-muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 8px;
+  line-height: 18px;
+}
+.goat-app-update-line strong {
+  color: var(--fg-primary);
+  font-weight: 600;
+}
+.goat-app-update-warning {
+  background: var(--surface-code-well);
+  border: 1px solid var(--signal-warning);
+  border-radius: var(--radius-control);
+  color: var(--signal-warning);
+  font-size: 12px;
+  line-height: 18px;
+  margin: 0;
+  padding: 8px 10px;
+}
+.goat-app-update-warning:lang(ko),
+.goat-app-update-diff:lang(ko) {
+  word-break: keep-all;
+}
+.goat-app-update-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  max-height: min(24rem, 52dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 20px 18px;
+}
+.goat-app-update-diff dt {
+  align-items: baseline;
+  display: flex;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 6px;
+  line-height: 18px;
+}
+.goat-app-update-diff dt span {
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.goat-app-update-diff dd {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 19px;
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+.goat-app-import-digest {
+  grid-column: 1 / -1;
+}
+.goat-app-import-digest dd {
+  overflow-wrap: anywhere;
+}

@@ -75,7 +75,7 @@ export const appPageId = (place: string, appId: string) => "goat-app:" + place +
  * The version and the rights that a page was loaded with. The host ends the page when one of them changes.
  * With an older host, which gives no revisions, another order of the addresses counts too.
  */
-export const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
+export const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha, app.source.releaseTag, app.source.assetSha256,
   app.permissions.storage, app.permissions.composerChip, app.revision === undefined ? reachOf(app) : reachOf(app).toSorted(),
   app.sidecarConsentAccepted, Boolean(app.manifest.runtime.remoteMcp)]);
 

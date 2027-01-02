@@ -266,11 +266,7 @@ impl AppStore {
             if old.manifest.slug != manifest.slug || !old.source.is_same_place(source) {
                 return invalid("an update must keep the app's id, slug and repository or folder");
             }
-            let mut new = old.clone();
-            new.manifest = manifest.clone();
-            let same_reach = new.bridge().is_within(&old.bridge());
-            let grants = old.permissions;
-            let grants = grants.after_update(&old.manifest, manifest, same_reach);
+            let grants = old.grants_after(manifest);
             tx.execute(
                 "UPDATE apps SET manifest = ?2, source = ?3, permissions = ?4, updated_at_ms = ?5 WHERE app_id = ?1",
                 params![manifest.id, manifest_text, json(source)?, json(&grants)?, self.now()],

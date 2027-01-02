@@ -23,7 +23,7 @@ use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::{
     make_host_with_artifacts, start_thread_with_options,
 };
-use goat2_host_ports::apps::source::{AppRelease, AppSource};
+use goat2_host_ports::apps::source::{AppRelease, AppSource, LatestRelease, NoLatest};
 use goat2_host_ports::apps::{AppParts, AppsHub};
 use goat2_host_store::apps::AppStore;
 use reqwest::StatusCode;
@@ -68,6 +68,7 @@ impl AppSource for Releases {
                 target_commitish: "main".into(),
                 draft: false,
                 prerelease: false,
+                published_at: None,
                 assets: vec![GitHubReleaseAsset {
                     id: 1,
                     name: format!("canvas-{tag}.zip"),
@@ -88,6 +89,16 @@ impl AppSource for Releases {
         zips.get(&release.listed.tag_name)
             .cloned()
             .ok_or_else(not_found)
+    }
+
+    async fn latest(&self, owner: &str, repo: &str) -> Result<LatestRelease, NoLatest> {
+        let newest = self.0.lock().unwrap().keys().max().cloned();
+        let found = self.release(owner, repo, newest.as_deref()).await?;
+        Ok(LatestRelease {
+            tag: found.listed.tag_name,
+            assets: found.listed.assets,
+            ..LatestRelease::default()
+        })
     }
 }
 
@@ -205,6 +216,20 @@ async fn a_person_and_an_agent_install_a_release_exactly_as_previewed() {
     };
     github.publish("1.1.0", "<p>two</p>");
     let next = preview("1.1.0").await;
+    let (status, checked) = rpc("check_updates", json!({"appIds": ["canvas"]})).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert!(checked["checkedAtMs"].as_u64() > Some(0));
+    let offered = &checked["updates"][0];
+    assert_eq!(offered["state"], "available");
+    assert_eq!(offered["release"]["assetSha256"], next["assetSha256"]);
+    let (status, _) = rpc("check_updates", json!({"appId": "canvas"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let for_windows = agent(
+        "goat_apps.check_updates",
+        json!({"clientRequestId": "check"}),
+    )
+    .await;
+    assert!(for_windows.is_err());
     assert_eq!(
         next["updateDiff"]["changedFiles"],
         json!(["dist/index.html"])

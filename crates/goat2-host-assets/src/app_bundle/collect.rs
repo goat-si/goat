@@ -70,7 +70,7 @@ pub(super) fn collect(place: &mut impl Place) -> Result<Unpacked, GoatAppInvalid
     }
     let held = |page: &&str| files.iter().any(|file| file.path == *page);
     if let Some(page) = manifest.pages().find(|page| !held(page)) {
-        return Err(invalid(format!("the page {page} is missing")));
+        return Err(invalid(format!("{NO_PAGE}{page}")));
     }
     Ok(Unpacked {
         manifest,
@@ -78,4 +78,11 @@ pub(super) fn collect(place: &mut impl Place) -> Result<Unpacked, GoatAppInvalid
         files,
         skipped,
     })
+}
+
+const NO_PAGE: &str = "this page of the app is missing: ";
+
+/// Whether the code does not hold a page of the app. Many repositories have the built pages only in their releases.
+pub fn is_without_page(error: &GoatAppInvalid) -> bool {
+    error.0.starts_with(NO_PAGE)
 }

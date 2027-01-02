@@ -387,15 +387,20 @@ it("keeps permanent Side N tab labels with 40-char auto-summary in tooltip and a
 
 it("unifies active GOAT app controls into the right-panel overflow menu and tab right-click without altering non-app tabs", async () => {
   await page.viewport(1440, 900);
-  const canvas = OFFICIAL_APPS_CATALOG[0]!, updateCalls: Array<{ appId: string; commitSha: string }> = [], openedHub: Array<string | undefined> = [];
+  const canvas = OFFICIAL_APPS_CATALOG[0]!, updateCalls: unknown[] = [], openedHub: Array<string | undefined> = [];
+  const { tag, assetName, assetSha256 } = canvas.release, file = { tag, assetName, assetSha256, bundleId: "next" };
   let installedApp: InstalledGoatApp = { manifest: canvas.manifest, permissions: { ...canvas.manifest.permissions }, source: { kind: "catalog", repoUrl: canvas.repoUrl, commitSha: canvas.pinnedSha }, installedAtMs: 1, updatedAtMs: 1 };
   setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (input, init) => {
     const url = String(input);
     if (url.endsWith("/api/apps/rpc/list")) return Response.json({ apps: [installedApp] });
-    if (url.endsWith("/api/apps/rpc/update_sha")) {
-      const body = JSON.parse(String(init?.body ?? "{}")) as { appId: string; commitSha: string };
-      updateCalls.push(body);
-      installedApp = { ...installedApp, source: { ...installedApp.source, commitSha: body.commitSha, latestSha: body.commitSha } };
+    if (url.endsWith("/api/apps/rpc/preview_release")) {
+      const updateDiff = { id: "seen", fromVersion: "0.1.0", toVersion: "0.2.0", isDowngrade: false, sidecarChanged: false, revokesOwnerAgents: false,
+        addedPermissions: [], addedTools: [], changedTools: [], removedTools: [], addedNetworkOrigins: [], pausedGrants: [] };
+      return Response.json({ preview: { manifest: canvas.manifest, releaseTag: tag, ...file, updateDiff } });
+    }
+    if (url.endsWith("/api/apps/rpc/update_release")) {
+      updateCalls.push(JSON.parse(String(init?.body ?? "{}")));
+      installedApp = { ...installedApp, bundleId: "next", source: { kind: "github_release", repoUrl: canvas.repoUrl, releaseTag: tag, assetName, assetSha256 } };
       return Response.json({ app: installedApp });
     }
     return Response.json({ ok: true });
@@ -420,15 +425,14 @@ it("unifies active GOAT app controls into the right-panel overflow menu and tab 
   expect([["open-full-tab", "permissions", "reload"].every((a) => item(a) !== null), item("update"), menu()!.querySelector("[data-goat-app-menu-footer]")?.textContent?.includes(`v${canvas.manifest.version}`)]).toEqual([true, null, true]);
   await userEvent.click(item("permissions")!);
   await expect.poll(() => row.querySelector("[data-dock-permissions]")).not.toBeNull();
-  const nextSha = "a".repeat(40);
-  installedApp = { ...installedApp, source: { ...installedApp.source, latestSha: nextSha } };
+  installedApp = { ...installedApp, source: { ...installedApp.source, commitSha: canvas.formerShas[0] } };
   await goatAppsStore.refresh();
   await expect.poll(() => appTab().querySelector("span.rounded-full")).not.toBeNull();
   await userEvent.click(appTab(), { button: "right" });
   await expect.poll(menu).not.toBeNull();
   expect(["close", "close-others", "close-to-right", "close-all"].every((a) => item(a) !== null)).toBe(true);
   await userEvent.click(item("update")!);
-  await expect.poll(() => updateCalls).toEqual([{ appId: canvas.id, commitSha: nextSha }]);
+  await expect.poll(() => updateCalls).toEqual([{ appId: canvas.id, ...file, updateDiffId: "seen" }]);
   await userEvent.click(trigger);
   await expect.poll(menu).not.toBeNull();
   await userEvent.click(item("open-full-tab")!);

@@ -7,27 +7,12 @@ import {
   resolveAppsHttpTransport, setAppPermissions, uninstallGoatApp, updateAppSha, type AppsApiResult, type AppsHttpTransport,
 } from "./appsApi.ts";
 import { getAppComposerChips, subscribeAppComposerChips } from "./composerAppChips.ts";
-import type { BridgeChange, GoatAppPermissions, SidebarItem, InstalledGoatApp, LocalRemixResult, PublishPrepareResult } from "./types.ts";
+import { installReleaseApp, updateReleaseApp, type ReleasePreview } from "./releaseApi.ts";
+import type { BridgeChange, GoatAppPermissions, GoatAppRelease, SidebarItem, InstalledGoatApp, LocalRemixResult, PublishPrepareResult } from "./types.ts";
 import { sidebarDeclaration, sidebarItems } from "./sidebarItems.ts";
 import { isLevel2Runtime } from "./types.ts";
 import "../i18n/groups/railMore.ts";
 import { webT } from "../i18n/index.ts";
-
-export function goatAppHasUpdate(app: InstalledGoatApp): boolean {
-  const latest = app.source.latestSha?.trim();
-  if (!latest) return false;
-  return latest.toLowerCase() !== app.source.commitSha?.trim().toLowerCase();
-}
-
-export function goatAppHasDeviation(app: InstalledGoatApp): boolean {
-  return Boolean(
-    app.remix?.active ||
-    goatAppHasUpdate(app) ||
-    app.permissions.network ||
-    (app.notGranted && app.notGranted.length > 0) ||
-    (app.manifest.level === 2 && app.sidecarConsentAccepted === false),
-  );
-}
 
 function parseSelectionPageSource(pageId: string): { readonly appId: string; readonly draftKey: string | null } | null {
   if (!pageId.startsWith("goat-app:")) return null;
@@ -297,14 +282,13 @@ class GoatAppsStore {
   }
 
   async install(
-    input: ({ repoUrl: string; commitSha: string } | { path: string }) & {
-      acceptSidecarConsent?: boolean | undefined;
-      bundleId?: string | undefined;
-    },
+    input: (({ repoUrl: string } & ({ commitSha: string; bundleId?: string | undefined } | (GoatAppRelease & { bundleId: string }))) |
+      { path: string; bundleId?: string | undefined; updateDiffId?: string | undefined }) & { acceptSidecarConsent?: boolean | undefined },
     transport = resolveAppsHttpTransport(),
+    agreed = false,
   ): Promise<InstalledResult> {
     const generation = this.owner;
-    const res = "path" in input ? await installLocalApp(input, transport) : await installGitHubApp(input, transport);
+    const res = await ("path" in input ? installLocalApp(input, transport) : "tag" in input ? installReleaseApp(input, transport) : installGitHubApp(input, transport));
     if (generation !== this.owner) return stale;
     if (!res.ok) {
       this.set({ error: res.message });
@@ -315,7 +299,7 @@ class GoatAppsStore {
     // A place for a new app, unless it is gone already.
     const isNew = !this.find(id) && !this.isOld(id, app.revision);
     this.set({ loaded: true, error: null, ...(isNew && { installed: [app, ...this.snapshot.installed] }) });
-    this.show(app);
+    this.show(app, agreed);
     if (!input.acceptSidecarConsent || !isLevel2Runtime(app.manifest.runtime)) return res;
     if (!input.bundleId || input.bundleId !== app.bundleId) {
       return { ok: false, code: "bundle_changed", message: webT("rail.more.sidebar.error") };
@@ -327,20 +311,18 @@ class GoatAppsStore {
     return this.update(appId, setAppPermissions(appId, { sidecarConsent: true, bundleId }, transport), true, agreed);
   }
 
-  async updateSha(
-    appId: string,
-    commitSha: string,
-    agreed = false,
-    transport?: AppsHttpTransport | null,
-  ): Promise<AppsApiResult<InstalledGoatApp>> {
-    const generation = this.owner;
-    const res = await updateAppSha({ appId, commitSha }, transport);
-    if (generation !== this.owner) return stale;
-    if (!res.ok) {
-      this.set({ error: res.message });
-      return res;
-    }
-    this.show(res.value, agreed);
+  updateSha(appId: string, commitSha: string, agreed = false, transport?: AppsHttpTransport | null) {
+    return this.update(appId, updateAppSha({ appId, commitSha }, transport), false, agreed);
+  }
+
+  /** The person agreed to this preview. */
+  updateRelease(appId: string, preview: ReleasePreview) {
+    return this.update(appId, updateReleaseApp(appId, preview), false, true);
+  }
+
+  /** Shows on the Apps page why something did not begin. */
+  refused<T extends { readonly ok: false; readonly message: string }>(res: T): T {
+    this.set({ error: res.message });
     return res;
   }
 

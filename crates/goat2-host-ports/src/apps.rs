@@ -15,6 +15,7 @@ pub mod secrets;
 pub mod sidecar;
 pub mod source;
 mod tools;
+mod updates;
 pub mod webhooks;
 
 pub use tools::{AppUser, ONE_MORE_MESSAGE, caller_of};
@@ -65,6 +66,7 @@ pub struct AppsHub {
     pages: page::PageRequests,
     webhook_checks: Arc<Semaphore>,
     webhook_limits: WebhookRateLimits,
+    updates: updates::UpdateChecks,
 }
 
 /// The hub of each data folder this process serves. The MCP host finds its own here, because the crates
@@ -114,6 +116,7 @@ impl AppsHub {
             pages: page::PageRequests::default(),
             webhook_checks: Arc::new(Semaphore::new(WEBHOOK_CHECKS)),
             webhook_limits: WebhookRateLimits::default(),
+            updates: updates::UpdateChecks::default(),
         });
         hub.watch_fence();
         hub
@@ -238,6 +241,7 @@ impl AppsHub {
             "preview_github" => self.preview_github(read(body)?).await,
             "install_github" => self.install_github(read(body)?).await,
             "preview_release" => self.preview_release(read(body)?).await,
+            "check_updates" => self.check_updates(read(body)?).await,
             "install_release" => self.install_release(read(body)?, agreed).await,
             "update_release" => self.update_release(read(body)?, agreed).await,
             "preview_local" => self.preview_local(read(body)?).await,

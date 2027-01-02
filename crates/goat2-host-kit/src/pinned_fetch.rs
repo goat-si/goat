@@ -60,7 +60,8 @@ pub(super) fn checked(
         .collect()
 }
 
-pub(super) enum Hop<T> {
+/// What one address answered: where it sends the reader, or the answer itself.
+pub enum Hop<T> {
     Redirect(String),
     Done(T),
 }
@@ -216,12 +217,33 @@ pub async fn pinned_fetch_https_allowed(
     headers: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<reqwest::Response, FetchError> {
+    public_fetch(url, allowed_hosts, headers, timeout, |hop| hop).await
+}
+
+/// Like [pinned_fetch_https_allowed], but it goes nowhere else: a redirect is the answer.
+pub async fn pinned_hop_https_allowed(
+    url: &str,
+    allowed_hosts: &[&str],
+    headers: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<Hop<reqwest::Response>, FetchError> {
+    public_fetch(url, allowed_hosts, headers, timeout, Hop::Done).await
+}
+
+async fn public_fetch<T>(
+    url: &str,
+    allowed_hosts: &[&str],
+    headers: &[(&str, &str)],
+    timeout: Duration,
+    ends: fn(Hop<reqwest::Response>) -> Hop<T>,
+) -> Result<T, FetchError> {
     let headers = public_headers(headers)?;
     let deadline = Instant::now() + timeout;
     let admit = |url: &Url| https_allowed(url, allowed_hosts);
     let send = |url, addresses| {
         let left = deadline.saturating_duration_since(Instant::now());
-        request(url, addresses, headers.clone(), left)
+        let sent = request(url, addresses, headers.clone(), left);
+        async move { sent.await.map(ends) }
     };
     let fetched = follow(url, &[], admit, lookup, send);
     let fetched = tokio::time::timeout_at(deadline, fetched).await;

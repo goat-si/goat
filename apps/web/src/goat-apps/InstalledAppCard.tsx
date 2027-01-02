@@ -2,6 +2,7 @@ import type { KeyboardEvent } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
+import { AppUpdateLine, CheckForUpdatesButton } from "./AppUpdateLine.tsx";
 import { SidebarPin } from "./appPins.tsx";
 import { AppKindIcon, DockPanelIcon, FullTabIcon, GitBranchIcon, PublishUpIcon, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
@@ -15,6 +16,8 @@ export interface InstalledAppCardProps {
   readonly shaValue: string | null;
   readonly onShaEdit: (value: string | null) => void;
   readonly onShaCommit: () => void;
+  /** Lets the person choose another release of the app's repository. */
+  readonly onChooseRelease: () => void;
   readonly onTogglePermissions: () => void;
   readonly onOpenDrawer: (tab: "publish" | "remix") => void;
   readonly onOpenInDock: () => void;
@@ -59,7 +62,8 @@ export function InstalledAppCard(props: InstalledAppCardProps) {
               <span className="goat-app-mono">{app.manifest.mcp.namespace}</span>
               <span>·</span>
               <span className="goat-app-mono">
-                {app.source.commitSha ? t("goatApps.installed.shaTag", { sha: app.source.commitSha.slice(0, 10) }) : t("goatApps.import.local")}
+                {app.source.releaseTag ? t("goatApps.installed.releaseTag", { tag: app.source.releaseTag })
+                  : app.source.commitSha ? t("goatApps.installed.shaTag", { sha: app.source.commitSha.slice(0, 10) }) : t("goatApps.import.local")}
               </span>
               {app.manifest.remixOf ? (
                 <>
@@ -78,6 +82,7 @@ export function InstalledAppCard(props: InstalledAppCardProps) {
                 {t("goatApps.update.reconsentNotice", { permissions: pending.join(", ") })}
               </div>
             )}
+            <AppUpdateLine app={app} />
           </div>
         </div>
 
@@ -117,7 +122,12 @@ export function InstalledAppCard(props: InstalledAppCardProps) {
           <PublishUpIcon size={13} />
           <span>{t("goatApps.publish.tab")}</span>
         </button>
-        {app.source.commitSha && <button
+        <CheckForUpdatesButton app={app} />
+        {app.source.releaseTag ? (
+          <button type="button" className="goat-app-btn-quiet" data-choose-release={app.manifest.id} onClick={props.onChooseRelease}>
+            <span>{t("goatApps.actions.chooseRelease")}</span>
+          </button>
+        ) : app.source.commitSha && <button
           type="button"
           className="goat-app-btn-quiet"
           data-open-update-sha={app.manifest.id}

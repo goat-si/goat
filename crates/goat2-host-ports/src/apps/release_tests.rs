@@ -8,7 +8,7 @@ use goat2_host_forge::host::{GitHubRelease, GitHubReleaseAsset};
 use goat2_host_kit::primitives::sha256_hex;
 
 use super::super::manage::tests::{Rig, SHA_1, folder, hub, web_app};
-use super::super::source::{AppRelease, AppSource};
+use super::super::source::{AppRelease, AppSource, LatestRelease, NoLatest};
 use super::super::*;
 
 const REPO: &str = "https://github.com/goat-si/canvas";
@@ -19,10 +19,13 @@ type Files = HashMap<String, Vec<u8>>;
 
 /// GitHub with the releases of one repository, which an author can change at any time.
 #[derive(Default)]
-struct Releases {
+pub(in crate::apps) struct Releases {
     /// The newest one is the last.
-    listed: Mutex<Vec<(GitHubRelease, Files)>>,
+    pub listed: Mutex<Vec<(GitHubRelease, Files)>>,
     downloads: Mutex<Vec<String>>,
+    /// How often somebody asked for the latest one, and since when GitHub answers nobody until which time.
+    pub asked: Mutex<usize>,
+    pub busy_until_ms: Mutex<Option<u64>>,
 }
 
 #[async_trait]
@@ -72,6 +75,24 @@ impl AppSource for Releases {
         assert!(bytes.len() <= max_bytes);
         Ok(bytes)
     }
+
+    async fn latest(&self, owner: &str, repo: &str) -> Result<LatestRelease, NoLatest> {
+        *self.asked.lock().unwrap() += 1;
+        tokio::task::yield_now().await;
+        if let Some(until) = *self.busy_until_ms.lock().unwrap() {
+            return Err(NoLatest {
+                refusal: refusal(ErrorCode::Unavailable, "github_rate_limited", ""),
+                retry_at_ms: Some(until),
+            });
+        }
+        let found = self.release(owner, repo, None).await?;
+        Ok(LatestRelease {
+            tag: found.listed.tag_name,
+            assets: found.listed.assets,
+            commit_sha: Some(found.listed.target_commitish),
+            ..LatestRelease::default()
+        })
+    }
 }
 
 impl Releases {
@@ -87,6 +108,7 @@ impl Releases {
             target_commitish: SHA_1.into(),
             draft: false,
             prerelease: tag.contains('-'),
+            published_at: None,
             assets: assets.collect(),
         };
         let files = files
@@ -98,7 +120,7 @@ impl Releases {
     }
 
     /// A release with one app file, named the default way, and its digest.
-    fn publish_app(&self, tag: &str, manifest: &Value, page: &str) {
+    pub fn publish_app(&self, tag: &str, manifest: &Value, page: &str) {
         let name = format!("{}-{tag}.zip", manifest["id"].as_str().unwrap());
         self.publish(tag, &[(&name, &zip(manifest, page))], true);
     }
@@ -108,7 +130,7 @@ impl Releases {
     }
 }
 
-fn app(version: &str) -> Value {
+pub(in crate::apps) fn app(version: &str) -> Value {
     let mut app = web_app();
     app["version"] = json!(version);
     app
@@ -122,7 +144,7 @@ fn zip(manifest: &Value, page: &str) -> Vec<u8> {
     ])
 }
 
-fn rig() -> (Rig, Arc<Releases>) {
+pub(in crate::apps) fn rig() -> (Rig, Arc<Releases>) {
     let dir = tempfile::tempdir().unwrap();
     let source = Arc::new(Releases::default());
     let (programs, servers, wakes) = Default::default();
@@ -313,8 +335,10 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
     let tools = wider["mcp"]["tools"].as_array_mut().unwrap();
     tools.push(json!({"name": "wipe"}));
     github.publish_app("v1.10.0", &wider, "<p>ten</p>");
-    let preview = r.preview(Some("v1.10.0")).await;
+    let mut preview = r.preview(Some("v1.10.0")).await;
     let before = r.installed().await;
+    let diff = preview["updateDiff"].as_object_mut().unwrap();
+    let diff_id = diff.remove("id").unwrap();
     assert_eq!(
         preview["updateDiff"],
         json!({
@@ -323,7 +347,22 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
             "addedFiles": [], "changedFiles": ["dist/index.html"], "removedFiles": [],
             "addedTools": ["wipe"], "changedTools": ["read_layers"], "removedTools": [],
             "addedPermissions": ["composerChip"],
+            "addedNetworkOrigins": [], "sidecarChanged": false,
+            "revokesOwnerAgents": true, "pausedGrants": ["localAgent", "bots"],
         })
+    );
+
+    // The person allows more after the preview, which did not say that the update takes it away again.
+    let allow = json!({"appId": "goat-canvas", "permissions": {"externalAcp": true}});
+    r.rpc("set_permissions", allow).await.unwrap();
+    let mut stale = update_to(&preview);
+    stale["updateDiffId"] = diff_id;
+    let refused = r.rpc("update_release", stale.clone()).await;
+    assert_eq!(refused, Err("app_changed".into()));
+    let now = r.preview(Some("v1.10.0")).await["updateDiff"].take();
+    assert_eq!(
+        now["pausedGrants"],
+        json!(["localAgent", "bots", "externalAcp"])
     );
 
     let remix = async |change: Value| {
@@ -339,9 +378,14 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
     assert_eq!(refused, Err("remix_active".into()));
     assert_eq!(r.installed().await, mine);
     remix(json!({"action": "reset"})).await;
-    let updated = r.rpc("update_release", update_to(&preview)).await.unwrap();
+    stale["updateDiffId"] = now["id"].clone();
+    let updated = r.rpc("update_release", stale).await.unwrap();
     assert_eq!(updated["app"]["source"], preview["source"]);
     assert_eq!(updated["app"]["permissions"]["localAgent"], false);
+    assert_eq!(
+        updated["app"]["notGranted"],
+        json!(["composerChip", "localAgent", "bots", "externalAcp"])
+    );
     let revision = &updated["app"]["revision"];
     let same = r.rpc("update_release", update_to(&preview)).await.unwrap();
     assert_eq!(
@@ -383,6 +427,59 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
     of_folder["appId"] = json!("sheets");
     let refused = r.rpc("update_release", of_folder).await;
     assert_eq!(refused, Err("invalid_request".into()));
+}
+
+/// A window leads the person to the releases then.
+#[tokio::test]
+async fn a_commit_without_the_built_page_says_so() {
+    let mut unbuilt = app("1.0.0");
+    unbuilt["runtime"]["entry"] = json!("build/index.html");
+    let r = super::super::manage::tests::rig(&[(SHA_1, unbuilt, "")]);
+    let preview = r.rpc(
+        "preview_github",
+        json!({"repoUrl": REPO, "commitSha": SHA_1}),
+    );
+    assert_eq!(preview.await, Err("app_page_missing".into()));
+}
+
+/// An update that reaches somewhere new, or runs another program, says so, and which grants stop with it.
+#[tokio::test]
+async fn a_folder_says_what_its_next_version_reaches_and_runs() {
+    let (r, _) = rig();
+    let at = r.dir.path().join("sheets");
+    let path = folder(&at, &program(), "v1");
+    let preview = async || r.rpc("preview_local", json!({"path": path})).await.unwrap();
+    let first = preview().await;
+    assert_eq!(first.get("updateDiff"), None);
+    let install = json!({"path": path, "bundleId": first["bundleId"]});
+    r.rpc("install_local", install).await.unwrap();
+    let consent = json!({"appId": "sheets", "sidecarConsent": true, "bundleId": first["bundleId"]});
+    r.rpc("set_permissions", consent).await.unwrap();
+    let same = preview().await["updateDiff"].take();
+    assert_eq!(
+        (&same["sidecarChanged"], &same["pausedGrants"]),
+        (&json!(false), &json!([]))
+    );
+
+    let mut wider = program();
+    wider["network"] = json!({"allowlist": ["https://api.example.com"]});
+    folder(&at, &wider, "v2");
+    let next = preview().await;
+    let diff = &next["updateDiff"];
+    assert_eq!(
+        diff["addedNetworkOrigins"],
+        json!(["https://api.example.com"])
+    );
+    assert_eq!(diff["sidecarChanged"], true);
+    assert_eq!(diff["pausedGrants"], json!(["sidecar"]));
+    assert_eq!(diff["revokesOwnerAgents"], false);
+    let mut install =
+        json!({"path": path, "bundleId": next["bundleId"], "updateDiffId": same["id"]});
+    let refused = r.rpc("install_local", install.clone()).await;
+    assert_eq!(refused, Err("app_changed".into()));
+    install["updateDiffId"] = diff["id"].clone();
+    let installed = r.rpc("install_local", install).await.unwrap();
+    assert_eq!(installed["app"]["bundleId"], next["bundleId"]);
 }
 
 fn program() -> Value {

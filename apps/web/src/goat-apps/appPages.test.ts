@@ -121,7 +121,7 @@ it("asks before an update, and once more for a change that was not stored, also 
   for (const [unsaved, lastChange] of [["yes", "refused"], ["no", "stored"]] as const) {
     noteUnsavedInput(id, load(), unsaved);
     noteAppPageSettles(id, load(), 0, lastChange);
-    const done = updateApp(goatAppsStore.getSnapshot().installed[0]!, "b".repeat(40));
+    const done = updateApp(goatAppsStore.getSnapshot().installed[0]!, { kind: "commit_sha", commitSha: "b".repeat(40) });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await done).toBeNull();
   }
