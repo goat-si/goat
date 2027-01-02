@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { APPS_PAGE, appPageId, askForAppPage, isAppPageOutdated, noteAppPageHost, noteAppPageSettles, noteUnsavedInput, reloadAppPage, startAppPages, storesBeforeChange, unsavedInputOfApp, useAppPages } from "./appPages.ts";
+import { HostClient } from "../host/client.ts";
+import { memoryStorage } from "../host/outbox.ts";
+import { hostUiScopes, localUseScope } from "../host/hostIdentity.ts";
 import { finishGoatAppRender, setAppsHttpTransportForTest } from "./appsApi.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { updateApp } from "./updateApp.ts";
@@ -121,4 +124,38 @@ it("asks before an update, and once more for a change that was not stored, also 
     expect(await done).toBeNull();
   }
   expect(asks.mock.calls.flat()).toEqual(["text that is not saved yet", "could not save its last change", "has to load again"].map((words) => expect.stringContaining(words)));
+});
+
+it("says on the Apps page what was lost with a host, and only to the person who wrote it", async () => {
+  const quiet = { onFrame: () => () => undefined, onState: () => () => undefined, send: () => undefined, state: "open", close: () => undefined };
+  /** The window is drawn again for a new host, and `who` is signed in there. Null: that is not known yet. */
+  const drawnFor = async (who: string | null) => {
+    stop();
+    goatAppsStore.reset();
+    const client = new HostClient(quiet as never, { outbox: memoryStorage(), cache: null, demo: null });
+    if (who !== null) hostUiScopes.set(client, who);
+    stop = startAppPages(client);
+    await goatAppsStore.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    const { openTabIds, activeTabId } = goatAppsStore.getSnapshot();
+    return [useAppPages.getState().ended[id]?.unsaved, openTabIds, activeTabId];
+  };
+  const types = () => { goatAppsStore.openTab("notes"); askForAppPage(APPS_PAGE, "notes"); noteUnsavedInput(id, load(), "yes"); };
+  const said = ["yes", ["notes"], "notes"], nothing = [undefined, [], null];
+  expect(await drawnFor("ann")).toEqual(nothing);
+  types();
+  expect(await drawnFor("ann")).toEqual(said);
+  // It waits for that person, while nobody is known and while somebody else is there.
+  types();
+  expect([await drawnFor(null), await drawnFor("bob"), await drawnFor("ann")]).toEqual([nothing, nothing, said]);
+  goatAppsStore.closeTab("notes");
+  // Somebody who used GOAT without an account and signs in is the same person. So is one whom nobody had asked yet.
+  for (const before of [localUseScope(), null]) {
+    await drawnFor(before);
+    types();
+    expect(await drawnFor("ann")).toEqual(said);
+    // Who closes the tab has read it.
+    goatAppsStore.closeTab("notes");
+    expect([useAppPages.getState().ended[id], await drawnFor("ann")]).toEqual([undefined, nothing]);
+  }
 });

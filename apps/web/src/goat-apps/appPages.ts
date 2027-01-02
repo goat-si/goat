@@ -6,12 +6,14 @@ import { browserMemoryToneStore } from "../browser/browserMemoryPressure.ts";
 import { BROWSER_REQUEST_GRACE_MS } from "../browser/browserWarmSet.ts";
 import { useBrowserSurfaceStore } from "../browser/browserSurfaceStore.ts";
 import type { HostClient } from "../host/client.ts";
+import { localUseScope } from "../host/hostIdentity.ts";
 import { cardsSettled } from "../host/store.ts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { goatAppSurface, goatAppSurfaceId } from "../rightPanelContentTabs.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { GOAT2_NEW_THREAD_DRAFT_ID } from "../newThreadDraft.ts";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
+import { keptOwner } from "../ui-state/keptText.ts";
 import { appPageLimits, appPagesToEnd, MAX_APP_PAGES_OF_OLDER_HOST, type AppPageLimits, type AppPageUse } from "./appPageLimits.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { hasLostReach, reachOf, type InstalledGoatApp } from "./types.ts";
@@ -497,11 +499,29 @@ function lookAtLimits(look: Look, inUse: readonly AppPageUse[], limits: AppPageL
   }
 }
 
-/** What was lost is said in the thread. The tab comes back for it, or nobody would read it, unless its thread is gone. */
+/** The Apps page loses its tabs with the list of apps. */
+let hasLostTabs = true;
+
+/** The pages of the Apps page that lost something and get their tab back now that the apps are listed again. Null: they are not yet. */
+function returningTabs(ended: AppPagesState["ended"]): AppPage[] | null {
+  const { loaded, error, installed } = goatAppsStore.getSnapshot();
+  if (!loaded) hasLostTabs = true;
+  if (!hasLostTabs) return [];
+  if (!loaded || error !== null) return null;
+  hasLostTabs = false;
+  const isToSay = (page: AppPagesState["ended"][string]) => page.place === APPS_PAGE && !hasTab(page) && (page.unsaved === "yes" || page.unsaved === "change");
+  return Object.values(ended).filter((page) => isToSay(page) && installed.some(({ manifest }) => manifest.id === page.app.manifest.id));
+}
+
+/** What was lost is said where it was. The tab comes back for it, or nobody would read it, unless its thread is gone. */
 function show({ now, pages, ended, finishing, lost }: Look, before: AppPagesState): void {
   const told = lost.filter(({ page }) => !isThreadGone(page, now));
+  const returning = returningTabs(ended);
   let said = ended;
-  for (const page of Object.values(ended)) if (!hasTab(page)) said = without(said, page.id);
+  for (const page of Object.values(ended)) {
+    const waits = returning === null ? page.place === APPS_PAGE : returning.includes(page);
+    if (!hasTab(page) && !waits) said = without(said, page.id);
+  }
   for (const one of lost) if (told.includes(one) || said[one.page.id]) said = { ...said, [one.page.id]: { ...one.page, unsaved: "change" } };
   for (const id of uses.keys()) if (!pages[id]) uses.delete(id);
   for (const [id, use] of uses) if (use.endingAt !== null && !finishing.has(id)) goesOn(id, use);
@@ -509,6 +529,7 @@ function show({ now, pages, ended, finishing, lost }: Look, before: AppPagesStat
   try {
     if (pages !== before.pages || said !== before.ended) useAppPages.setState({ pages, ended: said });
     for (const { page: { place, app }, wasShown } of told) giveAppTab(place, { appId: app.manifest.id, title: app.manifest.name }, wasShown);
+    for (const { app } of returning ?? []) goatAppsStore.openTab(app.manifest.id, goatAppsStore.getSnapshot().activeTabId === null);
   } finally {
     isHeld = false;
   }
@@ -538,9 +559,23 @@ function settle(): void {
   looksAgain(look, inUse, limits);
 }
 
+/** What each person has not read yet when the window is drawn again. Null: nobody had asked yet who that is. */
+const unread = new Map<string | null, AppPagesState["ended"]>();
+
+/** Nobody else gets it. Local use ends no account, so what was lost there is for whoever comes next. */
+function takeUnread(owner: string | null): AppPagesState["ended"] {
+  const own = new Set([null, localUseScope(), owner]);
+  const ended = Object.assign({}, ...[...own].map((each) => unread.get(each))) as AppPagesState["ended"];
+  for (const each of own) unread.delete(each);
+  return ended;
+}
+
 /** Follows what the pages depend on until the returned stop runs, which ends them all. */
 export function startAppPages(host: HostClient | null): () => void {
   client = host;
+  const owner = host && keptOwner(host);
+  hasLostTabs = true;
+  useAppPages.setState({ ended: takeUnread(owner) });
   const memory = browserMemoryToneStore(host);
   const stops = [
     goatAppsStore.subscribe(settle),
@@ -575,7 +610,9 @@ export function startAppPages(host: HostClient | null): () => void {
     // The window draws everything again when its host started again. What was not stored is gone then, and the thread says so.
     const lost = Object.values(useAppPages.getState().pages).filter(({ id }) => unsavedInputOf(id) === "yes");
     uses.clear();
-    useAppPages.setState(({ ended }) => ({ pages: {}, left: {}, back: {}, ended: { ...ended, ...Object.fromEntries(lost.map((page) => [page.id, { ...page, unsaved: "yes" as const }])) } }));
+    const ended = { ...useAppPages.getState().ended, ...Object.fromEntries(lost.map((page) => [page.id, { ...page, unsaved: "yes" as const }])) };
+    unread.set(owner, ended);
+    useAppPages.setState({ pages: {}, left: {}, back: {}, ended: {} });
     if (client === host) client = null;
   };
 }
