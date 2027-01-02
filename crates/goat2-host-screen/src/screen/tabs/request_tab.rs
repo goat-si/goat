@@ -143,14 +143,11 @@ pub(super) fn lifecycle_request(
                     false,
                 ));
             };
-            // Without an engine the id says where the tab is: only Chrome's ids are "chrome:..." or a number.
+            // Without an engine the id says where the tab is: `aside:...` routes to Aside,
+            // `chrome:...` or a positive integer routes to Chrome, and everything else is Builtin.
             let engine = match args.get("engine") {
-                None if super::super::engines::chrome::parse_external_tab_id(tab_id.as_str())
-                    .is_some() =>
-                {
-                    goat2_contracts::BrowserEngine::Chrome
-                }
-                None => goat2_contracts::BrowserEngine::Builtin,
+                None => super::super::engines::chrome::external_tab_id_engine(tab_id.as_str())
+                    .unwrap_or(goat2_contracts::BrowserEngine::Builtin),
                 Some(v) => match parse_browser_engine_arg(v) {
                     Some(engine) => engine,
                     None => {

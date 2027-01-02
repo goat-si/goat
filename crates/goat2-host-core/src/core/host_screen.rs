@@ -2,43 +2,29 @@
 //! once as `Inner.screen` (PART_HOT W4 A3).
 
 use super::*;
+use crate::screen;
+use goat2_contracts::{ComputerUseControlState, InputId};
 
 /// Screen, browser, device, cursor and computer-use state, held once as `Inner.screen` (PART_HOT W4
 /// A3). The fields and their two locks (`computer_use_control_lock`, `computer_use_stop_clock`) are
 /// private to this module: only the emergency stop and resume below and the app engine's control
 /// state observer take them. The rest of the crate goes through the accessors.
 pub struct ScreenState {
-    /// The screen-cell supervisor (`goat_screen_run`, `screen.*`).
-    screen: Arc<crate::screen::supervisor::Supervisor>,
-    /// Host-authoritative cell replay journals for Universal Code Mode (`goat_run`).
-    cell_journals: Arc<crate::screen::journal::CellJournalStore>,
-    /// Persistent per-origin browser site notes (`site_notes.sqlite`) for `tab.note`.
-    site_notes: Arc<crate::screen::site_notes::SiteNotesStore>,
-    /// Ephemeral redacted code-cell script blobs (never persisted to `goat.jsonl`).
-    ephemeral_scripts: Arc<crate::screen::journal::EphemeralScriptStore>,
-    /// Machine-level fail-closed OS sandbox probe state (`goat2-screen-cell`).
-    sandbox_probe: Arc<crate::screen::win_sandbox::SandboxProbeState>,
-    /// The desktop tab relay (P3-S slice 2a): its credential goes only to host.json.
-    screen_relay: Arc<crate::screen::relay::TabRelay>,
-    /// Unified tab port: desktop relay when attached, the headless browser fallback otherwise.
-    tab_port: Arc<crate::screen::headless_browser::FallbackTabPort>,
-    /// The port screen cells use: routes each tab to Aside, Ego or GOAT browser (`tab_port`).
-    engine_router: Arc<crate::screen::engines::RoutingTabPort>,
-    /// Live GOAT browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`).
-    browser_preview_frames: Arc<crate::screen::live_frames::BrowserLiveFramesHub>,
-    /// Simulator/emulator device service and serve-sim proxy hub.
+    screen: Arc<screen::supervisor::Supervisor>,
+    cell_journals: Arc<screen::journal::CellJournalStore>,
+    site_notes: Arc<screen::site_notes::SiteNotesStore>,
+    ephemeral_scripts: Arc<screen::journal::EphemeralScriptStore>,
+    sandbox_probe: Arc<screen::win_sandbox::SandboxProbeState>,
+    screen_relay: Arc<screen::relay::TabRelay>,
+    tab_port: Arc<screen::headless_browser::FallbackTabPort>,
+    engine_router: Arc<screen::engines::RoutingTabPort>,
+    browser_preview_frames: Arc<screen::live_frames::BrowserLiveFramesHub>,
     devices: Arc<crate::device::DeviceService>,
-    /// The agent cursor (lane P3-K): phases owned by the host, coalesced to the `agent_cursor`
-    /// frame of each thread's subscribers.
     cursor: Arc<crate::cursor::CursorHub>,
     cursor_phases: crate::cursor::ScreenCursorPhases,
-    /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
-    computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
-    /// Serializes async emergency-stop and resume transitions across app/phone/device/browser layers.
+    computer_use_state: tokio::sync::watch::Sender<ComputerUseControlState>,
     computer_use_control_lock: tokio::sync::Mutex<()>,
-    /// Monotonic transition clock guarding `computer_use_state` publishes.
     computer_use_stop_clock: Arc<Mutex<EmergencyStopClock>>,
-    /// Authenticated `(sender_thread_id, sender_run_id)` provenance for MCP-dispatched inputs.
     dispatched_input_runs: crate::cua::desk_log::DispatchedInputRuns,
     pub(crate) clean_runs: crate::cua::desk_log::CleanRuns,
 }
@@ -133,10 +119,7 @@ impl ScreenState {
         &self.engine_router
     }
 
-    /// Live GOAT browser preview frames hub.
-    pub(super) fn browser_preview_frames(
-        &self,
-    ) -> &Arc<crate::screen::live_frames::BrowserLiveFramesHub> {
+    pub(crate) fn browser_preview_frames(&self) -> &Arc<screen::live_frames::BrowserLiveFramesHub> {
         &self.browser_preview_frames
     }
 
@@ -155,10 +138,7 @@ impl ScreenState {
         &self.cursor_phases
     }
 
-    /// Live host-wide computer-use emergency stop state.
-    pub fn computer_use_state(
-        &self,
-    ) -> &tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState> {
+    pub fn computer_use_state(&self) -> &tokio::sync::watch::Sender<ComputerUseControlState> {
         &self.computer_use_state
     }
 
@@ -186,7 +166,7 @@ impl ScreenState {
         &self,
         target_thread: &ThreadId,
         client_request_id: &str,
-        input_id: &goat2_contracts::InputId,
+        input_id: &InputId,
         sender_thread: &ThreadId,
     ) {
         self.dispatched_input_runs
@@ -206,7 +186,7 @@ impl ScreenState {
     pub(crate) fn lookup_dispatched_input(
         &self,
         target_thread: &ThreadId,
-        input_id: &goat2_contracts::InputId,
+        input_id: &InputId,
     ) -> Option<crate::cua::desk::DispatchedSender> {
         self.dispatched_input_runs.lookup(target_thread, input_id)
     }

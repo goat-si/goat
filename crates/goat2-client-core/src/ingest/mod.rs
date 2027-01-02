@@ -6,6 +6,7 @@
 pub mod parser;
 pub mod parser_cards;
 pub mod shell_sync;
+mod shell_sync_lines;
 pub mod types;
 
 #[cfg(test)]
@@ -22,7 +23,8 @@ pub use parser_cards::{
 pub use shell_sync::{
     HydratedThreadMetadata, MAX_READ_PAGE_JSON_BYTES, MAX_READ_PAGE_LINES, ReadPageHydrationError,
     hydrate_read_page_into_index, hydrate_thread_metadata_from_read_page,
-    merge_hydrated_thread_metadata, reconcile_hydrated_into_index, synthesize_shell_card_record,
+    merge_hydrated_thread_metadata, merge_hydrated_thread_metadata_owned,
+    reconcile_hydrated_into_index, synthesize_shell_card_record,
 };
 pub use types::{
     ALL_HOST_FRAME_ROUTE_KINDS, HostFrameDomain, HostFrameParseError, HostFrameRouteKind,

@@ -94,6 +94,7 @@ impl Inner {
         };
         let empty = &turn.empty;
         let eligible = turn.prompt_started
+            && turn.resumption.continuation_count() == 0
             && empty.plain_prompt
             && empty.answered
             && !(empty.acted || empty.other_stop || empty.stop_asked)

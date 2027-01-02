@@ -30,6 +30,7 @@ pub mod remote_projects;
 pub mod remote_settings;
 pub mod remote_surface;
 pub mod rpc;
+pub mod teleport;
 pub mod thread_commands;
 
 // Alias so the moved code keeps its `crate::ws::remote_panel::...` and `crate::ws::peer::...` paths

@@ -2,9 +2,12 @@
 import { useSyncExternalStore } from "react";
 import { asRecord } from "../lib/records.ts";
 import { createStoredValue } from "../lib/storedValue.ts";
+import { collectMarkdownCodeRanges } from "./composerMarkdownCodeContext.ts";
+import { scanInlineChips } from "./composerMarkdownLinear.ts";
 import type { ComposerSkillTriggerItem } from "./composerSkillSlashSources.ts";
 
-export const PINNED_SKILLS_MAX = 3;
+export const COMPOSER_PINNED_SKILLS_MAX = 3;
+export const PINNED_SKILLS_MAX = 12;
 
 export interface PinnedSkill {
   /** The skill row's id, which names the source too: two sources can offer a skill of the same name. */
@@ -30,6 +33,20 @@ export function usePinnedSkills(): ReadonlyArray<PinnedSkill> {
   return useSyncExternalStore(pinnedSkillStore.subscribe, pinnedSkillStore.get, pinnedSkillStore.get);
 }
 
+function parseShowPinnedSkillChips(raw: unknown): boolean {
+  return typeof raw === "boolean" ? raw : true;
+}
+
+export const showPinnedSkillChipsStore = createStoredValue<boolean>("goat2.composer.showPinnedSkillChips.v1", parseShowPinnedSkillChips);
+
+export function useShowPinnedSkillChips(): boolean {
+  return useSyncExternalStore(showPinnedSkillChipsStore.subscribe, showPinnedSkillChipsStore.get, showPinnedSkillChipsStore.get);
+}
+
+export function setShowPinnedSkillChips(show: boolean): void {
+  showPinnedSkillChipsStore.update(() => show);
+}
+
 /** What the last pin or unpin did, for the menu's status line. `count` tells two equal ones apart. */
 export interface PinChange {
   readonly result: "pinned" | "unpinned" | "full";
@@ -48,7 +65,7 @@ export function useLastPinChange(): PinChange | null {
   return useSyncExternalStore(subscribeToChange, readChange, readChange);
 }
 
-/** Pins a skill, or unpins it when it is pinned. "full" changes nothing: three are pinned already. */
+/** Pins a skill, or unpins it when it is pinned. "full" changes nothing once PINNED_SKILLS_MAX are pinned. */
 export function togglePinnedSkill(skill: Pick<ComposerSkillTriggerItem, "id" | "name" | "displayName">): "pinned" | "unpinned" | "full" {
   let result: "pinned" | "unpinned" | "full" = "full";
   pinnedSkillStore.update((pins) => {
@@ -72,9 +89,10 @@ export function isPinShortcut(event: KeyboardEvent): boolean {
 
 interface MenuRow { readonly id: string; readonly kind: string; readonly category: string }
 
-/** The rows of a menu opened without a query, with the pinned skills it offers in their own group first. */
+/** The rows of a menu opened without a query (or bare `/skill:`), with pinned skills in their own group first. */
 export function promotePinnedSkills<Row extends MenuRow>(items: ReadonlyArray<Row>, pins: ReadonlyArray<PinnedSkill>, query: string): ReadonlyArray<Row> {
-  if (pins.length === 0 || query.trim() !== "") return items;
+  const trimmed = query.trim().toLowerCase();
+  if (pins.length === 0 || (trimmed !== "" && trimmed !== "skill:")) return items;
   const promoted = pins.flatMap((pin) => {
     const row = items.find((item) => item.kind === "skill" && item.id === pin.id);
     return row ? [row] : [];
@@ -83,15 +101,51 @@ export function promotePinnedSkills<Row extends MenuRow>(items: ReadonlyArray<Ro
   return [...promoted.map((row) => ({ ...row, category: "Pinned" })), ...items.filter((item) => !promoted.includes(item))];
 }
 
-/** The pins this thread can use. `offered` is null while its skills are not read yet: then every pin shows. */
+/** Up to 3 pinned skills this thread can use as composer chips. `offered` is null while its skills are unread. */
 export function pinnedSkillsFor(pins: ReadonlyArray<PinnedSkill>, offered: ReadonlyArray<{ readonly id: string }> | null): ReadonlyArray<PinnedSkill> {
-  return offered === null ? pins : pins.filter((pin) => offered.some((skill) => skill.id === pin.id));
+  const available = offered === null ? pins : pins.filter((pin) => offered.some((skill) => skill.id === pin.id));
+  return available.slice(0, COMPOSER_PINNED_SKILLS_MAX);
 }
 
-/** Whether the draft names this skill already (`source` is the chip's text, such as `$code-review`). */
-export function draftHasSkill(draft: string, source: string): boolean {
-  for (let at = draft.indexOf(source); at !== -1; at = draft.indexOf(source, at + 1)) {
-    if (!/[\p{L}\p{N}_:-]/u.test(draft.charAt(at + source.length))) return true;
+/** Exact non-code token spans of `source` (e.g. `$code-review`) using a single O(N) scan. */
+export function findSkillTokenRanges(text: string, source: string): Array<{ readonly start: number; readonly end: number }> {
+  if (!source) return [];
+  const codeRanges = collectMarkdownCodeRanges(text);
+  const ranges: Array<{ readonly start: number; readonly end: number }> = [];
+  let codeIdx = 0;
+  for (const match of scanInlineChips(text)) {
+    const skillSource = match.captures[5];
+    if (skillSource !== source) continue;
+    const start = match.index + match.full.length - skillSource.length;
+    while (codeIdx < codeRanges.length && (codeRanges[codeIdx]?.end ?? 0) <= start) codeIdx += 1;
+    const code = codeRanges[codeIdx];
+    if (code && code.start <= start && start < code.end) continue;
+    ranges.push({ start, end: start + skillSource.length });
   }
-  return false;
+  return ranges;
+}
+
+/** Whether plain draft text names this skill as a standalone inline skill token. */
+export function draftHasSkill(draft: string, source: string): boolean {
+  return findSkillTokenRanges(draft, source).length > 0;
+}
+
+/** Removes standalone occurrences of `source` (and one adjacent space) from plain draft text. */
+export function removeSkillFromDraftText(draft: string, source: string): string {
+  const ranges = findSkillTokenRanges(draft, source);
+  if (ranges.length === 0) return draft;
+  let next = draft;
+  for (let i = ranges.length - 1; i >= 0; i -= 1) {
+    const range = ranges[i];
+    if (!range) continue;
+    const before = range.start > 0 ? next.charAt(range.start - 1) : "";
+    const after = next.charAt(range.end);
+    const hasSpaceAfter = after === " ";
+    const hasSpaceBefore = before === " ";
+    const spaceAfterIsEnd = hasSpaceAfter && (range.end + 1 === next.length || next.charAt(range.end + 1) === "\n");
+    const removeFrom = hasSpaceBefore && (!hasSpaceAfter || spaceAfterIsEnd) ? range.start - 1 : range.start;
+    const removeTo = hasSpaceAfter ? range.end + 1 : range.end;
+    next = next.slice(0, removeFrom) + next.slice(removeTo);
+  }
+  return next;
 }

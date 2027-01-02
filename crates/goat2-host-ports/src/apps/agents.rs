@@ -191,7 +191,7 @@ impl AppsHub {
     ) -> Result<Option<String>, Box<SurfaceError>> {
         let args = call.args.clone();
         Ok(Some(match call.action.as_str() {
-            "preview_github" | "preview_local" => return Ok(None),
+            "preview_github" | "preview_release" | "preview_local" => return Ok(None),
             "publish_prepare" => {
                 let request: PublishPrepare = read(args)?;
                 let Some(folder) = request.folder else {
@@ -206,6 +206,28 @@ impl AppsHub {
                 format!(
                     "install the GOAT app of the GitHub repository {repo} at the commit {commit}."
                 )
+            }
+            "install_release" => {
+                let request: InstallRelease = read(args)?;
+                let (owner, repo) = request.repository()?;
+                let file = request.file();
+                let repo = file.of(owner, repo)?.canonical_repo();
+                format!(
+                    "install the GOAT app of the GitHub repository {repo} {}",
+                    file.in_words()
+                )
+            }
+            "update_release" => {
+                let request: UpdateRelease = read(args)?;
+                let app = self.record(&request.app_id).await?;
+                let (name, place) = (name(&app), app.source.name());
+                let file = request.file().in_words();
+                let older = if request.allow_downgrade {
+                    " It may be older than the installed one."
+                } else {
+                    ""
+                };
+                format!("update {name} of {place} {file}{older} {KEEPS}")
             }
             "install_local" => {
                 let FolderRef { path, bundle_id } = read(args)?;

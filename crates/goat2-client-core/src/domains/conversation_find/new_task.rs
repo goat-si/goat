@@ -74,11 +74,11 @@ pub struct NewTaskProviderInput {
     pub driver: String,
     #[serde(default)]
     pub display_name: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::text_util::default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub project_enabled_override: Option<bool>,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::text_util::default_true")]
     pub installed: bool,
     #[serde(default)]
     pub auth_status: Option<String>,
@@ -94,10 +94,6 @@ pub struct NewTaskProviderInput {
     pub update_required_models: Vec<String>,
     #[serde(default)]
     pub models: Vec<ModelCatalogEntryInput>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

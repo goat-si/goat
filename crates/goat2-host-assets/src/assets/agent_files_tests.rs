@@ -419,11 +419,7 @@ fn admits_a_png_as_an_image_with_its_digest() {
     assert_eq!(a.mime_type, "image/png");
     assert_eq!(a.name, "a.png");
     assert_eq!(a.size_bytes, bytes.len() as u64);
-    let want: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    assert_eq!(a.sha256, want);
+    assert_eq!(a.sha256, goat2_host_kit::primitives::sha256_hex(&bytes));
     assert!(matches!(
         a.upload_request(),
         AttachmentUploadRequest::Image { .. }

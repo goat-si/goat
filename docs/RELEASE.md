@@ -21,12 +21,12 @@ Every nightly and stable release builds all 5 OS/architecture targets from the e
 | `darwin-arm64` | `desktop_mac` | `aarch64-apple-darwin` (native `arm64`) | `[self-hosted, macOS, ARM64, goat, mac-studio]` | Developer ID (`U9ATA49N28`) signed, Apple notarized, and stapled |
 | `linux-x64` | `desktop_other` | `x86_64-unknown-linux-gnu` | `["self-hosted","linux","x64","lidge"]` when `vars.LIDGE_RUNNERS == 'on'`, else `ubuntu-24.04` (exact v1 `goat-ci.yml:117` fallback rule) | Unsigned (`GOAT_DESKTOP_SIGNED=false`, matching v1 `goat-nightly.yml:379,722`) |
 | `linux-arm64` | `desktop_other` (Rust host binaries from `host_xbuild` on lidge when `vars.LIDGE_RUNNERS == 'on'`) | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | Unsigned (`GOAT_DESKTOP_SIGNED=false`) |
-| `win-x64` | `desktop_other` (Rust host binaries from `host_xbuild` on lidge when `vars.LIDGE_RUNNERS == 'on'`); with `vars.GOAT2_SIGNPATH_ENABLED == 'on'` `desktop_windows` of the GitHub-hosted-only `goat2-windows-release.yml` run (host binaries cross-built on hosted `ubuntu-24.04`) | `x86_64-pc-windows-msvc` | `windows-2025` | Unsigned NSIS setup (`GOAT_DESKTOP_SIGNED=false`, matching v1 `goat-nightly.yml:379,722`); opt-in SignPath Authenticode signing, off by default ([windows-signpath.md](./operations/windows-signpath.md)) |
-| `win-arm64` | `desktop_other` (Rust host binaries from `host_xbuild` on lidge when `vars.LIDGE_RUNNERS == 'on'`); with `vars.GOAT2_SIGNPATH_ENABLED == 'on'` `desktop_windows` of the GitHub-hosted-only `goat2-windows-release.yml` run (host binaries cross-built on hosted `ubuntu-24.04`) | `aarch64-pc-windows-msvc` | `windows-11-arm` | Unsigned NSIS setup (`GOAT_DESKTOP_SIGNED=false`); opt-in SignPath Authenticode signing, off by default |
+| `win-x64` | `desktop_other` (Rust host binaries from `host_xbuild` on lidge when `vars.LIDGE_RUNNERS == 'on'` and `vars.GOAT2_WINDOWS_HOSTED_XBUILD` is not `off`); with `vars.GOAT2_SIGNPATH_ENABLED == 'on'` `desktop_windows` of the GitHub-hosted-only `goat2-windows-release.yml` run (host binaries cross-built on hosted `ubuntu-24.04`) | `x86_64-pc-windows-msvc` | `windows-2025` | Unsigned NSIS setup (`GOAT_DESKTOP_SIGNED=false`, matching v1 `goat-nightly.yml:379,722`); opt-in SignPath Authenticode signing, off by default ([windows-signpath.md](./operations/windows-signpath.md)) |
+| `win-arm64` | `desktop_other` (Rust host binaries from `host_xbuild` on lidge when `vars.LIDGE_RUNNERS == 'on'` and `vars.GOAT2_WINDOWS_HOSTED_XBUILD` is not `off`); with `vars.GOAT2_SIGNPATH_ENABLED == 'on'` `desktop_windows` of the GitHub-hosted-only `goat2-windows-release.yml` run (host binaries cross-built on hosted `ubuntu-24.04`) | `aarch64-pc-windows-msvc` | `windows-11-arm` | Unsigned NSIS setup (`GOAT_DESKTOP_SIGNED=false`); opt-in SignPath Authenticode signing, off by default |
 
 Each `desktop_other` matrix leg builds with an explicit `--target <rust_target>`, verifies packaged binary architectures and updater public keys via `scripts/release/verify-release-artifacts.ts platform` (including `--expect-public-key-file`), runs a real silent NSIS install + `--staged-app-dir` inspection + installed `goat2-host.exe`/`goat2.exe` smoke + silent uninstall on Windows, and extracts/verifies the Linux desktop tarball (ELF `e_machine`, `.desktop` wrapper, bundled `resources/release-public-key.pem`, and host binary smoke).
 
-With `LIDGE_RUNNERS` on, the `host_xbuild` job cross-builds the Rust host binaries of `win-x64` and `win-arm64` (pinned `cargo-xwin`, static CRT) and `linux-arm64` (`cargo zigbuild`, glibc 2.28) with the same command, `GOAT2_BUILD_*` and path remapping, and fails on dynamic CRT imports, a missing embedded `goat2-host` manifest or any absolute build-runner path. `linux-arm64` always cross-builds on lidge, and so do the Windows targets while SignPath signing is off. With `GOAT2_SIGNPATH_ENABLED` `on` the Windows legs leave the release run: SignPath Foundation signs only for a workflow run whose every job ran on a GitHub-hosted runner (release run 48600638482 had every Windows signing request refused), so job `windows_signpath` dispatches `.github/workflows/goat2-windows-release.yml` on the release commit, where the Windows host binaries cross-build on hosted `ubuntu-24.04` with the same steps and the legs package, sign and verify on `windows-2025` / `windows-11-arm`; `windows_signpath` verifies each leg's SHA-256 handoff manifest and hands the files to `assemble` ([windows-signpath.md](./operations/windows-signpath.md)). `win-arm64` compiles its C dependencies with the clang driver over the same xwin SDK (ring 0.17 needs plain clang on that target, and psm preprocesses its aarch64 assembly only for a non-MSVC compiler); a small `clang` shim translates cargo-xwin's clang-cl include flags. Those three `desktop_other` legs skip their own Rust build, wait (bounded, 120 minutes) for their artifact after the rest of their preparation, then package, verify and smoke-test it on the real runner as above; the other legs do not wait for a cross-build. If a cross-build fails, rerun it or set `LIDGE_RUNNERS` to `off` to build every leg natively. With `GOAT2_WINDOWS_HOSTED_XBUILD` `off` the Windows hosts compile on their own runner in either run. A dispatch that builds an older commit takes the check of `goat2-host`'s version (`apps/desktop/scripts/write-build-info.ts`) from the dispatched workflow's commit; the Windows run of a signed release always uses the release commit's own files.
+With `LIDGE_RUNNERS` on, the `host_xbuild` job cross-builds the Rust host binaries of `win-x64` and `win-arm64` (pinned `cargo-xwin`, static CRT) and `linux-arm64` (`cargo zigbuild`, glibc 2.28) with the same command, `GOAT2_BUILD_*` and path remapping, and fails on dynamic CRT imports, a missing embedded `goat2-host` manifest or any absolute build-runner path. `linux-arm64` always cross-builds on lidge, and so do the Windows targets while SignPath signing is off, unless `GOAT2_WINDOWS_HOSTED_XBUILD` is `off`. With `GOAT2_SIGNPATH_ENABLED` `on` the Windows legs leave the release run: SignPath Foundation signs only for a workflow run whose every job ran on a GitHub-hosted runner (release run 48600638482 had every Windows signing request refused), so job `windows_signpath` dispatches `.github/workflows/goat2-windows-release.yml` on the release commit, where the Windows host binaries cross-build on hosted `ubuntu-24.04` with the same steps and the legs package, sign and verify on `windows-2025` / `windows-11-arm`; `windows_signpath` verifies each leg's SHA-256 handoff manifest and hands the files to `assemble` ([windows-signpath.md](./operations/windows-signpath.md)). `win-arm64` compiles its C dependencies with the clang driver over the same xwin SDK (ring 0.17 needs plain clang on that target, and psm preprocesses its aarch64 assembly only for a non-MSVC compiler); a small `clang` shim translates cargo-xwin's clang-cl include flags. Those three `desktop_other` legs skip their own Rust build, wait (bounded, 120 minutes) for their artifact after the rest of their preparation, then package, verify and smoke-test it on the real runner as above; the other legs do not wait for a cross-build. If a cross-build fails, rerun it or set `LIDGE_RUNNERS` to `off` to build every leg natively. With `GOAT2_WINDOWS_HOSTED_XBUILD` `off` the Windows hosts compile on their own runner in either run. A dispatch that builds an older commit takes the check of `goat2-host`'s version (`apps/desktop/scripts/write-build-info.ts`) from the dispatched workflow's commit; the Windows run of a signed release always uses the release commit's own files.
 
 ## Tags, Titles, Prerelease Flags, and Artifact Naming
 
@@ -39,7 +39,7 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
 - **GitHub Release Titles & Flags**:
   - Nightly (`prerelease: true`, `make_latest: "false"`): `GOAT 2 Nightly <version> (<shortSha>)`
   - Stable (`prerelease: false`, `make_latest: "true"`): `GOAT 2 <version> (<shortSha>)`
-- **Required Release Assets** (19 files indexed and verified in `SHA256SUMS`, plus `SHA256SUMS` and detached Ed25519 signature `SHA256SUMS.sig`; ML-DSA-65 requirements are below):
+- **Required Release Assets** (indexed and verified in `SHA256SUMS`, which is published with its detached Ed25519 signature `SHA256SUMS.sig`; ML-DSA-65 requirements are below):
   - **Desktop**:
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.dmg`
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.zip`
@@ -48,10 +48,10 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
     - `GOAT-2-<channel>-<version>-<shortSha>-win-x64-setup.exe`
     - `GOAT-2-<channel>-<version>-<shortSha>-win-arm64-setup.exe`
     - Every desktop bundle and server archive carries the Pen 2 node `goat2-pen-rust` (`.exe` on Windows, Release Pen channel) in the folder of the `goat2-host` that runs it: `Contents/Resources/bin/` in the macOS app, `resources/bin/` in the Linux tarball and the Windows install, the archive root in a server archive. `goat2-host` looks for it there first. `scripts/release/build-pen-rust.sh` builds it in a cargo invocation of its own with `GOAT2_PEN_VERSION=<version>` (an unstamped build says `pen dev` and is refused): natively on macOS (handed to `build-dev-app.sh` as `GOAT2_PEN_RUST_BIN`, signed, sealed and notarized with the app), with `cargo zigbuild` against glibc 2.28 on Linux, and with `cargo-xwin` and the static CRT on Windows (the `aux`/`all` part of `host_xbuild`). While the SignPath run builds Windows natively, its job `pen_windows` builds it beside the legs, which check it before signing ([windows-signpath.md](./operations/windows-signpath.md#the-rust-pen-job)). The packagers and `verify-release-artifacts.ts` check signature and hardened runtime, architecture, mode, `pen <version>` and, on Windows, the forbidden imports. The Ubuntu 22.04 job runs it and checks that it needs no glibc newer than 2.28. The Dev app (`--channel dev`) bundles no Pen node.
-    - The macOS app, the Linux desktop bundle and the Linux and macOS server archives carry the sandbox launcher `goat2-sandbox-exec` beside `goat2-host`, built in the same Cargo call. The packagers and `verify-release-artifacts.ts` refuse a build without it. `requiredServerArchiveEntries` does not list it, so an older archive still installs. Windows has none. `workflow.run` needs it and now works in packaged builds. No agent uses the Vault fence it can put up yet ([devlog](./design/devlog/2026-12-23-vault-fence-follow-up.md)).
-    - `goat2-pen` beside it is a copy of `goat2-pen-rust` ([devlog](./design/devlog/2026-12-27-pen-go-retirement-4c-part3.md)). It is the command people and scripts run, and every updater and installer up to 0.1.0 refuses a server archive without it as a regular file, so it stays in `requiredServerArchiveEntries`. The packagers write it from `goat2-pen-rust`, and the verifiers refuse a Linux or Windows bundle or a server archive where the two differ. In the macOS app each is signed on its own.
-    - Every desktop bundle and server archive carries `THIRD-PARTY-NOTICES.txt` (the macOS app in `Contents/Resources`, the others in `resources/`, the archives at their root), and the release page has it too. It lists the npm packages of the web and desktop apps, the Rust crates and Go modules the shipped binaries link, and the assets of `third-party-licenses.config.json`. The job `third_party_notices` makes it once with `scripts/release/third-party-notices.ts` and every packaging job downloads it. A package without a license text stops the release. The packagers and `verify-release-artifacts.ts` require the file. A Dev app does not carry it. `requiredServerArchiveEntries` does not list it, so an older archive still installs and an older host still takes a new one ([devlog](./design/devlog/2026-12-25-p2-03-desktop-rollout-notices-macos.md)).
-  - **Server core** (each archive bundles the full runtime inventory installed by `install-goat2-server.{sh,ps1}`: `goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell`, and the Pen 2 node `goat2-pen-rust` and its copy `goat2-pen` (`.exe` on Windows), plus herdr-core `hc`, ONNX Runtime (Linux/Windows), `release-public-key.pem`, `LICENSE`, `NOTICE`, and `runtime-manifest.json`, whose `binaries` lists the four binaries and `goat2-pen`; the full list is `requiredServerArchiveEntries` in `scripts/release/release-types.ts`, and the packager, the verifier, both installers and the host updater refuse an archive without any of it):
+    - The macOS app, the Linux desktop bundle and the Linux and macOS server archives carry the sandbox launcher `goat2-sandbox-exec` beside `goat2-host`, built in the same Cargo call. The packagers and `verify-release-artifacts.ts` refuse a build without it. `requiredServerArchiveEntries` does not list it, so an older archive still installs. Windows has none. `workflow.run` needs it, and so does the Vault fence around Codex sessions with full access, which is off by default.
+    - `goat2-pen` beside it is a copy of `goat2-pen-rust` ([devlog](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-27-pen-go-retirement-4c-part3.md)). It is the command people and scripts run, and every updater and installer up to 0.1.0 refuses a server archive without it as a regular file, so it stays in `requiredServerArchiveEntries`. The packagers write it from `goat2-pen-rust`, and the verifiers refuse a Linux or Windows bundle or a server archive where the two differ. In the macOS app each is signed on its own.
+    - Every desktop bundle and server archive carries `THIRD-PARTY-NOTICES.txt` (the macOS app in `Contents/Resources`, the others in `resources/`, the archives at their root), and the release page has it too. It lists the npm packages of the web and desktop apps, the Rust crates the shipped binaries link, and the assets of `third-party-licenses.config.json`. The job `third_party_notices` makes it once with `scripts/release/third-party-notices.ts` and every packaging job downloads it. A package without a license text stops the release. The packagers and `verify-release-artifacts.ts` require the file. A Dev app does not carry it. `requiredServerArchiveEntries` does not list it, so an older archive still installs and an older host still takes a new one ([devlog](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-25-p2-03-desktop-rollout-notices-macos.md)).
+  - **Server core** (each archive bundles the full runtime inventory installed by `install-goat2-server.{sh,ps1}`: `goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell`, and the Pen 2 node `goat2-pen-rust` and its copy `goat2-pen` (`.exe` on Windows), plus herdr-core `hc`, ONNX Runtime (Linux/Windows), `release-public-key.pem`, `LICENSE`, `NOTICE`, and `runtime-manifest.json`, whose `binaries` lists the four binaries and `goat2-pen`; the full list is `requiredServerArchiveEntries` in `scripts/release/release-types.ts`, and the packager, the verifier, both installers and the host updater refuse an archive without any of it. New archives also carry the Aside bridge `aside-acp`, see `releaseServerArchiveEntries` there):
     - `goat2-host-darwin-arm64.tar.gz`
     - `goat2-host-linux-x64.tar.gz`
     - `goat2-host-linux-arm64.tar.gz`
@@ -64,8 +64,10 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
     - `host-nightly.json` (nightly) or `host-latest.json` (stable) — headless server feed, also synced to `feeds/host-<channel>.json` on `goat-si/goat2-releases` `main`
     - `install-goat2-server.sh` and `install-goat2-server.ps1` — also synced to `goat-si/goat2-releases` `main` (skipping unchanged blobs via Git blob SHA-1)
     - `goat-browser-bridge.zip` — the GOAT Browser Bridge extension, the same file the Chrome Web Store gets (`pnpm --filter @goat2/chrome-extension package:cws`). `assemble` refuses a full release without it and lists it in the release manifest and `SHA256SUMS`. Every desktop bundle carries a copy in its resources folder, from which Settings saves the unpacked extension. A server install has none and downloads this asset of its own release, checked against the signed `SHA256SUMS`.
+    - `goat2-web-dist-<shortSha>.tar.gz` — the web build, which a Stable promotion reuses ([stable-promotion-and-rollback.md](./operations/stable-promotion-and-rollback.md))
+    - `LICENSE` and `NOTICE`
     - `release-public-key.pem` — standalone Ed25519 public key matching the key in the packaged runtimes
-    - `SHA256SUMS` and `SHA256SUMS.sig` (detached Ed25519 signature over `SHA256SUMS`, required on all production publishes and consumed by `crates/goat2-host/src/update.rs`)
+    - `SHA256SUMS` and `SHA256SUMS.sig` (detached Ed25519 signature over `SHA256SUMS`, required on all production publishes and consumed by `crates/goat2-host-service/src/update.rs`)
     - `SHA256SUMS.mldsa65.sig` (FIPS 204 ML-DSA-65 signature over the same `SHA256SUMS` bytes, context `goat2-release-sha256sums-v1`, one line of canonical base64): made exactly when the release commit carries the ML-DSA-65 public key (section 6), required on every stable publish, and never dropped once a channel shipped one. Hosts built with that key verify it whenever it is published; stable hosts (and hosts set to `require`) refuse a release without it (section 6). Older hosts never ask for it.
 
 - **Delta patches** (optional, listed in `SHA256SUMS` when published):
@@ -123,7 +125,7 @@ The launcher saves `NODE_EXTRA_CA_CERTS` as `GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS
 
 ### Headless Server Installer Commands & Runtime Inventory
 
-`install-goat2-server.sh` and `install-goat2-server.ps1` unpack the platform server core archive (`goat2-host-<os>-<arch>.{tar.gz,zip}`), verify its SHA-256 against `SHA256SUMS`, and install the complete GOAT 2 host runtime inventory (`goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell` and the Pen 2 node `goat2-pen`, `.exe` on Windows, with `hc`) into the versioned prefix directory with `goat2-host` / `goat2` launchers. `goat2-pen` stays in the version folder beside `goat2-host` (no launcher on PATH, so a separately installed Pen 2 in `~/.local/bin` is never replaced); `goat2-host` runs that copy for the node in `<data dir>/pen`, and `--join <code>` joins with it (falling back to a `goat2-pen` on PATH only for a `--binary` install). Host self-updates (`crates/goat2-host/src/update.rs`) also verify `SHA256SUMS.sig` against the release Ed25519 public key.
+`install-goat2-server.sh` and `install-goat2-server.ps1` unpack the platform server core archive (`goat2-host-<os>-<arch>.{tar.gz,zip}`), verify the Ed25519 signature of `SHA256SUMS` and the archive's SHA-256 in it, and install the complete GOAT 2 host runtime inventory (`goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell` and the Pen 2 node `goat2-pen`, `.exe` on Windows, with `hc`) into the versioned prefix directory with `goat2-host` / `goat2` launchers. `goat2-pen` stays in the version folder beside `goat2-host` (no launcher on PATH, so a separately installed Pen 2 in `~/.local/bin` is never replaced); `goat2-host` runs that copy for the node in `<data dir>/pen`, and `--join <code>` joins with it (falling back to a `goat2-pen` on PATH only for a `--binary` install). Host self-updates (`crates/goat2-host-service/src/update.rs`) verify the same signature, and the ML-DSA-65 one as section 6 describes. The installers do not check ML-DSA-65.
 
 Standalone Pen 2 installers: `pen/scripts/build.sh` publishes a release for the Pen download relay. It takes the release's own `goat2-pen-rust` binaries and `THIRD-PARTY-NOTICES.txt`, and writes `dl/<version>/goat2-pen-rust-<os>-<arch>[.exe].gz`, `SHA256SUMS` signed with the release Ed25519 key, `NOTICE`, `install.sh` and `install.ps1`. The installers put `goat2-pen-rust` and the command `goat2-pen` in place and take `--join`, `--login` and `--up`. There is no build for Macs with an Intel processor. `scripts/release/pen-install-trust.test.ts` checks the script and `install.sh`. Publishing to the relay is a separate owner step.
 
@@ -133,20 +135,20 @@ Standalone Pen 2 installers: `pen/scripts/build.sh` publishes a release for the 
 curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s --
 ```
 
-The shell installer defaults to Stable. If the Stable feed is unavailable because there is no Stable host release yet, add `--channel nightly` after `sh -s --` to opt in to Nightly.
+The shell installer defaults to Stable. Add `--channel nightly` after `sh -s --` to install Nightly.
 
-Before it downloads the archive, the shell installer checks the Ed25519 signature of `SHA256SUMS` against the release key it carries. It uses OpenSSL 3 or later, else Python 3 with the `cryptography` package, else its own verifier in Perl 5, which macOS and most Linux systems include. With none of them it stops, because a checksum without a verified signature is never enough. The standalone Pen 2 `install.sh` does the same. Reading the release feed needs Python 3, `jq` or Perl with `JSON::PP`.
+Before it downloads the archive, the shell installer checks the Ed25519 signature of `SHA256SUMS` against the release key it carries. It uses OpenSSL 3 or later, else Python 3 with the `cryptography` package, else its own verifier in Perl 5, which macOS and most Linux systems include. With none of them it stops, because a checksum without a verified signature is never enough. The standalone Pen 2 `install.sh` does the same. The PowerShell installer checks that signature too, with a verifier of its own. Reading the release feed needs Python 3, `jq` or Perl with `JSON::PP`.
 
 - **Windows (x64, arm64 — PowerShell)**:
 
 ```powershell
 iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.ps1 -OutFile install-goat2-server.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -Channel nightly
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1
 ```
 
 Windows client editions default to the `Restricted` execution policy, which refuses to run a downloaded `.ps1` by name; `-ExecutionPolicy Bypass -File` applies to this one process only (docs/design/windows-landmine-audit.md, execution-policy-file-block).
 
-The command installs Nightly because no Stable host release exists yet. Leave out `-Channel nightly` once one does.
+The command installs Stable. Add `-Channel nightly` to install Nightly.
 
 On Windows the GOAT 2 data folder (`GOAT2_DATA_DIR`, or `goat2-host --data-dir`; default `%USERPROFILE%\.goat2`) must be on a local NTFS or ReFS drive. On a FAT32/exFAT volume or a network share the thread store cannot trust file ids, so it refuses thread writes with a message naming the volume, and `host.diagnostics` reports `dataDirVolume` from the start (docs/lanes/goat2_win_store_identity.md).
 
@@ -177,13 +179,13 @@ Nothing starts the keepalive again after the machine restarts or the VM is rebui
 
 ### `trygoat.ai/download` API Contract
 
-`trygoat.ai/download` and the earlier single-file page `trygoat.ai/goat2-download` resolve GOAT 2 downloads from `goat-si/goat2-releases` using the channel metadata above. The new page offers Nightly only. The channel switch and the `.apk.sha256` links are on `goat2-download`.
+`trygoat.ai/download` resolves GOAT 2 downloads from `goat-si/goat2-releases` using the channel metadata above. It offers Stable first and links to Nightly. The earlier page `trygoat.ai/goat2-download` redirects to it. The pages are deployed outside this repository.
 
 - **Stable (`channel=stable`)**: selects the latest published release with `draft == false` and `prerelease == false` (GitHub `/repos/goat-si/goat2-releases/releases/latest`, `make_latest: "true"`), or reads `feeds/latest.json` / `feeds/host-latest.json`.
 - **Nightly (`channel=nightly`)**: selects the newest published release with `draft == false` and `prerelease == true` whose tag matches `goat2-v*-nightly.*`, or reads `feeds/nightly.json` / `feeds/host-nightly.json`.
-- **Android beta**: selects the newest published release whose tag matches `goat2-native-android-v*` (the native app, owner decision 2026-12-23; `goat2-android-v*` React Native builds are no longer offered) and that carries an `.apk` asset, with its `.apk.sha256` beside it. When the release list cannot be read (GitHub answers 403 or 429 for an exhausted rate limit, or the request fails), the page names no APK: it says it could not check and links to the Android releases on `goat-si/goat2-releases`. It never falls back to a build fixed in the page, which would offer an old APK with no warning (#5584). The pages are deployed outside this repository.
-- **iPhone and iPad**: the `GOAT 2 Native` TestFlight group, `https://testflight.apple.com/join/z4zb74Ga`.
-- Every release title encodes `(<shortSha>)`, and every downloadable asset carries a verified SHA-256 digest in `SHA256SUMS`.
+- **Android**: links to the APKs of the `goat2-mobile-android-v*` releases (`si.goat.goat2.mobile`) and to the Google Play test. The early GOAT 2 Native app, which installs beside it, is under `goat2-native-android-v*`.
+- **iPhone and iPad**: the App Store (`https://apps.apple.com/app/id6841968709`). Early versions are on TestFlight: the GOAT2 beta, `https://testflight.apple.com/join/zJ5YWq8h`, and `GOAT 2 Native`, `https://testflight.apple.com/join/z4zb74Ga`.
+- Every desktop and server release title encodes `(<shortSha>)`, and every downloadable asset carries a verified SHA-256 digest in `SHA256SUMS`.
 
 ## Stable Promotion (Immutable-Commit Rebuild & No-Rebuild Promotion Ladder)
 
@@ -191,7 +193,7 @@ For the full **No-Rebuild Promotion Ladder (`Nightly -> RC -> Canary -> Stable`)
 
 Matching v1 `.github/workflows/goat-nightly.yml:9-15`, stable promotion builds from the exact promoted nightly's immutable git commit SHA rather than copying mutable GitHub Release assets:
 
-- Both `nightly` and `stable` execute `prepare` -> `desktop_mac` + `desktop_other` -> `assemble` -> `publish`.
+- Both `nightly` and `stable` execute `prepare` -> `desktop_mac` + `desktop_other` -> `assemble` -> `publish` -> `mirror_public`. The last job puts a readable release page without files on `goat-si/goat`. If it fails, the release on `goat-si/goat2-releases` is not affected.
 - When `channel == 'stable'`, `prepare` verifies that an annotated stable tag object points directly to commit `EVENT_SHA` (`.object.type == "commit"` and `.object.sha == EVENT_SHA`), resolves the exact promoted nightly tag from its `Promoted-From:` trailer (or `workflow_dispatch` `nightly_tag` input; if omitted, requires an unambiguous single published nightly matching `(<shortSha>)`), verifies it is a published non-draft prerelease for that commit, downloads its `goat2-release-manifest-nightly-*-<shortSha>.json` asset over HTTPS (without auth headers) to confirm `.commit == <full-40-char-sha>`, and passes `--promoted-from-tag` into `assemble`. `publish` repeats the manifest full-SHA verification before publishing.
 - `desktop_mac` builds `GOAT 2.app` with `--channel stable --version "$VERSION"` on `mac-studio` so Stable gets its own `si.goat.goat2` bundle ID, `goat2://app` URL scheme, `~/.goat2-release` data directory, host port `3875`, unlocked `latest` update feed, and fresh Developer ID signature + Apple notarization — zero bundle/data collision with Nightly (`si.goat.goat2.nightly`, `3874`, `~/.goat2`) and zero trust in mutable release assets.
 
@@ -206,10 +208,10 @@ Matching v1 `.github/workflows/goat-nightly.yml:9-15`, stable promotion builds f
 
 `.github/workflows/goat2-release.yml` supports two triggers:
 
-1. **Tag push (`push.tags: ['goat2-v*', 'goat2-dryrun-v*']`) — active on `goat2` today**:
-   Per [GitHub Docs: Events that trigger workflows — `push`](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#push), pushing a tag executes the workflow file at that tagged commit even when the commit is on a non-default branch (`goat2`), with nothing committed on `dev`.
-2. **Manual dispatch (`workflow_dispatch`) — active once `goat2` is the default branch**:
-   Per [GitHub Docs: Events that trigger workflows — `workflow_dispatch`](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#workflow_dispatch), `workflow_dispatch` only triggers workflows present on the repository's default branch (`dev`). Inputs include `sha`, `channel`, `version`, `nightly_tag`, `publish`, and `highlights`.
+1. **Tag push (`push.tags: ['goat2-v*', 'goat2-dryrun-v*']`)**:
+   Per [GitHub Docs: Events that trigger workflows — `push`](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#push), pushing a tag executes the workflow file at that tagged commit. A tag push always publishes directly (`stage` is `stable`) and cannot carry a `hotfix_override`.
+2. **Manual dispatch (`workflow_dispatch`)**:
+   Inputs are `sha`, `channel`, `stage`, `version`, `nightly_tag`, `publish`, `highlights`, and `hotfix_override`. Dispatch it on a release tag (`--ref goat2-v<X.Y.Z>`, or a `goat2-dryrun-v*` tag without `publish`). On the branch `goat2` the run stops at `desktop_mac`, because the release environments admit only those tags. `sha` is not taken from the tag: without `sha` and `nightly_tag` the run builds the tip of `goat2`. Give a nightly its `version`; the default still starts at `0.1.0`, which `publish` refuses as superseded.
 
 ## Release Input Preflight
 
@@ -227,7 +229,7 @@ The gates below still run after it and are the final word.
 
 ## Required Release Gates
 
-Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `prepare` job (before scheduling any build runner) enforce gates fail-closed with no bypass flag:
+Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `prepare` job (before scheduling any build runner) enforce gates fail-closed with no bypass flag, except for the 24-hour soak below:
 
 1. **Ancestry on `goat2`**: `<sha>` resolves to a 40-character commit on `origin/goat2` (`compare/goat2...<sha>` is `behind` or `identical` with `ahead_by == 0`, plus local `git merge-base --is-ancestor` in `scripts/goat2-release.ts`).
 2. **Exact-commit green full GitHub Actions `CI` run**: A completed, successful `ci.yml` workflow run on `goat-si/goat` for the exact `<sha>` where all 5 required jobs passed (`status == "completed"` and `conclusion == "success"`). Push and pull-request runs carry only the fast checks and never have these jobs, so only a dispatched `lane=full` run satisfies this gate (see [Full CI before a release](#0-full-ci-before-a-release)):
@@ -246,6 +248,7 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
    - A published non-draft prerelease nightly on `goat-si/goat2-releases` matching `(<shortSha>)` (explicitly referenced via `Promoted-From:` tag trailer or `nightly_tag` input, or uniquely matched), whose `goat2-release-manifest-nightly-*-<shortSha>.json` asset verifies `.commit == <full-40-char-sha>`.
    - Both `GOAT2_STABLE_HOLD` and legacy `GOAT_STABLE_HOLD` are inactive.
    - Zero open issues labeled `release-blocker` on `goat-si/goat` (PRs excluded).
+   - The nightly was published at least 24 hours ago. Only `prepare` checks this, and only a dispatch with `hotfix_override` (an incident and reason, at least 8 characters) waives it.
 5. **No tag collision**: The target tag does not exist locally, on `origin`, or as a published release on `goat-si/goat2-releases`.
 
 ## Host Binary Size
@@ -255,7 +258,8 @@ The shipped Rust binaries are built for size on every OS. In `Cargo.toml`, `[pro
 compression, cryptography, images, audio and QuickJS. Give a new crate of that kind a line there and one in
 `[profile.release-mobile.package]`, which gives the phone library its own settings back. `goat2-host-cli` keeps opt-level 3 too.
 Panics unwind: the host recovers from a panic in one task, and `panic = "abort"` would stop every running thread instead
-(devlog `2026-12-27-host-size-opt-level-s`). Dev and test builds are not built for size.
+(devlog `2026-12-27-host-size-opt-level-s`). Dev and test builds are not built for size. The devlogs named in this section are
+no longer in the tree: `git show 1ad71be510c:docs/design/devlog/<name>.md`.
 `scripts/release/host-size-budget.json` holds a ceiling in bytes for both binaries on each release target.
 
 - Nightly and Stable builds for macOS arm64 get flags that shrink the unwind tables. Dev builds do not.
@@ -296,20 +300,20 @@ Panics unwind: the host recovers from a panic in one task, and `panic = "abort"`
 | Variable | Effect |
 | --- | --- |
 | `GOAT2_RELEASES_PUBLISH` | Must be `'true'` to allow the `publish` job to run. Independent of v1's `GOAT_RELEASES_PUBLISH`. |
-| `DELTA_PRIOR_RELEASES` | How many earlier releases of the channel `assemble` makes delta patches from: 3 when unset, at most 10. `0` downloads no earlier release and publishes no patches. |
+| `DELTA_PRIOR_RELEASES` | How many earlier releases of the channel `assemble` makes delta patches from: 3 when unset, at most 10. `0` downloads no earlier release and publishes no patches (the setting as of 2027-01-02). |
 | `GOAT2_DESKTOP_ROLLOUT_HOURS` | How many hours a stable desktop version takes to be offered to every machine: a whole number up to 720. Unset or `0` offers it to all at once. The signed feed then carries `rollout: { from, until }` and each desktop takes the update at its own fixed moment in between. The window starts when `assemble` runs (`goat2-release.yml`) or at the promotion (`goat2-promote.yml`). Nightly, rc and canary feeds and rollbacks never carry one. Desktops older than this field ignore it and update at once. |
 | `GOAT2_STABLE_HOLD`, `GOAT_STABLE_HOLD` | Either blocks Stable unless absent, empty, `false`, `0` or `off` after trimming and case folding. Use the first name for new holds. |
 | `GOAT2_RELEASE_PUBLIC_KEY` | Ed25519 public key PEM bundled into packaged apps (`Contents/Resources/release-public-key.pem` on macOS, `resources/release-public-key.pem` on Linux/Windows) and verified via `--expect-public-key-file`. **Required for all production releases** (`dry_run == 'false'`) unless committed at `apps/desktop/resources/release-public-key.pem`; `desktop_mac` and `desktop_other` fail early before building if absent. The same public key is committed there (SHA-256 of its DER starts `34d5c0d985a1c0a0`; it verifies `SHA256SUMS.sig` of `goat2-v0.1.0-nightly.20261204.1`), so `scripts/build-dev-app.sh --channel nightly|stable` bundles it too and refuses to build without a key (`GOAT2_RELEASE_PUBLIC_KEY_FILE` overrides it). |
-| `LIDGE_RUNNERS` | When `'on'`, routes `desktop_other` (`linux/x64`) to `["self-hosted","linux","x64","lidge"]` and cross-builds the `win-x64`, `win-arm64` and `linux-arm64` Rust host binaries (`host_xbuild`): on lidge, except the Windows targets on hosted `ubuntu-24.04` while `GOAT2_SIGNPATH_ENABLED` is `'on'`; otherwise `linux/x64` falls back to hosted `ubuntu-24.04` and every leg builds its Rust host binaries natively. |
+| `LIDGE_RUNNERS` | When `'on'`, routes `desktop_other` (`linux/x64`) to `["self-hosted","linux","x64","lidge"]` and cross-builds the `win-x64`, `win-arm64` and `linux-arm64` Rust host binaries (`host_xbuild`): on lidge, except the Windows targets on hosted `ubuntu-24.04` while `GOAT2_SIGNPATH_ENABLED` is `'on'`, and on their own Windows runner while `GOAT2_WINDOWS_HOSTED_XBUILD` is `'off'`; otherwise `linux/x64` falls back to hosted `ubuntu-24.04` and every leg builds its Rust host binaries natively. |
 
 ### Repository & Environment Secrets
 
 | Secret | Scope / Job (Environment) | Purpose |
 | --- | --- | --- |
-| `GOAT2_STABLE_HOLD_READ_TOKEN` | `goat2-release-publish` environment | Source repository Variables read access only. Configure when the workflow token lacks that access. Live Stable publication stops if the repository variable list cannot be verified. |
+| `GOAT2_STABLE_HOLD_READ_TOKEN` | Repository secret, read by the `publish` jobs | Source repository Variables read access only. Configure when the workflow token lacks that access. Live Stable publication stops if the repository variable list cannot be verified. |
 | `GOAT_RELEASES_APP_ID` | Hosted `ubuntu-24.04` `publish` job only (`environment: goat2-release-publish`) | GitHub App ID for `actions/create-github-app-token@v3`, scoped strictly to `owner: goat-si`, `repositories: goat2-releases`. |
 | `GOAT_RELEASES_APP_PRIVATE_KEY` | Hosted `ubuntu-24.04` `publish` job only (`environment: goat2-release-publish`) | GitHub App private key paired with `GOAT_RELEASES_APP_ID`. |
-| `GOAT2_RELEASE_ED25519_PRIVATE_KEY` | Hosted `ubuntu-24.04` `assemble` job only (`environment: goat2-release-assemble`) | **Required for all production releases.** Ed25519 private key (PEM or base64 raw/PKCS8) used by `assemble` (`--signing-key-env GOAT2_RELEASE_ED25519_PRIVATE_KEY --require-feed-signature`) to sign desktop update feed entries and generate `SHA256SUMS.sig` (consumed by `crates/goat2-host/src/update.rs` and required by `publish-release.ts`). |
+| `GOAT2_RELEASE_ED25519_PRIVATE_KEY` | Hosted `ubuntu-24.04` `assemble` job only (`environment: goat2-release-assemble`) | **Required for all production releases.** Ed25519 private key (PEM or base64 raw/PKCS8) used by `assemble` (`--signing-key-env GOAT2_RELEASE_ED25519_PRIVATE_KEY --require-feed-signature`) to sign desktop update feed entries and generate `SHA256SUMS.sig` (consumed by `crates/goat2-host-service/src/update.rs` and required by `publish-release.ts`). |
 | `GOAT2_RELEASE_MLDSA65_PRIVATE_KEY` | Hosted `ubuntu-24.04` `assemble` job only (`environment: goat2-release-assemble`) | ML-DSA-65 private key (PKCS#8 PEM) that signs `SHA256SUMS.mldsa65.sig`. Used only when `crates/goat2-host-service/src/update/release-mldsa65-public-key.pem` is committed, and then required and checked against it (section 6). Ignored while that file is absent, so it may be set first. |
 
 macOS Developer ID signing and Apple notarization run exclusively on the self-hosted Mac Studio runner (`[self-hosted, macOS, ARM64, goat, mac-studio]`), bound to `environment: goat2-release-mac` and using its local keychain and notary profile validated by `scripts/release/mac-runner-preflight.sh --ci`. No Apple signing secrets are stored in GitHub Actions. Release builds also stamp `GOAT2_BUILD_VERSION=<tag>` so `goat2-host version` matches the published `latest` pointer verbatim for signed `goat2-host update` remote staging.
@@ -322,7 +326,7 @@ macOS Developer ID signing and Apple notarization run exclusively on the self-ho
   - `.github/workflows/goat2-release.yml` binds `desktop_mac` to `environment: goat2-release-mac`, `assemble` to `environment: goat2-release-assemble`, and `publish` to `environment: goat2-release-publish`.
   - Deployment tag policies enforced on `goat-si/goat`:
     - **`goat2-release-mac`**: deployment tags `goat2-v*` and `goat2-dryrun-v*`.
-    - **`goat2-release-assemble`**: deployment tags `goat2-v*` and `goat2-dryrun-v*`; holds `GOAT2_RELEASE_ED25519_PRIVATE_KEY` as an environment secret.
+    - **`goat2-release-assemble`**: deployment tags `goat2-v*` and `goat2-dryrun-v*`; holds `GOAT2_RELEASE_ED25519_PRIVATE_KEY` and `GOAT2_RELEASE_MLDSA65_PRIVATE_KEY` as environment secrets.
     - **`goat2-release-publish`**: deployment tags strictly `goat2-v*` (never `goat2-dryrun-v*`). (`GOAT_RELEASES_APP_ID` and `GOAT_RELEASES_APP_PRIVATE_KEY` remain repository-level secrets because v1 release workflows also read them.)
 
 ## Step-by-Step Release Commands
@@ -370,7 +374,7 @@ node scripts/goat2-release.ts --sha <40-char-sha> --channel nightly --dry-run --
 ### 3. Cut and Publish a Nightly Release
 
 ```bash
-# Preview the auto-computed next nightly version (0.1.0-nightly.<YYYYMMDD>.<N>):
+# Preview the auto-computed next nightly version (<newest Stable + one patch>-nightly.<YYYYMMDD>.<N>):
 node scripts/goat2-release.ts --sha <40-char-sha> --channel nightly
 
 # Create the annotated tag and push it to origin:
@@ -379,7 +383,7 @@ node scripts/goat2-release.ts --sha <40-char-sha> --channel nightly --push
 
 ### 4. Promote a Published Nightly to Stable
 
-Recommended: promote a specific published nightly tag by name (`promote <nightly-tag> to stable`). This looks up the published non-draft prerelease on `goat-si/goat2-releases`, extracts `<shortSha>` from its title, resolves the full `<sha>` on `goat-si/goat`, enforces all ancestry, CI, local, `GOAT2_STABLE_HOLD`, and `release-blocker` gates, and creates an annotated `goat2-v<X.Y.Z>` tag carrying the `Promoted-From: <nightly-tag>` trailer:
+Recommended: promote a specific published nightly tag by name (`promote <nightly-tag> to stable`). This looks up the published non-draft prerelease on `goat-si/goat2-releases`, verifies its signed checksums and manifest, takes the full `<sha>` from that manifest, enforces all ancestry, CI, local, `GOAT2_STABLE_HOLD`, and `release-blocker` gates, and creates an annotated `goat2-v<X.Y.Z>` tag carrying the `Promoted-From: <nightly-tag>` trailer:
 
 ```bash
 # Preview promotion plan without creating or pushing a tag:
@@ -390,6 +394,14 @@ node scripts/goat2-release.ts promote <nightly-tag> to stable --dry-run --push
 
 # Create and push the stable tag (rebuilds all 5 targets for --channel stable from the exact commit):
 node scripts/goat2-release.ts promote <nightly-tag> to stable --push
+```
+
+If the nightly is younger than 24 hours, the run started by the tag push stops at the soak gate. For an urgent fix, dispatch the same tag with the reason:
+
+```bash
+gh workflow run goat2-release.yml -R goat-si/goat --ref goat2-v<X.Y.Z> \
+  -f channel=stable -f version=<X.Y.Z> -f nightly_tag=<nightly-tag> \
+  -f publish=true -f hotfix_override="<incident and reason>"
 ```
 
 Shorthand forms `promote <nightly-tag> --to stable` and `promote <nightly-tag>` (defaults to `stable`) are also supported, as is `--sha <40-char-sha> --channel stable [--push]`.
@@ -404,10 +416,12 @@ openssl pkey -in goat2-updater-private.pem -pubout -out goat2-updater-public.pem
 ```
 
 1. Store the contents of `goat2-updater-private.pem` in `GOAT2_RELEASE_ED25519_PRIVATE_KEY` (either as a repository secret or scoped to the `goat2-release-assemble` environment: `gh secret set GOAT2_RELEASE_ED25519_PRIVATE_KEY --repo goat-si/goat --env goat2-release-assemble < goat2-updater-private.pem`).
-2. Provision the matching public key (`goat2-updater-public.pem`) either via the `goat-si/goat` repository variable `GOAT2_RELEASE_PUBLIC_KEY` (`gh variable set GOAT2_RELEASE_PUBLIC_KEY --repo goat-si/goat < goat2-updater-public.pem`) or by committing it to `apps/desktop/resources/release-public-key.pem`. On every production release (`dry_run == 'false'`), `desktop_mac` and `desktop_other` fail early if no public key is provisioned, bundle and verify it via `--expect-public-key-file`, `assemble` runs with `--require-feed-signature` to produce signed desktop feeds and `SHA256SUMS.sig` (verified by `crates/goat2-host/src/update.rs`), and `publish-release.ts` requires and uploads `SHA256SUMS.sig`.
+2. Provision the matching public key (`goat2-updater-public.pem`) either via the `goat-si/goat` repository variable `GOAT2_RELEASE_PUBLIC_KEY` (`gh variable set GOAT2_RELEASE_PUBLIC_KEY --repo goat-si/goat < goat2-updater-public.pem`) or by committing it to `apps/desktop/resources/release-public-key.pem`. On every production release (`dry_run == 'false'`), `desktop_mac` and `desktop_other` fail early if no public key is provisioned, bundle and verify it via `--expect-public-key-file`, `assemble` runs with `--require-feed-signature` to produce signed desktop feeds and `SHA256SUMS.sig` (verified by `crates/goat2-host-service/src/update.rs`), and `publish-release.ts` requires and uploads `SHA256SUMS.sig`.
 3. Securely archive a backup in the team password manager and delete the local `goat2-updater-private.pem` file once stored.
 
 ### 6. Turning On the ML-DSA-65 Host Update Signature (Required Before the First Stable)
+
+This is on. The key has been committed and both channels have published `SHA256SUMS.mldsa65.sig` since `goat2-v0.1.0-nightly.20261226.4`; every Stable release has it. Steps 1 to 3 below record how it was turned on.
 
 Host updates (`goat2-host update`, `crates/goat2-host-service/src/update/pq.rs`) trust one ML-DSA-65 key compiled into the binary. A key on the command line or in `GOAT2_RELEASE_MLDSA65_PUBLIC_KEY_PATH` is honoured only by local builds. Ed25519 must always pass; a published ML-DSA-65 signature must pass too, under either policy. What a missing one means is the host's policy:
 
@@ -416,7 +430,7 @@ Host updates (`goat2-host update`, `crates/goat2-host-service/src/update/pq.rs`)
 | `prefer` (phase 1) | nightly and local builds by default | Ed25519 alone accepted | Ed25519 alone accepted |
 | `require` (phase 2) | stable always; others with `GOAT2_RELEASE_MLDSA65_POLICY=require` or `goat2-host update --mldsa65-policy require` | refused | every update refused |
 
-Stable builds refuse a request for `prefer`. "Missing" means HTTP 404 for `SHA256SUMS.mldsa65.sig` (or no file beside `--archive`); any other download or file error is refused under both policies. The automatic server update passes the host's policy to its updater on the command line. Signed manifest updates (`goat2-host update --manifest ... --candidate ... --target ...`) carry Ed25519 only, so stable builds and hosts set to `require` refuse them. Until the key is compiled in, the release workflow refuses to start a production stable release (`prepare`) or assemble one. Desktop app updates (electron-updater feeds) stay Ed25519-only in this phase.
+Stable builds refuse a request for `prefer`. "Missing" means HTTP 404 for `SHA256SUMS.mldsa65.sig` (or no file beside `--archive`); any other download or file error is refused under both policies. The automatic server update passes the host's policy to its updater on the command line. Signed manifest updates (`goat2-host update --manifest ... --candidate ... --target ...`) carry Ed25519 only, so stable builds and hosts set to `require` refuse them. The release workflow refuses to start a production stable release (`prepare`) or assemble one from a commit without the key. Desktop app updates (electron-updater feeds) stay Ed25519-only in this phase.
 
 1. Generate the keypair offline: `node scripts/release/mldsa65-keygen.ts --private-key-out ~/goat2-mldsa65-private.pem --public-key-out crates/goat2-host-service/src/update/release-mldsa65-public-key.pem` (Node 26; it writes the private key with mode 0600 outside the repository, refuses to overwrite either file, self-checks the pair with the release context and prints neither key). OpenSSL 3.5 works too (`openssl genpkey -algorithm ML-DSA-65 -out goat2-mldsa65-private.pem` then `openssl pkey -in goat2-mldsa65-private.pem -pubout -out release-mldsa65-public-key.pem`). Never commit or print the private key.
 2. Store the private key: `gh secret set GOAT2_RELEASE_MLDSA65_PRIVATE_KEY --repo goat-si/goat --env goat2-release-assemble < goat2-mldsa65-private.pem`. Nothing changes yet; the workflow ignores it while no public key is committed.

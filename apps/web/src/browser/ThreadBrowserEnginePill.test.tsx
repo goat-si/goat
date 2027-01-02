@@ -127,6 +127,12 @@ it("binds the pill to the engine the host reported and follows new cells live", 
   expect(document.querySelector("[data-browser-engine-popover]")?.textContent).toContain(ASIDE_CHOICE.reason);
   await act(async () => aside?.click());
 
+  const chromeChoice: EngineChoice = { device: "mac-studio", engine: "chrome", reason: "Chrome profile selected", attempts: [{ engine: "chrome", ok: true }] };
+  await act(async () => publish([cell("c1b", { engine: "chrome", engineChoice: chromeChoice })]));
+  const chrome = container.querySelector<HTMLButtonElement>('[data-browser-engine-pill="chrome"]');
+  expect(chrome?.getAttribute("aria-label")).toBe("Chrome · mac-studio");
+  expect(chrome?.querySelectorAll("circle").length).toBe(2);
+
   // A later cell fell back to GOAT browser: the local toolbar pill stays to show why.
   await act(async () => publish([cell("c1", { engine: "aside", engineChoice: ASIDE_CHOICE }), cell("c2", { engine: "builtin", engineChoice: FALLBACK_CHOICE })]));
   const fallback = container.querySelector<HTMLButtonElement>('[data-browser-engine-pill="builtin"]');

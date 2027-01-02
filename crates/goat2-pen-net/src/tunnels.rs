@@ -406,7 +406,7 @@ impl TunnelSock {
         let dialed = timeout(
             &*self.env.clock,
             bound,
-            dial_ws(&self.env, &self.key, &headers, None, RELAY_READ_LIMIT),
+            dial_ws(&self.env, &self.key, &headers, None, true, RELAY_READ_LIMIT),
         )
         .await;
         let ws = match dialed {

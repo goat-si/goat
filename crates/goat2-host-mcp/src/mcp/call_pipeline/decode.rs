@@ -1,322 +1,130 @@
 //! Initial argument decoding before keys are reserved.
 
+use goat2_host_ports::mcp::{pen_pairing, provider_lifecycle};
+use serde::de::DeserializeOwned;
+
 use super::*;
+
+fn check_decode<T: DeserializeOwned>(args: &Value) -> Result<(), serde_json::Error> {
+    T::deserialize(args).map(|_| ())
+}
 
 pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<SurfaceResult> {
     let valid = match path {
-        "screen.run" => {
-            serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args.clone()).map(|_| ())
-        }
-        "code.run" => {
-            serde_json::from_value::<goat2_contracts::CodeRunRequest>(args.clone()).map(|_| ())
-        }
-        "thread.start" => {
-            serde_json::from_value::<api::ThreadStartMcpInput>(args.clone()).map(|_| ())
-        }
-        "thread.launch" => {
-            serde_json::from_value::<api::ThreadLaunchArgs>(args.clone()).map(|_| ())
-        }
-        "task.create" => serde_json::from_value::<api::TaskCreateArgs>(args.clone()).map(|_| ()),
-        "thread.status" => {
-            serde_json::from_value::<api::ThreadStatusCallArgs>(args.clone()).map(|_| ())
-        }
-        "origin.report" => {
-            serde_json::from_value::<api::OriginReportArgs>(args.clone()).map(|_| ())
-        }
-        "artifact.pull" => {
-            serde_json::from_value::<api::ArtifactPullArgs>(args.clone()).map(|_| ())
-        }
-        "artifact.push" => {
-            serde_json::from_value::<api::ArtifactPushArgs>(args.clone()).map(|_| ())
-        }
-        "thread.fork" => serde_json::from_value::<api::ThreadForkArgs>(args.clone()).map(|_| ()),
-        "thread.merge_back" => {
-            serde_json::from_value::<api::ThreadMergeBackArgs>(args.clone()).map(|_| ())
-        }
-        "thread.organize" => {
-            serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(args.clone()).map(|_| ())
-        }
-        "thread.resend" => {
-            serde_json::from_value::<api::ThreadResendArgs>(args.clone()).map(|_| ())
-        }
-        "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(args.clone()).map(|_| ()),
-        "thread.send_attachments" => {
-            serde_json::from_value::<api::ThreadSendAttachmentsArgs>(args.clone()).map(|_| ())
-        }
-        "attachment.prepare_upload" => {
-            serde_json::from_value::<api::AttachmentPrepareUploadArgs>(args.clone()).map(|_| ())
-        }
-        "attachment.deliver" => {
-            serde_json::from_value::<api::AttachmentDeliverArgs>(args.clone()).map(|_| ())
-        }
-        "attachment.pending_list" => {
-            serde_json::from_value::<api::AttachmentPendingListArgs>(args.clone()).map(|_| ())
-        }
-        "attachment.discard" => {
-            serde_json::from_value::<api::AttachmentDiscardArgs>(args.clone()).map(|_| ())
-        }
-        "workspace.list" => {
-            serde_json::from_value::<api::WorkspaceListArgs>(args.clone()).map(|_| ())
-        }
-        "workspace.search" => {
-            serde_json::from_value::<api::WorkspaceSearchArgs>(args.clone()).map(|_| ())
-        }
-        "workspace.write" => {
-            serde_json::from_value::<api::WorkspaceWriteArgs>(args.clone()).map(|_| ())
-        }
-        "workspace.read" => {
-            serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
-        }
-        "worktree.list" => {
-            serde_json::from_value::<api::WorktreeListArgs>(args.clone()).map(|_| ())
-        }
-        "worktree.inventory" => {
-            serde_json::from_value::<api::WorktreeInventoryArgs>(args.clone()).map(|_| ())
-        }
-        "worktree.remove" => {
-            serde_json::from_value::<api::WorktreeRemoveArgs>(args.clone()).map(|_| ())
-        }
-        "worktree.cleanup" => {
-            serde_json::from_value::<api::WorktreeCleanupArgs>(args.clone()).map(|_| ())
-        }
-        "project.list" => serde_json::from_value::<api::ProjectListArgs>(args.clone()).map(|_| ()),
-        "provider.list" => {
-            serde_json::from_value::<api::ProviderListArgs>(args.clone()).map(|_| ())
-        }
-        "provider.diagnose" => {
-            serde_json::from_value::<api::ProviderDiagnoseArgs>(args.clone()).map(|_| ())
-        }
-        "provider.addable_list" => {
-            serde_json::from_value::<api::ProviderAddableListArgs>(args.clone()).map(|_| ())
-        }
-        "terminal.list" => {
-            serde_json::from_value::<api::TerminalListArgs>(args.clone()).map(|_| ())
-        }
-        "terminal.read" => {
-            serde_json::from_value::<api::TerminalReadArgs>(args.clone()).map(|_| ())
-        }
-        "terminal.open" => {
-            serde_json::from_value::<api::TerminalOpenArgs>(args.clone()).map(|_| ())
-        }
-        "terminal.write" => {
-            serde_json::from_value::<api::TerminalWriteArgs>(args.clone()).map(|_| ())
-        }
+        "screen.run" => check_decode::<goat2_contracts::ScreenRunRequest>(&args),
+        "code.run" => check_decode::<goat2_contracts::CodeRunRequest>(&args),
+        "thread.start" => check_decode::<api::ThreadStartMcpInput>(&args),
+        "thread.launch" => check_decode::<api::ThreadLaunchArgs>(&args),
+        "task.create" => check_decode::<api::TaskCreateArgs>(&args),
+        "thread.status" => check_decode::<api::ThreadStatusCallArgs>(&args),
+        "origin.report" => check_decode::<api::OriginReportArgs>(&args),
+        "artifact.pull" => check_decode::<api::ArtifactPullArgs>(&args),
+        "artifact.push" => check_decode::<api::ArtifactPushArgs>(&args),
+        "thread.fork" => check_decode::<api::ThreadForkArgs>(&args),
+        "thread.merge_back" => check_decode::<api::ThreadMergeBackArgs>(&args),
+        "thread.organize" => check_decode::<goat2_contracts::ThreadOrganizeInput>(&args),
+        "thread.resend" => check_decode::<api::ThreadResendArgs>(&args),
+        "thread.send" => check_decode::<api::ThreadSendArgs>(&args),
+        "thread.send_attachments" => check_decode::<api::ThreadSendAttachmentsArgs>(&args),
+        "attachment.prepare_upload" => check_decode::<api::AttachmentPrepareUploadArgs>(&args),
+        "attachment.deliver" => check_decode::<api::AttachmentDeliverArgs>(&args),
+        "attachment.pending_list" => check_decode::<api::AttachmentPendingListArgs>(&args),
+        "attachment.discard" => check_decode::<api::AttachmentDiscardArgs>(&args),
+        "workspace.list" => check_decode::<api::WorkspaceListArgs>(&args),
+        "workspace.search" => check_decode::<api::WorkspaceSearchArgs>(&args),
+        "workspace.write" => check_decode::<api::WorkspaceWriteArgs>(&args),
+        "workspace.read" => check_decode::<api::WorkspaceReadArgs>(&args),
+        "worktree.list" => check_decode::<api::WorktreeListArgs>(&args),
+        "worktree.inventory" => check_decode::<api::WorktreeInventoryArgs>(&args),
+        "worktree.remove" => check_decode::<api::WorktreeRemoveArgs>(&args),
+        "worktree.cleanup" => check_decode::<api::WorktreeCleanupArgs>(&args),
+        "project.list" => check_decode::<api::ProjectListArgs>(&args),
+        "provider.list" => check_decode::<api::ProviderListArgs>(&args),
+        "provider.diagnose" => check_decode::<api::ProviderDiagnoseArgs>(&args),
+        "provider.addable_list" => check_decode::<api::ProviderAddableListArgs>(&args),
+        "terminal.list" => check_decode::<api::TerminalListArgs>(&args),
+        "terminal.read" => check_decode::<api::TerminalReadArgs>(&args),
+        "terminal.open" => check_decode::<api::TerminalOpenArgs>(&args),
+        "terminal.write" => check_decode::<api::TerminalWriteArgs>(&args),
         "terminal.clear" | "terminal.restart" | "terminal.close" => {
-            serde_json::from_value::<api::TerminalHandleKeyedArgs>(args.clone()).map(|_| ())
+            check_decode::<api::TerminalHandleKeyedArgs>(&args)
         }
-        "device.list" => {
-            serde_json::from_value::<device_dispatch::DeviceListArgs>(args.clone()).map(|_| ())
+        "device.list" => check_decode::<device_dispatch::DeviceListArgs>(&args),
+        "device.open" => check_decode::<device_dispatch::DeviceOpenArgs>(&args),
+        "device.screenshot" => check_decode::<device_dispatch::DeviceScreenshotArgs>(&args),
+        "device.close" => check_decode::<device_dispatch::DeviceCloseArgs>(&args),
+        "project.read" => check_decode::<goat2_contracts::ProjectReadInput>(&args),
+        "project.create" => check_decode::<api::ProjectCreateArgs>(&args),
+        "project.update" => check_decode::<api::ProjectUpdateArgs>(&args),
+        "thread.read" => check_decode::<api::ThreadReadArgs>(&args),
+        "thread.turn_diff" => check_decode::<api::ThreadTurnDiffArgs>(&args),
+        "thread.list" => check_decode::<api::ThreadListArgs>(&args),
+        "thread.wait" => check_decode::<api::ThreadWaitArgs>(&args),
+        "thread.replies_inbox" => check_decode::<api::ThreadRepliesInboxArgs>(&args),
+        "mailbox.register" => check_decode::<api::MailboxRegisterArgs>(&args),
+        "mailbox.send" => check_decode::<api::MailboxSendArgs>(&args),
+        "mailbox.read" => check_decode::<api::MailboxReadArgs>(&args),
+        "mailbox.wait" => check_decode::<api::MailboxWaitArgs>(&args),
+        "mailbox.close" => check_decode::<api::MailboxCloseArgs>(&args),
+        "thread.stop" => check_decode::<api::ThreadStopArgs>(&args),
+        "thread.interrupt" => check_decode::<api::ThreadInterruptArgs>(&args),
+        "thread.report_result" => check_decode::<api::ReportResultArgs>(&args),
+        "user.send" => check_decode::<api::UserSendArgs>(&args),
+        "request.ask" => check_decode::<api::RequestAskArgs>(&args),
+        "html.render" => check_decode::<api::HtmlRenderArgs>(&args),
+        "handoff.create" => check_decode::<goat2_contracts::RequestSecretInput>(&args),
+        "handoff.withdraw" => check_decode::<api::HandoffWithdrawArgs>(&args),
+        "operation.read" => check_decode::<operations::ReadArgs>(&args),
+        "operation.wait" => check_decode::<operations::WaitArgs>(&args),
+        "operation.cancel" => check_decode::<operations::CancelArgs>(&args),
+        "queued_run.start" => check_decode::<api::QueuedRunStartArgs>(&args),
+        "host.status" => check_decode::<api::HostStatusArgs>(&args),
+        "environment.settings_read" => check_decode::<api::EnvironmentSettingsReadArgs>(&args),
+        "environment.settings_update" => check_decode::<api::EnvironmentSettingsUpdateArgs>(&args),
+        "environment.usage" => check_decode::<api::EnvironmentUsageArgs>(&args),
+        "provider.set_enabled" => check_decode::<api::ProviderSetEnabledArgs>(&args),
+        "provider.update" => check_decode::<api::ProviderUpdateArgs>(&args),
+        "provider.set_default" => check_decode::<api::ProviderSetDefaultArgs>(&args),
+        "provider.use" => check_decode::<api::ProviderUseArgs>(&args),
+        "provider.check" => check_decode::<api::ProviderCheckArgs>(&args),
+        "provider.add" => check_decode::<provider_lifecycle::ProviderAddArgs>(&args),
+        "provider.remove" => check_decode::<provider_lifecycle::ProviderRemoveArgs>(&args),
+        "provider.install" => check_decode::<provider_lifecycle::ProviderInstallArgs>(&args),
+        "provider.login" => check_decode::<provider_lifecycle::ProviderLoginArgs>(&args),
+        "provider.auth_respond" => {
+            check_decode::<provider_lifecycle::ProviderAuthRespondArgs>(&args)
         }
-        "device.open" => {
-            serde_json::from_value::<device_dispatch::DeviceOpenArgs>(args.clone()).map(|_| ())
-        }
-        "device.screenshot" => {
-            serde_json::from_value::<device_dispatch::DeviceScreenshotArgs>(args.clone())
-                .map(|_| ())
-        }
-        "device.close" => {
-            serde_json::from_value::<device_dispatch::DeviceCloseArgs>(args.clone()).map(|_| ())
-        }
-        "project.read" => {
-            serde_json::from_value::<goat2_contracts::ProjectReadInput>(args.clone()).map(|_| ())
-        }
-        "project.create" => {
-            serde_json::from_value::<api::ProjectCreateArgs>(args.clone()).map(|_| ())
-        }
-        "project.update" => {
-            serde_json::from_value::<api::ProjectUpdateArgs>(args.clone()).map(|_| ())
-        }
-        "thread.read" => serde_json::from_value::<api::ThreadReadArgs>(args.clone()).map(|_| ()),
-        "thread.turn_diff" => {
-            serde_json::from_value::<api::ThreadTurnDiffArgs>(args.clone()).map(|_| ())
-        }
-        "thread.list" => serde_json::from_value::<api::ThreadListArgs>(args.clone()).map(|_| ()),
-        "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(args.clone()).map(|_| ()),
-        "thread.replies_inbox" => {
-            serde_json::from_value::<api::ThreadRepliesInboxArgs>(args.clone()).map(|_| ())
-        }
-        "mailbox.register" => {
-            serde_json::from_value::<api::MailboxRegisterArgs>(args.clone()).map(|_| ())
-        }
-        "mailbox.send" => serde_json::from_value::<api::MailboxSendArgs>(args.clone()).map(|_| ()),
-        "mailbox.read" => serde_json::from_value::<api::MailboxReadArgs>(args.clone()).map(|_| ()),
-        "mailbox.wait" => serde_json::from_value::<api::MailboxWaitArgs>(args.clone()).map(|_| ()),
-        "mailbox.close" => {
-            serde_json::from_value::<api::MailboxCloseArgs>(args.clone()).map(|_| ())
-        }
-        "thread.stop" => serde_json::from_value::<api::ThreadStopArgs>(args.clone()).map(|_| ()),
-        "thread.interrupt" => {
-            serde_json::from_value::<api::ThreadInterruptArgs>(args.clone()).map(|_| ())
-        }
-        "thread.report_result" => {
-            serde_json::from_value::<api::ReportResultArgs>(args.clone()).map(|_| ())
-        }
-        "user.send" => serde_json::from_value::<api::UserSendArgs>(args.clone()).map(|_| ()),
-        "request.ask" => serde_json::from_value::<api::RequestAskArgs>(args.clone()).map(|_| ()),
-        "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(args.clone()).map(|_| ()),
-        "handoff.create" => {
-            serde_json::from_value::<goat2_contracts::RequestSecretInput>(args.clone()).map(|_| ())
-        }
-        "handoff.withdraw" => {
-            serde_json::from_value::<api::HandoffWithdrawArgs>(args.clone()).map(|_| ())
-        }
-        "operation.read" => {
-            serde_json::from_value::<operations::ReadArgs>(args.clone()).map(|_| ())
-        }
-        "operation.wait" => {
-            serde_json::from_value::<operations::WaitArgs>(args.clone()).map(|_| ())
-        }
-        "operation.cancel" => {
-            serde_json::from_value::<operations::CancelArgs>(args.clone()).map(|_| ())
-        }
-        "queued_run.start" => {
-            serde_json::from_value::<api::QueuedRunStartArgs>(args.clone()).map(|_| ())
-        }
-        "host.status" => serde_json::from_value::<api::HostStatusArgs>(args.clone()).map(|_| ()),
-        "environment.settings_read" => {
-            serde_json::from_value::<api::EnvironmentSettingsReadArgs>(args.clone()).map(|_| ())
-        }
-        "environment.settings_update" => {
-            serde_json::from_value::<api::EnvironmentSettingsUpdateArgs>(args.clone()).map(|_| ())
-        }
-        "environment.usage" => {
-            serde_json::from_value::<api::EnvironmentUsageArgs>(args.clone()).map(|_| ())
-        }
-        "provider.set_enabled" => {
-            serde_json::from_value::<api::ProviderSetEnabledArgs>(args.clone()).map(|_| ())
-        }
-        "provider.update" => {
-            serde_json::from_value::<api::ProviderUpdateArgs>(args.clone()).map(|_| ())
-        }
-        "provider.set_default" => {
-            serde_json::from_value::<api::ProviderSetDefaultArgs>(args.clone()).map(|_| ())
-        }
-        "provider.use" => serde_json::from_value::<api::ProviderUseArgs>(args.clone()).map(|_| ()),
-        "provider.check" => {
-            serde_json::from_value::<api::ProviderCheckArgs>(args.clone()).map(|_| ())
-        }
-        "provider.add" => serde_json::from_value::<
-            goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "provider.remove" => serde_json::from_value::<
-            goat2_host_ports::mcp::provider_lifecycle::ProviderRemoveArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "provider.install" => serde_json::from_value::<
-            goat2_host_ports::mcp::provider_lifecycle::ProviderInstallArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "provider.login" => serde_json::from_value::<
-            goat2_host_ports::mcp::provider_lifecycle::ProviderLoginArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "provider.auth_respond" => serde_json::from_value::<
-            goat2_host_ports::mcp::provider_lifecycle::ProviderAuthRespondArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "provider.logout" => serde_json::from_value::<
-            goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "pen.phone_pairings" => serde_json::from_value::<
-            goat2_host_ports::mcp::pen_pairing::PenPhonePairingsArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "pen.pair_machine" => serde_json::from_value::<
-            goat2_host_ports::mcp::pen_pairing::PenPairMachineArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "pen.unpair_machine" => serde_json::from_value::<
-            goat2_host_ports::mcp::pen_pairing::PenUnpairMachineArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "pen.create_phone_invite" => serde_json::from_value::<
-            goat2_host_ports::mcp::pen_pairing::PenCreatePhoneInviteArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "pen.answer_phone_pairing" => serde_json::from_value::<
-            goat2_host_ports::mcp::pen_pairing::PenAnswerPhonePairingArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "pen.cancel_phone_invite" => serde_json::from_value::<
-            goat2_host_ports::mcp::pen_pairing::PenCancelPhoneInviteArgs,
-        >(args.clone())
-        .map(|_| ()),
-        "machine.status" => {
-            serde_json::from_value::<api::MachineStatusArgs>(args.clone()).map(|_| ())
-        }
-        "machine.connect" => {
-            serde_json::from_value::<api::MachineConnectArgs>(args.clone()).map(|_| ())
-        }
-        "machine.trust" => {
-            serde_json::from_value::<api::MachineTrustArgs>(args.clone()).map(|_| ())
-        }
-        "machine.forget" => {
-            serde_json::from_value::<api::MachineForgetArgs>(args.clone()).map(|_| ())
-        }
-        "machine.cordon" => {
-            serde_json::from_value::<api::MachineCordonArgs>(args.clone()).map(|_| ())
-        }
-        "machine.uncordon" => {
-            serde_json::from_value::<api::MachineUncordonArgs>(args.clone()).map(|_| ())
-        }
-        "machine.drain" => {
-            serde_json::from_value::<api::MachineDrainArgs>(args.clone()).map(|_| ())
-        }
-        "machine.complete_drain" => {
-            serde_json::from_value::<api::MachineCompleteDrainArgs>(args.clone()).map(|_| ())
-        }
-        "machine.hide" | "machine.unhide" => {
-            serde_json::from_value::<api::MachineHideArgs>(args.clone()).map(|_| ())
-        }
-        "machine.decommission" => {
-            serde_json::from_value::<api::MachineDecommissionArgs>(args.clone()).map(|_| ())
-        }
-        "machine.decommission_status" => {
-            serde_json::from_value::<api::MachineDecommissionStatusArgs>(args.clone()).map(|_| ())
-        }
-        "machine.placement" => {
-            serde_json::from_value::<api::MachinePlacementArgs>(args.clone()).map(|_| ())
-        }
-        "schedule.create" => {
-            serde_json::from_value::<schedule::ScheduleCreateArgs>(args.clone()).map(|_| ())
-        }
-        "schedule.list" => {
-            serde_json::from_value::<schedule::ScheduleListArgs>(args.clone()).map(|_| ())
-        }
-        "schedule.update" => {
-            serde_json::from_value::<schedule::ScheduleUpdateArgs>(args.clone()).map(|_| ())
-        }
-        "schedule.delete" => {
-            serde_json::from_value::<schedule::ScheduleDeleteArgs>(args.clone()).map(|_| ())
-        }
-        "schedule.run" => {
-            serde_json::from_value::<schedule::ScheduleRunArgs>(args.clone()).map(|_| ())
-        }
-        "schedule.delivery_list" => {
-            serde_json::from_value::<schedule::ScheduleDeliveryListArgs>(args.clone()).map(|_| ())
-        }
-        "schedule.test_filter" => {
-            serde_json::from_value::<schedule::ScheduleTestFilterArgs>(args.clone()).map(|_| ())
-        }
-        "scheduler.status" => {
-            serde_json::from_value::<schedule::SchedulerStatusArgs>(args.clone()).map(|_| ())
-        }
-        "appearance.theme_read" => {
-            serde_json::from_value::<api::AppearanceThemeReadArgs>(args.clone()).map(|_| ())
-        }
-        "appearance.theme_set" => {
-            serde_json::from_value::<goat2_contracts::AppearanceThemeSetInput>(args.clone())
-                .map(|_| ())
-        }
-        "machine.color_set" => {
-            serde_json::from_value::<goat2_contracts::MachineColorSetInput>(args.clone())
-                .map(|_| ())
-        }
-        "thread.set_model" => {
-            serde_json::from_value::<api::ThreadSetModelArgs>(args.clone()).map(|_| ())
-        }
+        "provider.logout" => check_decode::<provider_lifecycle::ProviderLogoutArgs>(&args),
+        "pen.phone_pairings" => check_decode::<pen_pairing::PenPhonePairingsArgs>(&args),
+        "pen.pair_machine" => check_decode::<pen_pairing::PenPairMachineArgs>(&args),
+        "pen.unpair_machine" => check_decode::<pen_pairing::PenUnpairMachineArgs>(&args),
+        "pen.create_phone_invite" => check_decode::<pen_pairing::PenCreatePhoneInviteArgs>(&args),
+        "pen.answer_phone_pairing" => check_decode::<pen_pairing::PenAnswerPhonePairingArgs>(&args),
+        "pen.cancel_phone_invite" => check_decode::<pen_pairing::PenCancelPhoneInviteArgs>(&args),
+        "machine.status" => check_decode::<api::MachineStatusArgs>(&args),
+        "machine.connect" => check_decode::<api::MachineConnectArgs>(&args),
+        "machine.trust" => check_decode::<api::MachineTrustArgs>(&args),
+        "machine.forget" => check_decode::<api::MachineForgetArgs>(&args),
+        "machine.cordon" => check_decode::<api::MachineCordonArgs>(&args),
+        "machine.uncordon" => check_decode::<api::MachineUncordonArgs>(&args),
+        "machine.drain" => check_decode::<api::MachineDrainArgs>(&args),
+        "machine.complete_drain" => check_decode::<api::MachineCompleteDrainArgs>(&args),
+        "machine.hide" | "machine.unhide" => check_decode::<api::MachineHideArgs>(&args),
+        "machine.decommission" => check_decode::<api::MachineDecommissionArgs>(&args),
+        "machine.decommission_status" => check_decode::<api::MachineDecommissionStatusArgs>(&args),
+        "machine.placement" => check_decode::<api::MachinePlacementArgs>(&args),
+        "schedule.create" => check_decode::<schedule::ScheduleCreateArgs>(&args),
+        "schedule.list" => check_decode::<schedule::ScheduleListArgs>(&args),
+        "schedule.update" => check_decode::<schedule::ScheduleUpdateArgs>(&args),
+        "schedule.delete" => check_decode::<schedule::ScheduleDeleteArgs>(&args),
+        "schedule.run" => check_decode::<schedule::ScheduleRunArgs>(&args),
+        "schedule.delivery_list" => check_decode::<schedule::ScheduleDeliveryListArgs>(&args),
+        "schedule.test_filter" => check_decode::<schedule::ScheduleTestFilterArgs>(&args),
+        "scheduler.status" => check_decode::<schedule::SchedulerStatusArgs>(&args),
+        "appearance.theme_read" => check_decode::<api::AppearanceThemeReadArgs>(&args),
+        "appearance.theme_set" => check_decode::<goat2_contracts::AppearanceThemeSetInput>(&args),
+        "machine.color_set" => check_decode::<goat2_contracts::MachineColorSetInput>(&args),
+        "thread.set_model" => check_decode::<api::ThreadSetModelArgs>(&args),
         _ if part5_ops::is_part5_path(path) => {
             if let Err(message) = part5_ops::validate(path, &args) {
                 return Some(invalid_args(e, &args, message));
@@ -353,8 +161,8 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
             "invalid screen run arguments".into()
         } else if path == "code.run" {
             "invalid code run arguments".into()
-        } else if goat2_host_ports::mcp::pen_pairing::handles(path) {
-            goat2_host_ports::mcp::pen_pairing::scrub_pairing_secrets(&err.to_string())
+        } else if pen_pairing::handles(path) {
+            pen_pairing::scrub_pairing_secrets(&err.to_string())
         } else {
             api::with_model_shape_hint(path, &args, err.to_string())
         };

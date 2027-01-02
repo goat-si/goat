@@ -6,7 +6,7 @@
 //! Effect semantics follow the TS: a refusal before anything touched the page, `unknown
 //! lost_channel` once the effect may have started (scrolling an element into view counts).
 
-use super::ops::race_with_dialog;
+use super::ops::{on_heap, race_with_dialog};
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::tab::TabHandle;
 use serde_json::{Map, Value, json};
@@ -16,6 +16,7 @@ mod actions;
 mod checked;
 mod dispatch;
 mod drag;
+mod hold;
 mod landing;
 mod set_value;
 mod target;
@@ -25,13 +26,13 @@ pub(crate) use {
     landing::HOLDS_FOCUS_FN, target::FRAMES_OF_ELEMENT_FN,
 };
 
-use dispatch::{check_focus, click_at, dispatch, expired, mouse, press_combo};
+use dispatch::{Press, check_focus, click_at, dispatch, expired, mouse, press_combo};
 use landing::{Element, HitTest, Landing, resolve_point};
 #[cfg(test)]
 pub(crate) use target::parse_role_selector;
 pub(crate) use target::{
-    RoleNameMatcher, Target, compile_role_regex, matches_role_name, parse_role_selector_spec,
-    parse_target, resolve_node,
+    Pinned, RoleNameMatcher, Target, compile_role_regex, matches_role_name,
+    parse_role_selector_spec, parse_target, resolve_node,
 };
 use target::{is_screenshot_point, resolve_clicked, resolve_element};
 
@@ -39,6 +40,8 @@ use target::{is_screenshot_point, resolve_clicked, resolve_element};
 #[derive(Default)]
 struct Effect {
     started: bool,
+    /// The page turned on or off what a click was for while the click waited.
+    turned: bool,
 }
 
 impl Effect {
@@ -57,6 +60,9 @@ struct Click<'a> {
     count: u64,
     modifiers: &'a [String],
     opens_chooser: bool,
+    /// See [HitTest::pinned].
+    pinned: Pinned<'a>,
+    hold: Option<std::time::Duration>,
 }
 
 impl Click<'_> {
@@ -64,6 +70,9 @@ impl Click<'_> {
         HitTest {
             button: self.button,
             file_input: self.opens_chooser,
+            pinned: self.pinned,
+            toggles: self.button == "left",
+            until: None,
         }
     }
 
@@ -86,13 +95,18 @@ impl Click<'_> {
 
     async fn press_at(&self, landing: Landing, effect: &mut Effect) -> Result<(), Value> {
         let Landing { on, x, y, .. } = landing;
-        if expired(&on) {
+        if expired(&on) || hold::too_long(&on, self.hold) {
             return Err(effect.fail("expired"));
         }
         effect.started = true;
-        click_at(&on, x, y, self.button, self.count, self.modifiers)
-            .await
-            .map_err(|_| lost_channel())
+        let press = Press {
+            at: (x, y),
+            button: self.button,
+            count: self.count,
+            modifiers: self.modifiers,
+            hold: self.hold,
+        };
+        click_at(&on, press).await.map_err(|_| lost_channel())
     }
 }
 
@@ -124,6 +138,9 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
     let (Some(text), Some(html), true) = (text, html, known) else {
         return refused("params_not_allowed");
     };
+    if let Err(err) = goat2_host_secrets::refuse_vault_fill_marker(&text) {
+        return refused(err.code);
+    }
     let (on, id, element) = match &target {
         None => (handle.clone(), None, None),
         Some(target) => match actions::admitted_element(handle, target).await {
@@ -131,6 +148,7 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
             Err(o) => return o,
         },
     };
+    let pinned = target.as_ref().map_or(Pinned::Nothing, Target::pinned);
     let step = async |phase: &str| {
         let args = json!({
             "key": &handle.request_id, "phase": phase, "text": text, "html": html, "focused": id.is_none(),
@@ -143,7 +161,7 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
         _ => return refused("unavailable"),
     }
     if let Some(id) = id
-        && let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), effect).await
+        && let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), pinned, effect).await
     {
         return o;
     }
@@ -194,7 +212,7 @@ async fn replace_field(
     handle: &TabHandle,
     target: Option<Target>,
     text: &str,
-    set: Option<set_value::Write>,
+    set: Option<set_value::Write<'_>>,
     effect: &mut Effect,
 ) -> Value {
     let Some(target) =
@@ -203,6 +221,7 @@ async fn replace_field(
         return refused("params_not_allowed");
     };
     let keys = set.is_some_and(|set| set.keys);
+    let pinned = set.map_or(target.pinned(), |set| set.pinned);
     let text = one_newline(text);
     // An editor takes the text up to its first line break or tab, or a delete, and then the rest as it is typed.
     let head = text.find(['\n', '\t']).filter(|_| keys);
@@ -224,7 +243,7 @@ async fn replace_field(
         _ => return refused("unavailable"),
     }
     let documents = actions::documents_of(&on);
-    let mut keyboard = match actions::focus_by_click(&on, &Target::Ref(id), effect).await {
+    let mut keyboard = match actions::focus_by_click(&on, &Target::Ref(id), pinned, effect).await {
         Ok(focused) => focused,
         Err(o) => return o,
     };
@@ -241,7 +260,7 @@ async fn replace_field(
     let sent = async {
         // Some editors cancel an insert of nothing.
         if first.is_empty() {
-            press_combo(&on, "Backspace", &[], Some(element)).await
+            press_combo(&on, "Backspace", &[], Some(element), None).await
         } else {
             dispatch(&on, "Input.insertText", json!({"text": first})).await
         }
@@ -277,12 +296,15 @@ async fn replace_field(
 pub(crate) async fn click_target_for_chooser(
     handle: &TabHandle,
     target: &Target,
+    pinned: Pinned<'_>,
 ) -> Result<(), Value> {
     let click = Click {
         button: "left",
         count: 1,
         modifiers: &[],
         opens_chooser: true,
+        pinned,
+        hold: None,
     };
     click
         .press(handle, target, &mut Effect::default(), None)
@@ -302,13 +324,13 @@ pub(crate) async fn run(
     }
     let mut effect = Effect::default();
     match op {
-        "click" => actions::run_click(handle, request, &mut effect).await,
+        "click" => on_heap(|| actions::run_click(handle, request, &mut effect)).await,
         "hover" => actions::run_hover(handle, request, &mut effect).await,
-        "type_text" => actions::run_type_text(handle, request, &mut effect).await,
-        "paste" => paste(handle, request, &mut effect).await,
-        "press_key" => actions::run_press_key(handle, request, &mut effect).await,
+        "type_text" => on_heap(|| actions::run_type_text(handle, request, &mut effect)).await,
+        "paste" => on_heap(|| paste(handle, request, &mut effect)).await,
+        "press_key" => on_heap(|| actions::run_press_key(handle, request, &mut effect)).await,
         "scroll" => actions::run_scroll(handle, request, &mut effect).await,
-        "set_value" => set_value::run(handle, request, &mut effect).await,
+        "set_value" => on_heap(|| set_value::run(handle, request, &mut effect)).await,
         "select" => actions::run_select(handle, request).await,
         "select_text" => actions::run_select_text(handle, request).await,
         "drag" => drag::run(handle, request).await,

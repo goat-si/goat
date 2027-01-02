@@ -249,16 +249,22 @@ pub(super) async fn prepare_commit_context(
             return Ok(None);
         }
     }
-    let patch = run_limited(
+    let raw_patch = run_limited(
         git,
         cwd,
         &args(&[
             "-c",
             "diff.relative=false",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
             "diff",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--cached",
             "--patch",
             "--minimal",
@@ -268,6 +274,7 @@ pub(super) async fn prepare_commit_context(
         true,
     )
     .await?;
+    let patch = super::branch_changes::filter_unified_diff_paths(cwd, &raw_patch).diff;
     Ok(Some(CommitContext { summary, patch }))
 }
 
@@ -313,16 +320,22 @@ pub(super) async fn read_range_context(
         true,
     )
     .await?;
-    let patch = run_limited(
+    let raw_patch = run_limited(
         git,
         cwd,
         &args(&[
             "-c",
             "diff.relative=false",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
             "diff",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--patch",
             "--minimal",
             "--end-of-options",
@@ -333,6 +346,7 @@ pub(super) async fn read_range_context(
         true,
     )
     .await?;
+    let patch = super::branch_changes::filter_unified_diff_paths(cwd, &raw_patch).diff;
     Ok(RangeContext {
         commits,
         stat,

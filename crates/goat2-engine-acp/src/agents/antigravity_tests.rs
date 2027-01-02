@@ -352,6 +352,13 @@ fn telemetry_is_turned_off_for_an_agy_on_path_that_takes_the_flag() {
         !passes(),
         "one that fails to say its version may still start"
     );
+    install(&second, "echo 1.6.4");
+    let asks = goat2_engine_api::macos_asks::test_support::ask_about(&second);
+    let before = std::fs::read_to_string(&runs).unwrap();
+    assert!(!passes(), "macOS would ask a person about it");
+    assert_eq!(std::fs::read_to_string(&runs).unwrap(), before);
+    drop(asks);
+    assert!(passes());
     crate::test_script::write_script(&second, "#!/nonexistent/interpreter\n");
     assert!(passes(), "an agy that cannot run is never the one started");
     install(&first, "exit 1");

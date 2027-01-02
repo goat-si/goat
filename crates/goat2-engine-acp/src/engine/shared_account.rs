@@ -53,7 +53,10 @@ impl Shared {
         }
         let texts = crate::usage_limit::collect_prompt_error_texts(error);
         let quoted = quotes_a_tool(&texts.join("\n").to_ascii_lowercase());
-        if error.code == TOO_MANY_REQUESTS || !quoted {
+        if error.code == TOO_MANY_REQUESTS
+            || error.code == crate::usage_limit::ACP_QUOTA_EXCEEDED_CODE
+            || !quoted
+        {
             let agent = match self.flavor.engine_driver() {
                 goat2_contracts::EngineDriver::AcpRegistry { .. } => "ACP agent",
                 _ => self.flavor.driver(),

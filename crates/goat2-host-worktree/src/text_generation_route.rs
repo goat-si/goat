@@ -197,12 +197,13 @@ fn provider_ready(provider: &ServerProviderEntry) -> bool {
             ServerProviderState::Ready | ServerProviderState::Warning
         )
         && provider.probe.auth.status != ServerProviderAuthStatus::Unauthenticated
+        && !goat2_engine_api::macos_asks::is_held(&provider.probe)
 }
 
 /// Whether the saved text generation selection can run on these provider snapshots, following
 /// GOAT 1's eligibility (packages/shared/src/serverSettingsTextGeneration.ts:270-300 @ 064e2b2814d):
 /// the instance is enabled, installed, ready or warning, not unauthenticated (unknown auth is
-/// allowed, as in v1), and the model is not marked unable to generate text (unknown capability is
+/// allowed, as in v1), not held because macOS asks about its program, and the model is not marked unable to generate text (unknown capability is
 /// allowed, as in v1: no GOAT 2 probe reports it yet). A model the catalog does not list counts only
 /// while the catalog is still empty (v1 :169-172, "a runtime may dispatch a saved model before
 /// discovery fills its catalog"); with a filled catalog v1 falls back to the catalog default

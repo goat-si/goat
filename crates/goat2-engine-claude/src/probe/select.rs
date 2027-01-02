@@ -9,6 +9,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 use goat2_engine_api::cli::{candidates_with_pathext, node_startup_cause};
+use goat2_engine_api::macos_asks::for_a_check;
 
 use super::*;
 
@@ -194,6 +195,10 @@ fn programs(options: &LaunchOptions) -> impl Iterator<Item = PathBuf> + use<> {
     found
 }
 
+pub(crate) fn first_program(options: &LaunchOptions) -> Option<PathBuf> {
+    programs(options).next()
+}
+
 pub(crate) fn command_parts(options: &LaunchOptions) -> std::io::Result<(PathBuf, Vec<OsString>)> {
     if cfg!(windows) {
         crate::windows_program::command_parts(
@@ -218,11 +223,23 @@ pub(super) fn single_existing_candidate(options: &LaunchOptions) -> Option<PathB
     first.is_file().then_some(first)
 }
 
+/// What a program is selected for. Only a start tries copies that macOS would ask about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum For {
+    /// The account's row, which shows the version of a single copy too.
+    Row,
+    Folder,
+    Start,
+}
+
 pub(super) async fn select_version(
     options: &mut LaunchOptions,
-    force: bool,
+    purpose: For,
 ) -> Result<Option<String>, ProbeRunError> {
-    let candidate_list: Vec<PathBuf> = programs(options).collect();
+    let candidate_list: Vec<PathBuf> = match purpose {
+        For::Start => programs(options).collect(),
+        For::Row | For::Folder => for_a_check(programs(options)).collect(),
+    };
     let cache_key = select_cache_key(options, &candidate_list);
     if !candidate_list.is_empty()
         && let Some((winner, version)) = lookup_cached_selection(cache_key, &candidate_list)
@@ -241,7 +258,7 @@ pub(super) async fn select_version(
             break;
         }
         let single = failure.is_none() && candidates.peek().is_none();
-        if !force && single {
+        if purpose != For::Row && single {
             return Ok(None);
         }
         prefix_stamps.push(CandidateStamp::read(&options.binary));
@@ -340,7 +357,7 @@ async fn cached_version_probe(
 }
 
 pub(crate) async fn preflight(options: &mut LaunchOptions) -> Result<Option<String>, String> {
-    select_version(options, false)
+    select_version(options, For::Start)
         .await
         .map_err(ProbeRunError::startup_message)
 }

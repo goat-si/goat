@@ -49,15 +49,6 @@ async fn run(
     )
 }
 
-/// Only the starts of the script. The question for pnpm's folder is a start of its own.
-fn starts(fence: &FakeFence) -> usize {
-    let starts = fence.starts();
-    starts
-        .iter()
-        .filter(|line| line.contains(" -l -c "))
-        .count()
-}
-
 #[tokio::test]
 async fn a_setup_script_runs_behind_the_fence_with_its_output_in_order() {
     let dir = tempfile::tempdir().unwrap();
@@ -71,7 +62,8 @@ async fn a_setup_script_runs_behind_the_fence_with_its_output_in_order() {
     assert_eq!(lines, ["fence:1", "two", "three", folder.as_str()]);
     let asked = fence.asked();
     let work = asked.iter().filter(|scope| scope.contains("Work")).count();
-    assert_eq!((work, starts(&fence)), (1, 1), "{asked:?}");
+    // Nothing else starts for it.
+    assert_eq!((work, fence.starts().len()), (1, 1), "{asked:?}");
 }
 
 #[tokio::test]
@@ -93,8 +85,7 @@ async fn a_refused_setup_script_did_not_start() {
 #[tokio::test]
 async fn a_stop_ends_the_wait_for_the_launcher() {
     let dir = tempfile::tempdir().unwrap();
-    // The question for pnpm's folder is answered.
-    let launcher = "case \"$*\" in *' -l -c '*) touch \"$here/waits\"; exec sleep 600;; esac";
+    let launcher = "touch \"$here/waits\"; exec sleep 600";
     let (fence, _seen) = FakeFence::with_launcher(launcher).on_this_thread();
     let (stop, cancel) = tokio::sync::watch::channel(false);
     let guard = SetupScriptGuardOptions {
@@ -135,7 +126,7 @@ async fn a_changed_repository_script_is_refused_before_the_launcher_starts() {
     let changed = RepositoryActionRefusal::Changed.to_string();
     assert_eq!(done.unwrap_err().to_string(), changed);
     assert!(started.is_err());
-    assert_eq!(starts(&fence), 0);
+    assert!(fence.starts().is_empty());
 }
 
 /// Its environment, input and process group, without a value of the environment.

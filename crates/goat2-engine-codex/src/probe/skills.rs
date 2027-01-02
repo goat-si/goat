@@ -337,7 +337,7 @@ async fn list_skills(
     launch.kill_grace = FORCE_KILL_AFTER;
     fence::set(&mut launch, own, target, Purpose::Helper)
         .map_err(|reason| EngineError::Unavailable(redactor.diagnostic(&reason)))?;
-    let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
+    let mut attempts = crate::program_fallback::ProgramAttempts::for_a_check(&launch);
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let answer = loop {
         let Some(candidate) = attempts.next() else {

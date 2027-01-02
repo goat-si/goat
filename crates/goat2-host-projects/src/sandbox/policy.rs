@@ -122,6 +122,9 @@ pub fn build_workspace_policy(
     }
 
     let mut env_set = BTreeMap::new();
+    for (key, value) in goat2_sandbox::NON_INTERACTIVE_GIT_SHELL_ENV {
+        env_set.insert(key.to_owned(), value.to_owned());
+    }
     if let SandboxExecutionMode::EnforceProxyOnly { proxy_port } = config.mode {
         let proxy_url = goat2_sandbox::managed_egress_proxy_url(proxy_port);
         for &key in goat2_sandbox::MANAGED_EGRESS_PROXY_KEYS {

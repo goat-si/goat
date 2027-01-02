@@ -9,16 +9,19 @@
 
 #[path = "ops_dom_settle.rs"]
 mod dom_settle;
+#[path = "ops_wait_external.rs"]
+mod external;
 #[path = "ops_wait_function.rs"]
 mod function;
 
+use self::external::{ExternalReadiness, refresh_external_load_readiness};
 use super::dynamic_secrets::DynamicSecrets;
 use super::ops_input::{
     RoleNameMatcher, Target, compile_role_regex, matches_role_name, parse_role_selector_spec,
     parse_target,
 };
 use super::outcome::{ok_value, refused};
-use super::scripts::{self, PageWaitArgs};
+use super::scripts::{self, PageWaitArgs, PageWaitClip};
 use super::tab::TabHandle;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -475,20 +478,45 @@ fn network_idle_met(handle: &TabHandle, condition: &Condition) -> bool {
 }
 
 async fn status_check(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
+    let dom_content_loaded = match refresh_external_load_readiness(handle, condition).await {
+        ExternalReadiness::Checked { dom_content_loaded } => dom_content_loaded,
+        ExternalReadiness::Closed => return None,
+    };
     let (url, title, phase) = status_of(handle).await?;
+    let eval_phase = if dom_content_loaded
+        && condition.load_state.as_deref() == Some("domContentLoaded")
+        && phase == "loading"
+    {
+        "loaded"
+    } else {
+        phase.as_str()
+    };
     let status_only = Condition {
         load_state: condition.load_state.clone(),
         url_includes: condition.url_includes.clone(),
         url_glob: condition.url_glob.clone(),
         ..Default::default()
     };
-    let mut checked = evaluate_condition((&url, &title, &phase), &status_only, None, None);
+    let mut checked = evaluate_condition((&url, &title, eval_phase), &status_only, None, None);
+    checked.nav_phase = phase;
     checked.met = checked.met && network_idle_met(handle, condition);
     Some(checked)
 }
 
 async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
+    let dom_content_loaded = match refresh_external_load_readiness(handle, condition).await {
+        ExternalReadiness::Checked { dom_content_loaded } => dom_content_loaded,
+        ExternalReadiness::Closed => return None,
+    };
     let (url, title, phase) = status_of(handle).await?;
+    let eval_phase = if dom_content_loaded
+        && condition.load_state.as_deref() == Some("domContentLoaded")
+        && phase == "loading"
+    {
+        "loaded"
+    } else {
+        phase.as_str()
+    };
     let needs_observe =
         condition.text.is_some() || condition.target.is_some() || condition.value.is_some();
     let mut observation = None;
@@ -540,11 +568,12 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
         resolved.text = None;
     }
     let mut checked = evaluate_condition(
-        (&url, &title, &phase),
+        (&url, &title, eval_phase),
         &resolved,
         observation.as_ref(),
         selector_node,
     );
+    checked.nav_phase = phase;
     checked.met = checked.met
         && text_met
         && network_idle_met(handle, condition)
@@ -579,8 +608,64 @@ fn in_page_args(condition: &Condition) -> Option<PageWaitArgs> {
         enabled: condition.enabled.filter(|_| has_target),
         checked: condition.checked.filter(|_| has_target),
         selected: condition.selected.filter(|_| has_target),
-        timeout_ms: 0,
+        ..Default::default()
     })
+}
+
+async fn probe_admitted_oopifs(
+    args: &PageWaitArgs,
+    admitted: &[super::oopif::AdmittedWaitFrame],
+    swept: Option<&std::collections::HashMap<String, Option<super::ops_logs::Covered>>>,
+    negative_state: bool,
+) -> Option<(String, scripts::PageWaitResult)> {
+    if admitted.is_empty() {
+        return None;
+    }
+    let mut best: Option<(String, scripts::PageWaitResult)> = None;
+    for frame in admitted {
+        if let Some(frames) = swept
+            && (!frames.contains_key(&frame.frame_id) || !sees_all_dots(&frame.handle).await)
+        {
+            continue;
+        }
+        let mut child_args = args.clone();
+        child_args.timeout_ms = 0;
+        child_args.allow_same_origin_frames = Some(false);
+        child_args.admitted_origins = None;
+        child_args.admitted_frames =
+            (!frame.admitted_subframes.is_empty()).then(|| frame.admitted_subframes.clone());
+        child_args.offset_x = Some(frame.offset_x);
+        child_args.offset_y = Some(frame.offset_y);
+        child_args.scale = Some(frame.scale);
+        child_args.clip = frame.clip.map(|[left, top, right, bottom]| PageWaitClip {
+            left,
+            top,
+            right,
+            bottom,
+        });
+        let Ok(val) = serde_json::to_value(&child_args) else {
+            continue;
+        };
+        let Some(res) = frame
+            .handle
+            .call_world(scripts::PAGE_WAIT_FN, &[val])
+            .await
+            .ok()
+            .and_then(|v| scripts::parse_page_wait_result(&v))
+        else {
+            continue;
+        };
+        if negative_state {
+            if !res.met {
+                return Some((frame.frame_id.clone(), res));
+            }
+        } else if res.met {
+            return Some((frame.frame_id.clone(), res));
+        } else if best.is_none() || res.reason.as_deref() == Some("text_offscreen") {
+            best = Some((frame.frame_id.clone(), res));
+        }
+    }
+    best
 }
 
 fn met_value(checked: &Checked, elapsed: Duration) -> Value {
@@ -665,8 +750,21 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
                 tokio::time::sleep(left().min(Duration::from_millis(STATUS_POLL_MS))).await;
                 continue;
             }
+            let admitted = super::oopif::admitted_wait_frames(handle).await;
             let mut call = args.clone();
-            call.timeout_ms = left().as_millis() as u64;
+            let negative_state = matches!(call.state.as_deref(), Some("hidden" | "detached"));
+            if !admitted.is_empty() {
+                call.admitted_frames = Some(
+                    admitted
+                        .iter()
+                        .map(|f| scripts::PageWaitFrameRule {
+                            origin: Some(f.origin.clone()),
+                            src: Some(f.url.clone()),
+                        })
+                        .collect(),
+                );
+            }
+            call.timeout_ms = left().min(Duration::from_millis(200)).as_millis() as u64;
             let call_args = [serde_json::to_value(&call).unwrap_or(Value::Null)];
             let wait = handle.call_world(scripts::PAGE_WAIT_FN, &call_args);
             let res = tokio::time::timeout(left() + Duration::from_millis(100), wait)
@@ -677,7 +775,7 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             if expired() {
                 return refused("expired");
             }
-            let Some(res) = res else {
+            let Some(mut res) = res else {
                 failures += 1;
                 if failures > MAX_IN_PAGE_FAILURES {
                     break;
@@ -685,17 +783,57 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
                 tokio::time::sleep(Duration::from_millis(25)).await;
                 continue;
             };
+            let swept = if has_text && !admitted.is_empty() {
+                Some(super::oopif::sweep_secrets(handle).await)
+            } else {
+                None
+            };
+            let pre_secrets = if admitted.is_empty() {
+                super::ops::known_secrets(handle).await
+            } else {
+                super::ops::known_and_seen_secrets(handle).await
+            };
+            let mut fenced_now = text_fenced(pre_secrets);
+            let mut probed_child = false;
+            let mut matched_child: Option<String> = None;
+            if !fenced_now && !admitted.is_empty() && (negative_state == res.met) {
+                probed_child = true;
+                if let Some((frame_id, child_res)) =
+                    probe_admitted_oopifs(&args, &admitted, swept.as_ref(), negative_state).await
+                    && (child_res.met != res.met
+                        || (!res.met && child_res.reason.as_deref() == Some("text_offscreen")))
+                {
+                    matched_child = Some(frame_id);
+                    res = child_res;
+                }
+            }
+            // Re-check after child probes; fail closed if post-sweep drops a matched/admitted frame or sees a new secret.
+            if !fenced_now && probed_child && has_text {
+                let post_swept = super::oopif::sweep_secrets(handle).await;
+                let covered = match &matched_child {
+                    Some(id) => post_swept.contains_key(id),
+                    None => admitted
+                        .iter()
+                        .all(|f| post_swept.contains_key(&f.frame_id)),
+                };
+                fenced_now =
+                    !covered || text_fenced(super::ops::known_and_seen_secrets(handle).await);
+            }
             // Decided before anything in the answer counts: a page can get such a text during the wait.
             let hides_words = has_text && !sees_all_dots(handle).await;
-            if hides_words || invalid(&res) || text_fenced(super::ops::known_secrets(handle).await)
-            {
+            if hides_words || invalid(&res) || fenced_now {
                 failures = MAX_IN_PAGE_FAILURES + 1;
                 break;
             }
             let met = res.met;
             diag = Some(res);
             if !met {
-                break;
+                if diag.as_ref().and_then(|d| d.reason.as_deref()) == Some("invalid_selector")
+                    || left().is_zero()
+                {
+                    break;
+                }
+                continue;
             }
             if let Some(again) = status_check(handle, condition).await
                 && again.met
@@ -735,13 +873,14 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
         if expired() {
             return refused("expired");
         }
+        let changed = handle.with_tab(|t| t.changed.clone());
+        let notified = changed.as_ref().map(|c| c.notified());
         let Some(checked) = check_full(handle, condition).await else {
             return refused("tab_closed");
         };
         if checked.met {
             return met_value(&checked, started.elapsed());
         }
-        polls += 1;
         if left().is_zero() || polls >= max_polls {
             let answer = match &args {
                 Some(args) => why_unmet(handle, condition, args).await,
@@ -750,7 +889,18 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             let spent = started.elapsed().min(budget);
             return timeout_value(&checked, spent, answer.as_ref());
         }
-        tokio::time::sleep(left().min(Duration::from_millis(100))).await;
+        let step = left().min(Duration::from_millis(100));
+        match notified {
+            Some(notified) => {
+                if tokio::time::timeout(step, notified).await.is_err() {
+                    polls += 1;
+                }
+            }
+            None => {
+                tokio::time::sleep(step).await;
+                polls += 1;
+            }
+        }
     }
 }
 

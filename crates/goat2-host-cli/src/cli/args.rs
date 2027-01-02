@@ -116,6 +116,7 @@ Commands:
   usage [--window today|7d|30d|all] [--refresh]
   usage receipt [--window today|7d|30d|90d|all]    (works without a running host; save the --json output to keep one)
   usage receipt --verify <file>
+  stats [--days <n>] [--no-cache] [--telemetry-db <path>] [--session <id>] [--turns <n>]    (local activity heatmap, ISO-Monday streaks, peak-hour rhythm, Hamilton shares and per-turn promptTokens)
   schema [--list] [<name>...] [--format json|typescript]    (GOAT's contract types; works without a running host)
   pr files <url|owner/repo#number> [--cursor <cursor>] [--patch <path>]...
   pr artifacts <url|owner/repo#number> [--id <artifact_id> [--entry <path>]]
@@ -162,7 +163,7 @@ Commands:
   cloud keep-awake <session_id> [--off] [--request-id <id>]
   cloud raise-budget <session_id> --max-cost-cents <n> --allow-wake [--request-id <id>]
   doctor    (checks GOAT, its databases, the provider CLIs and this machine, and says how to fix what is wrong; exit 1 when something failed)
-  doctor prompt-audit [--cwd <path>]    (what an agent session reads before its first message: GOAT's prompt, instruction files, skills)
+  doctor prompt-audit [--cwd <path>] [--dry-run | --apply [--plan-hash <hash>]]    (what an agent session reads before its first message, stale-line audit, and safe cleanup)
   doctor hook-footprint [--cwd <path>]    (the hooks your agent CLIs run, and what they add to a start; runs none of them)
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
@@ -179,6 +180,8 @@ Commands:
   wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread delete-finished <thread_id> [--include-unsaved] [--yes]    (lists the finished threads below it, deletes them with --yes)
+  thread teleport <thread_id> (--to <node_id> [--source <node_id>] [--continue-with <note>] [--grace-secs <secs>] [--confirm] | --resume [--grace-secs <secs>] | --status | --reconcile-confirmed <dest_id> | --reconcile-absent <note> | --reopen <note>)    (--grace-secs sets the per-phase CLI poll window; host stop timeout is 60s)
+  thread move <thread_id> (--project <project_id> | --clear-project) [--machine <node_id>]
   board status <board_id> [--machine <node_id_or_name>]
   board watch <board_id> [--machine <node_id_or_name>] [--after-seq <n>] [--timeout <secs>]
   board wake <board_id> [--member <id_or_alias>] [--urgent] [--machine <node_id_or_name>]
@@ -354,11 +357,23 @@ pub enum DoctorCommand {
         audit: DoctorAudit,
         cwd: Option<PathBuf>,
     },
+    /// `goat2 doctor prompt-audit` with explicit cleanup preview (`--dry-run` / `--prune-stale`) or apply (`--apply`).
+    PromptAudit {
+        cwd: Option<PathBuf>,
+        mode: PromptAuditMode,
+    },
     /// Rebuild `cards.sqlite` from the thread folders (#5518).
     ReindexThreads,
     /// Move threads idle for `days` days (default 7) into cold storage: through the running host
     /// (`compact_storage`) or, when none runs on the data folder, on the store directly.
     Storage { dry_run: bool, days: Option<u32> },
+}
+
+/// Cleanup mode for `goat2 doctor prompt-audit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptAuditMode {
+    DryRun,
+    Apply { plan_hash: Option<String> },
 }
 
 /// What an agent session costs before its first message.
@@ -499,6 +514,7 @@ pub enum CliCommand {
         refresh: bool,
     },
     UsageReceipt(ReceiptCommand),
+    Stats(crate::cli::domains::stats_cmd::StatsCli),
     Schema(SchemaArgs),
     Pr(PrCommand),
     /// `goat2 host restart` (#7237).
@@ -553,6 +569,8 @@ pub enum CliCommand {
     /// `goat2 dispatch`: a thread started by a client outside GOAT.
     Dispatch(crate::cli::domains::dispatch_cmd::DispatchCli),
     ThreadDeleteFinished(ThreadDeleteFinishedArgs),
+    ThreadTeleport(crate::cli::domains::teleport_cmd::ThreadTeleportArgs),
+    ThreadMove(crate::cli::domains::teleport_cmd::ThreadMoveArgs),
     Board(BoardCommand),
     Doctor(DoctorCommand),
     Storage(StorageCommand),
@@ -757,6 +775,9 @@ fn parse_command(
         "machines" | "machine" => parse_machines(tail, json),
         "computer-use" => parse_computer_use(tail, json),
         "usage" => parse_usage(tail, json),
+        "stats" => Ok(CliCommand::Stats(crate::cli::domains::stats_cmd::parse(
+            tail, json,
+        )?)),
         "schema" => parse_schema(tail, json),
         "pr" => parse_pr(tail, json),
         "service" => parse_service(tail, json),

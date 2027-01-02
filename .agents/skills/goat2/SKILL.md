@@ -1,6 +1,6 @@
 ---
 name: goat2
-description: "Develop GOAT 2 (Rust host + TypeScript/React UI on the goat2 branch of goat-si/goat): build and test at the right depth, prepare and land a pull request, lift behaviour from GOAT 1, cut a release, clean up disk, set up a build machine, and apply the GOAT 2 Recessed Precision design system and the 7 GOAT Design Philosophy principles PHIL-01..07 (one floating hero, default is silent, tactile monochrome, invariant silhouette, one control grammar per surface, optical rhythm, same soul with native geometry and data before lists; INV-01..10, 6 verified Light/Dark palettes, 0.5px retina hairlines, flush-dock double 14px BL curve + 8px Terminals tray, opaque-default overlays, zero AI-slop SVGs + 1.5px terminal/work-log geometric glyphs, 2-line description menus + full-bodied effort slider + :focus-visible rings, UX-STATE-01 Settings progressive disclosure, Unified 3D GOAT Bot + spherical eye math, Velvet Live Orbs + offscreen pause gate, 12px clamped floor + Korean >=600 typography, 720px Settings stack, Live WYSIWYG Memory, mobile 24pt/28dp + unified fixed native header + Native Animated, zero-flicker streaming). Use when editing, testing, reviewing, landing or releasing goat2 code, and before creating, changing or reviewing any UI in apps/web, apps/desktop, apps/mobile-ios, apps/mobile-android or Inline Visualize. Not for operating a running GOAT app."
+description: "Develop GOAT 2 (Rust host + TypeScript/React UI on the goat2 branch of goat-si/goat): build and test at the right depth, prepare and land a pull request, lift behaviour from GOAT 1, cut a release, clean up disk, set up a build machine, and apply the GOAT 2 Recessed Precision design system and the 7 GOAT Design Philosophy principles PHIL-01..07 (one floating hero, default is silent, tactile monochrome, invariant silhouette, one control grammar per surface, optical rhythm, same soul with native geometry and data before lists; INV-01..10, 6 verified Light/Dark palettes, 0.5px retina hairlines, flush-dock double 14px BL curve + 8px Terminals tray, opaque-default overlays, zero AI-slop SVGs + 1.5px terminal/work-log geometric glyphs, 2-line description menus + full-bodied effort slider + :focus-visible rings, UX-STATE-01 Settings progressive disclosure, Unified 3D GOAT Bot + spherical eye math, Velvet Live Orbs + offscreen pause gate, 12px clamped floor + Korean >=600 typography, 720px Settings stack, Live WYSIWYG Memory, mobile 24pt/28dp + unified fixed native header, zero-flicker streaming). Use when editing, testing, reviewing, landing or releasing goat2 code, and before creating, changing or reviewing any UI in apps/web, apps/desktop, apps/mobile-ios, apps/mobile-android or Inline Visualize. Not for operating a running GOAT app."
 metadata:
   short-description: "One routing skill for changing GOAT 2: build, PR, land, lift, release, cleanup, machines, design system."
 ---
@@ -18,11 +18,11 @@ capability runs the wiring check below before it claims done.
 |---|---|---|---|
 | **Build and test** | Any code change: pick the check depth, keep builds small, child-process tests | `cargo test -p <crate>`, `pnpm -r typecheck`, `pnpm check:ratchets` | [build and test](references/build-and-test.md) |
 | **Pull request** | Opening or updating a PR: local review, discipline check, template, CI slices, screenshots | `node scripts/check-discipline.ts origin/goat2 HEAD` | [pull requests](references/pull-requests.md) |
-| **Land** | Getting a PR or branch onto `goat2`: squash on green fast CI, READY, desk gate | `gh pr merge --squash --match-head-commit <head>` | [landing](references/landing.md) |
+| **Land** | Getting a PR onto `goat2`: required checks, READY, the coordinator's train | `docs/operations/landing-speed.md` | [landing](references/landing.md) |
 | **GOAT 1 lift** | Porting behaviour GOAT 1 already has | pinned GOAT 1 commit `916b5ccc1b2`, `docs/PROVENANCE.md`, `node apps/web/scripts/check-web-flat.mjs` | [GOAT 1 lifts](references/v1-lift.md) |
 | **Release** | Cutting a Nightly or stable build | `node scripts/goat2-release.ts --check-only` | [release](references/release.md) |
 | **Cleanup** | Freeing disk, removing a finished worktree, refreshing an old checkout | `scripts/sweep-lane.sh --list` or `--build-output`, `kache clean --dry-run` | [cleanup](references/cleanup.md) |
-| **Machine setup** | A build machine lacks kache, Go or a toolchain | `scripts/dev-machine-check.sh` | [machine setup](references/machine-setup.md) |
+| **Machine setup** | A build machine lacks kache or a toolchain | `scripts/dev-machine-check.sh` | [machine setup](references/machine-setup.md) |
 | **UI design system** | Creating, changing or reviewing UI in `apps/web`, `apps/desktop`, `apps/mobile-ios`, `apps/mobile-android`, `packages/provider-icons`, `packages/bot-face`, `packages/goat2-client`, `packages/shared` or Inline Visualize (`crates/goat2-host-assets`) | root [DESIGN.md](../../../DESIGN.md) (§1.3 `PHIL-01..07` review questions first) and [MOTION.md](../../../docs/MOTION.md), then the module | [design system](references/design-system.md) |
 | **Website** | Changing trygoat.ai, or changing something here that the site shows: release names, app links, menu names, architecture, the GOAT face | the site repository's `DESIGN.md` | [website](references/site.md) |
 | **Mobile E2E** | Simulator or emulator proof for a native app change: isolated seeded GOAT Dev host, real pairing, target screen | `node scripts/mobile-paired-e2e.ts --platform ios --open-thread fix` | [test-goat-mobile](../test-goat-mobile/SKILL.md) |
@@ -33,7 +33,8 @@ capability runs the wiring check below before it claims done.
 1. Work in your own worktree of `goat2`, made from a fresh `origin/goat2` (never the shared merge checkout).
 2. Run `scripts/disk-preflight.sh` before any heavy build; it refuses below 40 GB free.
 3. Read GOAT 1 first: whatever GOAT 1 already does, lift it ([GOAT 1 lifts](references/v1-lift.md)).
-4. Prove a fix red-first: a test that fails on the old code and passes with the fix.
+4. Prove a fix red-first: a check that fails on the old code and passes with the fix. Extend an existing test before
+   adding one (`AGENTS.md` "Five anti-bloat principles").
 
 ## House defaults
 
@@ -52,8 +53,8 @@ capability runs the wiring check below before it claims done.
 
 A capability counts only when every layer it needs is wired and proven (`AGENTS.md` "Domain features and completion"):
 
-1. **Logic**: the behaviour lives in a pure-logic crate or module with its own tests.
-2. **Host**: contracts carry it and the host handles it; every capability flag has a host-handler test.
+1. **Logic**: the behaviour lives in a pure-logic crate or module.
+2. **Host**: contracts carry it and the host handles it, with the host-handler proof `AGENTS.md` asks for.
 3. **Client**: the UI or client reaches it through the host; no `Planned` stub or dead control on a shipped surface.
 4. **App**: it works through the packaged app and a live host, and the three seam suites and `pnpm check:ratchets`
    stay green.

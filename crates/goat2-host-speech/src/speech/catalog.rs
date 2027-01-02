@@ -50,12 +50,8 @@ pub struct ApiTranscriptionModel {
     pub description: String,
     pub languages: Vec<String>,
     pub supports_streaming: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "goat2_host_kit::primitives::default_true")]
     pub opt_in: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Parse the leading `major.minor.patch`, ignoring suffixes as in `worker::native::base_version`.

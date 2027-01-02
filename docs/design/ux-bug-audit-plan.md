@@ -1,5 +1,8 @@
 # UX bug audit lane plan (goat2_ux_bug_audit)
 
+Status (2027-01-02): dated lane plan of 2026-12-07. Its ledger is readable with
+`git show 1ad71be510c:docs/design/devlog/2026-12-07-ux-bug-audit.md`.
+
 Opened 2026-12-07. Base: `48779df28a` (goat2). Owner authority via the coordinator brief of 2026-12-07.
 Revision 2 (after terra plan review round 1, FAIL on four P1s; each addressed below).
 

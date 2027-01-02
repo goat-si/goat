@@ -11,7 +11,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
-  MessageChannelMain,
+  Menu, MessageChannelMain,
   nativeImage,
   net,
   powerMonitor,
@@ -25,6 +25,7 @@ import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { guardBackgroundPointer, isBackgroundWindow } from "./preview/backgroundPointerGuard.ts";
+import { leavesPage, leavesPopups } from "./preview/leaveQuestion.ts";
 import {
   PREVIEW_AGENT_TAB_READY_CHANNEL,
   PREVIEW_PERMISSION_REQUEST_CHANNEL,
@@ -75,6 +76,8 @@ export interface DesktopSubsystemInstallDeps {
   readonly getAvailableEditors: () => Promise<unknown>;
   readonly dataDir: string;
   readonly popupPreload: string;
+  /** Whether the person leaves the page of a website that asked. It gives the answer back. */
+  readonly onUnloadAnswered: (leaves: boolean) => boolean;
 }
 
 const guestWindowInBackground = (contents: Electron.WebContents): boolean =>
@@ -166,7 +169,8 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     {
       fromId: (id) => webContents.fromId(id),
       platform: process.platform,
-      windowInBackground: guestWindowInBackground,
+      // The action comes later, because it can close the page that is still handing over the key.
+      windowInBackground: guestWindowInBackground, sendAppAction: (action) => void setImmediate(() => Menu.sendActionToFirstResponder(action)),
       now: () => Date.now(),
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -217,21 +221,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
           .then((res) => answer({ accept: res.response === 0, promptText: info.defaultPromptText }))
           .catch(() => answer({ accept: false }));
       },
-      // Electron needs the answer before will-prevent-unload returns. Default to Cancel to protect unsaved work.
-      onBeforeUnload: () => {
-        const win = mainWindow();
-        const parent = win && !win.isDestroyed() ? win : undefined;
-        const opts = {
-          type: "question" as const,
-          buttons: [desktopText("beforeUnloadLeave"), desktopText("cancel")],
-          defaultId: 1,
-          cancelId: 1,
-          noLink: true,
-          message: desktopText("beforeUnloadTitle"),
-          detail: desktopText("beforeUnloadDetail"),
-        };
-        return (parent ? dialog.showMessageBoxSync(parent, opts) : dialog.showMessageBoxSync(opts)) === 0;
-      },
+      onBeforeUnload: (page) => deps.onUnloadAnswered(leavesPage(page.webContentsId, mainWindow())),
       artifacts: {
         directory: join(app.getPath("userData"), "browser-artifacts"),
         makeDirectory: async (directory) => {
@@ -307,7 +297,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     windows.filter((win) => isAppUrl(win.webContents.getURL())).map((win) => win.webContents);
   const updater = {
     rendererRestart: {
-      prepare: async () => (await import("./updates/updateRendererDrafts.ts")).prepareRendererRestart(appUpdateTargets()),
+      prepare: async (automatic: boolean) => (await import("./updates/updateRendererDrafts.ts")).prepareRendererRestart(appUpdateTargets(), () => leavesPopups("update", () => previewManager.listPopups(), !automatic)),
       cancel: async () => (await import("./updates/updateRendererDrafts.ts")).cancelRendererRestart(appUpdateTargets()),
     },
     appVersion: app.getVersion(),

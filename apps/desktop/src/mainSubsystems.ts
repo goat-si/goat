@@ -1,5 +1,7 @@
 // Keep pre-ready work in main.ts. This chunk loads asynchronously to keep the boot bundle small.
 export { syncCliShimsAtStartup } from "./cliShim.ts";
+export { closeWhenStored, putWindowsAway } from "./finishWindows.ts";
+export { leavesPopups } from "./preview/leaveQuestion.ts";
 export { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 export { installDesktopTray } from "./tray/DesktopTray.ts";
 export { createCuaSafetyBridge } from "./cua/cuaSafetyBridge.ts";

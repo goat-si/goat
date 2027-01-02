@@ -3,7 +3,7 @@
 Pins: GOAT 1 `916b5ccc1b2` (read from this repository with `git show`);
 GOAT 2 `f3a674c4e2aed2daae3791aa56ccd28351e7a7af` (`origin/goat2` after fetch);
 private PRD `8f8139d45942d6f10a3b5d9623701038a41fa4be` (local HEAD).
-All GOAT 2 paths below are at the GOAT 2 pin; PRD paths are at the PRD pin.
+All `goat2/` paths below are at the GOAT 2 pin; PRD paths are at the PRD pin. Changes after the pin are marked.
 
 ## OBSERVED: GOAT 1 remote worker rules
 
@@ -92,11 +92,11 @@ includes remote commands, subscriptions, result mailbox and bot remote work
 
 | Surface | Evidence at GOAT 2 pin | Status |
 |---|---|---|
-| Machine selection | Contract `ThreadStartMcpInput` has an optional closed `machine` and says the host must refuse remote targets as `not_available` until R-D (`goat2/crates/goat2-contracts/src/mcp_ops.rs:10-12,38-46`). The MCP route actually decodes `api::ThreadStartArgs` (`goat2/crates/goat2-host/src/mcp/mod.rs:438-443`), which denies unknown fields and has no `machine` (`goat2/crates/goat2-host/src/api.rs:434-453`). | Contract exists; actual MCP decoder rejects the field rather than demonstrating the contract's intended refusal. |
+| Machine selection | Contract `ThreadStartMcpInput` has an optional closed `machine` and says the host must refuse remote targets as `not_available` until R-D (`goat2/crates/goat2-contracts/src/mcp_ops.rs:10-12,38-46`). The MCP route actually decodes `api::ThreadStartArgs` (`goat2/crates/goat2-host/src/mcp/mod.rs:438-443`), which denies unknown fields and has no `machine` (`goat2/crates/goat2-host/src/api.rs:434-453`). | At the pin the decoder rejected the field. Since then `thread.start` with `machine` starts the child on that machine (`crates/goat2-host-mcp-dispatch/src/core/mcp_ops/thread_start.rs`). |
 | Local child and first input | Start rejects children of workers, derives a keyed child ID, and resumes missing local start steps on retry (`goat2/crates/goat2-host/src/core/mcp_ops.rs:1681-1687,1703-1724`). It creates a worker with parent and inherited engine details (`goat2/crates/goat2-host/src/core/mcp_ops.rs:1841-1875`), records `ChildStarted` and sends `task` as system input (`goat2/crates/goat2-host/src/core/mcp_ops.rs:1881-1909`). | Local mechanism exists; remote note injection not established. |
-| Stop | MCP `stopCascade:true` returns `not_available` (`goat2/crates/goat2-host/src/mcp/mod.rs:1031-1037`; `goat2/crates/goat2-host/src/core/mcp_ops.rs:2087-2100`). A separate agents-view child stop checks the local store and sends an interrupt with cascade false (`goat2/crates/goat2-host/src/core/stop_agents.rs:71-99`). | Explicit MCP cascade unavailable. |
+| Stop | MCP `stopCascade:true` returns `not_available` (`goat2/crates/goat2-host/src/mcp/mod.rs:1031-1037`; `goat2/crates/goat2-host/src/core/mcp_ops.rs:2087-2100`). A separate agents-view child stop checks the local store and sends an interrupt with cascade false (`goat2/crates/goat2-host/src/core/stop_agents.rs:71-99`). | At the pin MCP cascade was unavailable. Since then `thread.interrupt` with `stopCascade:true` stops the whole thread (`crates/goat2-host-mcp-dispatch/src/core/mcp_ops/thread_read_wait.rs`). |
 | Report | `thread.report_result` is worker-only and records outcome and clamped summary in runtime state; its response says the parent receives it when the run ends (`goat2/crates/goat2-host/src/core/mcp_ops.rs:2161-2182`). | Local report API exists; this does not establish remote delivery to a bot ledger. |
-| UI command | The fallback for `StartThread` with a machine returns `NotAvailable` (`goat2/crates/goat2-host/src/core/commands.rs:1610-1617`). | This is a command fallback, not proof that every remote UI path is unavailable. |
+| UI command | The fallback for `StartThread` with a machine returns `NotAvailable` (`goat2/crates/goat2-host/src/core/commands.rs:1610-1617`). | At the pin a command fallback. Since then a UI start can run on a linked machine (`crates/goat2-host-core/src/mcp/remote_dispatch/ui_start.rs`). |
 
 GOAT 2 remote approval routing, ledger settlement, remote launch failure and restart recovery remain
 unverified at the GOAT 2 pin. In particular, do not infer an end-to-end implementation from the local
@@ -135,9 +135,9 @@ identified by this bounded source review; test cases above are the concrete star
 
 | Proposed scenario | v1 status | GOAT 2 status |
 |---|---|---|
-| `remote_worker_brief_first_message` | Needs parity harness; v1 test exists | Blocked on remote MCP start wiring; local first input exists |
+| `remote_worker_brief_first_message` | Needs parity harness; v1 test exists | Remote MCP start exists; note injection unverified |
 | `remote_worker_approval_answered` | Needs parity harness; v1 test exists | Remote approval path not established; requires R-D wiring assessment |
-| `remote_worker_stop_cascade` | Runnable: driver commits cancellation as a stand-in for reception; v1 sends one cascading interrupt | Pending: MCP cascade explicitly unavailable |
+| `remote_worker_stop_cascade` | Runnable: driver commits cancellation as a stand-in for reception; v1 sends one cascading interrupt | Pending: MCP cascade exists; the GOAT 2 runner does not drive this scenario |
 | `remote_worker_result_to_ledger` | Needs parity harness; v1 duplicate and outcome tests exist | Local worker report exists; remote ledger path unverified |
 | `remote_worker_lost_launch_answer` | Runnable: one launch and one bound thread after the lost answer | Pending: remote recovery unverified |
 | `remote_worker_disconnect_restart` | Proposed: observer restart from persisted remote-worker state (`apps/server/src/channels/ChannelRuntime.ts:364-365`, `apps/server/src/channels/ChannelRemoteWorkers.ts:2723-2741`) | Pending: remote recovery unverified |

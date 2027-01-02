@@ -18,7 +18,9 @@ pub mod policy;
 pub mod search;
 pub(crate) mod search_stream;
 pub mod thread_refs;
+pub mod timeout_guard;
 pub mod watch;
+mod watch_poll;
 
 #[cfg(test)]
 mod git_probe;
@@ -39,8 +41,12 @@ use goat2_host_kit::fenced_files::FencedFolder;
 pub use ignore_rules::IgnoreCache;
 pub use list::list;
 pub use paths::FilesError;
+pub use timeout_guard::{
+    BoundedOpError, DEFAULT_FILE_READ_TIMEOUT, DEFAULT_SEARCH_TIMEOUT, TimedOutPathSuppressor,
+};
 pub use watch::{
-    BackendFactory, Change, NotifyBackend, PathChange, RawEvent, WatchBackend, WatchHub, WatchSub,
+    BackendFactory, Change, NotifyBackend, PathChange, PollBackend, RawEvent, WatchBackend,
+    WatchHub, WatchSub, is_watch_limit_error,
 };
 
 /// The host's files service: one ignore cache and one watch hub for every connection.
@@ -49,14 +55,24 @@ pub struct FilesService {
     pub hub: Arc<WatchHub>,
     /// Kept name indexes for `workspace_search_entries` (see [search::EntryIndexes]).
     pub indexes: search::EntryIndexes,
+    /// Session-scoped timed-out-path suppressor shared across reads and searches on this service.
+    pub timed_out_paths: Arc<TimedOutPathSuppressor>,
 }
 
 impl FilesService {
     pub fn new(factory: BackendFactory) -> Arc<Self> {
+        Self::new_with_suppressor(factory, Arc::new(TimedOutPathSuppressor::new()))
+    }
+
+    fn new_with_suppressor(
+        factory: BackendFactory,
+        timed_out_paths: Arc<TimedOutPathSuppressor>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             ignore: IgnoreCache::default(),
             hub: WatchHub::new(factory),
             indexes: search::EntryIndexes::default(),
+            timed_out_paths,
         })
     }
 
@@ -64,7 +80,12 @@ impl FilesService {
     pub fn shared() -> Arc<Self> {
         static SHARED: OnceLock<Arc<FilesService>> = OnceLock::new();
         SHARED
-            .get_or_init(|| Self::new(NotifyBackend::factory()))
+            .get_or_init(|| {
+                Self::new_with_suppressor(
+                    NotifyBackend::factory(),
+                    TimedOutPathSuppressor::shared(),
+                )
+            })
             .clone()
     }
 
@@ -142,7 +163,13 @@ impl FilesService {
         input: &goat2_contracts::project_search::ProjectSearchEntriesInput,
     ) -> Result<goat2_contracts::project_search::ProjectSearchEntriesResult, search::SearchFailure>
     {
-        search::search_entries(&self.ignore, input)
+        search::search_entries_bounded(
+            &self.ignore,
+            input,
+            None,
+            &self.timed_out_paths,
+            DEFAULT_SEARCH_TIMEOUT,
+        )
     }
 
     /// Lines of text matching a query (MCP `workspace.search` kind content): see
@@ -152,7 +179,14 @@ impl FilesService {
         input: &goat2_contracts::project_search::ProjectSearchContentsInput,
     ) -> Result<goat2_contracts::project_search::ProjectSearchContentsResult, search::SearchFailure>
     {
-        search::search_contents(&self.ignore, input)
+        search::search_contents_bounded(
+            &self.ignore,
+            input,
+            None,
+            None,
+            &self.timed_out_paths,
+            DEFAULT_SEARCH_TIMEOUT,
+        )
     }
 
     /// File and folder names for the client frame `workspace_search_entries`: as
@@ -165,6 +199,9 @@ impl FilesService {
         internal: Option<&std::path::Path>,
     ) -> Result<goat2_contracts::project_search::ProjectSearchEntriesResult, search::SearchFailure>
     {
+        if self.timed_out_paths.is_suppressed(input.cwd.as_str()) {
+            return Err(search::SearchFailure::ScanTimedOut);
+        }
         search::search_entries_indexed(&self.ignore, &self.indexes, input, internal)
     }
 
@@ -188,7 +225,13 @@ impl FilesService {
         internal: Option<&std::path::Path>,
     ) -> Result<goat2_contracts::project_search::ProjectSearchEntriesResult, search::SearchFailure>
     {
-        search::search_entries_excluding(&self.ignore, input, internal)
+        search::search_entries_bounded(
+            &self.ignore,
+            input,
+            internal,
+            &self.timed_out_paths,
+            DEFAULT_SEARCH_TIMEOUT,
+        )
     }
 
     /// [Self::search_contents] leaving out `internal` as [Self::search_entries_excluding] does; no
@@ -199,7 +242,14 @@ impl FilesService {
         internal: Option<&std::path::Path>,
     ) -> Result<goat2_contracts::project_search::ProjectSearchContentsResult, search::SearchFailure>
     {
-        search::search_contents_excluding(&self.ignore, input, internal)
+        search::search_contents_bounded(
+            &self.ignore,
+            input,
+            internal,
+            None,
+            &self.timed_out_paths,
+            DEFAULT_SEARCH_TIMEOUT,
+        )
     }
 
     /// [Self::search_entries] in the work folder of an agent behind the Vault fence.

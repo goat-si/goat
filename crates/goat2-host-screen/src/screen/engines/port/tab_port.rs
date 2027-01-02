@@ -24,7 +24,7 @@ impl TabPort for RoutingTabPort {
     fn tab_engine(&self, thread: &ThreadId, tab_id: &str) -> Option<BrowserEngine> {
         let thread_key = self.thread_key(thread)?;
         let key = (thread_key.as_str().to_owned(), tab_id.to_owned());
-        self.lock().tabs.get(&key).map(|r| r.engine.clone())
+        self.lock().tabs.get(&key).map(|r| r.choice.engine.clone())
     }
 
     fn unavailable_reason(&self) -> Option<TabUnavailableReason> {
@@ -56,6 +56,10 @@ impl TabPort for RoutingTabPort {
         Option<crate::screen::auth_diagnostics::SubmissionDiagnostics>,
     )> {
         self.builtin.take_last_fill_diagnostics(thread, tab_id)
+    }
+
+    fn cobrowsing(&self) -> Option<&crate::screen::cobrowsing::CobrowsingHub> {
+        self.builtin.cobrowsing()
     }
 
     async fn send(

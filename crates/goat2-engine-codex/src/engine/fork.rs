@@ -104,18 +104,25 @@ pub(super) async fn fork_thread(
     }
 }
 
-async fn request_fork(conn: &Connection, spec: &NativeForkSpec) -> Result<EngineRef, EngineError> {
-    conn.notify(methods::INITIALIZED, &Value::Null)
-        .map_err(|e| EngineError::Unsupported(format!("fork: initialized: {e}")))?;
+pub(super) fn build_fork_params(spec: &NativeForkSpec) -> Result<ThreadForkParams, EngineError> {
+    crate::runtime::validate_model_selection(&spec.target_engine.model_selection)
+        .map_err(|err| EngineError::NotAllowed(err.to_string()))?;
     let model = &spec.target_engine.model_selection.model;
-    let params = ThreadForkParams {
+    Ok(ThreadForkParams {
         thread_id: spec.source.id.clone(),
         last_turn_id: spec.source_turn.as_ref().map(|turn| turn.id.clone()),
         cwd: Some(spec.target_engine.cwd.clone()),
         model: (!model.trim().is_empty()).then(|| model.clone()),
+        service_tier: crate::runtime::service_tier(&spec.target_engine.model_selection),
         exclude_turns: true,
         ..Default::default()
-    };
+    })
+}
+
+async fn request_fork(conn: &Connection, spec: &NativeForkSpec) -> Result<EngineRef, EngineError> {
+    let params = build_fork_params(spec)?;
+    conn.notify(methods::INITIALIZED, &Value::Null)
+        .map_err(|e| EngineError::Unsupported(format!("fork: initialized: {e}")))?;
     match conn
         .request::<_, ThreadOpenResponse>(methods::THREAD_FORK, &params)
         .await

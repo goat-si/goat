@@ -7,6 +7,8 @@
 
 #[path = "challenge.rs"]
 pub(crate) mod challenge;
+#[path = "observe_cache.rs"]
+mod observe_cache;
 #[path = "ops_screenshot.rs"]
 mod ops_screenshot;
 
@@ -210,6 +212,11 @@ pub(crate) async fn dispatch(
         core_fut.await
     };
     super::ops_fill::finish(handle, script, &outcome).await;
+    if op == "close" {
+        observe_cache::forget_tab(handle);
+    } else if !observe_cache::preserves_observe_cache(op) {
+        observe_cache::invalidate(handle);
+    }
     outcome
 }
 
@@ -365,9 +372,20 @@ async fn observe_value_filtered(
     query: Option<&Value>,
     filters: &ObserveFilters<'_>,
 ) -> Result<(Value, bool), OpError> {
+    let (obs, truncated, _) = observe_value_inner(handle, limits, query, filters).await?;
+    Ok((obs, truncated))
+}
+
+async fn observe_value_inner(
+    handle: &TabHandle,
+    limits: &redact::ObserveLimits,
+    query: Option<&Value>,
+    filters: &ObserveFilters<'_>,
+) -> Result<(Value, bool, bool), OpError> {
     let (tab_ref, surface, initial_dialog) = handle
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
+    let mut had_closed_shadow = false;
     let has_filters = filters.interactive_only || filters.viewport_only || filters.scope.is_some();
     // Everything is read a little past the default cap and redacted before anything is taken away: a secret split over
     // elements is only recognised while all of them are there. The filters, the query and the caller's limits come after.
@@ -438,6 +456,12 @@ async fn observe_value_filtered(
             .await?
             {
                 Some(closed) => {
+                    if !closed.elements.is_empty()
+                        || !closed.secrets.is_empty()
+                        || !closed.admitted_backend_ids.is_empty()
+                    {
+                        had_closed_shadow = true;
+                    }
                     if !closed.secrets.is_empty() {
                         handle.with_tab(|t| remember_secrets(t, &closed.secrets));
                         secrets.sensitive_values.extend(closed.secrets);
@@ -538,7 +562,7 @@ async fn observe_value_filtered(
             attach_dialog_location(map, d, &secrets, false, limits.max_url_chars);
         }
     }
-    Ok((observation, truncated))
+    Ok((observation, truncated, had_closed_shadow))
 }
 
 /// Keeps the elements a query asks for (AutomationSecretFence.ts filterObservationByQuery). Name and text are only
@@ -788,18 +812,16 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         scope,
         read: false,
     };
-    let observed = tokio::select! {
+    let cache_key = observe_cache::ObserveRequestKey::from_request(&limits, query, &filters);
+    let cached = tokio::select! {
         biased;
         () = grant_watcher.wait_revoked() => {
             return refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE);
         }
-        res = observe_value_filtered(handle, &limits, query, &filters) => res,
+        res = observe_cache::try_hit(handle, &cache_key) => res,
     };
-    match observed {
-        Ok((mut observation, truncated)) => {
-            if let Ok(shown) = challenge::visible(handle).await {
-                observation["challenge"] = shown.unwrap_or(Value::Bool(false));
-            }
+    match cached {
+        Ok(Some((observation, truncated))) => {
             if let Some(final_url) = observation.get("url").and_then(Value::as_str)
                 && let Err(err) = handle
                     .browser
@@ -813,6 +835,65 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
             });
             if !fits_value_budget(&observation) {
                 return refused("unavailable");
+            }
+            return ok_value(observation, truncated);
+        }
+        Err(OpError::Expired) => return refused("expired"),
+        Err(OpError::Closed) => return refused("tab_closed"),
+        Ok(None) | Err(OpError::Failed) => {}
+    }
+    let before_baseline = tokio::select! {
+        biased;
+        () = grant_watcher.wait_revoked() => {
+            return refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE);
+        }
+        res = observe_cache::capture_before(handle) => res,
+    };
+    let observed = tokio::select! {
+        biased;
+        () = grant_watcher.wait_revoked() => {
+            return refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE);
+        }
+        res = observe_value_inner(handle, &limits, query, &filters) => res,
+    };
+    match observed {
+        Ok((mut observation, truncated, had_closed_shadow)) => {
+            let challenge_val = match challenge::visible(handle).await {
+                Ok(shown) => {
+                    let val = shown.unwrap_or(Value::Bool(false));
+                    observation["challenge"] = val.clone();
+                    Some(val)
+                }
+                Err(_) => None,
+            };
+            if let Some(final_url) = observation.get("url").and_then(Value::as_str)
+                && let Err(err) = handle
+                    .browser
+                    .origin_grants
+                    .check_origin(grant_session, final_url)
+            {
+                return refused(err.wire_code());
+            }
+            let _ = READING.try_with(|check| {
+                let _ = check.seen.set((Arc::downgrade(&handle.browser), page));
+            });
+            if !fits_value_budget(&observation) {
+                return refused("unavailable");
+            }
+            tokio::select! {
+                biased;
+                () = grant_watcher.wait_revoked() => {
+                    return refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE);
+                }
+                () = observe_cache::store(
+                    handle,
+                    cache_key,
+                    before_baseline,
+                    &observation,
+                    truncated,
+                    had_closed_shadow,
+                    challenge_val,
+                ) => {}
             }
             ok_value(observation, truncated)
         }

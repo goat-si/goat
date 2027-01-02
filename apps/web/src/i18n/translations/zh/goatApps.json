@@ -11,6 +11,7 @@
   "goatApps.actions.reload": "重新加载",
   "goatApps.actions.saveSha": "固定 SHA",
   "goatApps.actions.uninstall": "卸载",
+  "goatApps.actions.update": "更新",
   "goatApps.actions.updateSha": "更新 SHA",
   "goatApps.bridge.allowed": "网络：允许列表（{count} 个域名）",
   "goatApps.bridge.allowedOne": "网络：允许列表（1 个域名）",
@@ -130,5 +131,8 @@
   "goatApps.sidebar.reload": "重新加载",
   "goatApps.tabs.aria": "已打开的 GOAT 应用",
   "goatApps.uninstall.confirm": "要卸载 {name} 吗？\n\n它在此电脑的 GOAT 中保存的所有内容都会被永久删除，且无法撤销。",
-  "goatApps.update.reconsentNotice": "更新请求了更高权限 ({permissions})，已重置为关闭直至重新批准。"
+  "goatApps.update.notStored": "{name} 未能保存最后一次更改。更新会重新加载该应用，该更改将会丢失。要继续吗？",
+  "goatApps.update.reconsentNotice": "更新请求了更高权限 ({permissions})，已重置为关闭直至重新批准。",
+  "goatApps.update.unsaved": "{name} 中有尚未保存的文字，例如仍处于打开状态的文本框中的文字。更新会重新加载该应用，这些文字将会丢失。要继续吗？",
+  "goatApps.update.updating": "正在更新..."
 }

@@ -229,13 +229,14 @@ fn folded_fresh_replay_charges_only_the_lines_it_sends_against_the_budget() {
     );
 
     // Unfolded: the budget cuts the older turns, as before.
-    let plain = super::super::replay::replay(&store, &id, None, None, budget).unwrap();
+    let plain = super::super::replay::replay(&store, &id, None, None, None, budget).unwrap();
     let plain_turns = turns(&plain.lines);
     assert!(plain_turns < 10, "{plain_turns} turns unfolded");
 
     // Folded: every turn up to max_turns fits, because the left-out lines cost nothing.
     let folded_budget = budget.with_fold_settled(Some(true));
-    let folded = super::super::replay::replay(&store, &id, None, None, folded_budget).unwrap();
+    let folded =
+        super::super::replay::replay(&store, &id, None, None, None, folded_budget).unwrap();
     assert_eq!(turns(&folded.lines), 10, "all ten turns open folded");
     assert_eq!(
         folded.folded.len(),
@@ -400,7 +401,7 @@ fn bot_chat_fresh_replay_includes_visible_messages_behind_15_hidden_watchdog_and
     }
 
     let budget = super::super::TailBudget::default().with_fold_settled(Some(true));
-    let replayed = super::super::replay::replay(&store, &id, None, None, budget).unwrap();
+    let replayed = super::super::replay::replay(&store, &id, None, None, None, budget).unwrap();
     let has_1916 = replayed.lines.iter().any(|(line, _)| {
         matches!(
             &line.event,
@@ -447,7 +448,7 @@ fn bot_chat_fresh_replay_folds_giant_settled_hidden_latest_turn_and_keeps_visibl
     append_hidden_bot_audit_turn(&store, &id, "run_giant_audit", 320);
 
     let budget = super::super::TailBudget::default().with_fold_settled(Some(true));
-    let replayed = super::super::replay::replay(&store, &id, None, None, budget).unwrap();
+    let replayed = super::super::replay::replay(&store, &id, None, None, None, budget).unwrap();
     let has_1916 = replayed.lines.iter().any(|(line, _)| {
         matches!(
             &line.event,

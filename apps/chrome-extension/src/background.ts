@@ -149,15 +149,16 @@ export class BridgeController {
     });
 
     this.debuggerManager = new DebuggerManager(
-      buildDebuggerApi(resolvedApi, isAllowedFileScheme,
+      this.humanYield.releasingInputOnDetach(buildDebuggerApi(resolvedApi, isAllowedFileScheme,
         (tabId) => this.tabLifecycle.getTrackedTabIds().has(tabId), (tabId) => this.humanYield.isPaused(tabId),
-      ),
+      )),
       this.urlGuard,
       this.humanYield,
       {
         emitCdpEvent: (frame) => this.nativePort.sendFrame(frame),
         emitCdpDetach: (frame) => this.nativePort.sendFrame(frame),
         emitHumanYield: (frame) => this.nativePort.sendFrame(frame),
+        emitHumanResume: (frame) => this.nativePort.sendFrame(frame),
         emitTabRemoved: (frame) => this.nativePort.sendFrame(frame),
         onAttachedTabsChanged: () => {
           this.updateActionBadge();
@@ -370,6 +371,7 @@ export class BridgeController {
 
     api.windows.onRemoved?.addListener((windowId) => {
       this.panelFallback.handleWindowRemoved(windowId);
+      void this.readyPromise.then(() => this.debuggerManager.probeDevtoolsClosed());
     });
     const onWindowsChanged = (): void => {
       void this.readyPromise.then(() => this.tabLifecycle.handleWindowsChanged());
@@ -382,6 +384,7 @@ export class BridgeController {
       void this.readyPromise.then(() => {
         if (alarm.name === WATCHDOG_ALARM_NAME) {
           this.nativePort.ensureConnected();
+          void this.debuggerManager.probeDevtoolsClosed();
           this.maybeApplyDeferredUpdateReload();
         } else if (alarm.name === DEFERRED_RELOAD_ALARM_NAME) {
           this.maybeApplyDeferredUpdateReload();

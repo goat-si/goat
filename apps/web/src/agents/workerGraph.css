@@ -48,6 +48,7 @@
   color: var(--fg-primary);
   font-weight: 600;
 }
+.worker-card[data-context] { background: transparent; }
 button.worker-card { cursor: pointer; transition: background-color 90ms ease-out; }
 button.worker-card:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
 button.worker-card:focus-visible { outline: .125rem solid var(--goat2-focus-ring); outline-offset: .125rem; }

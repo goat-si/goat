@@ -327,6 +327,49 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn steers_with_prompt(&self, _init: &InitializeInfo) -> bool {
         false
     }
+    /// Whether this flavor steers a running turn through a dedicated extension RPC
+    /// (e.g. Grok's `_x.ai/interject`) instead of sending a second `session/prompt`.
+    fn steers_with_interject(&self, _session_id: &str, _init: &InitializeInfo) -> bool {
+        false
+    }
+    /// Extra [FlavorEvent]s derived from an inbound `session/update` notification (e.g. active
+    /// `retry_state` updates reported on `session/update` rather than a custom extension method).
+    fn session_update_events(&self, _params: &Value) -> Vec<FlavorEvent> {
+        Vec::new()
+    }
+    /// Build `(method, params)` for a mid-turn interject steering RPC.
+    fn interject_request(
+        &self,
+        _session_id: &str,
+        _prompt_id: &str,
+        _blocks: &[Value],
+    ) -> Option<(&'static str, Value)> {
+        None
+    }
+    /// Return a refusal reason if an interject RPC response explicitly rejected the steer.
+    fn interject_rejected(&self, _response: &Value) -> Option<String> {
+        None
+    }
+    /// Record that `session_id` returned `-32601 Method not found` for interject steering.
+    fn interject_unsupported(&self, _session_id: &str) {}
+    /// Inspect an `Ok(response)` from `session/prompt` for a flavor-specific failure hidden
+    /// inside a stop reason or metadata (e.g. Grok `HookDenied` cancellations).
+    fn prompt_response_failure(&self, _response: &Value) -> Option<String> {
+        None
+    }
+    /// Per-session model context window limit (never mutating a shared catalog).
+    fn session_model_context_limit(
+        &self,
+        _session_id: &str,
+        _model_id: Option<&str>,
+    ) -> Option<u64> {
+        None
+    }
+    /// Reset `cachedInputTokens` when absent or zero on a subsequent turn's usage report
+    /// rather than carrying forward a prior turn's cached count monotonically.
+    fn resets_absent_cached_input_tokens(&self) -> bool {
+        false
+    }
     /// The agent ends every model step with `sessionUpdate: "usage_update"` and sends nothing of
     /// that step after it, so a `usage_update` is a step boundary: a steer written before it is
     /// read by the next step, and a step that ended on a finished reply closes it as its answer.
@@ -834,6 +877,9 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn config_options_updated_for_instance(&self, _instance_id: &str, options: &[Value]) {
         self.config_options_updated(options);
     }
+    /// Session-scoped variant called when a write response returns refreshed `configOptions` so
+    /// flavors with per-session model context tables stay in sync without mutating shared state.
+    fn session_config_options_updated(&self, _session_id: &str, _options: &[Value]) {}
     fn available_commands_updated(&self, _instance_id: &str, _commands: &[Value]) {}
     /// The agent asked the person to sign in. v1 Antigravity `onAuthRequired`
     /// (AntigravityProvider.ts:687-698, 760).

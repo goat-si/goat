@@ -375,22 +375,32 @@ impl Worker {
     /// True when the worker exited cleanly (either signalled `recycling: true` or exited with
     /// status 0) and left no unanswered abandoned requests.
     fn is_clean_exit(&mut self) -> bool {
-        if !self.abandoned.is_empty() {
-            return false;
-        }
         if self.recycling_seen {
             return true;
         }
-        // Stdout EOF can arrive a few milliseconds before the kernel marks the process exited.
-        let deadline = Instant::now() + Duration::from_millis(25);
+        if !self.abandoned.is_empty() {
+            return false;
+        }
+        // Stdout EOF arrives before the kernel finishes tearing down a 300-500 MiB ONNX address
+        // space and marks the process waitable. Wait up to 250ms before classifying as a crash.
+        let deadline = Instant::now() + Duration::from_millis(250);
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => return status.success(),
                 Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(1));
+                    std::thread::sleep(Duration::from_millis(2));
                 }
                 _ => return false,
             }
+        }
+    }
+
+    /// Formats the child's exit code or Unix signal when available for failure diagnostics.
+    fn exit_status_detail(&mut self) -> String {
+        match self.child.try_wait() {
+            Ok(Some(status)) => describe_exit_status(status),
+            Ok(None) => "still exiting".to_owned(),
+            Err(err) => format!("wait error: {err}"),
         }
     }
 
@@ -402,7 +412,8 @@ impl Worker {
             return if self.is_clean_exit() {
                 Err(Failure::Recycled)
             } else {
-                Err(Failure::Died("embedding helper exited".to_owned()))
+                let detail = self.exit_status_detail();
+                Err(Failure::Died(format!("embedding helper exited ({detail})")))
             };
         }
         if self.recycling_seen {
@@ -476,9 +487,10 @@ impl Worker {
                     if self.is_clean_exit() {
                         return Err(Failure::Recycled);
                     }
-                    return Err(Failure::Died(
-                        "embedding helper exited during a request".to_owned(),
-                    ));
+                    let detail = self.exit_status_detail();
+                    return Err(Failure::Died(format!(
+                        "embedding helper exited during a request ({detail})"
+                    )));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= kill_at => {
                     return Err(Failure::TimedOut(timeout));
@@ -529,6 +541,20 @@ impl Worker {
             .name("bekko-helper-stop".to_owned())
             .spawn(move || self.stop(grace));
     }
+}
+
+fn describe_exit_status(status: std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("code={code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(sig) = status.signal() {
+            return format!("signal={sig}");
+        }
+    }
+    status.to_string()
 }
 
 fn reap(child: &mut Child) {
@@ -694,6 +720,10 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
                 self.record_failure(&mut st, "load", &why);
                 Err(unavailable(why))
             }
+            Err(Failure::Recycled) => {
+                worker.stop(self.config.unload_grace);
+                Err(unavailable(Failure::Recycled.message()))
+            }
             Err(failure) => {
                 worker.kill();
                 let why = failure.message();
@@ -739,7 +769,8 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
                     if worker.is_clean_exit() {
                         Check::CleanExit
                     } else {
-                        Check::Failed("embedding helper exited unexpectedly".to_owned())
+                        let detail = worker.exit_status_detail();
+                        Check::Failed(format!("embedding helper exited unexpectedly ({detail})"))
                     }
                 } else {
                     match worker.settle_ready() {
@@ -831,7 +862,7 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
             Err(TryLockError::Poisoned(p)) => p.into_inner(),
             Err(TryLockError::WouldBlock) => return false,
         };
-        !st.loaded && st.failures > 0 && st.retry_at.is_none_or(|at| Instant::now() >= at)
+        !st.loaded && st.retry_at.is_none_or(|at| Instant::now() >= at)
     }
 }
 
@@ -846,3 +877,18 @@ impl Drop for HelperBekkoInferenceBackend {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod rearm_tests {
+    use super::*;
+
+    #[test]
+    fn can_retry_load_allows_rearm_with_zero_failures() {
+        let backend = HelperBekkoInferenceBackend::new(HelperConfig::new(WorkerCommand {
+            program: PathBuf::from("unused"),
+            args: Vec::new(),
+        }));
+        assert_eq!(backend.consecutive_failures(), 0);
+        assert!(backend.can_retry_load());
+    }
+}

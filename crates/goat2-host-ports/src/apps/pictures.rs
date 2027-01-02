@@ -21,7 +21,8 @@ const MAX_BYTES: usize = 3_700_000;
 /// An outside client gets 8 MiB in one answer, base64 and text together.
 const MAX_BYTES_OF_ALL: usize = 5_500_000;
 
-const UNREADABLE: &str = "Only a PNG or JPEG of up to 10 MB and 64 megapixels can be shown here.";
+const UNREADABLE: &str =
+    "Only a PNG, JPEG or WebP of up to 10 MB and 64 megapixels can be shown here.";
 const TOO_LARGE: &str = "Too large for a model. Ask the app for a smaller picture.";
 const TOO_MANY: &str = "GOAT shows up to 6 pictures of one answer, 5.5 MB together. Ask for the others in another call.";
 
@@ -163,10 +164,34 @@ fn is_picture(mime: &str) -> bool {
     mime.starts_with("image/") && !mime.starts_with("image/svg")
 }
 
-/// A link or a name in the same field is something else and stays. The smallest PNG has 67 bytes, which are 90 letters.
+/// A link or a name in the same field is something else and stays. The smallest PNG has 67 bytes (90 base64
+/// letters), and the smallest WebP has 26 bytes (36 letters) whose first 12 bytes are `RIFF....WEBP`.
 fn is_base64(text: &str) -> bool {
     let fits = |b: u8| b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || b"+/=".contains(&b);
-    text.len() >= 90 && text.bytes().all(fits)
+    if !text.bytes().all(fits) {
+        return false;
+    }
+    let mut non_ws = 0usize;
+    let mut head = [0u8; 16];
+    for b in text.bytes().filter(|b| !b.is_ascii_whitespace()) {
+        if non_ws < head.len() {
+            head[non_ws] = b;
+        }
+        non_ws += 1;
+        if non_ws >= 90 {
+            return true;
+        }
+    }
+    if non_ws < 36 {
+        return false;
+    }
+    let mut decoded = [0u8; 12];
+    base64::Engine::decode_slice(
+        &base64::engine::general_purpose::STANDARD,
+        head,
+        &mut decoded,
+    )
+    .is_ok_and(|n| n == 12 && &decoded[0..4] == b"RIFF" && &decoded[8..12] == b"WEBP")
 }
 
 #[cfg(test)]

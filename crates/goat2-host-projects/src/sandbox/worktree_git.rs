@@ -24,6 +24,7 @@ pub(super) fn resolve_existing_canonical_dir(base: &Path, raw: &str) -> Option<P
         base.join(raw_path)
     };
     refuse_remote_path("gitdir", &candidate).ok()?;
+    goat2_host_worktree::git_admin_guard::trace_unix_symlinks_reject_proc_devfd(&candidate).ok()?;
     let resolved = std::fs::canonicalize(&candidate).ok()?;
     if !resolved.is_absolute()
         || !resolved.is_dir()
@@ -39,10 +40,12 @@ pub(super) fn resolve_existing_canonical_dir(base: &Path, raw: &str) -> Option<P
 
 fn read_small_regular_file(path: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > 8 * 1024 {
+    if !meta.file_type().is_file() {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    goat2_host_worktree::git_admin_guard::read_regular_admin_file(path, 8 * 1024)
+        .ok()
+        .flatten()
 }
 
 /// Verified git worktree metadata directories (`worktree_git_dir`, `common_git_dir`).

@@ -1,19 +1,20 @@
 # GOAT Artifacts P2-P4 and mobile Artifacts
 
 Status: links (P2), `window.goat.ai` (P3) and the web's offline copies (section 4.1) are in the product since
-2026-12-25. The encrypted owner-device envelopes of P4 (section 4) are a library without a caller. Devlogs:
-[cores and mobile](./devlog/2026-12-10-artifacts-p2-p4-mobile.md), [wiring](./devlog/2026-12-25-artifacts-p2-p4-wiring.md).
+2026-12-25. The encrypted owner-device envelopes of P4 (section 4) are a library without a caller. Retired
+devlogs, in history: `git show 1ad71be510c:docs/design/devlog/2026-12-10-artifacts-p2-p4-mobile.md` (cores and mobile)
+and `2026-12-25-artifacts-p2-p4-wiring.md` (wiring).
 
 ## 1. What exists
 
 | Part | Where | Reached from |
 |---|---|---|
 | P2 published snapshots (redaction review, immutable copies, fail-closed revocation, publish switch) | `crates/goat2-host-assets/src/artifact_snapshot/published.rs`, `revocation.rs`, `keys.rs`; links and guests `crates/goat2-host-gateway/src/gateway/artifact_shares.rs` | `artifact_share`, the viewer's Share control ([artifacts-publish.md](./artifacts-publish.md)) |
-| P3 `IsolatedTextCompletion` | `crates/goat2-host-assets/src/artifact_ai.rs`; driver proof `EngineFactory::text_completion_isolation` (`goat2-engine-api`), Claude implementation `goat2-engine-claude` `text_generation.rs`; consent and limits `artifact_ai/gate.rs`; route `artifact_render/ai.rs` | `window.goat.ai` in an artifact that declares `ai` |
+| P3 `IsolatedTextCompletion` | `crates/goat2-host-assets/src/artifact_ai.rs`; driver proof `EngineFactory::text_completion_isolation` (`goat2-engine-api`), implementations in `text_generation.rs` of `goat2-engine-claude` and `goat2-engine-codex`; consent and limits `artifact_ai/gate.rs`; route `artifact_render/ai.rs` | `window.goat.ai` in an artifact that declares `ai` |
 | P4 owner-device offline snapshots | `crates/goat2-host-assets/src/artifact_snapshot/offline.rs`, `keys.rs` | tests only |
 | Records and refusal codes | `crates/goat2-contracts/src/artifact.rs` (`PublishedSnapshotRecord`, `OfflineSnapshotHeader`, `ArtifactSnapshotErrorCode`, `ArtifactSnapshotTransport`); not on the UI socket, not codegen roots | the cores |
 | Pin a version | `artifact_set_pinned` client frame, host-core handler, phone policy `orchestration:operate` | desktop socket, phone over Pen |
-| Mobile Artifacts | `apps/mobile/src/features/artifacts/`, Library tab third segment | the phone app |
+| Mobile Artifacts | `apps/mobile-ios/Sources/Features/Artifacts/`, `apps/mobile-android/app/src/main/java/si/goat/mobile/features/artifacts/` | the phone apps |
 
 ## 2. P2: published snapshots
 
@@ -48,10 +49,11 @@ refused (`provider_not_isolated`) before any call. The model answers one string 
 `generate_text_isolated` (default: unsupported), where the driver checks the exact launch it is about to make again,
 right before starting it, and refuses when it is not tool-free; that answer maps to `provider_not_isolated` too.
 
-Claude Code is the one driver that proves it today: `completion_isolation()` builds the same argument list its text
+Claude Code and Codex prove it today. For Claude Code, `completion_isolation()` builds the same argument list its text
 generation launches (`--tools ""`, `--strict-mcp-config`, `--permission-mode dontAsk`) and reads it back. When a
 managed MCP configuration exists on the machine, Claude omits `--strict-mcp-config` and the proof answers
-`mcp_servers: true`, so the bridge refuses it there.
+`mcp_servers: true`, so the bridge refuses it there. Codex reads the `codex exec` arguments it would launch the same way,
+and answers `None` when the instance's launch arguments may bring a tool back.
 
 The host also asks the Google Workspace AI-transfer policy before each call, about the exact model it is
 about to use. An artifact counts as holding what its chat holds, or the mark kept for it when that chat is
@@ -119,6 +121,9 @@ checked against its `contentSha256` when saved and when read, in this browser's 
 
 ## 5. Mobile Artifacts
 
+> Status 2027-01-02: this section describes the React Native app, which was removed on 2026-12-23. The native iOS and
+> Android apps have their own Artifacts screens (section 1).
+
 The Library tab gets a third segment (Files, Memory, Artifacts; the first two keep their order). The list splits into
 Pinned (artifacts whose versions this phone has read and one is pinned; the list frame carries no pin state) and Recent.
 The viewer switches versions, pins and unpins (operate scope; disabled at 25 pins or offline, the host's refusal shown
@@ -136,5 +141,5 @@ Live, Cached copy with the time it was saved, or Not available offline.
 - Nothing seals a P4 envelope: the web and the phones keep plaintext copies, protected by the browser profile or device.
 - What sharing leaves open is in [artifacts-publish.md](./artifacts-publish.md) section 6. The phone apps have no
   `window.goat.ai`, because they do not load the host's render route.
-- Drivers other than Claude answer `None` to the isolation proof.
+- Drivers other than Claude and Codex answer `None` to the isolation proof.
 

@@ -41,6 +41,32 @@ impl Record {
     }
 }
 
+const LIVE_ACTIONS_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
+
+fn open_journal_db(path: &std::path::Path) -> rusqlite::Result<Connection> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    let journal = goat2_host_kit::sqlite_journal::Journal::prepare(&db, "live-actions")?;
+    let page_count: i64 = db.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    if page_count == 0 {
+        db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
+    journal.apply(&db, "FULL")?;
+    db.pragma_update(
+        None,
+        "journal_size_limit",
+        LIVE_ACTIONS_JOURNAL_SIZE_LIMIT_BYTES,
+    )?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sends (
+            event TEXT PRIMARY KEY, job TEXT UNIQUE NOT NULL,
+            args TEXT NOT NULL, target TEXT NOT NULL,
+            delegated INTEGER NOT NULL, start_seq INTEGER NOT NULL, delivery TEXT NOT NULL
+        )",
+    )?;
+    Ok(db)
+}
+
 impl Bridge {
     pub(super) async fn journal(
         &self,
@@ -50,14 +76,7 @@ impl Bridge {
     ) -> LiveResult<Option<Record>> {
         let path = self.host.options().data_dir.join("live-actions.sqlite");
         tokio::task::spawn_blocking(move || -> rusqlite::Result<_> {
-            let db = Connection::open(path)?;
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS sends (
-                    event TEXT PRIMARY KEY, job TEXT UNIQUE NOT NULL,
-                    args TEXT NOT NULL, target TEXT NOT NULL,
-                    delegated INTEGER NOT NULL, start_seq INTEGER NOT NULL, delivery TEXT NOT NULL
-                )",
-            )?;
+            let db = open_journal_db(&path)?;
             if let Some(r) = insert {
                 let start = i64::try_from(r.after).map_err(|_| rusqlite::Error::InvalidQuery)?;
                 db.execute(
@@ -380,5 +399,50 @@ impl Call {
             self.notify()
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod journal_db_tests {
+    use super::open_journal_db;
+    use goat2_host_kit::sqlite_journal::testing::opens_in_rollback;
+    use rusqlite::{Connection, params};
+    use std::time::Duration;
+
+    #[test]
+    fn open_journal_db_sets_wal_full_sync_waits_out_lock_and_falls_back_on_shared_fs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live-actions.sqlite");
+        let db = open_journal_db(&path).unwrap();
+        let mode: String = db
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let sync: i64 = db
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        let busy: i64 = db
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((mode.to_ascii_lowercase().as_str(), sync), ("wal", 2));
+        assert!(busy >= 5_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.clone();
+        let h = std::thread::spawn(move || {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch("BEGIN IMMEDIATE;").unwrap();
+            tx.send(()).unwrap();
+            // discipline-allow: test-fixed-sleep holds SQLite write lock briefly for busy_timeout
+            std::thread::sleep(Duration::from_millis(120));
+            c.execute_batch("COMMIT;").unwrap();
+        });
+        rx.recv().unwrap();
+        let c = open_journal_db(&path).unwrap();
+        let q = "INSERT INTO sends VALUES (?1,?2,?3,?4,?5,?6,?7)";
+        c.execute(q, params!["e1", "j1", "a", "t", false, 1i64, "d"])
+            .unwrap();
+        h.join().unwrap();
+        let sh = tempfile::tempdir().unwrap();
+        let f = "live-actions.sqlite";
+        opens_in_rollback(sh.path(), f, |d| drop(open_journal_db(&d.join(f)).unwrap()));
     }
 }

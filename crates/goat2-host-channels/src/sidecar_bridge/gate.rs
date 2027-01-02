@@ -60,7 +60,10 @@ pub fn dedup_key(envelope: &SidecarEventEnvelope) -> String {
             return format!("evt:{id}");
         }
         // A long or unusual id still names the event: hash the id itself, never the payload.
-        return format!("evth:{}", hex(&Sha256::digest(id.as_bytes())));
+        return format!(
+            "evth:{}",
+            goat2_host_kit::primitives::sha256_hex(id.as_bytes())
+        );
     }
     let mut hasher = Sha256::new();
     hasher.update(envelope.slot_id.as_bytes());
@@ -547,6 +550,4 @@ pub fn is_clean_id(s: &str, max: usize) -> bool {
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+pub use goat2_host_kit::primitives::hex_encode as hex;

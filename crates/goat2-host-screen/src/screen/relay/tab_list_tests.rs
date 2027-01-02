@@ -20,6 +20,7 @@ fn caps(tab_list: bool, tabs_listed: bool) -> DesktopCaps {
         tabs_listed,
         capture_redaction: false,
         field_writes: false,
+        holds: false,
     }
 }
 

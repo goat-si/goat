@@ -217,13 +217,15 @@ describe("G2-EXT-4 P0: PDF & browser-internal withheld state preservation and au
       nothingSent: true,
     });
 
-    // Returning to a blocked SSRF URL stays fail-closed (no auto-reattach)
-    const ssrfTab = makeTab(10, "http://127.0.0.1:8080/secret");
-    h.tabs.set(10, ssrfTab);
-    h.attachSpy.mockClear();
-    await h.dbg.handleTabUrlChanged(10, ssrfTab);
-    expect(h.attachSpy).not.toHaveBeenCalled();
-    expect(h.dbg.isAttached(10)).toBe(false);
+    // Returning to a blocked cloud metadata or GOAT self-origin URL stays fail-closed (no auto-reattach)
+    for (const blockedUrl of ["http://169.254.169.254/latest/meta-data/", "http://127.0.0.1:3873/"]) {
+      const ssrfTab = makeTab(10, blockedUrl);
+      h.tabs.set(10, ssrfTab);
+      h.attachSpy.mockClear();
+      await h.dbg.handleTabUrlChanged(10, ssrfTab);
+      expect(h.attachSpy, blockedUrl).not.toHaveBeenCalled();
+      expect(h.dbg.isAttached(10), blockedUrl).toBe(false);
+    }
 
     // Returning to normal https:// auto-reattaches and bumps surfaceGeneration
     const normalTab = makeTab(10, "https://app.example.com/after-pdf");

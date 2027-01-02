@@ -449,16 +449,8 @@ impl Actor {
         let events: Vec<LogEvent> = ids
             .iter()
             .filter(|id| pending.iter().any(|q| &q.input_id == *id))
-            .map(|id| {
-                LogEvent::InputChanged(InputChanged {
-                    input_id: id.clone(),
-                    text: None,
-                    mode: None,
-                    cancelled: Some(true),
-                    position: None,
-                    starts_run: None,
-                })
-            })
+            .cloned()
+            .map(goat2_host_ports::core::queue_ops::cancel_input_event)
             .collect();
         if !events.is_empty() {
             self.append(events);
@@ -475,45 +467,33 @@ impl Actor {
         self.cancel_queued(&stale);
     }
 
-    /// Cancels this thread's queued pull request watch wakes (all of them, or the named ones) and
-    /// the named scheduled task firings (`schedule.delete` purges a deleted task's wakes).
-    pub(super) fn cancel_watch_wakes(&self, wake_ids: Option<&[String]>) -> Result<(), Refusal> {
-        if wake_ids.is_some_and(|ids| ids.is_empty()) {
+    /// Cancels queued PR watch or scheduled wakes without scanning the log when none are pending.
+    pub(super) async fn cancel_watch_wakes(
+        &self,
+        wake_ids: Option<&[String]>,
+    ) -> Result<(), Refusal> {
+        if wake_ids.is_some_and(<[_]>::is_empty) {
             return Ok(());
         }
-        let lines = self
-            .host
-            .store()
-            .read_after(&self.id, 0)
-            .map_err(|_| Refusal::new(Reason::Internal, "could not read pull request wakes"))?;
-        let pending = self.pending();
-        let events: Vec<_> = lines
-            .into_iter()
-            .filter_map(|line| match line.event {
-                LogEvent::InputAccepted(input)
-                    if (input.client_request_id.starts_with("pr-watch:")
-                        || (wake_ids.is_some()
-                            && input.from == InputSource::System
-                            && crate::scheduled_tasks::is_scheduled_wake_id(
-                                &input.client_request_id,
-                            )))
-                        && wake_ids.is_none_or(|ids| ids.contains(&input.client_request_id))
-                        && pending.iter().any(|q| q.input_id == input.input_id) =>
-                {
-                    Some(LogEvent::InputChanged(InputChanged {
-                        input_id: input.input_id,
-                        text: None,
-                        mode: None,
-                        cancelled: Some(true),
-                        position: None,
-                        starts_run: None,
-                    }))
-                }
-                _ => None,
-            })
-            .collect();
+        let system_ids =
+            goat2_host_ports::core::queue_ops::pending_system_input_ids(self.pending());
+        if system_ids.is_empty() {
+            return Ok(());
+        }
+        let (store, id) = (self.host.store().clone(), self.id.clone());
+        let lines = tokio::task::spawn_blocking(move || store.read_after(&id, 0))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| Refusal::new(Reason::Internal, "could not read pull request wakes"))?;
+        let events = goat2_host_ports::core::queue_ops::cancel_watch_wake_events(
+            lines.into_iter().map(|line| line.event),
+            &system_ids,
+            wake_ids,
+            crate::scheduled_tasks::is_scheduled_wake_id,
+        );
         if !events.is_empty() {
-            self.write_durable(events)?;
+            self.write_durable_async(events).await?;
         }
         Ok(())
     }
@@ -524,9 +504,10 @@ impl Actor {
             .inner
             .store
             .fold(&self.id)
-            .map(|fold| fold.open_requests)
-            .unwrap_or_default();
-        crate::core::restart_recovery_helpers::supersede_message_questions(&open)
+            .map(|f| f.open_requests);
+        crate::core::restart_recovery_helpers::supersede_message_questions(
+            &open.unwrap_or_default(),
+        )
     }
 
     /// `SessionRequestOpened`: a request the engine raised outside any GOAT turn, filed with no

@@ -1,13 +1,17 @@
 # P2-M proposal: provider commands on the host wire (additive, v1 names and shapes)
 
+Status (2027-01-02): shipped. `crates/goat2-contracts/src/provider.rs` and
+`crates/goat2-contracts/src/subscribe/client_frame_providers.rs` hold the current types, with fields and frames added since.
+
 From goat2_providers_ui thread mcp:28f74b44-8da9-4850-904d-47f6dd9311e0. v1 ref goat 916b5ccc1b2. Every shape below is a v1
 contract (packages/contracts/src/{rpc.ts,server.ts,providerSetup.ts,acpRegistry.ts}); the UI side lifts v1 components
 byte-identical, so the closer the wire stays to v1 the smaller the UI seam.
 
 ## Subscription
 - ClientFrame subscribe_providers {subId}
-- HostFrame providers {subId, providers: ServerProviderEntry[]}  (full list on subscribe and on every change; 11 local
-  driver kinds + installed ACP registry agents; small enough to resend whole)
+- HostFrame providers {subId, providers: ServerProviderEntry[]}  (full list on subscribe and on every change; the
+  built-in driver kinds + added ACP registry agents; small enough to resend whole. Retired providers, Cursor and
+  Gemini CLI, are never listed)
 - ServerProviderEntry = v1 ServerProvider subset: {instanceId, driver (ProviderDriverKind string), displayName?,
   accountName? (what the sign-in says the account is, shown while it has no displayName; computed by the host, never sent back), enabled,
   acpAgentId?, setup?: {canAuthenticate, canInstall, documentationUrl?}, capabilities: ProviderCapabilities,
@@ -42,13 +46,13 @@ deliberately follows GOAT 2's resolved-worktree rule.
 | search_acp_registry | server.searchAcpRegistry | {query, limit?} | AcpRegistrySearchResult {agents[]} |
 | prepare_acp_registry_agent | server.prepareAcpRegistryAgent | {agentId} | AcpRegistryPrepareResult |
 | uninstall_acp_registry_managed_binary | server.uninstallAcpRegistryManagedBinary | {agentId} | {registryUninstall: {agentId, removed}}; kept (removed false) while an instance uses the agent or it was prepared in the last 30 s. The Web sends it after deleting a registry agent (GOAT 1) |
-| set_provider_instance | settings providerInstances upsert (v1 updateSettings) | {instanceId, driver, acpAgentId?, enabled, displayName?, createOnly?} | none. With `createOnly` a taken id (in any letter case) is refused as `conflict` / `instance_exists`; without it the instance is changed |
+| set_provider_instance | settings providerInstances upsert (v1 updateSettings) | {instanceId, driver, acpAgentId?, enabled, displayName?, config?, environment?, createOnly?} | none. With `createOnly` a taken id (in any letter case) is refused as `conflict` / `instance_exists`; without it the instance is changed |
 
 EngineEvent::AuthRequired{url} during a run maps to probe.auth.action (AcpRegistryUrlAuthAction) on the entry, so the
 settings card and the inbox show the same URL. Model change stays change_thread (already on the wire); bot model =
 change_thread on the bot's thread.
 
-## Types to add in goat2-contracts (lane C)
+## Types added in goat2-contracts (lane C)
 ProviderAuthState, ProviderAuthMethod (subset), ProviderInstallState, AcpRegistrySearchAgent, AcpRegistrySearchResult,
 AcpRegistryPrepareResult, ServerProviderEntry; frames above. All additive.
 

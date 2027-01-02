@@ -208,6 +208,7 @@ async fn sidecar_wait_stable_settles_from_clear_observations_not_the_daemon_repl
             PhoneCommand::WaitStable {
                 stable_ms: 100,
                 timeout_ms: 2_000,
+                ignore: Default::default(),
             },
         )
         .await;
@@ -237,6 +238,7 @@ async fn sidecar_wait_stable_frames_never_become_the_callers_snapshot() {
     let wait_stable = || PhoneCommand::WaitStable {
         stable_ms: 100,
         timeout_ms: 2_000,
+        ignore: Default::default(),
     };
     let tap = || PhoneCommand::Tap {
         ref_id: "@e1".to_owned(),
@@ -510,6 +512,7 @@ async fn sidecar_wait_stable_fails_closed_on_curtained_receipt_or_host_curtain()
     let cmd = || PhoneCommand::WaitStable {
         stable_ms: 100,
         timeout_ms: 1_000,
+        ignore: Default::default(),
     };
 
     let r_secure = adapter.act(target(), cmd()).await;

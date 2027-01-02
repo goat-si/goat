@@ -8,7 +8,7 @@
 //! and receive immediate feedback from GOAT 2's claim-level diff gate, secret scanner, and
 //! anti-junk slug rules without ever touching live disk before Stage 3/4 transactional commit.
 
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicUsize};
 
 use goat2_contracts::limits::MEMORY_PAGE_MAX_BYTES;
 use goat2_memory::parts::{FamilyMember, list_family_members};
@@ -37,6 +37,12 @@ pub const DREAM_AGENTIC_MAX_TOOL_CALLS: u32 = 40;
 pub const DREAM_AGENTIC_MAX_FILES_MODIFIED: usize = 24;
 /// Default wall-clock timeout for one Agentic Dreaming run (seconds).
 pub const DREAM_AGENTIC_DEFAULT_TIMEOUT_SECS: u64 = 180;
+/// Default per-event idle stall timeout during an Agentic Dreaming turn (seconds).
+pub const DREAM_AGENTIC_DEFAULT_IDLE_TIMEOUT_SECS: u64 = 75;
+/// Maximum characters returned by one `memory_read` call in the Agentic Dreaming sandbox.
+pub const DREAM_AGENTIC_MAX_READ_CHARS: usize = 24_000;
+/// Maximum cumulative characters returned across all `memory_read` calls in one Agentic Dreaming run.
+pub const DREAM_AGENTIC_MAX_TOTAL_READ_CHARS: usize = 160_000;
 
 /// Hard execution bounds enforced on every multi-turn Agentic Dreaming run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +51,7 @@ pub struct AgenticDreamBounds {
     pub max_tool_calls: u32,
     pub max_files_modified: usize,
     pub timeout: Duration,
+    pub idle_timeout: Duration,
 }
 
 impl Default for AgenticDreamBounds {
@@ -54,6 +61,7 @@ impl Default for AgenticDreamBounds {
             max_tool_calls: DREAM_AGENTIC_MAX_TOOL_CALLS,
             max_files_modified: DREAM_AGENTIC_MAX_FILES_MODIFIED,
             timeout: Duration::from_secs(DREAM_AGENTIC_DEFAULT_TIMEOUT_SECS),
+            idle_timeout: Duration::from_secs(DREAM_AGENTIC_DEFAULT_IDLE_TIMEOUT_SECS),
         }
     }
 }
@@ -212,6 +220,8 @@ pub struct DreamMemorySandbox {
     telemetry: Mutex<AgenticRunTelemetry>,
     tool_calls: AtomicU32,
     max_tool_calls: u32,
+    total_read_chars: AtomicUsize,
+    truncated_reads: Mutex<BTreeSet<String>>,
     cleanup_migration_mode: bool,
     project: Option<String>,
 }
@@ -238,6 +248,8 @@ impl DreamMemorySandbox {
             telemetry: Mutex::new(AgenticRunTelemetry::default()),
             tool_calls: AtomicU32::new(0),
             max_tool_calls: bounds.max_tool_calls,
+            total_read_chars: AtomicUsize::new(0),
+            truncated_reads: Mutex::new(BTreeSet::new()),
             cleanup_migration_mode,
             project: None,
         }
@@ -333,7 +345,7 @@ impl DreamMemorySandbox {
         res
     }
 
-    fn consume_tool_call(&self) -> Result<(), String> {
+    pub(super) fn consume_tool_call(&self) -> Result<(), String> {
         let prev = self.tool_calls.fetch_add(1, Ordering::SeqCst);
         if prev >= self.max_tool_calls {
             return Err(format!(
@@ -449,7 +461,8 @@ impl DreamMemorySandbox {
 
     async fn read_file_inner(&self, path: String) -> Result<Value, String> {
         self.consume_tool_call()?;
-        let trimmed = path.trim();
+        let normalized = goat2_memory::paths::normalize_logical_path(path.trim());
+        let trimmed = normalized.as_str();
         if !self.is_visible_to_dream_agent(trimmed) {
             return Err("Page outside dream scope".into());
         }
@@ -479,18 +492,69 @@ impl DreamMemorySandbox {
         };
         let safe_content = scrub_secret_lines(&raw);
         let chars = safe_content.chars().count();
+        let mut effective_cap = 0usize;
+        if self
+            .total_read_chars
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+                let rem = DREAM_AGENTIC_MAX_TOTAL_READ_CHARS.saturating_sub(used);
+                if rem == 0 && chars > 0 {
+                    return None;
+                }
+                let cap = DREAM_AGENTIC_MAX_READ_CHARS.min(rem);
+                effective_cap = cap;
+                Some(used.saturating_add(chars.min(cap)))
+            })
+            .is_err()
+        {
+            return Err(format!(
+                "memory_read cumulative read budget exhausted (max {DREAM_AGENTIC_MAX_TOTAL_READ_CHARS} chars per dreaming run); use memory_search or finish editing"
+            ));
+        }
+        let (returned_content, truncated) = if chars > effective_cap {
+            const TRUNC_SUFFIX: &str = "\n... [truncated for dreaming context budget]";
+            let suffix_chars = TRUNC_SUFFIX.chars().count();
+            let clipped = if effective_cap <= suffix_chars {
+                safe_content.chars().take(effective_cap).collect()
+            } else {
+                let mut s: String = safe_content
+                    .chars()
+                    .take(effective_cap - suffix_chars)
+                    .collect();
+                s.push_str(TRUNC_SUFFIX);
+                s
+            };
+            (clipped, true)
+        } else {
+            (safe_content, false)
+        };
+        {
+            let mut trunc = self
+                .truncated_reads
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if truncated {
+                trunc.insert(trimmed.to_owned());
+            } else {
+                trunc.remove(trimmed);
+            }
+        }
         let budget_chars: Option<usize> = match trimmed {
             "USER.md" => Some(MEMORY_USER_L1_MAX_CHARS),
             "MEMORY.md" => Some(MEMORY_RULES_L1_MAX_CHARS),
             _ => None,
         };
-        Ok(json!({
+        let mut resp = json!({
             "path": trimmed,
             "exists": exists,
             "chars": chars,
             "budgetChars": budget_chars,
-            "content": safe_content,
-        }))
+            "content": returned_content,
+        });
+        if truncated && let Some(obj) = resp.as_object_mut() {
+            obj.insert("truncated".to_owned(), json!(true));
+            obj.insert("totalChars".to_owned(), json!(chars));
+        }
+        Ok(resp)
     }
 
     /// Tool 3: `memory_search` — searches existing memory pages before creating or updating pages.
@@ -589,7 +653,7 @@ impl DreamMemorySandbox {
             self.consume_tool_call()?;
             return Err("memory_edit requires either 'content' or at least one of 'append_current', 'edits', 'move_to_history', or 'remove_lines'".to_owned());
         }
-        let trimmed = path.trim().to_owned();
+        let trimmed = goat2_memory::paths::normalize_logical_path(path.trim());
         if !self.is_visible_to_dream_agent(&trimmed) {
             return Err("Page outside dream scope".into());
         }
@@ -646,7 +710,19 @@ impl DreamMemorySandbox {
         content: String,
         summary: Option<String>,
     ) -> Result<Value, String> {
-        let res = self.propose_edit_inner(path, content, summary).await;
+        let normalized = goat2_memory::paths::normalize_logical_path(path.trim());
+        let res = if self
+            .truncated_reads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&normalized)
+        {
+            self.consume_tool_call().and_then(|()| {
+                Err("cannot replace file with full 'content' after a truncated memory_read; use partial patch fields ('edits', 'append_current', 'move_to_history', or 'remove_lines') so unseen content is preserved".to_owned())
+            })
+        } else {
+            self.propose_edit_inner(normalized, content, summary).await
+        };
         self.record_tool_outcome("memory_edit", res)
     }
 
@@ -657,7 +733,7 @@ impl DreamMemorySandbox {
         summary: Option<String>,
     ) -> Result<Value, String> {
         self.consume_tool_call()?;
-        let trimmed = path.trim().to_owned();
+        let trimmed = goat2_memory::paths::normalize_logical_path(path.trim());
         if !self.is_visible_to_dream_agent(&trimmed) {
             return Err("Page outside dream scope".into());
         }

@@ -8,10 +8,11 @@
 //!
 //! Every child spawn runs inside [spawn_locked] and every pipe or socketpair is made inside
 //! [create_locked] (or [unix_stream_pair]) until both ends are close-on-exec. [unix_connect] does
-//! the same for the socket of a connection. All take the same lock exclusively. It protects only
-//! sites that use it: a spawn outside it can still inherit a descriptor made inside it, and the
-//! other way round, until every site goes through it (the `unlocked-spawns-and-pipes` ratchet in
-//! `scripts/lib/ratchet-source.ts` counts the rest).
+//! the same for the socket of a connection. Spawns take the lock exclusively (write), while
+//! descriptor creations share it (read) so concurrent connects never block each other while still
+//! excluding concurrent spawns. It protects only sites that use it: a spawn outside it can still
+//! inherit a descriptor made inside it, and the other way round, until every site goes through it
+//! (the `unlocked-spawns-and-pipes` ratchet in `scripts/lib/ratchet-source.ts` counts the rest).
 //!
 //! The lock is taken on every Unix, Linux included where std creates both atomically, so there is one
 //! code path and the same proof runs on both. On other systems it is still taken (std on Windows
@@ -24,10 +25,12 @@
 
 use std::cell::Cell;
 use std::io;
-use std::sync::{Mutex, PoisonError};
+#[cfg(windows)]
+use std::sync::Mutex;
+use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
 
-static LOCK: Mutex<()> = Mutex::new(());
+static LOCK: RwLock<()> = RwLock::new(());
 
 thread_local! {
     static HELD: Cell<bool> = const { Cell::new(false) };
@@ -54,17 +57,13 @@ impl Drop for HeldMark {
     }
 }
 
-fn locked<T>(what: &str, run: impl FnOnce() -> T) -> T {
-    let _mark = HeldMark::enter(what);
-    // The lock guards no data, so a panic in an earlier holder leaves nothing to repair.
-    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    run()
-}
-
 /// Runs `spawn` (one child spawn and nothing else) while no other thread spawns a child or makes a
 /// pipe or socketpair through this module.
 pub fn spawn_locked<T>(spawn: impl FnOnce() -> T) -> T {
-    locked("spawn_locked", spawn)
+    let _mark = HeldMark::enter("spawn_locked");
+    // Exclusive write lock: excludes concurrent spawns and concurrent descriptor creations.
+    let _guard = LOCK.write().unwrap_or_else(PoisonError::into_inner);
+    spawn()
 }
 
 /// Windows `CREATE_NO_WINDOW`: a console child gets a console of its own with no window, and its own
@@ -112,9 +111,12 @@ impl NoConsoleWindow for tokio::process::Command {
 }
 
 /// Runs `create` (making a pipe or socketpair, up to close-on-exec on every end) while no other
-/// thread spawns a child through this module.
+/// thread spawns a child through this module. Shared read lock lets concurrent pipe/socket
+/// creations run in parallel without contending on each other.
 pub fn create_locked<T>(create: impl FnOnce() -> T) -> T {
-    locked("create_locked", create)
+    let _mark = HeldMark::enter("create_locked");
+    let _guard = LOCK.read().unwrap_or_else(PoisonError::into_inner);
+    create()
 }
 
 /// A connected Unix socket pair whose ends are both close-on-exec before any guarded spawn can run.
@@ -598,7 +600,7 @@ mod tests {
         let (holds, held) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
-            create_locked(|| {
+            spawn_locked(|| {
                 holds.send(()).unwrap();
                 let _ = released.recv_timeout(Duration::from_secs(5));
             });

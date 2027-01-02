@@ -67,7 +67,7 @@ export async function openChromiumTab(pages: Readonly<Record<string, string>>): 
         return { kind: "refused", reason: "unavailable" } as AutomationRefusal;
       }
     },
-    end() {},
+    hold: async () => undefined, end() {},
   };
   const port = {
     ...actions,

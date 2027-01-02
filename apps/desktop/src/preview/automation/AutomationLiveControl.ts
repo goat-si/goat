@@ -10,6 +10,7 @@ import {
 } from "./AutomationPort.ts";
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPorts.ts";
 import { GuestInputRefusedError } from "./AutomationHeldInput.ts";
+import { releaseAndReclaimTab } from "./AutomationHandBack.ts";
 import { canonicalLoopbackOrigin } from "./egressGuard.ts";
 
 export const EDITABLE_AT_POINT_SCRIPT = `(x, y) => {
@@ -362,8 +363,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         await releaseHeldInput(ref.tabId, session);
         const wasRemote = tab.remoteHumanTakeover === true;
         tab.remoteHumanTakeover = false;
-        const currentState = ctx.tabs.state(ref.tabId);
-        if (wasRemote && currentState && ctx.agentTabs.get(ref.tabId) === tab) ctx.reclaim(ref.tabId, tab, currentState);
+        releaseAndReclaimTab(ctx.tabs, ctx.agentTabs, ctx.reclaim, ref.tabId, tab, wasRemote);
         return session ? readViewportCssSize(session) : {};
       });
     },

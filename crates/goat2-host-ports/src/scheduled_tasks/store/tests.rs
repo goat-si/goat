@@ -312,3 +312,50 @@ fn schedule_store_open_quarantines_corrupt_db_and_recreates_clean_store() {
     store.insert_task(&task).unwrap();
     assert!(store.get_task("recovered").unwrap().is_some());
 }
+
+#[test]
+fn resilience_columns_migrate_on_older_db_and_reject_overrun_policy_on_webhooks() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut store = ScheduleStore::open(dir.path()).unwrap();
+        store
+            .insert_task(&sample_due_task("periodic", 1000))
+            .unwrap();
+        let mut wh = sample_due_task("hook", 1000);
+        wh.schedule = StoredSchedule::Webhook {
+            signature: None,
+            max_delivery_age_minutes: None,
+            dedupe: None,
+            filters: None,
+            allow_checks_without_pull_request: None,
+            capture_mode: None,
+        };
+        store.insert_task(&wh).unwrap();
+    }
+    {
+        let conn = Connection::open(dir.path().join(SCHEDULED_TASKS_DB_FILE)).unwrap();
+        for col in [
+            "consecutive_failures",
+            "auto_disabled_at_ms",
+            "last_failure_notice_at_ms",
+            "overrun_policy",
+            "coalesced_pending_at_ms",
+            "skipped_overrun_count",
+            "last_overrun_skip_json",
+        ] {
+            conn.execute_batch(&format!("ALTER TABLE scheduled_tasks DROP COLUMN {col};"))
+                .unwrap();
+        }
+    }
+    let mut store = ScheduleStore::open(dir.path()).unwrap();
+    let state = store.resilience_state("periodic").unwrap().unwrap();
+    assert_eq!(state.consecutive_failures, 0);
+    assert_eq!(
+        state.overrun_policy,
+        super::super::OverrunPolicy::SkipNextRun
+    );
+    assert!(matches!(
+        store.set_overrun_policy("hook", super::super::OverrunPolicy::CoalesceOne, 2000),
+        Err(ScheduleError::InvalidRequest(_))
+    ));
+}

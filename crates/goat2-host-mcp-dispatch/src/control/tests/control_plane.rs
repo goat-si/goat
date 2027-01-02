@@ -580,7 +580,7 @@ async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
                 "slack-http".into(),
                 goat2_contracts::McpServerConfig::Http {
                     enabled: true,
-                    url: "https://hooks.slack.com/services/T00/B00/SECRET_TOKEN".into(),
+                    url: "https://hooks.slack.com/services/T99999999/B00/SECRET_TOKEN".into(),
                     headers: std::collections::BTreeMap::new(),
                 },
             );
@@ -639,7 +639,7 @@ async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
             "name": "upsert-slack",
             "server": {
                 "transport": "http",
-                "url": "https://hooks.slack.com/services/T00/B00/SECRET_TOKEN"
+                "url": "https://hooks.slack.com/services/T99999999/B00/SECRET_TOKEN"
             }
         }),
     );
@@ -669,7 +669,7 @@ async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
         "inline-secret",
         "bare-secret",
         "services",
-        "T00",
+        "T99999999",
         "B00",
         "SECRET_TOKEN",
         "bot123",
@@ -712,7 +712,7 @@ async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
         ("upsert_mcp_server control.run", upsert_run_out.to_string()),
         ("upsert_mcp_server receipt", saved_receipts),
     ] {
-        for secret in ["services", "T00", "B00", "SECRET_TOKEN"] {
+        for secret in ["services", "T99999999", "B00", "SECRET_TOKEN"] {
             assert!(
                 !text.contains(secret),
                 "raw bearer path segment '{secret}' leaked via {label}: {text}"

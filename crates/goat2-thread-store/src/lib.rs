@@ -26,6 +26,7 @@ mod purge_rules;
 pub mod remote_card_cache;
 pub mod rollups;
 mod segment;
+pub mod sqlite_open_diag;
 pub mod sqlite_space;
 mod store;
 mod syncgroup;
@@ -52,17 +53,29 @@ pub use error::{Result, StoreError};
 pub use find::{FIND_MATCHES_MAX_BYTES, ThreadFindScan};
 /// The Windows device-name rule the store applies to new thread folders, for callers naming files.
 pub use fsutil::is_windows_reserved_device_name;
+pub use index::event_log_lineage::{
+    EventLogLineage, EventLogRun, MAX_EVENT_LOG_RUNS, build_run_bounds,
+};
+pub use index::step_retention::{
+    PrunedStep, StagedStep, StepRetentionPolicy, StepRetentionReport, ThreadProtectionState,
+    prune_steps_batch,
+};
 pub use limit_auto_resume::{
     LIMIT_AUTO_RESUME_FILE, LimitAutoResumeError, LimitAutoResumeHold, LimitAutoResumeQueue,
     NewLimitAutoResumeHold,
 };
 pub use purge_rules::{Asked, ConnectorPurge};
+pub use sqlite_open_diag::{
+    SqliteOpenDiagnostic, SqliteOpenRemediationCode, is_open_storage_error,
+    probe_sqlite_open_failure,
+};
 pub use store::{
     Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport,
-    ConnectorPurgeReport, Faults, FirstCards, FlushWaker, GroupCards, IndexOutcome, LOCK_WAIT,
-    Page, PassClaim, Problem, RecoveredThread, Repaired, Resolved, Rollups, Settled, SizedPage,
-    Snapshot, StartupReport, StartupTimings, Store, StoreOptions, ThreadRead, ThreadUpdate,
-    VolumeProblem, data_dir_volume_problem,
+    ConnectorPurgeReport, DrainReport, Faults, FirstCards, FlushWaker, GroupCards, IndexOutcome,
+    LINEAGE_LRU_CAPACITY, LOCK_WAIT, Page, PassClaim, Problem, RecoveredThread, Repaired, Resolved,
+    Rollups, SHUTDOWN_DRAIN_BUDGET, Settled, SizedPage, Snapshot, StartupReport, StartupTimings,
+    Store, StoreOptions, ThreadLineage, ThreadRead, ThreadUpdate, VolumeProblem,
+    data_dir_volume_problem,
 };
 
 #[doc(hidden)]

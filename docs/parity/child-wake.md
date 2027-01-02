@@ -69,14 +69,14 @@ Pinned v1: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export of that 
 
 ## GOAT 2 mapping
 
-OBSERVED: Owner decisions establish 15 intended log events (14 existing contract variants plus `input.changed`, pending implementation) and Part 1 MCP `thread.report_result`; `thread.watch` and agent MCP queue.* are deferred (`goat2-design/prd-src/decisions.md:69-73`, `goat2/crates/goat2-contracts/src/log.rs:65-119`). This table is a design mapping, not runtime certification.
+OBSERVED: Owner decisions established 15 intended log events (14 contract variants plus `input.changed`, all in the contract now with later additions, `goat2/crates/goat2-contracts/src/log.rs:68-122`) and Part 1 MCP `thread.report_result`; `thread.watch` is deferred. The agent MCP queue.* tools, deferred then, exist now (`goat2-design/prd-src/decisions.md:69-73`). This table is a design mapping, not runtime certification.
 
 | v1 rule | v1 observable | Part 1 status (same / deliberate difference / deferred / pending) | GOAT 2 evidence (log event or command/MCP reply) | coverage (scenario name or source-only) |
 |---|---|---|---|---|
 | R1–R4 | Durable parent result, completion payload | deliberate difference: 8 KB final text plus location (`goat2-design/prd-src/part1/runtime.md:93-96`) | `child.started`, `child.reported`, `input.accepted` | active_child_completion_steers |
-| R5–R10 | Cohort reservation, routing, coalescing, delivery | pending: cohort and recovery metadata | `input.accepted`, `input.delivered`, `run.started` | queued_siblings_coalesce, idle_failure_wakes_once_after_retry |
-| R11–R12 | Local question notice and answer | pending: notice policy | command/MCP reply, `input.accepted` | local_question_opt_out |
-| R13–R18 | Watch completion, question and outage | deferred: thread.watch | MCP reply; no watch wake yet | source-only |
+| R5–R10 | Cohort reservation, routing, coalescing, delivery | coalescing and priority implemented ([queue policy](queue.md#goat-2-queue-policy-implemented)); pending: cohort and recovery metadata | `input.accepted`, `input.delivered`, `run.started` | queued_siblings_coalesce, idle_failure_wakes_once_after_retry |
+| R11–R12 | Local question notice and answer | implemented: the parent is woken and asked first, approvals stay with the person (`goat2/crates/goat2-host-core/src/bot/routing.rs:1-20`) | command/MCP reply, `input.accepted` | local_question_opt_out |
+| R13–R18 | Watch completion, question and outage | deferred: `thread.watch`. A launched thread's run ends and questions wake its launcher, and `thread.unwatch` stops the completed ones | MCP reply, `input.accepted` | source-only |
 | R19–R20 | Run Stop versus thread Stop, disposal | same for run Stop; thread Stop and disposal details pending | `run.finished`, command reply, child transitions | stop_run_vs_thread |
 | R21–R22 | Report refusal and scoped child admission | Part 1 includes report_result; refusal parity pending verification; child limits deliberately differ | MCP reply, `child.reported` | source-only |
 | Restart | v1 cancelled plus server_restart; queued inputs re-held | deliberate difference: GOAT 2 interrupted when `run.accepted` or an item exists; otherwise unknown; queued inputs remain | `run.accepted`, `run.finished`, `child.reported` | source-only |
@@ -142,6 +142,6 @@ Driver: thread-stop harness and MCP handler; no existing Codex transcript establ
 ## Open questions
 
 - Which GOAT 2 event metadata durably represents a reserved cohort, provider acceptance, acknowledgement and disposal across a crash without changing the listed event vocabulary?
-- What is the exact GOAT 2 policy for v1 `settled_only`, watched-thread excerpts and local questions when `notifyOnCompletion` is false? The Part 1 parent-wake diagram does not settle these cases.
+- What is the exact GOAT 2 policy for v1 `settled_only` and watched-thread excerpts? The Part 1 parent-wake diagram does not settle these cases. (With `notifyOnCompletion: false`, failures and questions still wake the launcher.)
 - The exact v1 numeric depth policy outside channel-owned admission and the precise child-result extraction rules for each failed/timeout outcome were not established in this pass; do not infer a global limit or timeout from R18/R22.
 - Which listed recorded Codex fixtures can actually be replayed unchanged with each proposed MCP stimulus? Fixture existence was checked, but replay compatibility was not run or proven.

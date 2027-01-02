@@ -160,6 +160,7 @@ fn replay_backfill_store_round_trips_real_contract_frames_without_blanking() {
                 seq: 90,
             },
         }),
+        event_log_id: None,
     };
     let caught_up_json = serde_json::to_string(&caught_up).expect("serialize caught_up");
     let state = store

@@ -273,8 +273,23 @@ where
             }
             goat2_sandbox::validate_posix_exec_target(program, &check_env)?;
         }
+        let telemetry_export_enabled = goat2_engine_api::process::is_telemetry_export_env_enabled();
+        let effective_policy = if telemetry_export_enabled && !policy.env.scrub_all {
+            let mut updated = policy.clone();
+            for (key, _) in std::env::vars() {
+                if goat2_sandbox::is_otel_env_key(&key)
+                    && !goat2_sandbox::policy::is_dangerous_inherited_env_key(&key)
+                    && !updated.env.allow_keys.iter().any(|k| k == &key)
+                {
+                    updated.env.allow_keys.push(key);
+                }
+            }
+            updated
+        } else {
+            policy.clone()
+        };
         let launcher = resolve_launcher_binary(launcher_bin)?;
-        let payload = serde_json::to_vec(policy)
+        let payload = serde_json::to_vec(&effective_policy)
             .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
         // The policy (sealed_payload_file, CLOEXEC) goes in as stdin and the status pipe's
         // write end (CLOEXEC) as stdout: std places both with posix_spawn file actions, so they
@@ -300,6 +315,9 @@ where
                 cmd.env(k, v);
             }
         }
+        let telemetry_export_enabled = goat2_engine_api::process::is_telemetry_export_env_enabled();
+        goat2_sandbox::scrub_inherited_agent_env(&mut cmd, telemetry_export_enabled);
+        goat2_sandbox::apply_non_interactive_git_env(&mut cmd);
         goat2_sandbox::scrub_loader_env(&mut cmd);
 
         Ok(PreparedSandboxedCommand {
@@ -314,6 +332,22 @@ where
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut effective_policy = policy.clone();
         allow_windows_runtime_env(&mut effective_policy);
+        if goat2_engine_api::process::is_telemetry_export_env_enabled()
+            && !effective_policy.env.scrub_all
+        {
+            for (key, _) in std::env::vars() {
+                if goat2_sandbox::is_otel_env_key(&key)
+                    && !goat2_sandbox::is_dangerous_windows_env_key(&key)
+                    && !effective_policy
+                        .env
+                        .allow_keys
+                        .iter()
+                        .any(|k| k.eq_ignore_ascii_case(&key))
+                {
+                    effective_policy.env.allow_keys.push(key);
+                }
+            }
+        }
         for (k, v) in env_overrides {
             if !goat2_sandbox::is_dangerous_windows_env_key(k) {
                 effective_policy.env.set.insert(k.clone(), v.clone());

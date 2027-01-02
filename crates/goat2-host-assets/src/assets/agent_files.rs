@@ -693,11 +693,7 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
     }
     file.seek(SeekFrom::Start(0))
         .map_err(|_| AdmitError::Unreadable)?;
-    let sha256 = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha256 = goat2_host_kit::primitives::hex_encode(&hasher.finalize());
     Ok(AdmittedFile {
         name: goat2_contracts::text::clamp_chars(&name, 255),
         kind,
@@ -817,11 +813,7 @@ pub fn admit_or_passthrough_local(
     }
     file.seek(SeekFrom::Start(0))
         .map_err(|_| AdmitError::Unreadable)?;
-    let sha256 = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha256 = goat2_host_kit::primitives::hex_encode(&hasher.finalize());
     Ok(AdmitOutcome::Inline(AdmittedFile {
         name: goat2_contracts::text::clamp_chars(&name, 255),
         kind,

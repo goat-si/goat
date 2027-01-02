@@ -92,6 +92,20 @@ pub trait BoardService: Send + Sync + 'static {
         caller: &BoardCaller,
         input: BoardReadInput,
     ) -> BoardServiceResult<BoardReadResult>;
+    /// Shell-budgeted `board.read` capped at 24,000 UTF-8 bytes, prioritizing urgent/wake events
+    /// and leaving overflow events unread with a continuation hint.
+    async fn read_mail_batch(
+        &self,
+        caller: &BoardCaller,
+        input: BoardReadInput,
+    ) -> BoardServiceResult<goat2_board::BoardMailBatchResult> {
+        let result = self.read(caller, input.clone()).await?;
+        let after = input
+            .after_seq
+            .unwrap_or_else(|| result.events.first().map_or(0, |e| e.seq.saturating_sub(1)));
+        goat2_board::pack_mail_batch(result, None, after, goat2_board::MAIL_BATCH_MAX_UTF8_BYTES)
+            .map_err(BoardServiceError::from)
+    }
     /// `board.post`.
     async fn post(
         &self,

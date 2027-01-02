@@ -130,6 +130,7 @@ fn restat_threshold(_root: &Path) -> Duration {
 
 struct Snapshot {
     status: GitStatusResult,
+    withheld_count: usize,
     branch_changes: tokio::sync::OnceCell<Option<goat2_contracts::GitBranchChanges>>,
     primary_remote: Option<String>,
     default_branch: Option<String>,
@@ -280,6 +281,16 @@ pub async fn read_git_status_with_options(
     read_status_for_request(git, cwd, options, false).await
 }
 
+/// Read local Git status along with the deterministic count of credential/secret-denied paths
+/// withheld from status and diff accounting.
+pub async fn read_git_status_with_withheld(
+    git: &Git,
+    cwd: &Path,
+    options: GitStatusOptions,
+) -> Result<(GitStatusResult, usize), GitActionError> {
+    read_status_with_withheld_for_request(git, cwd, options, false).await
+}
+
 /// Watch events, upstream refreshes and mutation checks require a scan started afterward.
 pub(crate) async fn read_fresh_git_status_with_options(
     git: &Git,
@@ -295,6 +306,17 @@ pub(crate) async fn read_status_for_request(
     options: GitStatusOptions,
     fresh: bool,
 ) -> Result<GitStatusResult, GitActionError> {
+    read_status_with_withheld_for_request(git, cwd, options, fresh)
+        .await
+        .map(|(status, _)| status)
+}
+
+async fn read_status_with_withheld_for_request(
+    git: &Git,
+    cwd: &Path,
+    options: GitStatusOptions,
+    fresh: bool,
+) -> Result<(GitStatusResult, usize), GitActionError> {
     let requested = Instant::now();
     if !cwd.is_absolute() {
         return Err(GitActionError::InvalidRequest(
@@ -342,7 +364,7 @@ pub(crate) async fn read_status_for_request(
                 .map_err(map_git_error)?;
             if !rev_out.success() {
                 if is_non_repository_stderr(&rev_out.stderr) {
-                    return Ok(non_repo_status());
+                    return Ok((non_repo_status(), 0));
                 }
                 return Err(GitActionError::GitFailed("Git status failed.".to_owned()));
             }
@@ -469,7 +491,7 @@ pub(crate) async fn read_status_for_request(
             .await
             .clone();
     }
-    Ok(result)
+    Ok((result, snapshot.withheld_count))
 }
 
 /// `non_interactive_env` reading `copy` as the index when there is one.
@@ -611,6 +633,7 @@ async fn scan(
         if is_non_repository_stderr(&status_out.stderr) {
             return Ok(Snapshot {
                 status: non_repo_status(),
+                withheld_count: 0,
                 branch_changes: Default::default(),
                 default_branch: None,
                 primary_remote: None,
@@ -636,6 +659,9 @@ async fn scan(
     let mut behind_count: u32 = 0;
     let mut upstream_live = false;
     let mut has_working_tree_changes = false;
+    let filter_root = root_path.as_deref().map(Path::new).unwrap_or(cwd);
+    let mut withheld_paths: BTreeSet<String> = BTreeSet::new();
+    let mut collapsed_untracked_dirs: Vec<String> = Vec::new();
     let mut status_paths: BTreeSet<String> = BTreeSet::new();
     let mut tracked_paths: BTreeSet<String> = BTreeSet::new();
 
@@ -668,20 +694,66 @@ async fn scan(
         if !line.is_empty() && !line.starts_with('#') {
             has_working_tree_changes = true;
             let is_tracked = !line.starts_with("? ");
-            if let Some(path) = parse_porcelain_path(line) {
+            let path = parse_porcelain_path(line);
+            let orig = if line.starts_with("2 ") {
+                let o = records.get(idx).copied().filter(|s| !s.is_empty());
+                idx += usize::from(records.get(idx).is_some());
+                o
+            } else {
+                None
+            };
+            let is_collapsed_dir = !is_tracked && path.is_some_and(|p| p.ends_with('/'));
+            if is_collapsed_dir && let Some(dir) = path {
+                collapsed_untracked_dirs.push(dir.to_owned());
+            } else {
+                let denied = path
+                    .is_some_and(|p| branch_changes::is_denied_local_diff_path(filter_root, p))
+                    || orig
+                        .is_some_and(|o| branch_changes::is_denied_local_diff_path(filter_root, o));
+                if denied {
+                    if let Some(p) = path {
+                        withheld_paths.insert(p.to_owned());
+                    } else if let Some(o) = orig {
+                        withheld_paths.insert(o.to_owned());
+                    }
+                }
+            }
+            if let Some(path) = path {
                 status_paths.insert(path.to_owned());
                 if is_tracked {
                     tracked_paths.insert(path.to_owned());
                 }
             }
-            if line.starts_with("2 ")
-                && let Some(orig) = records.get(idx).copied()
-            {
-                idx += 1;
-                if !orig.is_empty() {
-                    status_paths.insert(orig.to_owned());
-                    tracked_paths.insert(orig.to_owned());
+            if let Some(orig) = orig {
+                status_paths.insert(orig.to_owned());
+                tracked_paths.insert(orig.to_owned());
+            }
+        }
+    }
+
+    if !collapsed_untracked_dirs.is_empty() {
+        let expanded = branch_changes::list_untracked_files_in_dirs(
+            git,
+            filter_root,
+            &collapsed_untracked_dirs,
+        )
+        .await;
+        let mut matched_any_dir: BTreeSet<&str> = BTreeSet::new();
+        for file in expanded {
+            if branch_changes::is_denied_local_diff_path(filter_root, &file) {
+                for dir in &collapsed_untracked_dirs {
+                    if file.starts_with(dir.as_str()) {
+                        matched_any_dir.insert(dir.as_str());
+                    }
                 }
+                withheld_paths.insert(file);
+            }
+        }
+        for dir in &collapsed_untracked_dirs {
+            if !matched_any_dir.contains(dir.as_str())
+                && branch_changes::is_denied_local_diff_path(filter_root, dir)
+            {
+                withheld_paths.insert(dir.clone());
             }
         }
     }
@@ -690,6 +762,21 @@ async fn scan(
     // rehashing unchanged files. Compare against HEAD with unborn fallback (v1
     // GitVcsDriverCore.ts:2108-2137).
     let mut numstat = BTreeMap::new();
+    let mut record_numstat = |stdout: &str| {
+        for entry in parse_numstat_z_entries(stdout) {
+            let denied = branch_changes::is_denied_local_diff_path(filter_root, &entry.to_path)
+                || entry.from_path.as_deref().is_some_and(|from| {
+                    branch_changes::is_denied_local_diff_path(filter_root, from)
+                });
+            if denied {
+                withheld_paths.insert(entry.to_path);
+                continue;
+            }
+            let slot = numstat.entry(entry.to_path).or_insert((0u32, 0u32));
+            slot.0 = slot.0.saturating_add(entry.insertions);
+            slot.1 = slot.1.saturating_add(entry.deletions);
+        }
+    };
     if !tracked_paths.is_empty() {
         let first = diff_index(
             git,
@@ -712,7 +799,7 @@ async fn scan(
         };
         drop(copy);
         if diff_out.success() {
-            numstat = parse_numstat_z(&diff_out.stdout);
+            record_numstat(&diff_out.stdout);
         } else if is_unborn_head_stderr(&diff_out.stderr) {
             for args in [
                 &["diff", "--cached", "--numstat", "-z"][..],
@@ -733,11 +820,7 @@ async fn scan(
                     .await
                     && out.success()
                 {
-                    for (path, (add, del)) in parse_numstat_z(&out.stdout) {
-                        let entry = numstat.entry(path).or_insert((0, 0));
-                        entry.0 = entry.0.saturating_add(add);
-                        entry.1 = entry.1.saturating_add(del);
-                    }
+                    record_numstat(&out.stdout);
                 }
             }
         }
@@ -840,6 +923,7 @@ async fn scan(
     };
     Ok(Snapshot {
         status,
+        withheld_count: withheld_paths.len(),
         branch_changes: Default::default(),
         primary_remote: primary_remote.map(str::to_owned),
         default_branch,

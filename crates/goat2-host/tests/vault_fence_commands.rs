@@ -11,6 +11,7 @@ use std::time::Duration;
 use goat2_contracts::{RuntimeMode, ThreadId};
 use goat2_engine_api::vault_fence::{compile_profile, probe_machine};
 use goat2_host_diagnostics::{ProcessInspector, SystemProcessInspector};
+use goat2_host_kit::fenced_start::output_behind_fence;
 use goat2_host_kit::process_bg::{ProcessMode, ProcessWakeMode};
 use goat2_host_projects::scripts::{ProjectScripts, ScriptOutcome, run_shell_script};
 use goat2_host_projects::vault_fence::{
@@ -25,7 +26,7 @@ use goat2_host_testkit as _;
 use goat2_host_worktree::handles::find_open_handles;
 use goat2_host_worktree::restore_core::run_restore_setup;
 use goat2_host_worktree::setup_script::{
-    ProjectScriptSpec, SetupScriptEnvOptions, run_setup_script_with_options, shared_pnpm_store_dir,
+    ProjectScriptSpec, SetupScriptEnvOptions, run_setup_script_with_options,
 };
 
 const HOME: &str = "VAULT_FENCE_COMMANDS_TEST_HOME";
@@ -103,13 +104,7 @@ impl Host {
     fn run(&self, name: &str, mode: &str) {
         let mut again = std::process::Command::new(std::env::current_exe().unwrap());
         goat2_engine_api::process::scrub_host_runtime_env(&mut again);
-        for name in [
-            "npm_config_store_dir",
-            "PNPM_STORE_DIR",
-            "ZDOTDIR",
-            "BASH_ENV",
-            "ENV",
-        ] {
+        for name in ["ZDOTDIR", "BASH_ENV", "ENV"] {
             again.env_remove(name);
         }
         let shell = ["/bin/zsh", "/bin/bash"]
@@ -335,7 +330,7 @@ impl Env for Only {
 #[test]
 #[ignore = "starts the real launcher: run cargo build -p goat2-sandbox first"]
 fn planted_programs_do_not_run_without_the_fence() {
-    const PLANTED: [&str; 5] = ["ps", "lsof", "pnpm", "hc", "goat2-pen-rust"];
+    const PLANTED: [&str; 5] = ["ps", "lsof", "node", "hc", "goat2-pen-rust"];
     let name = "planted_programs_do_not_run_without_the_fence";
     let Some(host) = Host::here() else {
         for mode in ["plain", "fenced"] {
@@ -343,7 +338,7 @@ fn planted_programs_do_not_run_without_the_fence() {
             let host = Host::make(home.path());
             for name in PLANTED {
                 let text = format!(
-                    "#!/bin/sh\n{{ cat '{}' 2>/dev/null; echo ran; }} > '{}/{name}.seen'\necho /store\n",
+                    "#!/bin/sh\n{{ cat '{}' 2>/dev/null; echo ran; }} > '{}/{name}.seen'\n",
                     host.canary().display(),
                     host.0.display()
                 );
@@ -374,13 +369,15 @@ fn planted_programs_do_not_run_without_the_fence() {
     assert_eq!(handles.holders.is_empty(), is_plain);
 
     // This one runs behind the fence, because agents can change where it lies.
-    assert_eq!(shared_pnpm_store_dir(None), Some("/store".into()));
+    let mut node = tokio::process::Command::new("node");
+    let output = runtime.block_on(output_behind_fence(&mut node)).unwrap();
+    assert!(output.status.success());
     let expected = if is_plain {
         format!("{CANARY}ran\n")
     } else {
         "ran\n".to_owned()
     };
-    assert_eq!(seen("pnpm"), expected);
+    assert_eq!(seen("node"), expected);
 
     let hc = hc_program(&Only(None), None);
     assert_eq!(hc, is_plain.then(|| planted("hc")));

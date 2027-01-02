@@ -7,6 +7,7 @@ pub(super) async fn cards(
     tx: Tx,
     sub_id: String,
     after: Option<CardCursor>,
+    event_log_id: Option<String>,
     // Some: the subscription asked for remote cards; the first caught_up's longest wait for them
     include_remote: Option<Duration>,
     options: Option<FeedOptions>,
@@ -30,6 +31,7 @@ pub(super) async fn cards(
     let mut client = CardsClient {
         local_management,
         cursor: after,
+        event_log_id,
         bots: HashSet::new(),
         policy,
         pages,

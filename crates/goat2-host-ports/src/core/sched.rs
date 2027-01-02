@@ -60,6 +60,12 @@ struct State {
     /// replacement, sshRuntimeAutoUpdate.ts:669-685 @ origin/dev). Runs already admitted, and
     /// runs taking their slot back after a child wait, are running work and go on.
     held: usize,
+    /// Global user/operator pause over all new agent runs (independent of maintenance holds,
+    /// pressure holds, and per-thread Stop holds). Child-wait resumptions are never blocked.
+    global_paused: bool,
+    global_pause_reason: Option<String>,
+    /// Hardware-RAM/CPU-aware soft concurrency limit complementing the 32 hard cap.
+    soft_concurrency_limit: Option<usize>,
 }
 
 /// Holds admission of new runs until dropped ([Scheduler::hold_new_runs]).
@@ -416,12 +422,26 @@ impl Scheduler {
                 hard_hold: false,
                 starting: 0,
                 held: 0,
+                global_paused: false,
+                global_pause_reason: None,
+                soft_concurrency_limit: None,
             }),
             starts: Arc::new(Semaphore::new(max_starts)),
             changes: tokio::sync::watch::channel(0).0,
             active: tokio::sync::watch::channel(0).0,
             startup: Default::default(),
         })
+    }
+
+    /// Production constructor: probes machine RAM/CPU capacity and installs the hardware-aware
+    /// soft concurrency limit when no explicit `max_runs` override was supplied.
+    pub fn new_with_hardware_limit(max_runs: Option<usize>, max_starts: usize) -> Arc<Self> {
+        let sched = Self::new(max_runs, max_starts);
+        if max_runs.is_none() {
+            let cap = goat2_host_kit::agent_control::probe_hardware_capacity();
+            sched.apply_hardware_soft_limit(cap, None);
+        }
+        sched
     }
 
     /// Ask for a run slot for a new run. The receiver resolves when the slot is granted;
@@ -444,14 +464,25 @@ impl Scheduler {
         self.enqueue(Priority::Child, true, None)
     }
 
+    /// Effective concurrency ceiling combining any fixed `max_runs` and hardware soft limit.
+    fn effective_limit(&self, state: &State) -> Option<usize> {
+        match (self.max_runs, state.soft_concurrency_limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// May a waiter of this kind get a slot now? Under critical pressure a new run needs the
     /// critical slot free (no run starting), and a child's or background run also needs no
     /// person's run waiting.
     fn admissible(&self, state: &State, resume: bool, priority: Priority) -> bool {
-        if self.max_runs.is_some_and(|max| state.running >= max) {
+        if self
+            .effective_limit(state)
+            .is_some_and(|max| state.running >= max)
+        {
             return false;
         }
-        if !resume && (state.held > 0 || state.hard_hold) {
+        if !resume && (state.held > 0 || state.hard_hold || state.global_paused) {
             return false;
         }
         if resume || state.level != Level::Critical {
@@ -517,9 +548,93 @@ impl Scheduler {
         self.lock_state().waiters.len()
     }
 
+    /// Pause all new agent run admissions globally without cancelling active turns or blocking
+    /// child-wait resumptions. Returns `true` if the pause state changed.
+    pub fn pause_agents(self: &Arc<Self>, reason: Option<String>) -> bool {
+        let reason = reason
+            .map(|r| r.trim().to_owned())
+            .filter(|r| !r.is_empty());
+        let changed = {
+            let mut state = self.lock_state();
+            if state.global_paused && state.global_pause_reason == reason {
+                return false;
+            }
+            state.global_paused = true;
+            state.global_pause_reason = reason;
+            true
+        };
+        if changed {
+            self.changed();
+        }
+        changed
+    }
+
+    /// Resume globally paused agent admissions without clearing per-thread or pressure holds.
+    /// Returns `true` if agents were paused.
+    pub fn resume_agents(self: &Arc<Self>) -> bool {
+        {
+            let mut state = self.lock_state();
+            if !state.global_paused {
+                return false;
+            }
+            state.global_paused = false;
+            state.global_pause_reason = None;
+            self.admit(&mut state);
+        }
+        self.changed();
+        true
+    }
+
+    /// Whether global agent pause is currently active.
+    pub fn agents_paused(&self) -> bool {
+        self.lock_state().global_paused
+    }
+
+    /// Optional reason associated with an active global agent pause.
+    pub fn agents_pause_reason(&self) -> Option<String> {
+        self.lock_state().global_pause_reason.clone()
+    }
+
+    /// Configures a hardware-aware soft concurrency limit (`1..=32`) complementing the 32 hard cap.
+    /// Raising or clearing the limit immediately admits queued waiters.
+    pub fn set_soft_concurrency_limit(self: &Arc<Self>, limit: Option<usize>) {
+        let clamped =
+            limit.map(|n| n.clamp(1, goat2_host_kit::agent_control::HARD_CONCURRENCY_CAP));
+        {
+            let mut state = self.lock_state();
+            if state.soft_concurrency_limit == clamped {
+                return;
+            }
+            state.soft_concurrency_limit = clamped;
+            self.admit(&mut state);
+        }
+        self.changed();
+    }
+
+    /// Applies the hardware-RAM/CPU-aware soft concurrency limit from `capacity` and optional
+    /// explicit override, returning the computed limit.
+    pub fn apply_hardware_soft_limit(
+        self: &Arc<Self>,
+        capacity: goat2_host_kit::agent_control::HardwareCapacity,
+        explicit_override: Option<usize>,
+    ) -> usize {
+        let limit = goat2_host_kit::agent_control::compute_soft_concurrency_limit(
+            capacity,
+            explicit_override,
+        );
+        self.set_soft_concurrency_limit(Some(limit));
+        limit
+    }
+
+    /// Currently active hardware-aware soft concurrency limit, if set.
+    pub fn soft_concurrency_limit(&self) -> Option<usize> {
+        self.lock_state().soft_concurrency_limit
+    }
+
     /// Whether an [AdmissionHold] keeps new runs out now.
     pub fn holds_new_runs(&self) -> bool {
-        self.lock_state().held > 0
+        let state = self.lock_state();
+        state.held > 0 || state.global_paused
     }
 
     /// Close admission of new runs until the returned hold drops; they queue and start then, in
@@ -573,7 +688,10 @@ impl Scheduler {
             .filter(|_| {
                 state.hard_hold
                     || (state.held == 0
-                        && self.max_runs.is_none_or(|max| state.running < max)
+                        && !state.global_paused
+                        && self
+                            .effective_limit(&state)
+                            .is_none_or(|max| state.running < max)
                         && state.level == Level::Critical
                         && state.starting > 0)
             })
@@ -711,3 +829,52 @@ impl Scheduler {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod agent_control_tests {
+    use super::*;
+    use goat2_host_kit::agent_control::{GIB_BYTES, HardwareCapacity};
+
+    #[tokio::test]
+    async fn global_pause_holds_new_runs_without_blocking_active_or_resumes() {
+        let sched = Scheduler::new(None, 2);
+        let active = sched.acquire(Priority::Human).await.unwrap();
+        active.turn_accepted();
+        let parked = active.slot().park();
+        assert!(sched.pause_agents(Some("operator pause".into())));
+        assert!(sched.agents_paused());
+        assert_eq!(
+            sched.agents_pause_reason().as_deref(),
+            Some("operator pause")
+        );
+        assert!(!sched.admits_new_run(Priority::Human));
+        let mut queued = sched.acquire_for(Priority::Human, ThreadId::from("new_run"));
+        assert!(queued.try_recv().is_err());
+        parked.resume().await;
+        assert!(queued.try_recv().is_err());
+        assert!(sched.resume_agents());
+        assert!(!sched.agents_paused());
+        assert!(queued.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn hardware_soft_concurrency_limit_enforces_tier_and_override() {
+        let sched = Scheduler::new(None, 4);
+        let cap = HardwareCapacity {
+            total_ram_bytes: Some(8 * GIB_BYTES),
+            cpu_cores: Some(8),
+        };
+        assert_eq!(sched.apply_hardware_soft_limit(cap, None), 4);
+        assert_eq!(sched.soft_concurrency_limit(), Some(4));
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            let p = sched.acquire(Priority::Human).await.unwrap();
+            p.turn_accepted();
+            held.push(p);
+        }
+        let mut fifth = sched.acquire(Priority::Human);
+        assert!(fifth.try_recv().is_err());
+        assert_eq!(sched.apply_hardware_soft_limit(cap, Some(8)), 8);
+        assert!(fifth.try_recv().is_ok());
+    }
+}

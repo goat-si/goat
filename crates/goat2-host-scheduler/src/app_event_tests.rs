@@ -31,7 +31,7 @@ impl AppEventCatalogSource for FakeCatalog {
     }
 }
 
-fn catalog_item(provider: AppEventProvider, id: &str) -> AppEventCatalogItem {
+pub(crate) fn catalog_item(provider: AppEventProvider, id: &str) -> AppEventCatalogItem {
     AppEventCatalogItem {
         provider,
         connection_id: id.into(),
@@ -44,12 +44,12 @@ fn catalog_item(provider: AppEventProvider, id: &str) -> AppEventCatalogItem {
     }
 }
 
-fn install(host: &crate::core::Host, verified: bool, items: Vec<AppEventCatalogItem>) {
+pub(crate) fn install(host: &crate::core::Host, verified: bool, items: Vec<AppEventCatalogItem>) {
     host.scheduled_tasks()
         .install_app_event_catalog(Arc::new(FakeCatalog { verified, items }));
 }
 
-async fn create(
+pub(crate) async fn create(
     host: &crate::core::Host,
     provider: AppEventProvider,
     connection: &str,
@@ -80,7 +80,12 @@ async fn create(
         .scheduled_task_id
 }
 
-fn email_delivery(id: &str, endpoint: &str, sender: &str, auth_verified: bool) -> PendingWebhook {
+pub(crate) fn email_delivery(
+    id: &str,
+    endpoint: &str,
+    sender: &str,
+    auth_verified: bool,
+) -> PendingWebhook {
     let body = serde_json::json!({
         "messageId": format!("<{id}@mail.example>"), "from": sender, "to": ["bot@example.com"],
         "subject": "Server down", "textBody": "The API returns 502.", "authVerified": auth_verified
@@ -99,7 +104,7 @@ fn email_delivery(id: &str, endpoint: &str, sender: &str, auth_verified: bool) -
     }
 }
 
-fn strict_email() -> AppEventSourceConfig {
+pub(crate) fn strict_email() -> AppEventSourceConfig {
     AppEventSourceConfig {
         allowed_senders: Some(vec!["@example.com".into()]),
         require_verified_auth: Some(true),
@@ -107,7 +112,7 @@ fn strict_email() -> AppEventSourceConfig {
     }
 }
 
-fn attempts(host: &crate::core::Host, id: &str) -> Vec<(O, Option<String>)> {
+pub(crate) fn attempts(host: &crate::core::Host, id: &str) -> Vec<(O, Option<String>)> {
     host.scheduled_tasks()
         .store()
         .lock()

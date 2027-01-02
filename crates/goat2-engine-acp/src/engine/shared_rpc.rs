@@ -105,6 +105,11 @@ impl Shared {
         }
     }
 
+    pub(super) fn scrub_error_text(&self, text: &str) -> String {
+        let clean = crate::stderr::sanitize_error_text(text, &self.extra_secrets);
+        self.tool_redaction.scrub_text(&clean)
+    }
+
     pub(super) fn notify(&self, method: &str, params: Value) -> Result<(), EngineError> {
         let message = UntypedMessage::new(method, params)
             .map_err(|e| EngineError::Transport(e.to_string()))?;
@@ -117,6 +122,13 @@ impl Shared {
 
     pub(super) fn on_notification(self: &Arc<Self>, method: &str, params: Value) {
         // An update says itself whether it is work; anything else the agent sends counts as such.
+        if quota::is_benign_internal_summary(method) {
+            return;
+        }
+        if method == "quota/status_update" {
+            self.apply_quota_snapshot(&params);
+            return;
+        }
         if method != "session/update" {
             self.note_agent_work();
         }
@@ -129,6 +141,19 @@ impl Shared {
         match method {
             "session/update" => {
                 let params = normalize_v1_session_update(params);
+                if params
+                    .pointer("/update/sessionUpdate")
+                    .and_then(Value::as_str)
+                    .is_some_and(quota::is_benign_internal_summary)
+                {
+                    return;
+                }
+                if !matches!(
+                    self.state().v2_resume.on_update(&params),
+                    v2_resume::ResumeUpdateAction::PassThrough
+                ) {
+                    return;
+                }
                 // P0 replay suppression: unconditionally drop explicit replay notifications
                 // (`_meta.isReplay`, `update._meta.isReplay`, `update.isReplay`) even mid-turn,
                 // and drop all non-metadata updates during `session/load` / startup / before the
@@ -140,28 +165,7 @@ impl Shared {
                 if should_drop_session_update(&params, pre_turn) {
                     return;
                 }
-                // Record what the agent sent before the flavor can relabel it (P2-B).
-                if let (Some(session), Some(update)) =
-                    (text_field(&params, "sessionId"), params.get("update"))
-                {
-                    let flavor = Arc::clone(&self.flavor);
-                    let extra_goat_tools = self.strict_mcp_only_tools.as_deref().unwrap_or(&[]);
-                    self.state().call_records.observe_with_extra_goat_tools(
-                        &session,
-                        update,
-                        extra_goat_tools,
-                        |tool| flavor.normalize_tool_call(tool),
-                    );
-                }
-                let params = self.flavor.normalize_update(params);
-                let active_update = self.on_session_update(&params);
-                if active_update {
-                    self.note_agent_work();
-                    self.rearm_deferred_finalize();
-                    self.rearm_idle_settlement();
-                    self.rearm_transcript_settlement();
-                }
-                self.ensure_subagent_idle_watch();
+                self.deliver_live_session_update(params);
             }
             "elicitation/complete" | "session/elicitation/complete" => {
                 if let Some(id) = str_field(&params, "elicitationId")
@@ -187,10 +191,20 @@ impl Shared {
 
     pub(super) fn on_flavor_event(self: &Arc<Self>, event: FlavorEvent) {
         match event {
-            FlavorEvent::SessionUpdate(params) => {
+            FlavorEvent::SessionUpdate(mut params) => {
+                if let Some(update) = params.get_mut("update").and_then(Value::as_object_mut)
+                    && update.get("sessionUpdate").and_then(Value::as_str) == Some("notice")
+                {
+                    for key in ["title", "description"] {
+                        if let Some(text) = update.get(key).and_then(Value::as_str) {
+                            update.insert(key.into(), json!(self.scrub_error_text(text)));
+                        }
+                    }
+                }
                 let _ = self.on_session_update(&params);
             }
             FlavorEvent::Notice { message, warning } => {
+                let message = self.scrub_error_text(&message);
                 let mut out = Vec::new();
                 {
                     let mut state = self.state();
@@ -246,7 +260,7 @@ impl Shared {
                 if let Some((turn_id, seq)) = current
                     && prompt_id.is_none_or(|id| id == prompt_id_of(&turn_id, seq))
                 {
-                    self.settle(&turn_id, seq, Err(message));
+                    self.settle(&turn_id, seq, Err(self.scrub_error_text(&message)));
                 }
             }
             FlavorEvent::PromptUsageLimited {
@@ -556,6 +570,22 @@ impl Shared {
         {
             let mut guard = self.state();
             let state = &mut *guard;
+            Self::note_v2_update_metadata(
+                state,
+                params,
+                update,
+                kind,
+                session.as_deref(),
+                self.session_id.get().map(String::as_str),
+            );
+            if kind == "session_rewound"
+                && child.is_none()
+                && let Some(cursor_id) =
+                    text_field(update, "cursorId").or_else(|| text_field(params, "cursorId"))
+            {
+                let _ = rewind::apply_rewind_cursor_locked(state, &cursor_id);
+                return false;
+            }
             // v1 adapter.ts:3911-3929: drop a v2 agent's echoed prompt before user-message
             // handlers see it.
             if subagent_event.is_none()
@@ -634,16 +664,11 @@ impl Shared {
                             if let Some(options) =
                                 update.get("configOptions").and_then(Value::as_array)
                             {
-                                state.config_options = options.clone();
-                                state.config_options_from_update = true;
-                                if let Some(current_model) =
-                                    crate::wire::find_model_config_option(options)
-                                        .and_then(|o| text_field(o, "currentValue"))
-                                    && let Some(models) = state.setup.models.as_mut()
-                                {
-                                    models.current_model_id = current_model;
-                                }
-                                updated_config_options = Some(options.clone());
+                                let filtered = wire_safety::filter_valid_config_options(options);
+                                prompt_usage::apply_config_option_model_update(
+                                    state, &filtered, true,
+                                );
+                                updated_config_options = Some(filtered);
                             }
                             self.advertised.send_modify(|n| *n += 1);
                         }

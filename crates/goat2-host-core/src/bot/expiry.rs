@@ -23,17 +23,28 @@ pub async fn sweep(host: &Host) -> usize {
         .flat_map(|(thread, open)| {
             let active = host.runtime_of(&thread).and_then(|rt| rt.active_run);
             let now = goat2_engine_api::time::now_ms();
+            let hold_for_coord = super::routing::coordinator_waits_on_human(host, &thread);
             open.into_iter()
                 .filter(|r| {
-                    (super::asks::is_agent_ask(r) && super::asks::expired(r))
+                    (super::asks::is_agent_ask(r)
+                        && !hold_for_coord
+                        && super::asks::expired_with_clock_freeze(
+                            &thread,
+                            r,
+                            &host.options().data_dir,
+                            now,
+                        ))
                         || crate::cua::desk::person_card_due(&thread, r, active.as_ref(), now)
                 })
-                .map(|r| (thread.clone(), r.request_id))
+                .map(|r| {
+                    let item_id = super::decisions::item_id(&thread, &r);
+                    (thread.clone(), r.request_id, item_id)
+                })
                 .collect::<Vec<_>>()
         })
         .collect();
     let mut sent = 0;
-    for (thread, request_id) in due {
+    for (thread, request_id, item_id) in due {
         let resolution = Resolution {
             request_id,
             outcome: RequestOutcome::Expired,
@@ -43,7 +54,13 @@ pub async fn sweep(host: &Host) -> usize {
             answered_by: None,
         };
         match crate::core::commands::ask(host, &thread, |tx| Msg::Resolve(resolution, tx)).await {
-            Ok(()) => sent += 1,
+            Ok(()) => {
+                let _ = goat2_host_kit::question_lifecycle::QuestionClockFreeze::shared(
+                    &host.options().data_dir,
+                )
+                .on_resolved(&item_id);
+                sent += 1;
+            }
             Err(err) => tracing::warn!(%thread, err = %err.message, "expired ask not closed"),
         }
     }
@@ -53,6 +70,16 @@ pub async fn sweep(host: &Host) -> usize {
 /// The expiry timer (`GuardOptions::expiry_tick`), armed while proposals are on, a card shows an
 /// ask or an escalation body waits (Perf-R8). Events only arm it; after a pass the store decides.
 pub fn start(host: &Host) {
+    let open_deadlines: Vec<(String, i64)> = host
+        .store()
+        .cards_where(&mut |c| c.open_asks > 0)
+        .into_iter()
+        .filter_map(|c| host.store().fold(&c.id).map(|f| (c.id, f.open_requests)))
+        .flat_map(|(tid, open)| super::asks::open_question_deadlines(&tid, &open))
+        .collect();
+    let _ =
+        goat2_host_kit::question_lifecycle::QuestionClockFreeze::shared(&host.options().data_dir)
+            .reattach(goat2_engine_api::time::now_ms(), &open_deadlines);
     let (h, tick) = (host.clone(), host.options().bot_guards.expiry_tick);
     let mut cards = host.inner.cards_tx.subscribe(); // before the first look: no change is missed
     let task = tokio::spawn(async move {

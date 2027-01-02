@@ -511,7 +511,10 @@ fn the_version_of_an_agy_is_asked_once_and_remembered() {
         || resolve_antigravity_runtime(None, Path::new("agy_acp_server"), &env, None).unwrap();
     install("agy", "echo 1.6.4");
     assert_eq!(resolve().version, None, "looking it up starts nothing");
-    assert_eq!(count(), 0);
+    let asks = goat2_engine_api::macos_asks::test_support::ask_about(&dir.path().join("agy"));
+    assert_eq!(resolve().with_cli_version(&env).version, None);
+    assert_eq!(count(), 0, "macOS would ask a person about it");
+    drop(asks);
     assert_eq!(
         resolve().with_cli_version(&env).version.as_deref(),
         Some("1.6.4")

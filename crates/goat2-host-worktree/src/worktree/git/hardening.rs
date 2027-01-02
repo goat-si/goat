@@ -38,11 +38,12 @@ pub(super) const ISOLATE_GIT_CONFIG_REMOVE_ENV: [&str; 11] = [
     "no_proxy",
 ];
 
-/// v1 `STATUS_UPSTREAM_REFRESH_ENV` (`statusRefreshEnvironment.ts:1-7`): a fetch never waits for
-/// a credential prompt nobody can answer.
-pub const NON_INTERACTIVE_ENV: [(&str, &str); 5] = [
+/// v1 `STATUS_UPSTREAM_REFRESH_ENV` (`statusRefreshEnvironment.ts:1-7`): a fetch or git command
+/// never waits for a credential prompt or interactive editor nobody can answer.
+pub const NON_INTERACTIVE_ENV: [(&str, &str); 6] = [
     ("GCM_INTERACTIVE", "never"),
     ("GIT_ASKPASS", ""),
+    ("GIT_EDITOR", "true"),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("SSH_ASKPASS", ""),
     ("SSH_ASKPASS_REQUIRE", "never"),

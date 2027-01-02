@@ -55,6 +55,13 @@ impl NativeWorkList {
         work.workflow.as_deref()
     }
 
+    pub fn progress_and_duration(&self, task_id: &str) -> (Option<&str>, Option<u64>) {
+        let Some(work) = self.0.iter().find(|work| work.task_id == task_id) else {
+            return (None, None);
+        };
+        (work.progress.as_deref(), work.duration_ms)
+    }
+
     /// The item of a subagent started.
     pub fn start(
         &mut self,
