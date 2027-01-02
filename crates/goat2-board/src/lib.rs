@@ -30,6 +30,7 @@ pub mod limits {
     pub const IDEMPOTENCY_WINDOW_MS: u64 = 86_400_000;
 }
 pub mod loop_guard;
+pub mod mail_batch;
 pub mod monitor;
 pub mod plan;
 pub mod trust;
@@ -43,10 +44,13 @@ pub use broadcast::BroadcastGuard;
 pub use deadlock::{WaitEdge, WaitGraph};
 pub use delivery::{DeliveryIntent, DeliveryStep};
 pub use loop_guard::{HopCheck, LoopGuard, ReplyParent};
+pub use mail_batch::{
+    BoardMailBatchResult, MAIL_BATCH_MAX_UTF8_BYTES, is_urgent_or_wake, pack_mail_batch,
+};
 pub use monitor::{
     BoardStallTracker, DEFAULT_STALL_ALERT_INTERVAL_MS, DEFAULT_STALL_DORMANT_AFTER_MS,
-    DEFAULT_STALL_GRACE_MS, DEFAULT_STALL_MAX_ALERTS, StallDecision, StallDiagnosis,
-    StallMemberInfo, StallMonitorConfig, StallSnapshot, diagnose_stall,
+    DEFAULT_STALL_GRACE_MS, DEFAULT_STALL_MAX_ALERTS, STALL_SLEEP_WAKEUP_JUMP_MS, StallDecision,
+    StallDiagnosis, StallMemberInfo, StallMonitorConfig, StallSnapshot, diagnose_stall,
 };
 pub use trust::EventAuthority;
 pub use validate::{AdmittedAttachment, AttachmentAdmission, NoAttachments};

@@ -129,6 +129,47 @@ pub fn expired(r: &goat2_contracts::RequestOpened) -> bool {
         .is_some_and(|at| at <= chrono::Utc::now())
 }
 
+/// Expiry check honoring restart-frozen question deadlines (with 2-minute post-reattach grace).
+pub fn expired_with_clock_freeze(
+    thread: &ThreadId,
+    r: &goat2_contracts::RequestOpened,
+    data_dir: &std::path::Path,
+    now_ms: i64,
+) -> bool {
+    let Some(orig_ms) = r
+        .expires_at
+        .as_deref()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|dt| dt.timestamp_millis())
+    else {
+        return false;
+    };
+    let item = decision_item_id(thread, r);
+    let effective =
+        goat2_host_kit::question_lifecycle::QuestionClockFreeze::effective_deadline_if_present(
+            data_dir, &item, orig_ms,
+        );
+    effective <= now_ms
+}
+
+/// Collects `(decision_item_id, expires_at_ms)` pairs from open requests for restart clock freeze.
+pub fn open_question_deadlines(
+    thread: &ThreadId,
+    open_requests: &[RequestOpened],
+) -> Vec<(String, i64)> {
+    open_requests
+        .iter()
+        .filter_map(|r| {
+            let ms = r
+                .expires_at
+                .as_deref()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|dt| dt.timestamp_millis())?;
+            Some((decision_item_id(thread, r), ms))
+        })
+        .collect()
+}
+
 /// The waiting item for an agent's questions.
 pub fn question_item(
     thread: &ThreadId,

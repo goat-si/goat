@@ -22,6 +22,7 @@ pub mod prompts;
 pub mod registry;
 pub mod reply_sink;
 pub mod roster_admit;
+pub mod routing_policy;
 pub mod waits;
 pub mod watchdog;
 pub mod work_ledger;

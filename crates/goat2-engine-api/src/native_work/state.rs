@@ -20,6 +20,10 @@ struct Held {
     ended: Option<Instant>,
     /// The workflow as it was when the end was reported, for a row whose item never comes.
     last: Option<Box<WorkflowRunSnapshot>>,
+    /// Latest redacted partial progress captured before interruption/end.
+    last_progress: Option<String>,
+    /// Latest reported duration in milliseconds.
+    last_duration_ms: Option<u64>,
 }
 
 /// One [crate::EngineEvent::SubagentUpdate].
@@ -129,6 +133,8 @@ impl NativeWork {
             origin,
             ended: None,
             last: None,
+            last_progress: None,
+            last_duration_ms: None,
         })
     }
 
@@ -167,7 +173,24 @@ impl NativeWork {
         clean: impl Fn(&mut String),
     ) -> WorkChange {
         let task = &report.subagent_id;
-        self.rows.report(task, &report.status);
+        let report_duration = report.detail.as_ref().and_then(|d| d.duration_ms);
+        let mut cleaned_progress = report
+            .progress
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(ref mut text) = cleaned_progress {
+            clean(text);
+        }
+        let (listed_progress, listed_duration) = self.list.progress_and_duration(task);
+        let listed_progress = listed_progress.map(str::to_owned);
+        self.rows.report(
+            task,
+            &report.status,
+            cleaned_progress.as_deref().or(listed_progress.as_deref()),
+            report_duration.or(listed_duration),
+        );
         let shown = (self.list.workflow(task))
             .filter(|_| is_terminal(&report.status))
             .cloned();
@@ -175,6 +198,12 @@ impl NativeWork {
         // turn running now (drivers report a subagent during the turn that started it); with no turn
         // running it stays unknown, which stops all eviction while it lives.
         let held = self.hold(task, report.turn_id.clone().or(running));
+        if let Some(progress) = cleaned_progress.or(listed_progress) {
+            held.last_progress = Some(progress);
+        }
+        if let Some(ms) = report_duration.or(listed_duration) {
+            held.last_duration_ms = Some(ms);
+        }
         if is_terminal(&report.status) {
             // Its finished item comes separately: keep its origin and the hold until that item is
             // recorded, or until the grace runs out. A subagent first heard of at its end gets the
@@ -321,18 +350,119 @@ impl NativeWork {
     }
 
     fn settle(&self, row: &mut TurnItem, now: &str) {
-        let shown = match &row.body {
+        let (shown, progress, duration_ms) = match &row.body {
             TurnItemBody::Subagent { subagent_id, .. } => {
-                let last = || self.held.get(subagent_id)?.last.as_deref();
-                self.list.workflow(subagent_id).or_else(last)
+                let held = self.held.get(subagent_id);
+                let shown = self
+                    .list
+                    .workflow(subagent_id)
+                    .or_else(|| held.and_then(|h| h.last.as_deref()));
+                let (listed_progress, listed_duration) =
+                    self.list.progress_and_duration(subagent_id);
+                let progress =
+                    listed_progress.or_else(|| held.and_then(|h| h.last_progress.as_deref()));
+                let duration_ms = listed_duration.or_else(|| held.and_then(|h| h.last_duration_ms));
+                (shown, progress, duration_ms)
             }
-            _ => None,
+            _ => (None, None, None),
         };
-        settle_row(row, shown, now);
+        settle_row(row, shown, progress, duration_ms, now);
     }
 }
 
 /// Whether the engine still works on this subagent, as far as the host knows.
 fn runs(held: &HashMap<String, Held>, task: &str) -> bool {
     held.get(task).is_some_and(|held| held.ended.is_none())
+}
+
+#[cfg(test)]
+mod state_preservation_tests {
+    use super::*;
+    use goat2_contracts::{EngineDriver, SubagentOrigin, ThreadId};
+
+    #[test]
+    fn interrupting_held_subagent_preserves_partial_and_prior_output() {
+        let (mut work, rid) = (NativeWork::default(), RunId::new("r1"));
+        let started = TurnItem {
+            id: ItemId::new("i1"),
+            thread_id: ThreadId::new("t1"),
+            run_id: Some(rid.clone()),
+            provider_thread_id: None,
+            provider_turn_id: Some("t".into()),
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            status: TurnItemStatus::Running,
+            title: Some("Task".into()),
+            started_at: Some("2027-01-01T00:00:00Z".into()),
+            completed_at: None,
+            updated_at: "2027-01-01T00:00:00Z".into(),
+            body: TurnItemBody::Subagent {
+                subagent_id: "s1".into(),
+                origin: SubagentOrigin::ProviderNative,
+                driver: "codex".into(),
+                provider_instance_id: "codex".into(),
+                child_thread_id: None,
+                child_session_id: None,
+                model: None,
+                duration_ms: None,
+                prompt: "Investigate".into(),
+                progress: Some("Step 1".into()),
+                result: Some("Prior draft".into()),
+                workflow: None,
+            },
+        };
+        let mk = || {
+            Some(NewWork {
+                driver: EngineDriver::Codex,
+                run_id: Some(rid.clone()),
+            })
+        };
+        work.start(("t", false), &started, Some(&rid), mk(), "t0", |_| {});
+        let steps = [
+            (
+                TurnItemStatus::Running,
+                Some("Step 2 partial"),
+                Some(4_200),
+                "t1",
+            ),
+            (TurnItemStatus::Interrupted, None, None, "t2"),
+        ];
+        for (status, progress, ms, ts) in steps {
+            let detail = ms.map(|ms| {
+                Box::new(SubagentUpdateDetail {
+                    duration_ms: Some(ms),
+                    ..Default::default()
+                })
+            });
+            let r = SubagentReport {
+                turn_id: Some("t".into()),
+                subagent_id: "s1".into(),
+                status,
+                title: None,
+                progress: progress.map(str::to_owned),
+                detail,
+            };
+            work.report(r, Some("t".into()), |_| Some(rid.clone()), mk(), ts, |_| {});
+        }
+        let ends = work.end_session("t3");
+        assert_eq!(ends.rows.len(), 1);
+        assert_eq!(ends.rows[0].status, TurnItemStatus::Interrupted);
+        let TurnItemBody::Subagent {
+            progress,
+            result,
+            duration_ms,
+            ..
+        } = &ends.rows[0].body
+        else {
+            panic!("expected subagent item")
+        };
+        assert_eq!(progress.as_deref(), Some("Step 2 partial"));
+        assert_eq!(*duration_ms, Some(4_200));
+        assert!(
+            result
+                .as_deref()
+                .is_some_and(|r| r.contains("Prior draft") && r.contains("Step 2 partial"))
+        );
+    }
 }

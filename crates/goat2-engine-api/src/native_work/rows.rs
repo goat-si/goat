@@ -60,11 +60,31 @@ impl StartedRows {
         self.turn.retain(|row| row.id != *id);
     }
 
-    /// The engine reported the status of a subagent.
-    pub fn report(&mut self, task_id: &str, status: &TurnItemStatus) {
+    /// The engine reported the status (and optional partial progress/duration) of a subagent.
+    pub fn report(
+        &mut self,
+        task_id: &str,
+        status: &TurnItemStatus,
+        progress: Option<&str>,
+        duration_ms: Option<u64>,
+    ) {
+        let progress = progress.map(str::trim).filter(|s| !s.is_empty());
         for row in self.background.iter_mut().chain(&mut self.turn) {
             if task_of(row) == Some(task_id) {
                 row.status = status.clone();
+                if let TurnItemBody::Subagent {
+                    progress: row_progress,
+                    duration_ms: row_duration,
+                    ..
+                } = &mut row.body
+                {
+                    if let Some(text) = progress {
+                        *row_progress = Some(text.to_owned());
+                    }
+                    if let Some(ms) = duration_ms {
+                        *row_duration = Some(ms);
+                    }
+                }
             }
         }
     }
@@ -121,8 +141,14 @@ impl StartedRows {
 }
 
 /// Make a started row the finished item it is stored as: ended as the engine reported, else
-/// interrupted, a workflow with the last state it was shown in.
-pub fn settle_row(item: &mut TurnItem, shown: Option<&WorkflowRunSnapshot>, now: &str) {
+/// interrupted, preserving accumulated partial/prior subagent output, duration, and workflow state.
+pub fn settle_row(
+    item: &mut TurnItem,
+    shown: Option<&WorkflowRunSnapshot>,
+    last_progress: Option<&str>,
+    last_duration_ms: Option<u64>,
+    now: &str,
+) {
     use TurnItemStatus as S;
     if !matches!(
         item.status,
@@ -134,7 +160,30 @@ pub fn settle_row(item: &mut TurnItem, shown: Option<&WorkflowRunSnapshot>, now:
         TurnItemBody::AssistantMessage { streaming, .. }
         | TurnItemBody::Reasoning { streaming, .. }
         | TurnItemBody::ProposedPlan { streaming, .. } => *streaming = false,
-        TurnItemBody::Subagent { workflow, .. } => {
+        TurnItemBody::Subagent {
+            progress,
+            result,
+            duration_ms,
+            workflow,
+            ..
+        } => {
+            if let Some(text) = last_progress.map(str::trim).filter(|s| !s.is_empty()) {
+                *progress = Some(text.to_owned());
+            }
+            if let Some(ms) = last_duration_ms {
+                *duration_ms = Some(ms);
+            }
+            if matches!(item.status, S::Interrupted | S::Cancelled | S::Failed)
+                && let Some(partial) = progress.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                match result.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    None => *result = Some(partial.to_owned()),
+                    Some(prior) if !prior.contains(partial) => {
+                        *result = Some(format!("{prior}\n\n{partial}"));
+                    }
+                    Some(_) => {}
+                }
+            }
             if let Some(shown) = shown {
                 *workflow = Some(Box::new(shown.clone()));
             }
