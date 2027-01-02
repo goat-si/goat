@@ -616,10 +616,12 @@ impl ScheduledTaskService {
             if is_outside == Some(true) {
                 store.set_outside_origin(&updated.id, true)?;
             }
-            store.write_task_with_routing(&updated, false, Some(routing.as_ref()))?;
-            if let Some(policy) = overrun_policy {
-                store.set_overrun_policy(&updated.id, policy, now_ms)?;
-            }
+            store.write_task_with_routing_and_policy(
+                &updated,
+                false,
+                Some(routing.as_ref()),
+                overrun_policy,
+            )?;
             // A script that stays may still be somebody else's.
             if is_outside == Some(false) && updated.gate_script.is_none() {
                 store.set_outside_origin(&updated.id, false)?;

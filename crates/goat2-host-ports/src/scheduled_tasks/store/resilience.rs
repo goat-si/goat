@@ -174,19 +174,15 @@ impl ScheduleStore {
             .transpose()
     }
 
-    /// Persist `overrun_policy` for a periodic routine. Event-triggered routines do not use
-    /// periodic overrun policies.
-    pub fn set_overrun_policy(
-        &mut self,
+    /// Persist `overrun_policy` inside an existing transaction or savepoint.
+    pub(super) fn set_overrun_policy_in_conn(
+        &self,
         task_id: &str,
         policy: OverrunPolicy,
         now_ms: i64,
     ) -> Result<(), ScheduleError> {
-        let tx = self
+        let schedule_json: Option<String> = self
             .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(db_err)?;
-        let schedule_json: Option<String> = tx
             .query_row(
                 "SELECT schedule_json FROM scheduled_tasks WHERE id = ?1",
                 params![task_id],
@@ -206,25 +202,82 @@ impl ScheduleStore {
                     .to_owned(),
             ));
         }
-        transfer_unlocked(&tx, task_id)?;
+        transfer_unlocked(&self.conn, task_id)?;
         let clear_coalesced = matches!(policy, OverrunPolicy::SkipNextRun);
-        tx.execute(
-            "UPDATE scheduled_tasks SET
-                overrun_policy = ?2,
-                coalesced_pending_at_ms = CASE WHEN ?3 THEN NULL ELSE coalesced_pending_at_ms END,
-                updated_at_ms = ?4
-             WHERE id = ?1",
-            params![task_id, policy.as_str(), clear_coalesced, now_ms],
-        )
-        .map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
-        self.record_write();
+        self.conn
+            .execute(
+                "UPDATE scheduled_tasks SET
+                    overrun_policy = ?2,
+                    coalesced_pending_at_ms = CASE WHEN ?3 THEN NULL ELSE coalesced_pending_at_ms END,
+                    updated_at_ms = ?4
+                 WHERE id = ?1",
+                params![task_id, policy.as_str(), clear_coalesced, now_ms],
+            )
+            .map_err(db_err)?;
         Ok(())
     }
 
+    /// Persist `overrun_policy` for a periodic routine. Event-triggered routines do not use
+    /// periodic overrun policies.
+    pub fn set_overrun_policy(
+        &mut self,
+        task_id: &str,
+        policy: OverrunPolicy,
+        now_ms: i64,
+    ) -> Result<(), ScheduleError> {
+        self.conn
+            .execute_batch("SAVEPOINT set_overrun_policy")
+            .map_err(db_err)?;
+        match self.set_overrun_policy_in_conn(task_id, policy, now_ms) {
+            Ok(()) => {
+                self.conn
+                    .execute_batch("RELEASE set_overrun_policy")
+                    .map_err(db_err)?;
+                self.record_write();
+                Ok(())
+            }
+            Err(err) => {
+                let _ = self
+                    .conn
+                    .execute_batch("ROLLBACK TO set_overrun_policy; RELEASE set_overrun_policy");
+                Err(err)
+            }
+        }
+    }
+
+    /// Promote or clear any pending `coalesce_one` marker once a task is no longer running.
+    pub fn promote_coalesced_if_not_running(
+        &mut self,
+        task_id: &str,
+        now_ms: i64,
+    ) -> Result<bool, ScheduleError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let sql = format!("SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks WHERE id = ?1");
+        let existing = tx
+            .query_row(&sql, params![task_id], |r| Ok(row_to_task_raw(r)))
+            .optional()
+            .map_err(db_err)?
+            .transpose()?;
+        let Some(mut task) = existing else {
+            return Ok(false);
+        };
+        if task.last_run_status == super::super::LastRunStatus::Running {
+            return Ok(false);
+        }
+        let promoted = promote_coalesced_in_tx(&tx, &mut task, now_ms)?;
+        tx.commit().map_err(db_err)?;
+        if promoted {
+            self.record_write();
+        }
+        Ok(promoted)
+    }
+
     /// Apply the persisted periodic `overrun_policy` atomically when a due tick overlaps an
-    /// in-flight run. When `require_running_status` is true and SQLite already settled the prior
-    /// run (`last_run_status != 'running'`), returns [`OverrunDecision::NotRunning`] so the caller
+    /// in-flight run. When `!still_dispatching` and SQLite already settled the prior run
+    /// (`last_run_status != 'running'`), returns [`OverrunDecision::NotRunning`] so the caller
     /// proceeds with normal dispatch without losing a wake.
     pub fn record_overrun(
         &mut self,
@@ -232,7 +285,7 @@ impl ScheduleStore {
         now_ms: i64,
         scheduled_for_ms: Option<i64>,
         active_firing_id: Option<&str>,
-        require_running_status: bool,
+        still_dispatching: bool,
     ) -> Result<OverrunDecision, ScheduleError> {
         let tx = self
             .conn
@@ -252,7 +305,7 @@ impl ScheduleStore {
                 "scheduled task '{task_id}' not found"
             )));
         };
-        if require_running_status && last_status != "running" {
+        if !still_dispatching && last_status != "running" {
             return Ok(OverrunDecision::NotRunning);
         }
         let policy = match policy_raw.as_deref() {

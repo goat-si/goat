@@ -365,33 +365,40 @@ impl Runner {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
 
-        let guard = match DispatchGuard::acquire(self.dispatching(), self.dispatch_done(), &task.id)
-        {
-            Some(guard) => guard,
-            None => {
-                if automatic
-                    && task.schedule.is_periodic()
-                    && let Some(outcome) = self.handle_periodic_overrun(&task, now_ms, false)?
-                {
+        let guard = loop {
+            if let Some(guard) =
+                DispatchGuard::acquire(self.dispatching(), self.dispatch_done(), &task.id)
+            {
+                break guard;
+            }
+            if automatic && task.schedule.is_periodic() {
+                if let Some(outcome) = self.handle_periodic_overrun(&task, now_ms, true)? {
                     return Ok(outcome);
                 }
-                return Err(ScheduleError::Conflict(format!(
-                    "scheduled task '{}' is already dispatching",
-                    task.id
-                )));
+                continue;
             }
+            return Err(ScheduleError::Conflict(format!(
+                "scheduled task '{}' is already dispatching",
+                task.id
+            )));
         };
 
         if automatic
             && task.schedule.is_periodic()
             && self.active_firing_id_for_task(&task.id).is_some()
-            && let Some(outcome) = self.handle_periodic_overrun(&task, now_ms, true)?
+            && let Some(outcome) = self.handle_periodic_overrun(&task, now_ms, false)?
         {
             return Ok(outcome);
         }
 
-        self.dispatch_task_with_guard(host, task, now_ms, webhook, guard, automatic)
-            .await
+        let task_id = task.id.clone();
+        let outcome = self
+            .dispatch_task_with_guard(host, task, now_ms, webhook, guard, automatic)
+            .await;
+        // `_guard` has already dropped; promote any coalesced tick queued during dispatch if no
+        // watcher took over a running turn (e.g. early Err, gate skip, or team completion).
+        self.promote_coalesced_if_idle(&task_id);
+        outcome
     }
 
     pub(super) async fn dispatch_task_with_guard(

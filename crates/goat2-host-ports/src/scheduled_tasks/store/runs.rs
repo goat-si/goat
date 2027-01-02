@@ -491,12 +491,16 @@ impl ScheduleStore {
 
         let finished_iso = format_rfc3339_ms(finished_at_ms);
         let run_status = if succeeded { "completed" } else { "failed" };
+        let mut matched_running = false;
 
         if let Some(entry) = task
             .recent_runs
             .iter_mut()
             .find(|r| r.firing_id == firing_id)
         {
+            if entry.status == "running" {
+                matched_running = true;
+            }
             if let Some(rid) = run_id {
                 entry.run_id = Some(rid.to_owned());
             }
@@ -512,6 +516,9 @@ impl ScheduleStore {
         if let Some(last) = task.last_run.as_mut()
             && last.firing_id == firing_id
         {
+            if last.status == "running" {
+                matched_running = true;
+            }
             if let Some(rid) = run_id {
                 last.run_id = Some(rid.to_owned());
             }
@@ -528,6 +535,10 @@ impl ScheduleStore {
                 LastRunStatus::Failed
             };
             task.last_run_error = error;
+        }
+
+        if !matched_running {
+            return Ok(SettlementOutcome::default());
         }
 
         task.updated_at_ms = finished_at_ms;
@@ -600,9 +611,6 @@ impl ScheduleStore {
             }
             out
         };
-        if stale.is_empty() {
-            return Ok(0);
-        }
         let reason = "interrupted by host restart".to_owned();
         let finished_iso = format_rfc3339_ms(now_ms);
         let count = stale.len();
@@ -639,6 +647,25 @@ impl ScheduleStore {
                 params![task.id, last_run_json, recent_runs_json, reason, now_ms],
             )
             .map_err(db_err)?;
+            let _ = promote_coalesced_in_tx(&tx, &mut task, now_ms)?;
+        }
+        // Promote or clear any remaining coalesced catch-up left behind if the host crashed
+        // mid-dispatch (e.g. during a gate script or team routine before `running` was stored).
+        let stranded_sql = format!(
+            "SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks WHERE coalesced_pending_at_ms IS NOT NULL"
+        );
+        let stranded: Vec<TaskRecord> = {
+            let mut stmt = tx.prepare(&stranded_sql).map_err(db_err)?;
+            let mapped = stmt
+                .query_map([], |r| Ok(row_to_task_raw(r)))
+                .map_err(db_err)?;
+            let mut out = Vec::new();
+            for item in mapped {
+                out.push(item.map_err(db_err)??);
+            }
+            out
+        };
+        for mut task in stranded {
             let _ = promote_coalesced_in_tx(&tx, &mut task, now_ms)?;
         }
         tx.commit().map_err(db_err)?;

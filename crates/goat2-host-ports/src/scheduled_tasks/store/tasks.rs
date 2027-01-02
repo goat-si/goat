@@ -244,7 +244,7 @@ impl ScheduleStore {
                     starts_at_ms = ?29,
                     auto_disabled_at_ms = CASE WHEN ?5 != 0 THEN NULL ELSE auto_disabled_at_ms END,
                     last_failure_notice_at_ms = CASE WHEN ?5 != 0 THEN NULL ELSE last_failure_notice_at_ms END,
-                    coalesced_pending_at_ms = CASE WHEN ?5 = 0 THEN NULL ELSE coalesced_pending_at_ms END
+                    coalesced_pending_at_ms = CASE WHEN ?5 = 0 OR ?30 = 0 THEN NULL ELSE coalesced_pending_at_ms END
                  WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = ?1)",
                 params![
                     task.id,
@@ -276,6 +276,7 @@ impl ScheduleStore {
                     task.expires_at_ms,
                     task.creator_project_id,
                     task.starts_at_ms,
+                    serialize_bool(task.schedule.is_periodic()),
                 ],
             )
             .map_err(db_err)?;

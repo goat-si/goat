@@ -255,24 +255,58 @@ async fn prior_failure_summary_injects_into_next_prompt_and_resets_only_on_compl
         1
     );
 
-    // Non-failure settlement (e.g. cancelled/stopped) neither increments nor resets streak.
-    svc.store()
-        .lock()
-        .unwrap()
-        .record_run_settled(
-            &task_id,
-            "fire_cancelled",
-            None,
-            RunSettlement {
-                succeeded: false,
-                nothing_to_do: false,
-                finished_at_ms: now.load(Ordering::SeqCst) + 1000,
-                error: Some("cancelled".into()),
-                notification_suppressed: Some(true),
-                counts_as_failure: false,
-            },
-        )
-        .unwrap();
+    // Non-failure settlement (cancelled/stopped) and duplicate settlement keep streak at 1.
+    {
+        let mut store = svc.store().lock().unwrap();
+        let ts = now.load(Ordering::SeqCst) + 500;
+        let running = goat2_host_ports::scheduled_tasks::LastRunRecord {
+            firing_id: "fire_cancelled".to_owned(),
+            run_id: None,
+            thread_id: Some(tid.as_str().to_owned()),
+            status: "running".to_owned(),
+            dispatch_status: "accepted".to_owned(),
+            requested_at: goat2_host_ports::scheduled_tasks::format_rfc3339_ms(ts),
+            dispatched_at: Some(goat2_host_ports::scheduled_tasks::format_rfc3339_ms(ts)),
+            completed_at: None,
+            error: None,
+            notification_suppressed: None,
+            nothing_to_do: None,
+        };
+        store
+            .record_dispatch_started(&task_id, ts, None, running)
+            .unwrap();
+        store
+            .record_run_settled(
+                &task_id,
+                "fire_cancelled",
+                None,
+                RunSettlement {
+                    succeeded: false,
+                    nothing_to_do: false,
+                    finished_at_ms: ts + 500,
+                    error: Some("cancelled".into()),
+                    notification_suppressed: Some(true),
+                    counts_as_failure: false,
+                },
+            )
+            .unwrap();
+        // Duplicate settlement for an already-settled firing must be idempotent.
+        store
+            .record_run_settled(
+                &task_id,
+                "fire_cancelled",
+                None,
+                RunSettlement {
+                    succeeded: false,
+                    nothing_to_do: false,
+                    finished_at_ms: ts + 600,
+                    error: Some("duplicate".into()),
+                    notification_suppressed: Some(true),
+                    counts_as_failure: true,
+                },
+            )
+            .unwrap();
+    }
     assert_eq!(
         svc.resilience_state(&task_id).unwrap().unwrap().consecutive_failures,
         1
@@ -404,8 +438,23 @@ async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persi
     await_settled(&svc, &coal_id).await;
     assert_eq!(svc.fire_due_for_test(&host, settle_at).await, 0);
 
-    // Telemetry and policy persist after reopening SQLite.
+    // Telemetry and policy persist after reopening SQLite; a coalesced slot left by a crash
+    // mid-dispatch is promoted on restart rather than stranded.
+    {
+        let mut store = svc.store().lock().unwrap();
+        let _ = store
+            .record_overrun(
+                &coal_id,
+                settle_at + 1000,
+                Some(settle_at + 1000),
+                None,
+                true,
+            )
+            .unwrap();
+    }
     drop(svc);
+    let restart_at = settle_at + 2000;
+    now.store(restart_at, Ordering::SeqCst);
     let svc = persistent_service(db_dir.path(), &now);
     assert_eq!(
         svc.resilience_state(&skip_id).unwrap().unwrap().skipped_overrun_count,
@@ -414,6 +463,14 @@ async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persi
     assert_eq!(
         svc.resilience_state(&coal_id).unwrap().unwrap().skipped_overrun_count,
         1
+    );
+    assert_eq!(
+        svc.resilience_state(&coal_id).unwrap().unwrap().coalesced_pending_at_ms,
+        None
+    );
+    assert_eq!(
+        svc.get_task(&coal_id).unwrap().unwrap().next_run_at_ms,
+        Some(restart_at)
     );
 
     host.shutdown().await;

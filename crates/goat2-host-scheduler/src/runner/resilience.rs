@@ -121,23 +121,52 @@ impl Runner {
             .find_map(|(firing_id, entry)| (entry.task_id == task_id).then(|| firing_id.clone()))
     }
 
+    /// Whether `task_id` currently holds a [`DispatchGuard`].
+    fn is_dispatching(&self, task_id: &str) -> bool {
+        self.dispatching()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(task_id)
+    }
+
+    /// Promote or clear any pending `coalesce_one` marker after a dispatch exits without leaving
+    /// an active watched run in SQLite.
+    pub(super) fn promote_coalesced_if_idle(&self, task_id: &str) {
+        let now_ms = self.now_ms();
+        let promoted = {
+            let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+            match store.promote_coalesced_if_not_running(task_id, now_ms) {
+                Ok(promoted) => promoted,
+                Err(err) => {
+                    tracing::warn!(task_id, %err, "failed to check coalesced catch-up after dispatch exit");
+                    false
+                }
+            }
+        };
+        if promoted {
+            self.poke();
+        }
+    }
+
     /// Apply persisted periodic overrun policy when an automatic tick overlaps an active firing.
-    /// Returns `Ok(None)` when SQLite already settled the prior run so dispatch may proceed.
+    /// Acquires `store` before checking `dispatching` (matching `drop(guard)` -> `store` on
+    /// dispatch exit) so neither a skip nor a `coalesce_one` marker can race settlement.
     pub(super) fn handle_periodic_overrun(
         &self,
         task: &TaskRecord,
         now_ms: i64,
-        require_running_status: bool,
+        check_dispatching: bool,
     ) -> Result<Option<RunNowOutcome>, ScheduleError> {
         let active_firing_id = self.active_firing_id_for_task(&task.id);
         let decision = {
             let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+            let still_dispatching = check_dispatching && self.is_dispatching(&task.id);
             store.record_overrun(
                 &task.id,
                 now_ms,
                 Some(now_ms),
                 active_firing_id.as_deref(),
-                require_running_status,
+                still_dispatching,
             )?
         };
         let dispatch_status = match decision {
