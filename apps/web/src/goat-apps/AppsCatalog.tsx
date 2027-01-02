@@ -1,19 +1,44 @@
 import { useState } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { useAppPages } from "./appPages.ts";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { AppKindIcon } from "./GoatAppsIcons.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import type { CatalogEntry, InstalledGoatApp } from "./types.ts";
+import { updateApp } from "./updateApp.ts";
+
+function CatalogActions({ entry, app }: { readonly entry: CatalogEntry; readonly app: InstalledGoatApp | undefined }) {
+  const t = useWebT();
+  const [isInstalling, setIsInstalling] = useState(false);
+  const isUpdating = useAppPages((state) => (state.changing[entry.id] ?? 0) > 0);
+  if (!app) {
+    const install = async () => {
+      setIsInstalling(true);
+      await goatAppsStore.install({ repoUrl: entry.repoUrl, commitSha: entry.pinnedSha });
+      setIsInstalling(false);
+    };
+    return (
+      <button type="button" className="goat-app-btn-primary" data-catalog-install={entry.id} disabled={isInstalling} onClick={() => void install()}>
+        {t(isInstalling ? "goatApps.import.installing" : "goatApps.actions.install")}
+      </button>
+    );
+  }
+  return (
+    <div className="goat-apps-card-actions">
+      <button type="button" className="goat-app-btn-secondary" data-catalog-open={entry.id} onClick={() => goatAppsStore.openTab(entry.id)}>
+        {t("goatApps.actions.open")}
+      </button>
+      {isOffered(entry, app) ? (
+        <button type="button" className="goat-app-btn-primary" data-catalog-update={entry.id} disabled={isUpdating} onClick={() => void updateApp(app, entry.pinnedSha)}>
+          {t(isUpdating ? "goatApps.update.updating" : "goatApps.actions.update")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 export function AppsCatalog({ installed }: { installed: ReadonlyMap<string, InstalledGoatApp> }) {
   const t = useWebT();
-  const [busyAppId, setBusyAppId] = useState<string | null>(null);
-  const install = async (entry: CatalogEntry) => {
-    setBusyAppId(entry.id);
-    await goatAppsStore.install({ repoUrl: entry.repoUrl, commitSha: entry.pinnedSha });
-    setBusyAppId(null);
-  };
-
   return (
     <section className="goat-apps-section" data-catalog-section="">
       <h2 className="goat-apps-section-title">{t("goatApps.catalog.heading")}</h2>
@@ -36,18 +61,7 @@ export function AppsCatalog({ installed }: { installed: ReadonlyMap<string, Inst
               <span className="goat-app-meta-quiet goat-app-mono">
                 {`${entry.manifest.mcp.namespace} (${entry.manifest.mcp.tools.length})`}
               </span>
-              {installed.has(entry.id) ? (
-                <button type="button" className="goat-app-btn-secondary" data-catalog-open={entry.id}
-                  onClick={() => goatAppsStore.openTab(entry.id)}>
-                  {t("goatApps.actions.open")}
-                </button>
-              ) : (
-                <button type="button" className="goat-app-btn-primary"
-                  data-catalog-install={entry.id} disabled={busyAppId === entry.id}
-                  onClick={() => void install(entry)}>
-                  {t(busyAppId === entry.id ? "goatApps.import.installing" : "goatApps.actions.install")}
-                </button>
-              )}
+              <CatalogActions entry={entry} app={installed.get(entry.id)} />
             </div>
           </article>
         ))}
@@ -55,3 +69,7 @@ export function AppsCatalog({ installed }: { installed: ReadonlyMap<string, Inst
     </section>
   );
 }
+/** Files that the person changed win over those of a new version, and a fork may not have its commit. */
+const isOffered = ({ formerShas, repoUrl }: CatalogEntry, { source, remix }: InstalledGoatApp) =>
+  formerShas.includes(source.commitSha ?? "") && source.repoUrl?.toLowerCase() === repoUrl.toLowerCase() && !remix?.modifiedFiles.length;
+
