@@ -263,27 +263,29 @@ fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
             }
         }
     }
-    if ascii_le >= 2 && ascii_be == 0 {
+    if ascii_le >= 2 && ascii_le > ascii_be {
         return Some((StreamEncoding::Utf16Le, 0));
     }
-    if ascii_be >= 2 && ascii_le == 0 {
+    if ascii_be >= 2 && ascii_be > ascii_le {
         return Some((StreamEncoding::Utf16Be, 0));
     }
-    if ascii_le != ascii_be && (eof || buf.len() >= 8) {
-        let enc = if ascii_le > ascii_be {
-            StreamEncoding::Utf16Le
-        } else {
-            StreamEncoding::Utf16Be
-        };
-        return Some((enc, 0));
-    }
-    if (eof || buf.len() >= DETECT_MAX_BYTES) && any_le != any_be {
-        let enc = if any_le > any_be {
-            StreamEncoding::Utf16Le
-        } else {
-            StreamEncoding::Utf16Be
-        };
-        return Some((enc, 0));
+    if eof || buf.len() >= DETECT_MAX_BYTES {
+        if ascii_le != ascii_be {
+            let enc = if ascii_le > ascii_be {
+                StreamEncoding::Utf16Le
+            } else {
+                StreamEncoding::Utf16Be
+            };
+            return Some((enc, 0));
+        }
+        if any_le != any_be {
+            let enc = if any_le > any_be {
+                StreamEncoding::Utf16Le
+            } else {
+                StreamEncoding::Utf16Be
+            };
+            return Some((enc, 0));
+        }
     }
 
     if !eof {
@@ -712,13 +714,21 @@ fn measure_token_span_deltas(before: &str, after: &str) -> (EncodingCorruptionCo
             None => (b_toks.len(), a_toks.len()),
         };
 
-        let b_seg = b_toks[b_pos..b_end].concat();
-        let a_seg = a_toks[a_pos..a_end].concat();
-        let b_counts = measure_encoding_corruption(&b_seg);
-        let a_pass1 = scan_single_mojibake(&a_seg);
-        let a_counts = counts_from_scan(&a_seg, &a_pass1);
-        added.add_assign(a_counts.saturating_delta(b_counts));
-        corrupted_prior += count_corrupted_prior_chars(&b_seg, &a_seg, &a_pass1);
+        let b_span = &b_toks[b_pos..b_end];
+        let a_span = &a_toks[a_pos..a_end];
+        let paired = b_span.len().min(a_span.len());
+        for (&bt, &at) in b_span.iter().take(paired).zip(a_span.iter().take(paired)) {
+            let b_counts = measure_encoding_corruption(bt);
+            let a_pass1 = scan_single_mojibake(at);
+            let a_counts = counts_from_scan(at, &a_pass1);
+            added.add_assign(a_counts.saturating_delta(b_counts));
+            corrupted_prior += count_corrupted_prior_chars(bt, at, &a_pass1);
+        }
+        if a_span.len() > paired {
+            let extra = a_span[paired..].concat();
+            let a_pass1 = scan_single_mojibake(&extra);
+            added.add_assign(counts_from_scan(&extra, &a_pass1));
+        }
 
         b_pos = b_end;
         a_pos = a_end;
