@@ -11,13 +11,18 @@ use serde::{Deserialize, Serialize};
 use super::{Area, Check, Status};
 
 pub mod cleanup;
+pub mod paths;
 pub mod stale;
 
 pub use cleanup::{
     CleanupLineChange, CleanupReport, FileCleanupPlan, PlannedCleanup, SkippedFinding,
     apply_cleanup, plan_cleanup,
 };
-pub use stale::{AuditTarget, StaleFinding, StaleKind, audit_workspace_files};
+pub use paths::is_confined_regular_file;
+pub use stale::{
+    AuditTarget, AuditedWorkspace, StaleFinding, StaleKind, audit_workspace_files,
+    audit_workspace_with_hashes,
+};
 
 /// One file larger than this, or a chain of them, is worth a look. It is also what Codex reads of a project's
 /// AGENTS.md files unless its config says otherwise.

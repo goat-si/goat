@@ -1,15 +1,16 @@
 //! Safe, approval-gated stale-line cleanup for workspace instruction files.
 //!
-//! Only removes lines explicitly marked `auto_removable` (unambiguous same-file duplicate rules and
-//! standalone lines referencing only missing local paths). Contradictions and mixed-content lines
-//! are never deleted automatically. File rewrites use `goat2_host_kit::durable_fs` atomically.
+//! Removes only lines marked `auto_removable` that do not participate in any contradiction or
+//! cross-file duplicate, enforces workspace root confinement (no symlink traversal), verifies
+//! BLAKE3 content hashes against concurrent edits, and writes atomically via `durable_fs`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::stale::{AuditTarget, StaleFinding, StaleKind, read_regular_text};
+use super::paths::{is_confined_regular_file, read_confined_regular_text};
+use super::stale::{AuditTarget, AuditedWorkspace, StaleFinding, StaleKind};
 
 /// One removed line in a planned or applied cleanup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +95,10 @@ impl CleanupReport {
 }
 
 struct PendingWrite {
+    root: PathBuf,
     path: PathBuf,
+    display: String,
+    expected_hash: String,
     updated_content: String,
 }
 
@@ -104,26 +108,27 @@ pub struct PlannedCleanup {
     writes: Vec<PendingWrite>,
 }
 
-/// Computes a safe, read-only cleanup plan and unified diff preview.
+/// Computes a safe, read-only cleanup plan and unified diff preview against an audited snapshot.
 pub fn plan_cleanup(
     targets: &[AuditTarget],
-    findings: &[StaleFinding],
+    audited: &AuditedWorkspace,
 ) -> Result<PlannedCleanup, String> {
-    let target_by_display: BTreeMap<&str, &Path> = targets
+    let target_by_display: BTreeMap<&str, &AuditTarget> = targets
         .iter()
-        .map(|t| (t.display_path.as_str(), t.path.as_path()))
+        .map(|t| (t.display_path.as_str(), t))
         .collect();
 
+    // Protect every non-auto-removable line AND its referenced partner (contradiction or
+    // cross-file duplicate) so cleanup never deletes half of a human-choice pair.
     let mut protected_lines: BTreeSet<(&str, usize)> = BTreeSet::new();
-    for finding in findings {
+    for finding in &audited.findings {
         if !finding.auto_removable {
             protected_lines.insert((finding.file.as_str(), finding.line));
-        }
-        if finding.kind == StaleKind::Contradiction
-            && let (Some(other_file), Some(other_line)) =
+            if let (Some(other_file), Some(other_line)) =
                 (finding.other_file.as_deref(), finding.other_line)
-        {
-            protected_lines.insert((other_file, other_line));
+            {
+                protected_lines.insert((other_file, other_line));
+            }
         }
     }
 
@@ -131,7 +136,7 @@ pub fn plan_cleanup(
     let mut skipped = Vec::new();
     let mut skipped_seen: BTreeSet<(&str, usize, StaleKind)> = BTreeSet::new();
 
-    for finding in findings {
+    for finding in &audited.findings {
         let is_protected = protected_lines.contains(&(finding.file.as_str(), finding.line));
         if finding.auto_removable
             && !is_protected
@@ -158,12 +163,24 @@ pub fn plan_cleanup(
     let mut total_removed = 0usize;
 
     for (display, line_map) in removals_by_file {
-        let path = target_by_display[display];
-        let Some(content) = read_regular_text(path) else {
+        let target = target_by_display[display];
+        let Some((content, current_hash)) = read_confined_regular_text(&target.root, &target.path)
+        else {
             return Err(format!(
-                "cannot read regular instruction file `{display}` for cleanup"
+                "cannot read confined regular instruction file `{display}` for cleanup"
             ));
         };
+        let Some(audited_hash) = audited.file_hashes.get(display) else {
+            return Err(format!(
+                "missing audit snapshot hash for `{display}`; re-run audit"
+            ));
+        };
+        if &current_hash != audited_hash {
+            return Err(format!(
+                "instruction file `{display}` changed after audit; re-run audit before applying"
+            ));
+        }
+
         let (lines, eol, had_trailing_newline) = split_preserving_eol(&content);
         let mut removed_lines = Vec::new();
         let mut remove_indices = BTreeSet::new();
@@ -204,7 +221,10 @@ pub fn plan_cleanup(
             diff,
         });
         writes.push(PendingWrite {
-            path: path.to_path_buf(),
+            root: target.root.clone(),
+            path: target.path.clone(),
+            display: display.to_owned(),
+            expected_hash: current_hash,
             updated_content,
         });
     }
@@ -220,40 +240,54 @@ pub fn plan_cleanup(
     Ok(PlannedCleanup { report, writes })
 }
 
-/// Applies the safe cleanup plan atomically via `durable_fs`, never modifying skipped findings.
+/// Applies the safe cleanup plan atomically via `durable_fs`, refusing concurrent modifications.
 pub fn apply_cleanup(
     targets: &[AuditTarget],
-    findings: &[StaleFinding],
+    audited: &AuditedWorkspace,
 ) -> Result<CleanupReport, String> {
-    let mut plan = plan_cleanup(targets, findings)?;
+    let mut plan = plan_cleanup(targets, audited)?;
     for write in &plan.writes {
-        write_regular_atomic(&write.path, write.updated_content.as_bytes())?;
+        write_confined_atomic(write)?;
     }
     plan.report.applied = true;
     plan.report.dry_run = false;
     Ok(plan.report)
 }
 
-fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("failed to inspect {}: {e}", path.display()))?;
-    if !meta.file_type().is_file() {
+fn write_confined_atomic(write: &PendingWrite) -> Result<(), String> {
+    if !is_confined_regular_file(&write.root, &write.path) {
         return Err(format!(
-            "refusing to overwrite non-regular file {}",
-            path.display()
+            "refusing to overwrite unconfined or non-regular file `{}`",
+            write.display
         ));
     }
+    let Some((_, current_hash)) = read_confined_regular_text(&write.root, &write.path) else {
+        return Err(format!(
+            "cannot verify `{}` before atomic write",
+            write.display
+        ));
+    };
+    if current_hash != write.expected_hash {
+        return Err(format!(
+            "instruction file `{}` changed concurrently; aborting write",
+            write.display
+        ));
+    }
+    let meta = std::fs::symlink_metadata(&write.path)
+        .map_err(|e| format!("failed to inspect `{}`: {e}", write.display))?;
+    let bytes = write.updated_content.as_bytes();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = meta.permissions().mode() & 0o777;
-        goat2_host_kit::durable_fs::write_file_atomic_with_mode(path, bytes, mode)
-            .map_err(|e| format!("failed to atomically write {}: {e}", path.display()))
+        goat2_host_kit::durable_fs::write_file_atomic_with_mode(&write.path, bytes, mode)
+            .map_err(|e| format!("failed to atomically write `{}`: {e}", write.display))
     }
     #[cfg(not(unix))]
     {
-        goat2_host_kit::durable_fs::write_file_atomic(path, bytes)
-            .map_err(|e| format!("failed to atomically write {}: {e}", path.display()))
+        let _ = meta;
+        goat2_host_kit::durable_fs::write_file_atomic(&write.path, bytes)
+            .map_err(|e| format!("failed to atomically write `{}`: {e}", write.display))
     }
 }
 
@@ -268,11 +302,11 @@ fn skip_reason(finding: &StaleFinding, is_protected: bool) -> String {
                 .to_owned()
         }
         StaleKind::MissingPath if is_protected && finding.auto_removable => {
-            "Line participates in a contradiction; resolve it explicitly before removing."
+            "Line participates in a contradiction or cross-file duplicate; resolve explicitly."
                 .to_owned()
         }
         StaleKind::MissingPath => {
-            "Line also references valid content or structural markdown; edit manually.".to_owned()
+            "Line also carries valid content or structural markdown; edit manually.".to_owned()
         }
     }
 }
@@ -335,12 +369,13 @@ fn render_unified_diff(display: &str, lines: &[&str], removed: &BTreeSet<usize>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doctor::prompt_audit::stale::audit_workspace_files;
+    use crate::doctor::prompt_audit::stale::audit_workspace_with_hashes;
 
     #[test]
     fn dry_run_and_apply_remove_only_unambiguous_stale_lines_and_preserve_contradictions() {
         let dir = tempfile::tempdir().unwrap();
-        let agents_path = dir.path().join("AGENTS.md");
+        let root = dir.path().canonicalize().unwrap();
+        let agents_path = root.join("AGENTS.md");
         let original = "# Rules\n\
             - Run `scripts/check-old.sh` before every commit.\n\
             - Always squash merge.\n\
@@ -350,12 +385,13 @@ mod tests {
         std::fs::write(&agents_path, original).unwrap();
 
         let targets = vec![AuditTarget {
+            root: root.clone(),
             path: agents_path.clone(),
             display_path: "AGENTS.md".to_owned(),
         }];
-        let findings = audit_workspace_files(dir.path(), Some(dir.path()), &targets);
+        let audited = audit_workspace_with_hashes(&root, Some(&root), &targets);
 
-        let dry = plan_cleanup(&targets, &findings).unwrap();
+        let dry = plan_cleanup(&targets, &audited).unwrap();
         assert!(dry.report.dry_run);
         assert!(!dry.report.applied);
         assert_eq!(dry.report.files_modified, 1);
@@ -364,7 +400,7 @@ mod tests {
         assert_eq!(dry.report.skipped[0].kind, StaleKind::Contradiction);
         assert_eq!(std::fs::read_to_string(&agents_path).unwrap(), original);
 
-        let applied = apply_cleanup(&targets, &findings).unwrap();
+        let applied = apply_cleanup(&targets, &audited).unwrap();
         assert!(applied.applied);
         assert!(!applied.dry_run);
         assert_eq!(applied.files_modified, 1);
@@ -380,31 +416,63 @@ mod tests {
     }
 
     #[test]
-    fn apply_preserves_mixed_line_with_valid_existing_file_and_crlf() {
+    fn protects_mixed_lines_cross_file_first_copy_and_detects_concurrent_edits() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
-        std::fs::write(dir.path().join("docs/real.md"), "# Real\n").unwrap();
-        let agents_path = dir.path().join("AGENTS.md");
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/real.md"), "# Real\n").unwrap();
+        let agents_path = root.join("AGENTS.md");
+        let claude_path = root.join("CLAUDE.md");
         std::fs::write(
             &agents_path,
-            "# Rules\r\n- Compare docs/real.md with docs/missing.md.\r\n- Read docs/old.md.\r\n",
+            "# Rules\r\n- Compare docs/real.md with docs/missing.md.\r\n- Keep crates/foo/bar.rs updated.\r\n- Read docs/old.md.\r\n",
         )
         .unwrap();
+        std::fs::write(&claude_path, "- Keep crates/foo/bar.rs updated.\r\n").unwrap();
 
-        let targets = vec![AuditTarget {
-            path: agents_path.clone(),
-            display_path: "AGENTS.md".to_owned(),
-        }];
-        let findings = audit_workspace_files(dir.path(), Some(dir.path()), &targets);
-        let applied = apply_cleanup(&targets, &findings).unwrap();
+        let targets = vec![
+            AuditTarget {
+                root: root.clone(),
+                path: agents_path.clone(),
+                display_path: "AGENTS.md".to_owned(),
+            },
+            AuditTarget {
+                root: root.clone(),
+                path: claude_path.clone(),
+                display_path: "CLAUDE.md".to_owned(),
+            },
+        ];
+        let audited = audit_workspace_with_hashes(&root, Some(&root), &targets);
 
+        // Concurrent modification is refused instead of overwriting.
+        std::fs::write(&agents_path, "# Modified concurrently\r\n").unwrap();
+        assert!(apply_cleanup(&targets, &audited).is_err());
+
+        // Restore and verify cross-file first copy and mixed line both survive cleanup.
+        std::fs::write(
+            &agents_path,
+            "# Rules\r\n- Compare docs/real.md with docs/missing.md.\r\n- Keep crates/foo/bar.rs updated.\r\n- Read docs/old.md.\r\n",
+        )
+        .unwrap();
+        let applied = apply_cleanup(&targets, &audited).unwrap();
         assert_eq!(applied.lines_removed, 1);
-        assert_eq!(applied.skipped.len(), 1);
-        assert_eq!(applied.skipped[0].line, 2);
-        let after = std::fs::read_to_string(&agents_path).unwrap();
         assert_eq!(
-            after,
-            "# Rules\r\n- Compare docs/real.md with docs/missing.md.\r\n"
+            std::fs::read_to_string(&agents_path).unwrap(),
+            "# Rules\r\n- Compare docs/real.md with docs/missing.md.\r\n- Keep crates/foo/bar.rs updated.\r\n"
         );
+        assert_eq!(
+            std::fs::read_to_string(&claude_path).unwrap(),
+            "- Keep crates/foo/bar.rs updated.\r\n"
+        );
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let outside_claude = outside.path().join("CLAUDE.md");
+            std::fs::write(&outside_claude, "- Read docs/old.md.\n").unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join(".claude")).unwrap();
+            let linked = root.join(".claude/CLAUDE.md");
+            assert!(!is_confined_regular_file(&root, &linked));
+        }
     }
 }

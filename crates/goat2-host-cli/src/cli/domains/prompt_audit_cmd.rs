@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use goat2_contracts::{GlobalSkillEntry, SkillSource};
 use goat2_host_diagnostics::doctor::prompt_audit::{
     AuditTarget, CleanupReport, GoatPrompt, InstructionFile, PromptFootprint, Provider, Skill,
-    apply_cleanup, audit_workspace_files, plan_cleanup,
+    apply_cleanup, audit_workspace_with_hashes, is_confined_regular_file, plan_cleanup,
 };
 use goat2_host_diagnostics::doctor::{Report, Status};
 use goat2_host_skills::{GlobalSkills, SkillListOptions};
@@ -138,25 +138,25 @@ fn run_prompt_audit(
     let project_dirs = places.project();
     let project_root = project_dirs.first().copied();
     let (mut files, mut targets) = discover_files(places, &project_dirs, project_root);
-    let mut stale_findings = audit_workspace_files(&places.cwd, project_root, &targets);
+    let mut audited = audit_workspace_with_hashes(&places.cwd, project_root, &targets);
 
     let cleanup = match mode {
         PromptAuditRunMode::Audit => None,
-        PromptAuditRunMode::DryRun => Some(plan_cleanup(&targets, &stale_findings)?.report),
+        PromptAuditRunMode::DryRun => Some(plan_cleanup(&targets, &audited)?.report),
         PromptAuditRunMode::Apply => {
-            let applied = apply_cleanup(&targets, &stale_findings)?;
+            let applied = apply_cleanup(&targets, &audited)?;
             if applied.files_modified > 0 {
                 let refreshed = discover_files(places, &project_dirs, project_root);
                 files = refreshed.0;
                 targets = refreshed.1;
-                stale_findings = audit_workspace_files(&places.cwd, project_root, &targets);
+                audited = audit_workspace_with_hashes(&places.cwd, project_root, &targets);
             }
             Some(applied)
         }
     };
 
     let prompt = PromptFootprint::new(shown(&places.cwd), &goat, files, skills, skills_off)
-        .with_stale_findings(stale_findings);
+        .with_stale_findings(audited.findings);
     let version = goat2_host_kit::build_info::version();
     let report = Report::new(version, shown(&places.data_dir), prompt.checks());
     Ok(PromptAuditPayload {
@@ -250,9 +250,17 @@ fn discover_files(
                     path: shown(&path),
                     bytes,
                 });
-                if in_project && seen_targets.insert(canonical.unwrap_or_else(|| path.clone())) {
+                let confining_root = project_root.unwrap_or(&places.cwd);
+                if in_project
+                    && is_confined_regular_file(confining_root, &path)
+                    && seen_targets.insert(canonical.unwrap_or_else(|| path.clone()))
+                {
                     let display_path = relative_display(&path, project_root, &places.cwd);
-                    targets.push(AuditTarget { path, display_path });
+                    targets.push(AuditTarget {
+                        root: confining_root.to_path_buf(),
+                        path,
+                        display_path,
+                    });
                 }
             }
         };
@@ -345,6 +353,23 @@ mod tests {
         assert!(human_out.contains("Contradicts line 3"), "{human_out}");
         assert!(human_out.contains("Duplicate rule line"), "{human_out}");
         assert!(!human_out.contains("No problems found."), "{human_out}");
+
+        // Ordinary audit never prints arbitrary instruction content in contradiction/duplicate notes.
+        let secret_dir = tempfile::tempdir().unwrap();
+        let secret_places = make_places(secret_dir.path());
+        std::fs::write(
+            secret_places.cwd.join("AGENTS.md"),
+            "- Always pass hunter2.\n- Never pass hunter2.\n- Always pass hunter2.\n",
+        )
+        .unwrap();
+        let secret_audit = run_prompt_audit(&secret_places, PromptAuditRunMode::Audit).unwrap();
+        let secret_outcome = outcome_of(secret_audit.report.health, &secret_audit);
+        let secret_json = format_outcome(&secret_outcome, Some(&cmd), true).stdout;
+        let secret_human = format_outcome(&secret_outcome, Some(&cmd), false).stdout;
+        assert!(
+            !secret_json.contains("hunter2") && !secret_human.contains("hunter2"),
+            "ordinary audit leaked instruction content: {secret_json}\n{secret_human}"
+        );
 
         // Dry-run previews diff without modifying file.
         let dry = run_prompt_audit(&places, PromptAuditRunMode::DryRun).unwrap();

@@ -2,129 +2,43 @@
 //! `CLAUDE.md`, `GEMINI.md`, and overrides).
 //!
 //! Runs on files of any size, skips fenced code blocks, and flags missing relative local paths,
-//! duplicate directive lines, and obvious contradictory directive pairs without modifying files.
+//! duplicate directive lines, and obvious contradictory directive pairs without leaking instruction
+//! body content or modifying files.
 
-use std::collections::{BTreeSet, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Instruction files larger than this are skipped by content scanning to keep audits bounded.
-const MAX_SCAN_BYTES: u64 = 2 * 1024 * 1024;
+use super::paths::{extract_path_candidates, path_exists_in_workspace, read_confined_regular_text};
+
 /// Minimum normalized length for duplicate-line detection to avoid boilerplate false positives.
 const MIN_DUPLICATE_CHARS: usize = 12;
-/// Maximum snippet characters included in a finding's detail string.
-const MAX_SNIPPET_CHARS: usize = 80;
 
-const FILE_EXTENSIONS: &[&str] = &[
-    "sh",
-    "bash",
-    "zsh",
-    "fish",
-    "ps1",
-    "bat",
-    "cmd",
-    "md",
-    "mdx",
-    "txt",
-    "rst",
-    "rs",
-    "ts",
-    "tsx",
-    "js",
-    "jsx",
-    "mjs",
-    "cjs",
-    "py",
-    "rb",
-    "go",
-    "java",
-    "kt",
-    "kts",
-    "swift",
-    "c",
-    "cc",
-    "cpp",
-    "h",
-    "hpp",
-    "json",
-    "jsonc",
-    "toml",
-    "yaml",
-    "yml",
-    "xml",
-    "html",
-    "css",
-    "scss",
-    "sql",
-    "lock",
-    "cfg",
-    "conf",
-    "ini",
-    "proto",
-    "graphql",
-    "mk",
-    "gradle",
-    "plist",
-    "dockerfile",
+const NEGATIVE_PREFIXES: &[(&str, &str, &str)] = &[
+    ("do not ", "", "do not"),
+    ("don't ", "", "don't"),
+    ("must not ", "", "must not"),
+    ("mustn't ", "", "mustn't"),
+    ("should not ", "", "should not"),
+    ("shouldn't ", "", "shouldn't"),
+    ("never ", "", "never"),
+    ("avoid using ", "use ", "avoid using"),
+    ("avoid ", "", "avoid"),
+    ("forbid ", "", "forbid"),
+    ("disallow ", "allow ", "disallow"),
+    ("disable ", "enable ", "disable"),
 ];
 
-const WORKSPACE_PREFIXES: &[&str] = &[
-    "scripts/",
-    "docs/",
-    "crates/",
-    "apps/",
-    "packages/",
-    "src/",
-    "tests/",
-    "bin/",
-    "tools/",
-    "config/",
-    ".github/",
-    ".agents/",
-    ".claude/",
-    ".codex/",
-];
-
-const EXTENSIONLESS_NAMES: &[&str] = &[
-    "Makefile",
-    "Dockerfile",
-    "Justfile",
-    "Procfile",
-    "LICENSE",
-    "README",
-];
-
-const DOMAIN_TLDS: &[&str] = &[
-    "com", "org", "net", "io", "dev", "ai", "co", "app", "edu", "gov", "gg", "me", "xyz",
-];
-
-const IGNORED_PATH_ROOTS: &[&str] = &["target/", "node_modules/", ".git/"];
-
-const NEGATIVE_PREFIXES: &[(&str, &str)] = &[
-    ("do not ", ""),
-    ("don't ", ""),
-    ("must not ", ""),
-    ("mustn't ", ""),
-    ("should not ", ""),
-    ("shouldn't ", ""),
-    ("never ", ""),
-    ("avoid using ", "use "),
-    ("avoid ", ""),
-    ("forbid ", ""),
-    ("disallow ", "allow "),
-    ("disable ", "enable "),
-];
-
-const POSITIVE_PREFIXES: &[(&str, &str)] = &[
-    ("always ", ""),
-    ("must ", ""),
-    ("should ", ""),
-    ("prefer ", ""),
-    ("only use ", "use "),
-    ("use ", "use "),
-    ("allow ", "allow "),
-    ("enable ", "enable "),
+const POSITIVE_PREFIXES: &[(&str, &str, &str)] = &[
+    ("always ", "", "always"),
+    ("must ", "", "must"),
+    ("should ", "", "should"),
+    ("prefer ", "", "prefer"),
+    ("only use ", "use ", "only use"),
+    ("use ", "use ", "use"),
+    ("allow ", "allow ", "allow"),
+    ("enable ", "enable ", "enable"),
 ];
 
 /// Category of stale-line finding in a workspace instruction file.
@@ -157,6 +71,8 @@ impl StaleKind {
 /// One workspace instruction file selected for content auditing and optional cleanup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditTarget {
+    /// Confining workspace/project root that `path` must remain strictly within.
+    pub root: PathBuf,
     pub path: PathBuf,
     pub display_path: String,
 }
@@ -180,6 +96,13 @@ pub struct StaleFinding {
     pub auto_removable: bool,
 }
 
+/// Stale findings paired with per-file content hashes so cleanup detects concurrent edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditedWorkspace {
+    pub findings: Vec<StaleFinding>,
+    pub file_hashes: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Polarity {
     Positive,
@@ -191,23 +114,34 @@ struct DirectiveHit {
     file_idx: usize,
     line: usize,
     polarity: Polarity,
-    clause: String,
+    verb_label: &'static str,
 }
 
-/// Audits workspace instruction files for missing local paths, duplicate rules, and contradictions.
+/// Audits workspace instruction files and returns findings without file hashes.
 pub fn audit_workspace_files(
     cwd: &Path,
     project_root: Option<&Path>,
     targets: &[AuditTarget],
 ) -> Vec<StaleFinding> {
+    audit_workspace_with_hashes(cwd, project_root, targets).findings
+}
+
+/// Audits workspace instruction files and records content hashes for safe TOCTOU-checked cleanup.
+pub fn audit_workspace_with_hashes(
+    cwd: &Path,
+    project_root: Option<&Path>,
+    targets: &[AuditTarget],
+) -> AuditedWorkspace {
     let mut findings = Vec::new();
+    let mut file_hashes = BTreeMap::new();
     let mut seen_rules: HashMap<String, (usize, usize)> = HashMap::new();
     let mut seen_directives: HashMap<String, Vec<DirectiveHit>> = HashMap::new();
 
     for (file_idx, target) in targets.iter().enumerate() {
-        let Some(text) = read_regular_text(&target.path) else {
+        let Some((text, hash)) = read_confined_regular_text(&target.root, &target.path) else {
             continue;
         };
+        file_hashes.insert(target.display_path.clone(), hash);
         let file_dir = target.path.parent().unwrap_or(cwd);
         let mut fence: Option<(char, usize)> = None;
 
@@ -291,16 +225,10 @@ pub fn audit_workspace_files(
         }
     }
 
-    findings
-}
-
-/// Reads a bounded regular UTF-8 file; refuses symlinks, FIFOs, directories, and oversized files.
-pub(crate) fn read_regular_text(path: &Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_SCAN_BYTES {
-        return None;
+    AuditedWorkspace {
+        findings,
+        file_hashes,
     }
-    std::fs::read_to_string(path).ok()
 }
 
 fn update_fence(line: &str, fence: &mut Option<(char, usize)>) -> bool {
@@ -373,7 +301,13 @@ fn check_missing_paths(
             missing.push(candidate);
         }
     }
-    let removable = !has_existing && !is_heading(trimmed) && !is_table_row(trimmed);
+    if missing.is_empty() {
+        return;
+    }
+    let removable = !has_existing
+        && !is_heading(trimmed)
+        && !is_table_row(trimmed)
+        && is_single_stale_rule_line(trimmed, &missing);
     for path in missing {
         findings.push(StaleFinding {
             file: display_path.to_owned(),
@@ -389,210 +323,52 @@ fn check_missing_paths(
     }
 }
 
-fn path_exists_in_workspace(
-    rel: &str,
-    file_dir: &Path,
-    cwd: &Path,
-    project_root: Option<&Path>,
-) -> bool {
-    let rel_path = Path::new(rel);
-    if file_dir.join(rel_path).exists() || cwd.join(rel_path).exists() {
-        return true;
+/// Returns true only when the line is a single clause/sentence whose actionable content is tied
+/// solely to the missing path(s), never a compound rule mixing a valid directive with a stale path.
+fn is_single_stale_rule_line(trimmed: &str, missing: &[String]) -> bool {
+    let body = strip_list_prefix(trimmed);
+    let masked = mask_inline_code(body);
+    if masked.contains(';') || has_multiple_sentences(&masked) {
+        return false;
     }
-    project_root.is_some_and(|root| root.join(rel_path).exists())
+    for sep in [", ", " and ", " && ", " or ", " || "] {
+        if body.contains(sep) {
+            let has_unrelated_clause = body.split(sep).any(|part| {
+                let words = part.split_whitespace().count();
+                let mentions_missing = missing.iter().any(|p| part.contains(p.as_str()));
+                words >= 3 && !mentions_missing
+            });
+            if has_unrelated_clause {
+                return false;
+            }
+        }
+    }
+    true
 }
 
-fn extract_path_candidates(line: &str) -> Vec<String> {
-    let mut raw_tokens = Vec::new();
-    let mut outside_code = String::with_capacity(line.len());
-
-    let mut rest = line;
-    while let Some(start) = rest.find('`') {
-        outside_code.push_str(&rest[..start]);
-        outside_code.push(' ');
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('`') else {
-            outside_code.push_str(after);
-            rest = "";
-            break;
-        };
-        let span = &after[..end];
-        for token in span.split_whitespace() {
-            raw_tokens.push(token.to_owned());
+fn mask_inline_code(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_code = false;
+    for ch in line.chars() {
+        if ch == '`' {
+            in_code = !in_code;
+            out.push(' ');
+        } else if !in_code {
+            out.push(ch);
         }
-        rest = &after[end + 1..];
     }
-    outside_code.push_str(rest);
+    out
+}
 
-    // Extract markdown link targets `[text](target)` before tokenizing plain prose.
-    let mut plain = String::with_capacity(outside_code.len());
-    let mut cursor = outside_code.as_str();
-    while let Some(mid) = cursor.find("](") {
-        plain.push_str(&cursor[..mid]);
-        plain.push(' ');
-        let after = &cursor[mid + 2..];
-        let Some(close) = after.find(')') else {
-            plain.push_str(after);
-            cursor = "";
-            break;
-        };
-        let target = after[..close].trim().trim_matches(|c| c == '<' || c == '>');
-        if let Some(first) = target.split_whitespace().next() {
-            raw_tokens.push(first.to_owned());
-        }
-        cursor = &after[close + 1..];
-    }
-    plain.push_str(cursor);
-
-    for token in plain.split_whitespace() {
-        raw_tokens.push(token.to_owned());
-    }
-
-    let mut unique = BTreeSet::new();
-    let mut ordered = Vec::new();
-    for raw in raw_tokens {
-        if let Some(candidate) = normalize_local_path_candidate(&raw)
-            && unique.insert(candidate.clone())
+fn has_multiple_sentences(masked: &str) -> bool {
+    for sep in [". ", "! ", "? "] {
+        if let Some((_, after)) = masked.split_once(sep)
+            && !after.trim().is_empty()
         {
-            ordered.push(candidate);
+            return true;
         }
     }
-    ordered
-}
-
-fn normalize_local_path_candidate(raw: &str) -> Option<String> {
-    let stripped = raw.trim_matches(|c: char| {
-        matches!(
-            c,
-            '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\'' | '`'
-        )
-    });
-    let stripped = stripped.trim_end_matches(['.', ':']);
-    if stripped.is_empty() {
-        return None;
-    }
-
-    // Reject URLs, schemes, scoped packages, email/git refs, flags, and absolute/home paths.
-    let lower = stripped.to_ascii_lowercase();
-    if lower.contains("://")
-        || lower.starts_with("http:")
-        || lower.starts_with("https:")
-        || lower.starts_with("mailto:")
-        || lower.starts_with("www.")
-        || stripped.starts_with('-')
-        || stripped.starts_with('/')
-        || stripped.starts_with('\\')
-        || stripped.starts_with('~')
-        || stripped.contains('@')
-    {
-        return None;
-    }
-
-    // Strip markdown anchor (`#...`) and optional `:line[:col]` suffix.
-    let no_anchor = stripped.split('#').next().unwrap_or(stripped);
-    let no_line = strip_line_col_suffix(no_anchor);
-    if no_line.is_empty() {
-        return None;
-    }
-
-    // Reject globs, template placeholders, shell variables, ellipses, and Windows drive paths.
-    if no_line.contains("...")
-        || no_line.contains(':')
-        || no_line.chars().any(|c| {
-            matches!(
-                c,
-                '<' | '>' | '{' | '}' | '$' | '*' | '?' | '[' | ']' | '|' | '~' | '%' | '\\'
-            )
-        })
-    {
-        return None;
-    }
-
-    let explicit_dot_slash = no_line.starts_with("./");
-    let rel = no_line.strip_prefix("./").unwrap_or(no_line);
-    if rel.is_empty()
-        || (!explicit_dot_slash && !rel.contains('/'))
-        || rel.contains("//")
-        || rel.ends_with('/')
-        || !rel
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
-    {
-        return None;
-    }
-
-    // Skip parent traversal and generated build/cache roots.
-    if Path::new(rel).components().any(|c| {
-        matches!(
-            c,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        )
-    }) {
-        return None;
-    }
-    if IGNORED_PATH_ROOTS.iter().any(|root| rel.starts_with(root)) {
-        return None;
-    }
-
-    // Reject schemeless URLs like `github.com/org/repo/file.rs`.
-    let first_seg = rel.split('/').next().unwrap_or_default();
-    if looks_like_domain(first_seg) {
-        return None;
-    }
-
-    let file_name = rel.rsplit('/').next().unwrap_or_default();
-    if file_name.is_empty() || file_name == "." || file_name == ".." {
-        return None;
-    }
-
-    let has_known_ext = has_recognized_extension(file_name);
-    let is_known_workspace_file = WORKSPACE_PREFIXES.iter().any(|p| rel.starts_with(p))
-        && (has_known_ext || EXTENSIONLESS_NAMES.contains(&file_name));
-
-    if explicit_dot_slash || has_known_ext || is_known_workspace_file {
-        Some(rel.to_owned())
-    } else {
-        None
-    }
-}
-
-fn strip_line_col_suffix(s: &str) -> &str {
-    let mut cur = s;
-    for _ in 0..2 {
-        let Some((prefix, tail)) = cur.rsplit_once(':') else {
-            break;
-        };
-        if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
-            cur = prefix;
-        } else {
-            break;
-        }
-    }
-    cur
-}
-
-fn looks_like_domain(seg: &str) -> bool {
-    if seg.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    let Some((_, tld)) = seg.rsplit_once('.') else {
-        return false;
-    };
-    DOMAIN_TLDS
-        .iter()
-        .any(|known| tld.eq_ignore_ascii_case(known))
-}
-
-fn has_recognized_extension(file_name: &str) -> bool {
-    let Some((stem, ext)) = file_name.rsplit_once('.') else {
-        return false;
-    };
-    if stem.is_empty() || !ext.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    FILE_EXTENSIONS
-        .iter()
-        .any(|known| ext.eq_ignore_ascii_case(known))
+    false
 }
 
 fn strip_list_prefix(trimmed: &str) -> &str {
@@ -623,9 +399,10 @@ fn strip_list_prefix(trimmed: &str) -> &str {
     s
 }
 
-fn collapse_normalized(input: &str) -> String {
-    let cleaned: String = input.chars().filter(|&c| c != '`' && c != '*').collect();
-    let collapsed = cleaned
+/// Normalizes whitespace, casing, and trailing sentence punctuation while preserving syntax tokens
+/// such as `*` globs and inline backticks so distinct rules cannot collide.
+fn collapse_lossless(input: &str) -> String {
+    let collapsed = input
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -638,7 +415,7 @@ fn collapse_normalized(input: &str) -> String {
 
 fn normalize_rule_line(trimmed: &str) -> Option<String> {
     let body = strip_list_prefix(trimmed);
-    let norm = collapse_normalized(body);
+    let norm = collapse_lossless(body);
     let word_count = norm.split_whitespace().count();
     if norm.chars().count() < MIN_DUPLICATE_CHARS || word_count < 2 {
         return None;
@@ -657,14 +434,17 @@ fn check_contradictions(
     let body = strip_list_prefix(trimmed);
     for raw_clause in body.split(';') {
         let raw_clause = raw_clause.trim();
-        let Some((polarity, subject)) = parse_directive_clause(raw_clause) else {
+        let Some((polarity, verb_label, subject)) = parse_directive_clause(raw_clause) else {
             continue;
         };
-        let clause_snippet = truncate_snippet(raw_clause);
         let hits = seen.entry(subject).or_default();
-        if let Some(earlier) = hits.iter().find(|hit| {
+        let mut reported_opposing: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for earlier in hits.iter().filter(|hit| {
             hit.polarity != polarity && (hit.file_idx != file_idx || hit.line != line_no)
         }) {
+            if !reported_opposing.insert((earlier.file_idx, earlier.line)) {
+                continue;
+            }
             let other_file = targets[earlier.file_idx].display_path.clone();
             let location = if earlier.file_idx == file_idx {
                 format!("line {}", earlier.line)
@@ -676,8 +456,8 @@ fn check_contradictions(
                 line: line_no,
                 kind: StaleKind::Contradiction,
                 detail: format!(
-                    "Contradicts {location}: '{}' vs '{}'.",
-                    earlier.clause, clause_snippet
+                    "Contradicts {location} ('{}' vs '{}' on the same rule).",
+                    earlier.verb_label, verb_label
                 ),
                 suggested_fix: format!(
                     "Resolve the contradiction between {location} and line {line_no} explicitly; auto-cleanup will not delete either line."
@@ -692,24 +472,25 @@ fn check_contradictions(
             file_idx,
             line: line_no,
             polarity,
-            clause: clause_snippet,
+            verb_label,
         });
     }
 }
 
-fn parse_directive_clause(raw_clause: &str) -> Option<(Polarity, String)> {
-    let norm = collapse_normalized(raw_clause);
+fn parse_directive_clause(raw_clause: &str) -> Option<(Polarity, &'static str, String)> {
+    let norm = collapse_lossless(raw_clause);
     if norm.len() < 6 {
         return None;
     }
-    for &(prefix, canonical_verb) in NEGATIVE_PREFIXES {
+    let norm = norm.replace("**", "");
+    for &(prefix, canonical_verb, verb_label) in NEGATIVE_PREFIXES {
         if let Some(rest) = norm.strip_prefix(prefix) {
-            return canonical_subject(Polarity::Negative, canonical_verb, rest);
+            return canonical_subject(Polarity::Negative, verb_label, canonical_verb, rest);
         }
     }
-    for &(prefix, canonical_verb) in POSITIVE_PREFIXES {
+    for &(prefix, canonical_verb, verb_label) in POSITIVE_PREFIXES {
         if let Some(rest) = norm.strip_prefix(prefix) {
-            return canonical_subject(Polarity::Positive, canonical_verb, rest);
+            return canonical_subject(Polarity::Positive, verb_label, canonical_verb, rest);
         }
     }
     None
@@ -717,9 +498,10 @@ fn parse_directive_clause(raw_clause: &str) -> Option<(Polarity, String)> {
 
 fn canonical_subject(
     polarity: Polarity,
+    verb_label: &'static str,
     canonical_verb: &str,
     rest: &str,
-) -> Option<(Polarity, String)> {
+) -> Option<(Polarity, &'static str, String)> {
     let rest = rest.trim();
     if rest.chars().count() < 4 {
         return None;
@@ -732,19 +514,7 @@ fn canonical_subject(
     } else {
         format!("{canonical_verb}{rest}")
     };
-    Some((polarity, subject))
-}
-
-fn truncate_snippet(raw: &str) -> String {
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim_end_matches('.');
-    if trimmed.chars().count() <= MAX_SNIPPET_CHARS {
-        trimmed.to_owned()
-    } else {
-        let mut out: String = trimmed.chars().take(MAX_SNIPPET_CHARS - 1).collect();
-        out.push('…');
-        out
-    }
+    Some((polarity, verb_label, subject))
 }
 
 #[cfg(test)]
@@ -752,12 +522,14 @@ mod tests {
     use super::*;
 
     fn target(dir: &Path, rel: &str, content: &str) -> AuditTarget {
-        let path = dir.join(rel);
+        let root = dir.canonicalize().unwrap();
+        let path = root.join(rel);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(&path, content).unwrap();
         AuditTarget {
+            root,
             path,
             display_path: rel.to_owned(),
         }
@@ -807,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn avoids_false_positives_on_urls_globs_placeholders_fences_and_existing_files() {
+    fn avoids_false_positives_and_lossy_collisions() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
         std::fs::write(dir.path().join("scripts/real.sh"), "#!/bin/sh\n").unwrap();
@@ -822,12 +594,12 @@ mod tests {
              - See https://example.com/docs/missing.md and github.com/org/repo/blob/main/a.rs.\n\
              - Keep `docs/<topic>.md`, `crates/*/Cargo.toml`, and `src/{a,b}.rs` tidy.\n\
              - Support iOS/Android and Light/Dark themes across P0/P1 reviews.\n\
-             - Use `scripts/real.sh` for checks.\n\
+             - Never match *.rs files here.\n\
+             - Never match .rs files here.\n\
              ```md\n\
              - Run `scripts/fictional-example.sh` here.\n\
              - Always use tabs.\n\
              - Never use tabs.\n\
-             - Run `scripts/fictional-example.sh` here.\n\
              ```\n",
         );
 
@@ -836,29 +608,35 @@ mod tests {
     }
 
     #[test]
-    fn detects_cross_file_duplicates_and_use_contradictions() {
+    fn detects_cross_file_duplicates_all_opposing_directives_and_mixed_lines() {
         let dir = tempfile::tempdir().unwrap();
         let agents = target(
             dir.path(),
             "AGENTS.md",
-            "- Use pnpm for all package installs.\n\
-             - Keep crates/foo/bar.rs updated.\n",
+            "- Always use pnpm for package installs.\n\
+             - Must use pnpm for package installs.\n\
+             - Keep crates/foo/bar.rs updated.\n\
+             - Never force push; also run scripts/old.sh.\n",
         );
         let claude = target(
             dir.path(),
             "CLAUDE.md",
-            "- Do not use pnpm for all package installs.\n\
+            "- Do not use pnpm for package installs.\n\
              - Keep crates/foo/bar.rs updated.\n",
         );
 
         let findings = audit_workspace_files(dir.path(), Some(dir.path()), &[agents, claude]);
 
+        let contradictions: Vec<usize> = findings
+            .iter()
+            .filter(|f| f.file == "CLAUDE.md" && f.kind == StaleKind::Contradiction)
+            .filter_map(|f| f.other_line)
+            .collect();
+        assert_eq!(contradictions, vec![1, 2]);
         assert!(findings.iter().any(|f| {
-            f.file == "CLAUDE.md"
-                && f.line == 1
-                && f.kind == StaleKind::Contradiction
-                && f.other_file.as_deref() == Some("AGENTS.md")
-                && f.other_line == Some(1)
+            f.file == "AGENTS.md"
+                && f.line == 4
+                && f.kind == StaleKind::MissingPath
                 && !f.auto_removable
         }));
         assert!(findings.iter().any(|f| {
