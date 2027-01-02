@@ -383,12 +383,23 @@ it("takes the person into the page by Tab, and by nothing else", () => {
   slot.focus();
   expect(views.tabIn).toHaveBeenCalledExactlyOnceWith("p", true);
   slot.blur();
+  tab();
+  vi.advanceTimersByTime(200);
+  slot.focus();
+  expect(views.tabIn, "long after the key").toHaveBeenCalledTimes(1);
+  slot.blur();
+  // Behind the last element of GOAT, Tab leaves the document and comes back at the slot, which is the first one.
+  tab();
+  vi.advanceTimersByTime(20);
+  slot.focus();
+  expect(views.tabIn).toHaveBeenLastCalledWith("p", false);
+  slot.blur();
   // Out again: on to what comes after the slot, and not back in.
   tab();
   hears({ page: "p", type: "tabOut", backward: false });
   expect(document.activeElement).toBe(slot);
   expect(views.tabOn).toHaveBeenCalledExactlyOnceWith("p", false);
-  expect(views.tabIn).toHaveBeenCalledTimes(1);
+  expect(views.tabIn).toHaveBeenCalledTimes(2);
 });
 
 it("gives the keyboard away as soon as a command of GOAT wants it, and not before", () => {

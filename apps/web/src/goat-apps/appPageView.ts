@@ -13,6 +13,8 @@ const SAY_AGAIN_MS = 300;
 /** How long a command that the person gave from inside the page can take until it moves the focus in GOAT, and how long after
     that the browser can tell that something lies over the page. */
 const OPENS_MS = 1_000;
+/** Behind the last element of GOAT, Tab leaves the document and comes back at the first one a few milliseconds later. */
+const TAB_TAKES_MS = 100;
 const PORT = "goat2:app-page-port";
 const STEPS: ReadonlySet<string> = new Set<AgentStep>(["stepStarts", "stepEnds", "personActs"]);
 
@@ -79,13 +81,14 @@ function watchFocus(slot: HTMLElement, { onTab, onReturn, onLeave }: {
   readonly onLeave: () => void;
 }) {
   let tab: { readonly backward: boolean } | null = null, isOwnMove = false, isComingBack = false, isPress = false, isDismissed = false;
+  let tabEnds: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController(), early = { capture: true, signal: controller.signal };
   window.addEventListener("pointerdown", ({ target }) => { isDismissed = !(target instanceof Element && target.closest(POPUP)); }, early);
   window.addEventListener("keydown", (event) => {
     isDismissed = event.key === "Escape";
-    if (event.key !== "Tab") return;
-    tab = { backward: event.shiftKey };
-    setTimeout(() => { tab = null; }, 0);
+    tab = event.key === "Tab" ? { backward: event.shiftKey } : null;
+    clearTimeout(tabEnds);
+    tabEnds = setTimeout(() => { tab = null; }, TAB_TAKES_MS);
   }, early);
   slot.addEventListener("pointerdown", () => {
     // The slot can have the focus already, as when a notice lies over the page, and hears of no other one.
