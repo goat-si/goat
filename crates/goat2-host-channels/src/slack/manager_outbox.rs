@@ -32,6 +32,13 @@ impl SlackChannelManager {
         if text.is_empty() {
             return Ok(outcomes);
         }
+        if let Err(hold) =
+            crate::unified_runtime::check_channel_egress("slack", connection_id, &key, &text)
+        {
+            return Err(SlackManagerError::EgressSecretHeld(
+                hold.confirmation_prompt,
+            ));
+        }
         let cut = |text: &str| VecDeque::from(chunk_slack_message(text, DEFAULT_SLACK_CHUNK_CHARS));
         let mut chunks = cut(&text);
         let mut held = String::new();
@@ -130,7 +137,18 @@ impl SlackChannelManager {
             };
             // The fence was checked with a fresh timestamp just before this claim, so a lease
             // that expired during an earlier send stops the batch before this row is taken.
-            let delivery = deliver(&entry);
+            let delivery = match crate::unified_runtime::check_channel_egress(
+                "slack",
+                connection_id,
+                &entry.idempotency_key,
+                &entry.text,
+            ) {
+                Ok(()) => deliver(&entry),
+                Err(hold) => SlackDeliveryResult::PermanentError {
+                    code: hold.code.to_owned(),
+                    message: hold.confirmation_prompt,
+                },
+            };
             let outcome_now = clock();
             last_now = Some(outcome_now);
             let updated = match delivery {
@@ -144,6 +162,14 @@ impl SlackChannelManager {
                     message,
                     retry_after_ms,
                 } => {
+                    // Preserve an explicit human approval across transient rate-limit / network retries.
+                    if goat2_host_secrets::has_outbound_secret(entry.text.as_bytes()) {
+                        goat2_host_secrets::grant_approved_egress_once(
+                            "slack",
+                            &format!("{connection_id}/{}", entry.idempotency_key),
+                            entry.text.as_bytes(),
+                        );
+                    }
                     let updated = self.outbox.mark_retryable_failure(
                         &entry.outbox_id,
                         lease_seq,

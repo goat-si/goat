@@ -57,6 +57,57 @@ fn find_listed_by_name_pos(entries: &[ManagedSecretEntry], name: &str) -> Option
 }
 
 impl ManagedSecretsVault {
+    pub(super) fn hydrate_live_fingerprints(&self) {
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let index = match self.read_index() {
+            Ok(index) => index,
+            Err(err) => {
+                tracing::warn!(
+                    kind = err.kind(),
+                    "failed to read vault index while hydrating live egress fingerprints"
+                );
+                return;
+            }
+        };
+        let mut failed_entries = 0usize;
+        for entry in &index.entries {
+            let record = managed_record(entry);
+            if self.core.is_item(&record).unwrap_or(false) {
+                match self.read_item(entry) {
+                    Ok(item) => {
+                        let vals = item.fingerprint_values();
+                        crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                            &self.dir, &entry.id, &vals,
+                        );
+                    }
+                    Err(_) => failed_entries += 1,
+                }
+            } else {
+                match self.core.open_record(&record) {
+                    Ok(Some(raw)) => {
+                        if let Ok(text) = std::str::from_utf8(raw.expose()) {
+                            crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                                &self.dir,
+                                &entry.id,
+                                &[text.trim()],
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => failed_entries += 1,
+                }
+            }
+        }
+        if failed_entries > 0 {
+            tracing::warn!(
+                failed_entries,
+                "some vault entries could not be decrypted while hydrating live egress fingerprints"
+            );
+        } else {
+            crate::outbound_egress_guard::mark_vault_dir_hydrated(&self.dir);
+        }
+    }
+
     pub(super) fn add_held_checked<E>(
         &self,
         held: &records::Held<'_>,
@@ -125,6 +176,19 @@ impl ManagedSecretsVault {
             || self.write_index(&index),
             || self.put_index_back(&before),
         )?;
+        match &content {
+            Content::Value(value) => crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                &self.dir,
+                &entry.id,
+                &[value.as_str().trim()],
+            ),
+            Content::Item(item) => {
+                let vals = item.fingerprint_values();
+                crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                    &self.dir, &entry.id, &vals,
+                );
+            }
+        }
         self.record_change(VaultAuditAction::Created, &entry.id);
         Ok(entry)
     }
@@ -172,48 +236,58 @@ impl ManagedSecretsVault {
             let record = managed_record(entry);
             let unlocked = self.core.unlock_to_write(&held)?;
             let plain;
-            let (format, bytes) = match self.open_entry_sealed(&unlocked, entry)? {
-                SealedEntry::Item(mut item) => {
-                    if item.access == Some(VaultAgentAccessPolicy::NeverShare) {
-                        return Err(AgentVaultError::NeverShared);
+            let (format, bytes, fp_vals): (Format, &[u8], Vec<String>) =
+                match self.open_entry_sealed(&unlocked, entry)? {
+                    SealedEntry::Item(mut item) => {
+                        if item.access == Some(VaultAgentAccessPolicy::NeverShare) {
+                            return Err(AgentVaultError::NeverShared);
+                        }
+                        if !is_read_by_name(&item.kind())
+                            || matches!(item.access, Some(VaultAgentAccessPolicy::Unknown(_)))
+                        {
+                            return Err(VaultError::Refused.into());
+                        }
+                        if !item.name.eq_ignore_ascii_case(&name) {
+                            return Err(VaultError::Storage.into());
+                        }
+                        if mode == AgentSaveMode::Create {
+                            return Err(VaultError::AlreadyExists.into());
+                        }
+                        let saved_for = saved_site(item.domain.as_deref());
+                        if wanted_site.is_some() && wanted_site != saved_for {
+                            return Err(AgentVaultError::OtherSite);
+                        }
+                        before_commit().map_err(AgentVaultError::Aborted)?;
+                        item.replace_value(value)?;
+                        entry.domain.clone_from(&item.domain);
+                        entry.vault = Some(item.summary());
+                        let vals = item
+                            .fingerprint_values()
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect();
+                        plain = item.to_plain()?;
+                        (Format::Item, plain.as_slice(), vals)
                     }
-                    if !is_read_by_name(&item.kind())
-                        || matches!(item.access, Some(VaultAgentAccessPolicy::Unknown(_)))
-                    {
-                        return Err(VaultError::Refused.into());
+                    SealedEntry::RawValue => {
+                        if is_never_shared(entry) {
+                            return Err(AgentVaultError::NeverShared);
+                        }
+                        if mode == AgentSaveMode::Create {
+                            return Err(VaultError::AlreadyExists.into());
+                        }
+                        let saved_for = saved_site(entry.domain.as_deref());
+                        if wanted_site.is_some() && wanted_site != saved_for {
+                            return Err(AgentVaultError::OtherSite);
+                        }
+                        before_commit().map_err(AgentVaultError::Aborted)?;
+                        (
+                            Format::Value,
+                            value.as_str().as_bytes(),
+                            vec![value.as_str().trim().to_owned()],
+                        )
                     }
-                    if !item.name.eq_ignore_ascii_case(&name) {
-                        return Err(VaultError::Storage.into());
-                    }
-                    if mode == AgentSaveMode::Create {
-                        return Err(VaultError::AlreadyExists.into());
-                    }
-                    let saved_for = saved_site(item.domain.as_deref());
-                    if wanted_site.is_some() && wanted_site != saved_for {
-                        return Err(AgentVaultError::OtherSite);
-                    }
-                    before_commit().map_err(AgentVaultError::Aborted)?;
-                    item.replace_value(value)?;
-                    entry.domain.clone_from(&item.domain);
-                    entry.vault = Some(item.summary());
-                    plain = item.to_plain()?;
-                    (Format::Item, plain.as_slice())
-                }
-                SealedEntry::RawValue => {
-                    if is_never_shared(entry) {
-                        return Err(AgentVaultError::NeverShared);
-                    }
-                    if mode == AgentSaveMode::Create {
-                        return Err(VaultError::AlreadyExists.into());
-                    }
-                    let saved_for = saved_site(entry.domain.as_deref());
-                    if wanted_site.is_some() && wanted_site != saved_for {
-                        return Err(AgentVaultError::OtherSite);
-                    }
-                    before_commit().map_err(AgentVaultError::Aborted)?;
-                    (Format::Value, value.as_str().as_bytes())
-                }
-            };
+                };
             entry.rotated_at = Some(goat2_engine_api::rfc3339_ms((self.clock)()));
             let updated = entry.clone();
             unlocked.replace_record(
@@ -223,6 +297,12 @@ impl ManagedSecretsVault {
                 || self.write_index(&index),
                 || self.put_index_back(&before),
             )?;
+            let fp_refs: Vec<&str> = fp_vals.iter().map(String::as_str).collect();
+            crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                &self.dir,
+                &updated.id,
+                &fp_refs,
+            );
             self.record_change(VaultAuditAction::Changed, &updated.id);
             Ok((AgentSaveOutcome::Rotated, updated))
         })
@@ -277,6 +357,7 @@ impl ManagedSecretsVault {
                     "a secret was removed, but an older copy of the vault could still bring it back"
                 );
             }
+            crate::outbound_egress_guard::remove_vault_entry_fingerprint(&self.dir, &removed.id);
             self.record_change(VaultAuditAction::Deleted, &removed.id);
             Ok(removed)
         })

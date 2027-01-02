@@ -311,13 +311,19 @@ impl ManagedSecretsVault {
         if !core.is_locked() && core.has_unfinished_work()? {
             core.finish_work()?;
         }
-        Ok(Self {
+        let vault = Self {
             dir,
             index_path,
             core,
             dir_lock,
             clock,
-        })
+        };
+        if !vault.core.is_locked()
+            && !crate::outbound_egress_guard::is_vault_dir_hydrated(&vault.dir)
+        {
+            vault.hydrate_live_fingerprints();
+        }
+        Ok(vault)
     }
 
     /// Returns the last classified keychain/wallet failure observed on a vault key operation
@@ -390,7 +396,15 @@ impl ManagedSecretsVault {
                     value: SecretPlaintext::new(value.trim()),
                 }
             };
-            return Ok((!named.value.as_str().is_empty()).then_some(named));
+            if !named.value.as_str().is_empty() {
+                crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                    &self.dir,
+                    &named.id,
+                    &[named.value.as_str()],
+                );
+                return Ok(Some(named));
+            }
+            return Ok(None);
         }
         Ok(None)
     }
@@ -444,13 +458,25 @@ impl ManagedSecretsVault {
             if item.access == Some(VaultAgentAccessPolicy::NeverShare) {
                 return Err(VaultError::Refused.into());
             }
+            let vals = item.fingerprint_values();
+            crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                &self.dir, &entry.id, &vals,
+            );
             return Ok(Picked::Item(item));
         }
         if !saved_for_origin(entry.domain.as_deref(), canonical_origin) {
             return Err(ResolveSecretError::OriginMismatch);
         }
         let value = self.core.open_record(&managed_record(entry))?;
-        Ok(Picked::Value(value.ok_or(VaultError::NotFound)?))
+        let value = value.ok_or(VaultError::NotFound)?;
+        if let Ok(text) = std::str::from_utf8(value.expose()) {
+            crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                &self.dir,
+                &entry.id,
+                &[text.trim()],
+            );
+        }
+        Ok(Picked::Value(value))
     }
 
     /// The metadata of every secret that [Self::resolve_for_origin] would give another machine for this site, by the list
@@ -532,12 +558,18 @@ impl ManagedSecretsVault {
     /// Gives no value until [Self::unlock]. The MCP sign-ins, which share the key, go on. Only for a Vault with a
     /// passphrase: nothing could unlock another one before the next start.
     pub fn lock(&self) -> Result<(), VaultError> {
-        self.core.lock()
+        let res = self.core.lock();
+        if res.is_ok() {
+            crate::outbound_egress_guard::clear_vault_dir_fingerprints(&self.dir);
+        }
+        res
     }
 
     /// A wrong passphrase leaves it as it is, and the next one has to wait.
     pub fn unlock(&self, passphrase: HostSecret<String>) -> Result<(), VaultError> {
-        self.core.open_lock(passphrase)
+        self.core.open_lock(passphrase)?;
+        self.hydrate_live_fingerprints();
+        Ok(())
     }
 
     /// The rule the list gives for this name, for display. [Self::agent_access] reads the sealed one.
@@ -705,19 +737,29 @@ impl ManagedSecretsVault {
         let unlocked = self.core.unlock_to_write(held)?;
         let record = managed_record(entry);
         let plain;
-        let (format, bytes) = match self.open_entry_sealed(&unlocked, entry)? {
-            SealedEntry::Item(mut item) => {
-                if (item.kind() == VaultItemKind::Login) != of_login {
-                    return Err(VaultError::Refused);
+        let (format, bytes, fp_vals): (Format, &[u8], Vec<String>) =
+            match self.open_entry_sealed(&unlocked, entry)? {
+                SealedEntry::Item(mut item) => {
+                    if (item.kind() == VaultItemKind::Login) != of_login {
+                        return Err(VaultError::Refused);
+                    }
+                    item.replace_value(value)?;
+                    entry.vault = Some(item.summary());
+                    let vals = item
+                        .fingerprint_values()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                    plain = item.to_plain()?;
+                    (Format::Item, plain.as_slice(), vals)
                 }
-                item.replace_value(value)?;
-                entry.vault = Some(item.summary());
-                plain = item.to_plain()?;
-                (Format::Item, plain.as_slice())
-            }
-            SealedEntry::RawValue if of_login => return Err(VaultError::Refused),
-            SealedEntry::RawValue => (Format::Value, value.as_str().as_bytes()),
-        };
+                SealedEntry::RawValue if of_login => return Err(VaultError::Refused),
+                SealedEntry::RawValue => (
+                    Format::Value,
+                    value.as_str().as_bytes(),
+                    vec![value.as_str().trim().to_owned()],
+                ),
+            };
         entry.rotated_at = Some(goat2_engine_api::rfc3339_ms((self.clock)()));
         let updated = entry.clone();
         unlocked.replace_record(
@@ -727,6 +769,12 @@ impl ManagedSecretsVault {
             || self.write_index(&index),
             || self.put_index_back(&before),
         )?;
+        let fp_refs: Vec<&str> = fp_vals.iter().map(String::as_str).collect();
+        crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+            &self.dir,
+            &updated.id,
+            &fp_refs,
+        );
         self.record_change(VaultAuditAction::Changed, &updated.id);
         Ok(updated)
     }
@@ -756,6 +804,7 @@ impl ManagedSecretsVault {
         index.entries.remove(pos);
         self.write_index(&index)?;
         self.core.count_removal(&held);
+        crate::outbound_egress_guard::remove_vault_entry_fingerprint(&self.dir, &id);
         self.record_change(VaultAuditAction::Deleted, &id);
         Ok(id)
     }

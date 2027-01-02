@@ -9,8 +9,8 @@ use std::path::Path;
 use goat2_contracts::{
     ClientFrame, MCP_ENV_KEY_MAX_LEN, McpSecretInput, McpSecretSlot, McpSecretSource,
     McpServerConfig, McpServerInput, RESERVED_MCP_SERVER_NAME_ERROR,
-    has_control_or_outer_whitespace, is_reserved_mcp_server_name, is_valid_env_key,
-    is_valid_header_name, url_has_raw_userinfo_at, validate_mcp_server_name,
+    has_control_or_outer_whitespace, is_forbidden_mcp_http_header, is_reserved_mcp_server_name,
+    is_valid_env_key, is_valid_header_name, url_has_raw_userinfo_at, validate_mcp_server_name,
 };
 use serde_json::{Map, Value, json};
 
@@ -385,6 +385,17 @@ async fn execute_add_http(
                 scrub_text(
                     &format!(
                         "invalid HTTP header name '{key}': must use 1 to 64 letters, numbers, or hyphens"
+                    ),
+                    &local_secrets,
+                ),
+            );
+        }
+        if is_forbidden_mcp_http_header(key) {
+            return CliOutcome::error(
+                "forbidden_header_name",
+                scrub_text(
+                    &format!(
+                        "HTTP header '{key}' is forbidden for MCP servers (framing, hop-by-hop, proxy, and MCP protocol headers are managed by GOAT)"
                     ),
                     &local_secrets,
                 ),
