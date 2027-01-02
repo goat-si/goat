@@ -97,8 +97,12 @@ browser tab gets its place on the page back and an app does not.
   uninstalled. Only another account empties the list now. In the hosted web, where the addresses go at sign-out too, apps
   are not offered.
 - When the desktop app starts a new host, that host has a new token, the window is drawn again and every page loads again.
-  In a thread the panel then says when something was not saved. On the Apps page nothing says so.
+  The panel of the thread, or the tab on the Apps page, then says when something was not saved. The Apps page loses its tabs
+  with the list of apps, so the tab of an app that lost something comes back once the apps are listed again.
 - In a thread no end is silent. The thread shows that GOAT closed the app, and whether something was not saved.
+- What was not saved is said only to the person it belongs to. Until it was read, it waits over a new host in the store of typed
+  text (`keptText.ts`) and follows the rules of `ownerHandover.ts`. It is hidden while the host has not said who is signed in. A
+  sign-out or another account drops it, so after that nobody hears of the loss.
 
 ### How the host and the window talk
 
