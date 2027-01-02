@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Frame, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
-import { CANVAS, frameOf, goat, install, localApp, NOVEL, openTab, ready, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
+import { CANVAS, frameOf, goat, inViews, install, localApp, NOVEL, openTab, ready, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 const FIRST = "First thread", SECOND = "Second thread";
 const open = { path: "goat_apps.manage", args: { action: "open", args: { appId: CANVAS.id }, clientRequestId: "open-canvas" } };
@@ -281,6 +281,17 @@ for (const [how, goes] of inElectron ? Object.entries(GOES) : []) {
     });
   }
 }
+
+if (inElectron) test("an agent goes on in an app while the window of GOAT is hidden", async ({ page, rig }) => {
+  const { second, layer } = await twoThreads(page, rig, "on screen");
+  await storedDesign(page, rig, second, layer);
+  await rig.desktop!.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]!.hide(); });
+  isOk((await rig.tell(second, [rename(layer, "Nobody looks.")]))[0]);
+  expect(await becomesStored(page, rig, "Nobody looks.")).toBe(true);
+  // Playwright keeps a page running that is frozen for a person. Main slows such a page down too, which can be seen.
+  const isSlow = await rig.desktop!.evaluate(({ webContents }) => webContents.getAllWebContents().filter((each) => each.getURL().includes("/app-page?")).map((each) => each.getBackgroundThrottling()));
+  expect(isSlow).toEqual(inViews ? [false, false] : []);
+});
 
 if (inElectron && process.platform === "darwin") {
   for (const [how, opens] of Object.entries({

@@ -25,6 +25,7 @@ export function withAppPages(browser: PreviewManager, deps: Pick<AppPageViewsDep
     makeView: (options) => new WebContentsView(options),
     manage: (guestOf) => (apps = createPreviewManager({ ...deps.port, fromId: guestOf }, {
       ...(deps.backgroundThrottling === undefined ? {} : { backgroundThrottling: deps.backgroundThrottling }),
+      staysAwake: true,
       // The address of an app is no name on any network, and its session lets nothing else through.
       egress: { dnsCheck: false },
       // Agents may use what lies in a kept partition. Whether they may use this app is asked on the host before each step.

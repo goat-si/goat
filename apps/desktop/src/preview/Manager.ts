@@ -65,6 +65,7 @@ export const createPreviewManager = (
   options?: {
     readonly artifacts?: PreviewArtifactPort;
     readonly backgroundThrottling?: BackgroundThrottlingController;
+    /** Its pages are never frozen or slowed down. Agents reach an app through its page, also while GOAT's window is hidden. */ readonly staysAwake?: boolean;
     readonly popupPreload?: string;
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
     readonly onBeforeUnload?: BeforeUnloadPrompt;
@@ -100,7 +101,7 @@ export const createPreviewManager = (
     store.set(tabId, next);
     store.emitIfCurrent(tabId, next);
   };
-  const idleThrottle = createAgentTabIdleThrottle({ port, store, busy: (tabId) => input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId) });
+  const idleThrottle = createAgentTabIdleThrottle({ port, store, busy: (tabId) => options?.staysAwake === true || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId) });
   const axWarm = new Map<string, ReturnType<typeof setTimeout>>();
   const clearAgentActivity = (tabId: string, emitFalse = false): void => {
     idleThrottle.forget(tabId);
@@ -154,7 +155,7 @@ export const createPreviewManager = (
     );
   };
   const mustStayAwake = (tabId: string): boolean =>
-    automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId);
+    options?.staysAwake === true || automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId);
   const control = createControlSessions({ port, store, mustStayAwake });
   let recording: Recording | undefined;
   const keyboardShield = createAgentKeyboardShield({ store, now: port.now, isHeldByAgent: (id) => automation.agentHoldsTab(id), isTakenOver: (id) => input.isExplicitHumanTakeover(id), isPersonActive: (id) => input.isHumanControlling(id) });
