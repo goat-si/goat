@@ -1,8 +1,13 @@
-//! Offline and live-route validation of video generation requests.
+//! Offline and live-route validation of video generation requests across BYOK and BYOS backends.
+
+use goat2_contracts::MediaCliAuthState;
 
 use super::*;
+use crate::byos::video_backend::{
+    ByosVideoBackendSpec, ByosVideoRegistry, resolution_rank, unsupported_video_cli_error,
+};
 
-/// Validated video request ready for execution across BYOK APIs or `grok_cli` BYOS CLI.
+/// Validated video request ready for execution across BYOK APIs or registered BYOS CLI backends.
 #[derive(Debug, Clone)]
 pub struct ValidatedVideoRequest {
     pub profile: &'static ModelProfile,
@@ -19,28 +24,37 @@ pub struct ValidatedVideoRequest {
     pub output_path: Option<PathBuf>,
 }
 
+fn find_byos_backend_by_provider(
+    backends: &[&'static ByosVideoBackendSpec],
+    provider: &str,
+) -> Option<&'static ByosVideoBackendSpec> {
+    backends
+        .iter()
+        .copied()
+        .find(|spec| spec.provider.eq_ignore_ascii_case(provider))
+}
+
+fn find_byos_backend_by_model(
+    backends: &[&'static ByosVideoBackendSpec],
+    model_id: &str,
+) -> Option<&'static ByosVideoBackendSpec> {
+    backends
+        .iter()
+        .copied()
+        .find(|spec| spec.profile.model_id.eq_ignore_ascii_case(model_id))
+}
+
 fn resolve_video_profile(
-    provider: Option<&MediaProviderChoice>,
-    model: Option<&str>,
-    has_source_video: bool,
+    args: &MediaGenerateVideoArgs,
     has_secret: &impl Fn(&str) -> bool,
-    live: &LiveRoutesSnapshot,
+    auth_for: &impl Fn(&str) -> MediaCliAuthState,
     prefs: &MediaProviderPrefs,
     is_circuit_open: &impl Fn(&str) -> bool,
-) -> Result<&'static ModelProfile, MediaGenError> {
-    if matches!(
-        provider,
-        Some(
-            MediaProviderChoice::LocalCli
-                | MediaProviderChoice::CodexCli
-                | MediaProviderChoice::AntigravityCli
-        )
-    ) {
-        return Err(MediaGenError::UnsupportedCapability(
-            "Video generation is supported via official BYOK providers ('xai', 'google') or signed-in 'grok_cli'."
-                .into(),
-        ));
-    }
+    byos_backends: &[&'static ByosVideoBackendSpec],
+) -> Result<(&'static ModelProfile, Option<&'static ByosVideoBackendSpec>), MediaGenError> {
+    let provider = args.provider.as_ref();
+    let model = args.model.as_deref();
+
     if matches!(provider, Some(MediaProviderChoice::OpenAi))
         || model.is_some_and(|m| m.to_ascii_lowercase().starts_with("sora"))
     {
@@ -49,49 +63,56 @@ fn resolve_video_profile(
         ));
     }
 
-    if matches!(provider, Some(MediaProviderChoice::GrokCli)) {
+    if let Some(choice) = provider
+        && *choice != MediaProviderChoice::Auto
+        && let Some(spec) = find_byos_backend_by_provider(byos_backends, choice.as_str())
+    {
         if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty())
-            && !m.eq_ignore_ascii_case(GROK_CLI_VIDEO_MODEL_ID)
+            && !m.eq_ignore_ascii_case(spec.profile.model_id)
         {
             return Err(MediaGenError::UnsupportedCapability(format!(
-                "Provider 'grok_cli' only supports video model '{GROK_CLI_VIDEO_MODEL_ID}' (got '{m}')."
+                "Provider '{}' only supports video model '{}' (got '{m}').",
+                spec.provider, spec.profile.model_id
             )));
         }
-        if !prefs.is_enabled(GROK_CLI_PROVIDER) {
-            return Err(MediaGenError::AuthMissing(
-                "Provider 'grok_cli' is turned off in Media Studio settings.".into(),
-            ));
+        let readiness =
+            spec.evaluate_readiness(auth_for(spec.provider), prefs.is_enabled(spec.provider));
+        if !readiness.is_ready() {
+            return Err(spec.unconfigured_error(readiness));
         }
-        if !live.grok_cli_logged_in() {
-            return Err(MediaGenError::AuthMissing(
-                "Grok CLI is not signed in. Run `grok login` to use grok_cli.".into(),
-            ));
-        }
-        return Ok(&GROK_CLI_VIDEO_PROFILE);
+        return Ok((spec.profile, Some(spec)));
+    }
+
+    if matches!(
+        provider,
+        Some(
+            MediaProviderChoice::LocalCli
+                | MediaProviderChoice::CodexCli
+                | MediaProviderChoice::AntigravityCli
+        )
+    ) {
+        return Err(unsupported_video_cli_error(byos_backends));
     }
 
     if let Some(model_id) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        if model_id.eq_ignore_ascii_case(GROK_CLI_VIDEO_MODEL_ID) {
+        if let Some(spec) = find_byos_backend_by_model(byos_backends, model_id) {
             if let Some(p) = provider
                 && *p != MediaProviderChoice::Auto
-                && !p.as_str().eq_ignore_ascii_case(GROK_CLI_PROVIDER)
+                && !p.as_str().eq_ignore_ascii_case(spec.provider)
             {
                 return Err(MediaGenError::ParamConflict(format!(
-                    "Model '{GROK_CLI_VIDEO_MODEL_ID}' belongs to provider '{GROK_CLI_PROVIDER}', not '{}'.",
+                    "Model '{}' belongs to provider '{}', not '{}'.",
+                    spec.profile.model_id,
+                    spec.provider,
                     p.as_str()
                 )));
             }
-            if !prefs.is_enabled(GROK_CLI_PROVIDER) {
-                return Err(MediaGenError::AuthMissing(
-                    "Provider 'grok_cli' is turned off in Media Studio settings.".into(),
-                ));
+            let readiness =
+                spec.evaluate_readiness(auth_for(spec.provider), prefs.is_enabled(spec.provider));
+            if !readiness.is_ready() {
+                return Err(spec.unconfigured_error(readiness));
             }
-            if !live.grok_cli_logged_in() {
-                return Err(MediaGenError::AuthMissing(
-                    "Grok CLI is not signed in. Run `grok login` to use grok_cli.".into(),
-                ));
-            }
-            return Ok(&GROK_CLI_VIDEO_PROFILE);
+            return Ok((spec.profile, Some(spec)));
         }
         let profile = find_model(model_id).ok_or_else(|| {
             MediaGenError::UnsupportedCapability(format!(
@@ -121,7 +142,7 @@ fn resolve_video_profile(
                 profile.provider
             )));
         }
-        return Ok(profile);
+        return Ok((profile, None));
     }
 
     match provider {
@@ -131,9 +152,10 @@ fn resolve_video_profile(
                     "Provider 'google' is turned off in Media Studio settings.".into(),
                 ));
             }
-            default_model_for("google", MediaKindSpec::Video).ok_or_else(|| {
+            let profile = default_model_for("google", MediaKindSpec::Video).ok_or_else(|| {
                 MediaGenError::UnsupportedCapability("Google does not support video.".into())
-            })
+            })?;
+            Ok((profile, None))
         }
         Some(MediaProviderChoice::Xai) => {
             if !prefs.is_enabled("xai") {
@@ -141,9 +163,10 @@ fn resolve_video_profile(
                     "Provider 'xai' is turned off in Media Studio settings.".into(),
                 ));
             }
-            default_model_for("xai", MediaKindSpec::Video).ok_or_else(|| {
+            let profile = default_model_for("xai", MediaKindSpec::Video).ok_or_else(|| {
                 MediaGenError::UnsupportedCapability("xAI does not support video.".into())
-            })
+            })?;
+            Ok((profile, None))
         }
         Some(MediaProviderChoice::Unknown(other)) => Err(MediaGenError::UnsupportedCapability(
             format!("Unsupported media provider '{other}'."),
@@ -158,26 +181,40 @@ fn resolve_video_profile(
                     && byok_has_secret(profile, has_secret)
                 {
                     if !is_circuit_open(prov) {
-                        return Ok(profile);
+                        return Ok((profile, None));
                     }
                     if open_circuit_fallback.is_none() {
                         open_circuit_fallback = Some(profile);
                     }
                 }
             }
-            if !has_source_video && live.grok_cli_logged_in() && prefs.is_enabled(GROK_CLI_PROVIDER)
-            {
-                return Ok(&GROK_CLI_VIDEO_PROFILE);
+            let mut any_ready_byos = false;
+            for &spec in byos_backends {
+                let readiness = spec
+                    .evaluate_readiness(auth_for(spec.provider), prefs.is_enabled(spec.provider));
+                if !readiness.is_ready() {
+                    continue;
+                }
+                any_ready_byos = true;
+                if spec.supports_auto_request(args) {
+                    return Ok((spec.profile, Some(spec)));
+                }
             }
             if let Some(fallback) = open_circuit_fallback {
-                return Ok(fallback);
+                return Ok((fallback, None));
+            }
+            if any_ready_byos {
+                return Err(MediaGenError::UnsupportedCapability(
+                    "None of the currently enabled video providers support all requested options."
+                        .into(),
+                ));
             }
             Err(MediaGenError::AuthMissing(
-                "No enabled media video provider is ready. Sign in to Grok CLI or add XAI_API_KEY / GEMINI_API_KEY in Media Studio."
+                "No enabled media video provider is ready. Sign in to a video-capable CLI or add XAI_API_KEY / GEMINI_API_KEY in Media Studio."
                     .into(),
             ))
         }
-        Some(_) => unreachable!(),
+        Some(_) => Err(unsupported_video_cli_error(byos_backends)),
     }
 }
 
@@ -213,25 +250,39 @@ pub fn validate_generate_video_live_with_circuit(
     prefs: &MediaProviderPrefs,
     is_circuit_open: impl Fn(&str) -> bool,
 ) -> Result<ValidatedVideoRequest, MediaGenError> {
+    validate_generate_video_with_backends(
+        args,
+        policy,
+        has_secret,
+        |provider| live.auth_state(provider),
+        prefs,
+        is_circuit_open,
+        ByosVideoRegistry::default_specs(),
+    )
+}
+
+pub fn validate_generate_video_with_backends(
+    args: &MediaGenerateVideoArgs,
+    policy: &SavePathPolicy,
+    has_secret: impl Fn(&str) -> bool,
+    auth_for: impl Fn(&str) -> MediaCliAuthState,
+    prefs: &MediaProviderPrefs,
+    is_circuit_open: impl Fn(&str) -> bool,
+    byos_backends: &[&'static ByosVideoBackendSpec],
+) -> Result<ValidatedVideoRequest, MediaGenError> {
     let prompt = validate_prompt(&args.prompt)?;
-    let has_source_video = args
-        .source_video_path
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
-    let profile = resolve_video_profile(
-        args.provider.as_ref(),
-        args.model.as_deref(),
-        has_source_video,
+    let (profile, byos_spec) = resolve_video_profile(
+        args,
         &has_secret,
-        live,
+        &auth_for,
         prefs,
         &is_circuit_open,
+        byos_backends,
     )?;
 
     let duration = args.duration_seconds.unwrap_or_else(|| {
-        if profile.provider == GROK_CLI_PROVIDER {
-            GROK_CLI_VIDEO_DEFAULT_DURATION
+        if let Some(spec) = byos_spec {
+            spec.default_duration_seconds
         } else if profile.durations_seconds.contains(&8) {
             8
         } else {
@@ -273,6 +324,12 @@ pub fn validate_generate_video_live_with_circuit(
     if last_frame.is_some() && !profile.supports_last_frame {
         return Err(MediaGenError::UnsupportedCapability(format!(
             "Model '{}' does not support last_frame_path.",
+            profile.model_id
+        )));
+    }
+    if args.audio == Some(true) && !profile.supports_audio {
+        return Err(MediaGenError::UnsupportedCapability(format!(
+            "Model '{}' does not support audio output.",
             profile.model_id
         )));
     }
@@ -323,7 +380,7 @@ pub fn validate_generate_video_live_with_circuit(
                 profile.model_id
             )));
         }
-        if profile.provider == GROK_CLI_PROVIDER
+        if byos_spec.is_some_and(|spec| spec.caps_multi_frame_resolution)
             && (last_frame.is_some() || !args.keyframes.is_empty())
             && let Some(cap) = profile.r2v_max_resolution
             && resolution_rank(res) > resolution_rank(cap)
@@ -430,15 +487,4 @@ pub fn validate_generate_video_live_with_circuit(
         source_video_path: source_video,
         output_path: resolved_output,
     })
-}
-
-fn resolution_rank(res: &str) -> u32 {
-    match res.trim().to_ascii_lowercase().as_str() {
-        "360p" => 360,
-        "480p" => 480,
-        "720p" => 720,
-        "1080p" => 1080,
-        "4k" => 2160,
-        _ => 0,
-    }
 }

@@ -422,7 +422,13 @@ pub fn default_model_for(provider: &str, kind: MediaKindSpec) -> Option<&'static
         .find(|p| p.provider.eq_ignore_ascii_case(provider) && p.kind == kind)
 }
 
-pub fn to_wire_capability(profile: &ModelProfile, configured: bool) -> MediaModelCapability {
+fn profile_to_wire_capability(
+    profile: &ModelProfile,
+    route_kind: MediaRouteKind,
+    route_detail: Option<String>,
+    required_secret_name: Option<String>,
+    configured: bool,
+) -> MediaModelCapability {
     let (kind, mut operations) = match profile.kind {
         MediaKindSpec::Image => (MediaKind::Image, vec![MediaOperation::GenerateImage]),
         MediaKindSpec::Video => (MediaKind::Video, vec![MediaOperation::GenerateVideo]),
@@ -443,9 +449,9 @@ pub fn to_wire_capability(profile: &ModelProfile, configured: bool) -> MediaMode
         kind,
         operations,
         configured,
-        route_kind: Some(MediaRouteKind::Byok),
-        route_detail: Some(profile.required_secret.to_owned()),
-        required_secret_name: Some(profile.required_secret.to_owned()),
+        route_kind: Some(route_kind),
+        route_detail,
+        required_secret_name,
         max_reference_images: profile.max_reference_images,
         supports_transparent_background: profile.supports_transparent_background,
         supports_mask: profile.supports_mask,
@@ -486,6 +492,31 @@ pub fn to_wire_capability(profile: &ModelProfile, configured: bool) -> MediaMode
             .collect(),
         output_sizes_approximate: false,
     }
+}
+
+pub fn to_wire_capability(profile: &ModelProfile, configured: bool) -> MediaModelCapability {
+    profile_to_wire_capability(
+        profile,
+        MediaRouteKind::Byok,
+        Some(profile.required_secret.to_owned()),
+        Some(profile.required_secret.to_owned()),
+        configured,
+    )
+}
+
+/// Convert a subscription CLI (`byos_cli`) model profile into its structured wire capability.
+pub fn to_byos_wire_capability(
+    profile: &ModelProfile,
+    route_detail: &str,
+    configured: bool,
+) -> MediaModelCapability {
+    profile_to_wire_capability(
+        profile,
+        MediaRouteKind::ByosCli,
+        Some(route_detail.to_owned()),
+        None,
+        configured,
+    )
 }
 
 /// Build the full capabilities list given a secret-availability predicate.
