@@ -3,7 +3,7 @@
 use super::*;
 
 /// Runs the worktree's setup script after checking the SHA-256 approval policy and wiring
-/// `GOAT_SCRATCH` plus the shared `pnpm` store into its environment.
+/// `GOAT_SCRATCH` into its environment.
 pub(super) async fn run_setup(
     worktree: &Path,
     req: &PrepareRequest,
@@ -228,12 +228,11 @@ pub(super) async fn run_setup_outcome(
             return Err(stopped(log, PreparationFailureReason::SetupScript));
         }
         let script_name = script.name.clone();
-        let (shell, script, root, wt, home, scratch_dir) = (
+        let (shell, script, root, wt, scratch_dir) = (
             req.shell.clone(),
             script.clone(),
             req.project_root.clone(),
             worktree.to_path_buf(),
-            req.home.clone(),
             resolved_scratch,
         );
         let policy_dir = file_origin.then(|| data_dir.to_path_buf());
@@ -243,7 +242,6 @@ pub(super) async fn run_setup_outcome(
             let _hold = hold;
             let env_opts = SetupScriptEnvOptions {
                 scratch_dir: scratch_dir.as_deref(),
-                home: home.as_deref(),
             };
             match run_setup_script_guarded_with_started(
                 &shell,
@@ -307,7 +305,6 @@ pub(super) async fn run_setup_outcome(
     let _hold = hold;
     let env_opts = SetupScriptEnvOptions {
         scratch_dir: resolved_scratch.as_deref(),
-        home: req.home.as_deref(),
     };
     let stop = cancel.clone();
     match run_setup_script_guarded(

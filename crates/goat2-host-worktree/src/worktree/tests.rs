@@ -5201,10 +5201,8 @@ mod worktree_safety_tests {
     use crate::worktree::prepare::{PrepareExtras, PrepareRequest, prepare, prepare_with_approval};
     use crate::worktree::setup_script::{
         APPROVED_SETUP_SCRIPTS_FILE, ApprovedScriptDigests, ScriptDigestError, SetupScriptApproval,
-        SetupScriptEnvOptions, approve_project_setup_script, compute_file_sha256,
-        compute_script_sha256, compute_script_sha256_in_worktree,
-        resolve_pnpm_store_dir_from_env_or_probe, setup_script_env_with_options,
-        shared_pnpm_store_dir, verify_hook_file_digest, verify_setup_script_digest,
+        approve_project_setup_script, compute_file_sha256, compute_script_sha256,
+        compute_script_sha256_in_worktree, verify_hook_file_digest, verify_setup_script_digest,
         verify_setup_script_digest_for_project,
     };
 
@@ -5282,64 +5280,6 @@ mod worktree_safety_tests {
         assert!(validate_scratch_path(&wt_scratch).is_ok());
     }
 
-    #[test]
-    fn shared_pnpm_store_and_scratch_env_respect_env_and_probe() {
-        // Explicit npm_config_store_dir takes precedence over PNPM_STORE_DIR and probe.
-        let probed = std::sync::atomic::AtomicBool::new(false);
-        let from_npm = resolve_pnpm_store_dir_from_env_or_probe(
-            Some("/custom/npm-store"),
-            Some("/custom/pnpm-store"),
-            || {
-                probed.store(true, std::sync::atomic::Ordering::SeqCst);
-                Some(PathBuf::from("/probed/store"))
-            },
-        );
-        assert_eq!(from_npm, Some(PathBuf::from("/custom/npm-store")));
-        assert!(!probed.load(std::sync::atomic::Ordering::SeqCst));
-
-        // PNPM_STORE_DIR takes precedence over probe when npm_config_store_dir is absent/blank.
-        let from_pnpm = resolve_pnpm_store_dir_from_env_or_probe(
-            Some("  "),
-            Some("/custom/pnpm-store"),
-            || Some(PathBuf::from("/probed/store")),
-        );
-        assert_eq!(from_pnpm, Some(PathBuf::from("/custom/pnpm-store")));
-
-        // Falls back to probe callback when env overrides are absent.
-        let from_probe =
-            resolve_pnpm_store_dir_from_env_or_probe(None, None, || Some(PathBuf::from("/probed")));
-        assert_eq!(from_probe, Some(PathBuf::from("/probed")));
-
-        // Returns None instead of guessing a hard-coded store path when pnpm is unavailable.
-        assert_eq!(
-            resolve_pnpm_store_dir_from_env_or_probe(None, None, || None),
-            None
-        );
-
-        let home = PathBuf::from("/tmp/home-pnpm-test");
-        let scratch = home.join(".cache/goat2/scratch/wt-123456");
-        let env = setup_script_env_with_options(
-            Path::new("/repo"),
-            Some(Path::new("/repo-wt")),
-            &SetupScriptEnvOptions {
-                scratch_dir: Some(&scratch),
-                home: Some(&home),
-            },
-        );
-        let lookup = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-        assert_eq!(lookup("GOAT_SCRATCH"), Some(scratch.to_str().unwrap()));
-        if let Some(store) = shared_pnpm_store_dir(Some(&home)) {
-            assert_eq!(
-                lookup("npm_config_store_dir"),
-                Some(store.to_str().unwrap())
-            );
-            assert_eq!(lookup("PNPM_STORE_DIR"), Some(store.to_str().unwrap()));
-        } else {
-            assert_eq!(lookup("npm_config_store_dir"), None);
-            assert_eq!(lookup("PNPM_STORE_DIR"), None);
-        }
-    }
-
     #[tokio::test]
     async fn create_worktree_places_scratch_under_home_cache_with_unindexed_marker() {
         let dir = tempfile::tempdir().unwrap();
@@ -5369,7 +5309,7 @@ mod worktree_safety_tests {
         let root = repo(dir.path(), "project");
         let out_file = dir.path().join("env-capture.txt");
         let command = format!(
-            "printf '%s|%s|%s\\n' \"$GOAT_SCRATCH\" \"$npm_config_store_dir\" \"$PNPM_STORE_DIR\" > '{}'",
+            "printf '%s\\n' \"$GOAT_SCRATCH\" > '{}'",
             out_file.display()
         );
         let spec = ProjectScriptSpec {
@@ -5424,20 +5364,15 @@ mod worktree_safety_tests {
         let prepared = strict_prepare(&Git::default(), &req).await.unwrap();
         assert!(prepared.workspace.worktree_path.is_some());
         let captured = std::fs::read_to_string(&out_file).unwrap();
-        let parts: Vec<&str> = captured.trim_end_matches('\n').split('|').collect();
-        assert_eq!(parts.len(), 3, "captured={captured:?}");
+        let scratch = Path::new(captured.trim_end_matches('\n'));
         let expected_scratch_root = home.join(".cache/goat2/scratch");
         assert!(
-            Path::new(parts[0]).starts_with(&expected_scratch_root),
+            scratch.starts_with(&expected_scratch_root),
             "GOAT_SCRATCH={} expected under {}",
-            parts[0],
+            scratch.display(),
             expected_scratch_root.display()
         );
-        assert!(Path::new(parts[0]).is_dir());
-        if let Some(expected_store) = shared_pnpm_store_dir(Some(&home)) {
-            assert_eq!(Path::new(parts[1]), expected_store.as_path());
-            assert_eq!(Path::new(parts[2]), expected_store.as_path());
-        }
+        assert!(scratch.is_dir());
 
         // Tamper with goat.json after approval: digest mismatch must fail closed without executing.
         let tampered_sentinel = dir.path().join("tampered-ran");
