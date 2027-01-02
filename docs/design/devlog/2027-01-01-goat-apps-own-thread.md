@@ -100,9 +100,9 @@ browser tab gets its place on the page back and an app does not.
   The panel of the thread, or the tab on the Apps page, then says when something was not saved. The Apps page loses its tabs
   with the list of apps, so the tab of an app that lost something comes back once the apps are listed again.
 - In a thread no end is silent. The thread shows that GOAT closed the app, and whether something was not saved.
-- What was not saved is said only to the person it belongs to (`keptOwner`). It waits while nobody is known and while somebody
-  else is signed in, as long as the window lives. Local use ends no account, so its messages go to whoever comes next, as
-  drafts do.
+- What was not saved is said only to the person it belongs to. Until it was read, it waits over a new host in the store of typed
+  text (`keptText.ts`) and follows the rules of `ownerHandover.ts`. It is hidden while the host has not said who is signed in. A
+  sign-out or another account drops it, so after that nobody hears of the loss.
 
 ### How the host and the window talk
 
