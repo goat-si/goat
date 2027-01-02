@@ -507,6 +507,17 @@ async fn start_inner(
             }));
         }
     });
+    // Validate configured hook entries at startup on a blocking worker without blocking listener readiness.
+    tokio::task::spawn_blocking(|| {
+        if let Some(places) =
+            goat2_host_diagnostics::doctor::hook_validation::StartupHookPlaces::from_system(None)
+        {
+            let _ = goat2_host_diagnostics::doctor::hook_validation::run_startup_hook_validation(
+                &places,
+                Some(&goat2_host_skills::parse_toml_to_json),
+            );
+        }
+    });
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
     // under the data dir. The fake engine stands in for Codex alone and has none.
     if real_engine {

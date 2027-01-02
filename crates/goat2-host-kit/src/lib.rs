@@ -41,6 +41,7 @@ pub mod held_tree;
 // Proof receipts, repeated-call and markup guards, terminal usage failures, the restart note.
 pub mod harness;
 pub mod heap;
+pub mod hook_validation;
 pub mod http_guard;
 pub mod idle_reclaim;
 pub use goat2_contracts::inline_marks;
@@ -55,6 +56,7 @@ pub mod media_turn;
 pub mod net;
 pub mod output_spill;
 pub mod owner_log;
+pub mod regular_file;
 pub mod remote_audit;
 // Moved to goat2-engine-api (layer 0) so engine drivers share it; re-exported at its old path.
 #[cfg(windows)]

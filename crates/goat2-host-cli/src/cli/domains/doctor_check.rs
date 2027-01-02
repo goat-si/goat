@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::ServerProviderEntry;
-use goat2_host_diagnostics::doctor::{Area, Check, Report, Status, data_dir};
+use goat2_host_diagnostics::doctor::{Area, Check, Report, Status, data_dir, hook_validation};
 use goat2_thread_store::Store;
 
 use crate::cli::client::HostClient;
@@ -38,6 +38,12 @@ pub async fn execute(data_dir: &Path) -> CliOutcome {
             goat2_thread_store::sqlite_space::quick_check_at_rest(path).map_err(|e| e.to_string())
         };
         checks.extend(data_dir::database_checks(&dir, at_rest, &read_through));
+        if let Some(places) = hook_validation::StartupHookPlaces::from_system(None) {
+            checks.extend(hook_validation::doctor_hook_checks(
+                &places,
+                Some(&goat2_host_skills::parse_toml_to_json),
+            ));
+        }
         (host.answering, checks)
     });
     let machine = tokio::task::spawn_blocking(|| {

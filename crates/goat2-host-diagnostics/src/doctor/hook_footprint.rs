@@ -5,10 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use goat2_host_kit::hook_validation::{HookValidationCode, HookValidationWarning};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Area, Check, Status};
+use super::{Area, Check, Status, hook_validation};
 
 /// Interpreter starts that add up to more than this are felt.
 const SLOW_START_MS: u64 = 500;
@@ -304,6 +305,9 @@ pub struct HookFootprint {
     /// Programs of start hooks that are not where the command says, as [Hook::word].
     #[serde(skip)]
     pub missing: Vec<String>,
+    /// Malformed events, matchers, timeouts, or non-executable binaries across configured hooks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<HookValidationWarning>,
 }
 
 impl HookFootprint {
@@ -372,6 +376,13 @@ impl HookFootprint {
             checks.push(check(format!("hooks.{}", tool.id()), Status::Ok, summary));
             checks.extend(self.start_checks(tool));
         }
+        let filtered_warnings: Vec<HookValidationWarning> = self
+            .warnings
+            .iter()
+            .filter(|w| w.code != HookValidationCode::UnreadableConfig)
+            .cloned()
+            .collect();
+        checks.extend(hook_validation::checks_from_warnings(&filtered_warnings));
         if !without.is_empty() {
             checks.push(check(
                 "hooks.none".to_owned(),
@@ -658,6 +669,7 @@ mod tests {
             sources,
             interpreters: vec![started("node", ms)],
             missing: missing.iter().map(|&m| m.to_owned()).collect(),
+            warnings: Vec::new(),
         };
         let ids = |footprint: &HookFootprint, status| {
             let checks = footprint

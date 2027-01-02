@@ -1,0 +1,325 @@
+//! Linear-time JavaScript/TypeScript lexer for the static skill code scanner.
+
+const MAX_EXCERPT_CHARS: usize = 120;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TokKind {
+    Ident(String),
+    StringLit(String),
+    Dot,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Eq,
+    Comma,
+    Colon,
+    Semi,
+    TemplateExpr(Vec<Tok>),
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Tok {
+    pub(super) kind: TokKind,
+    pub(super) line: usize,
+}
+
+impl Tok {
+    pub(super) fn ident(&self) -> Option<&str> {
+        match &self.kind {
+            TokKind::Ident(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn string_lit(&self) -> Option<&str> {
+        match &self.kind {
+            TokKind::StringLit(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn render(&self) -> String {
+        match &self.kind {
+            TokKind::Ident(s) | TokKind::Other(s) => s.clone(),
+            TokKind::StringLit(_) => "\"...\"".to_owned(),
+            TokKind::Dot => ".".to_owned(),
+            TokKind::LParen => "(".to_owned(),
+            TokKind::RParen => ")".to_owned(),
+            TokKind::LBrace => "{".to_owned(),
+            TokKind::RBrace => "}".to_owned(),
+            TokKind::LBracket => "[".to_owned(),
+            TokKind::RBracket => "]".to_owned(),
+            TokKind::Eq => "=".to_owned(),
+            TokKind::Comma => ",".to_owned(),
+            TokKind::Colon => ":".to_owned(),
+            TokKind::Semi => ";".to_owned(),
+            TokKind::TemplateExpr(inner) => format!("${{{}}}", render_tokens(inner)),
+        }
+    }
+}
+
+pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> Vec<Tok> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line = start_line;
+    let mut out = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            if b == b'\'' && contraction_safe && i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+                i += 1;
+                continue;
+            }
+            let quote = b;
+            let tok_line = line;
+            i += 1;
+            let mut val = String::new();
+            while i < len {
+                let c = bytes[i];
+                if c == b'\n' {
+                    line += 1;
+                    i += 1;
+                    break;
+                }
+                if c == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if c == quote {
+                    i += 1;
+                    break;
+                }
+                if c.is_ascii() {
+                    val.push(c as char);
+                }
+                i += 1;
+            }
+            out.push(Tok {
+                kind: TokKind::StringLit(val),
+                line: tok_line,
+            });
+            continue;
+        }
+        if b == b'`' {
+            let tok_line = line;
+            i += 1;
+            while i < len {
+                let c = bytes[i];
+                if c == b'\n' {
+                    line += 1;
+                    i += 1;
+                    continue;
+                }
+                if c == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if c == b'`' {
+                    i += 1;
+                    break;
+                }
+                if c == b'$' && i + 1 < len && bytes[i + 1] == b'{' {
+                    i += 2;
+                    let expr_start = i;
+                    let expr_line = line;
+                    let mut depth = 1usize;
+                    while i < len && depth > 0 {
+                        match bytes[i] {
+                            b'\n' => line += 1,
+                            b'{' => depth += 1,
+                            b'}' => depth -= 1,
+                            b'\\' if i + 1 < len => i += 1,
+                            _ => {}
+                        }
+                        if depth > 0 {
+                            i += 1;
+                        }
+                    }
+                    let slice = &input[expr_start..i];
+                    let inner = lex_js(slice, expr_line, false);
+                    out.push(Tok {
+                        kind: TokKind::TemplateExpr(inner),
+                        line: tok_line,
+                    });
+                    if i < len && bytes[i] == b'}' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if is_ident_start(b) {
+            let start = i;
+            i += 1;
+            while i < len && is_ident_continue(bytes[i]) {
+                i += 1;
+            }
+            out.push(Tok {
+                kind: TokKind::Ident(input[start..i].to_owned()),
+                line,
+            });
+            continue;
+        }
+        let kind = match b {
+            b'.' => {
+                i += 1;
+                TokKind::Dot
+            }
+            b'(' => {
+                i += 1;
+                TokKind::LParen
+            }
+            b')' => {
+                i += 1;
+                TokKind::RParen
+            }
+            b'{' => {
+                i += 1;
+                TokKind::LBrace
+            }
+            b'}' => {
+                i += 1;
+                TokKind::RBrace
+            }
+            b'[' => {
+                i += 1;
+                TokKind::LBracket
+            }
+            b']' => {
+                i += 1;
+                TokKind::RBracket
+            }
+            b',' => {
+                i += 1;
+                TokKind::Comma
+            }
+            b':' => {
+                i += 1;
+                TokKind::Colon
+            }
+            b';' => {
+                i += 1;
+                TokKind::Semi
+            }
+            b'=' => {
+                if i + 1 < len && (bytes[i + 1] == b'=' || bytes[i + 1] == b'>') {
+                    let end = if bytes[i + 1] == b'=' && i + 2 < len && bytes[i + 2] == b'=' {
+                        i + 3
+                    } else {
+                        i + 2
+                    };
+                    let op = input[i..end].to_owned();
+                    i = end;
+                    TokKind::Other(op)
+                } else {
+                    i += 1;
+                    TokKind::Eq
+                }
+            }
+            b'!' | b'<' | b'>' if i + 1 < len && bytes[i + 1] == b'=' => {
+                let end = if i + 2 < len && bytes[i + 2] == b'=' {
+                    i + 3
+                } else {
+                    i + 2
+                };
+                let op = input[i..end].to_owned();
+                i = end;
+                TokKind::Other(op)
+            }
+            _ => {
+                let ch = input[i..].chars().next().unwrap_or(' ');
+                i += ch.len_utf8();
+                TokKind::Other(ch.to_string())
+            }
+        };
+        out.push(Tok { kind, line });
+    }
+    out
+}
+
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
+}
+
+fn is_ident_continue(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+pub(super) fn format_excerpt(tokens: &[Tok]) -> String {
+    let raw = render_tokens(tokens);
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if out.chars().count() >= MAX_EXCERPT_CHARS {
+            out.push_str("...");
+            break;
+        }
+        out.push(if ch.is_control() { ' ' } else { ch });
+    }
+    out
+}
+
+fn render_tokens(tokens: &[Tok]) -> String {
+    let mut out = String::new();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let piece = tok.render();
+        let needs_space = idx > 0
+            && !matches!(
+                tok.kind,
+                TokKind::Dot
+                    | TokKind::LParen
+                    | TokKind::RParen
+                    | TokKind::LBracket
+                    | TokKind::RBracket
+                    | TokKind::Comma
+                    | TokKind::Semi
+                    | TokKind::Colon
+            )
+            && !matches!(
+                tokens[idx - 1].kind,
+                TokKind::Dot | TokKind::LParen | TokKind::LBracket
+            );
+        if needs_space {
+            out.push(' ');
+        }
+        out.push_str(&piece);
+    }
+    out
+}

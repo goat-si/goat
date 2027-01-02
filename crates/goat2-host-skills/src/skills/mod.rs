@@ -10,6 +10,7 @@ mod catalog;
 mod catalog_tests;
 mod catalog_watch;
 pub mod cloud_agents;
+pub mod code_scanner;
 mod disk;
 pub mod frontmatter;
 pub mod genui;
@@ -35,7 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
     GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, GlobalSkillEntry, GlobalSkillsInventory, SkillSource,
@@ -56,6 +57,10 @@ pub use self::budget::{
     CUSTOM_SKILL_INDEX_BUDGET_CHARS, FIRST_TURN_TRIGGER_MAX_CHARS, FirstTurnSkillIndex,
     MAX_BUILTIN_SKILLS_PER_TURN, SkillIndexBudgets, format_first_turn_skill_index,
     format_first_turn_skill_index_with_budgets,
+};
+pub use self::code_scanner::{
+    CodeScanFinding, FindingSeverity, SCANNER_VERSION, SinkKind, SkillScanCache, SkillScanReport,
+    scan_skill_dir, scan_skill_dir_with_approvals, scan_text,
 };
 pub use self::harness::{
     ActiveHarness, harness_id_for_driver, moves_home, skill_source_for_driver,
@@ -114,6 +119,8 @@ pub enum GlobalSkillError {
 pub struct GlobalSkills {
     root: PathBuf,
     catalog: Arc<Catalog>,
+    scan_cache: Arc<SkillScanCache>,
+    approved_skill_hashes: Arc<Mutex<HashSet<String>>>,
 }
 
 impl GlobalSkills {
@@ -121,7 +128,38 @@ impl GlobalSkills {
         Self {
             root: global_skills_dir.into(),
             catalog: Arc::default(),
+            scan_cache: Arc::new(SkillScanCache::new()),
+            approved_skill_hashes: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    /// Explicitly approves a skill content hash so scanned findings do not quarantine it.
+    pub fn approve_skill_content_hash(&self, content_hash: impl Into<String>) {
+        self.approved_skill_hashes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(content_hash.into());
+        self.scan_cache.invalidate_all();
+    }
+
+    pub(super) fn approved_hashes_snapshot(&self) -> HashSet<String> {
+        self.approved_skill_hashes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Runs the versioned static scanner on a skill directory or file and returns the structured report.
+    pub fn inspect_skill_security(
+        &self,
+        dir: &Path,
+        confinement: Option<&Path>,
+    ) -> SkillScanReport {
+        let approved = self.approved_hashes_snapshot();
+        let content_hash = read_skill_meta_nofollow(dir, confinement, MAX_FILE)
+            .ok()
+            .map(|meta| meta.content_hash);
+        scan_skill_dir_with_approvals(dir, confinement, content_hash.as_deref(), &approved)
     }
 
     /// Listeners run once per burst on the watcher thread. Hand off blocking work.
@@ -157,8 +195,23 @@ impl GlobalSkills {
             };
             let fm = parse_skill_frontmatter(&meta.head_text);
             let name = format!("{GOAT_SKILL_NAME_PREFIX}{folder}");
-            let enabled =
-                !disabled_set.contains(name.as_str()) && !disabled_set.contains(folder.as_str());
+            let approved = self.approved_hashes_snapshot();
+            let report = self.scan_cache.get_or_scan(&dir, &meta.content_hash, || {
+                scan_skill_dir_with_approvals(&dir, None, Some(&meta.content_hash), &approved)
+            });
+            let quarantined = report.quarantined && !approved.contains(&meta.content_hash);
+            if quarantined {
+                tracing::warn!(
+                    scanner_version = report.scanner_version,
+                    skill = %name,
+                    findings = report.findings.len(),
+                    report = %report.format_report(),
+                    "quarantined skill disabled in inventory"
+                );
+            }
+            let enabled = !quarantined
+                && !disabled_set.contains(name.as_str())
+                && !disabled_set.contains(folder.as_str());
             let (display_name, description, user_invocation_only, user_invocable) = match fm {
                 SkillFrontmatter::Parsed {
                     name,
@@ -323,16 +376,20 @@ impl GlobalSkills {
                     continue;
                 }
 
-                let enabled = ![slug.as_str(), folder.as_str()].into_iter().any(|name| {
-                    is_name_disabled(&disabled_global, name)
-                        || is_name_disabled(
-                            &disabled_global,
-                            &format!("{GOAT_SKILL_NAME_PREFIX}{name}"),
-                        )
-                        || plugin_name.as_deref().is_some_and(|plugin| {
-                            is_name_disabled(&disabled_global, &format!("{plugin}:{name}"))
-                        })
-                });
+                let approved = self.approved_hashes_snapshot();
+                let quarantined =
+                    skill.scan_report.quarantined && !approved.contains(&skill.content_hash);
+                let enabled = !quarantined
+                    && ![slug.as_str(), folder.as_str()].into_iter().any(|name| {
+                        is_name_disabled(&disabled_global, name)
+                            || is_name_disabled(
+                                &disabled_global,
+                                &format!("{GOAT_SKILL_NAME_PREFIX}{name}"),
+                            )
+                            || plugin_name.as_deref().is_some_and(|plugin| {
+                                is_name_disabled(&disabled_global, &format!("{plugin}:{name}"))
+                            })
+                    });
 
                 let idx = skills.len();
                 by_realpath.insert(skill.realpath.clone(), idx);
