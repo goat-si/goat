@@ -43,7 +43,7 @@ function createHarness(overrides: {
   let isShown = true;
   const window = {
     isDestroyed: () => false, isVisible: () => isShown, isFullScreen: () => false, once() {},
-    hide() { isShown = false; }, show() { isShown = true; },
+    hide() { isShown = false; }, show() { isShown = true; }, focus() {},
     webContents: { isDestroyed: () => false, once() {}, setBackgroundThrottling() {}, executeJavaScript: overrides.executeJavaScript },
   } as unknown as Electron.BrowserWindow;
   const listeners = new Map<string, Array<(event: Electron.Event) => void>>();

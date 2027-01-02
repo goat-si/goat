@@ -60,4 +60,10 @@ test("the update goes on only once the apps are done, not when it was cancelled 
   stored.resolve();
   await turns();
   assert.equal(answer, false);
+  // The same while somebody is asked about a popup. The apps have not heard by then that their window goes.
+  const leaves = Promise.withResolvers<boolean>(), asked = prepareRendererRestart([closing.contents], () => leaves.promise);
+  await turns();
+  await cancelRendererRestart([]);
+  leaves.resolve(true);
+  assert.deepEqual([await asked, closing.heard, closing.root.inert], [false, ["goat2:shown-again"], false]);
 });

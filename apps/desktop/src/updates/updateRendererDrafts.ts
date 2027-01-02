@@ -56,12 +56,14 @@ export async function prepareRendererRestart(contents: readonly DraftWindow[], l
     })()`);
     return accepted && held.get(target) === ticket;
   }));
+  // It can be cancelled during each wait, and then the windows go on.
+  const tickets = contents.map((target) => held.get(target));
+  const isHeld = () => contents.every((target, n) => tickets[n] !== undefined && held.get(target) === tickets[n]);
   if (allowed.every(Boolean) && await leavesPopups()) {
+    if (!isHeld()) return false;
     // While the host still runs, and once no draft can stop the update any more.
-    const tickets = contents.map((target) => held.get(target));
     await finishWindows(contents);
-    // It can have been cancelled meanwhile.
-    return contents.every((target, n) => tickets[n] !== undefined && held.get(target) === tickets[n]);
+    return isHeld();
   }
   await cancelRendererRestart(contents);
   return false;

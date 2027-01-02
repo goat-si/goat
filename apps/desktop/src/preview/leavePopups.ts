@@ -14,7 +14,7 @@ const HOLDS_BACK = `(() => {
   return event.defaultPrevented || Boolean(event.returnValue);
 })()`;
 
-type Popup = Pick<ManagedPopupTabRecord, "webContents" | "asksPerson">;
+export type Popup = Pick<ManagedPopupTabRecord, "webContents" | "asksPerson" | "reveal">;
 /** Somebody agreed to leave these, and is not asked again when they close. */
 const left = new Set<number>();
 export const hasLeft = (webContentsId: number): boolean => left.has(webContentsId);
@@ -32,15 +32,19 @@ async function holdsBack({ webContents }: Popup): Promise<boolean> {
   return holds;
 }
 
-type Ask = (contents: Electron.WebContents) => Promise<boolean>;
+type Ask = (popup: Popup) => Promise<boolean>;
+let isAsking = false;
 async function leave(popups: readonly Popup[], ask?: Ask): Promise<boolean> {
   const open = popups.filter(({ webContents, asksPerson }) => !webContents.isDestroyed() && !left.has(webContents.id) && asksPerson?.() !== false);
   const held = await Promise.all(open.map(holdsBack));
-  for (const { webContents } of open.filter((_, n) => held[n])) {
+  for (const popup of open.filter((_, n) => held[n])) {
+    const { webContents } = popup;
     if (webContents.isDestroyed()) continue;
     const { id } = webContents;
+    isAsking = ask !== undefined;
+    const leaves = await ask?.(popup).finally(() => { isAsking = false; });
     // It can close while its question is open.
-    if (!await ask?.(webContents) && !webContents.isDestroyed()) {
+    if (!leaves && !webContents.isDestroyed()) {
       staysInPopups();
       return false;
     }
@@ -52,9 +56,10 @@ async function leave(popups: readonly Popup[], ask?: Ask): Promise<boolean> {
 let before: Promise<unknown> = Promise.resolve();
 /**
  * False: GOAT stays, and every popup is as it was. Without `ask`, one with unsaved input is enough for that. A quit and an
- * update ask one after the other.
+ * update ask one after the other, and an automatic update does not wait for an answer.
  */
 export function leavePopups(popups: () => readonly Popup[], ask?: Ask): Promise<boolean> {
+  if (!ask && isAsking) return Promise.resolve(false);
   const answer = before.then(() => leave(popups(), ask));
   before = answer.catch(() => undefined);
   return answer;

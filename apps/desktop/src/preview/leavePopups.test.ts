@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
 import type { WebContents } from "electron";
-import { hasLeft, leavePopups, staysInPopups } from "./leavePopups.ts";
+import { hasLeft, leavePopups, staysInPopups, type Popup } from "./leavePopups.ts";
 
 /** A popup by the answers of its frames. One that crashed has none. */
 const popup = (id: number, frames: readonly (() => Promise<unknown>)[] | null, asksPerson = true) => ({
-  asksPerson: () => asksPerson,
+  asksPerson: () => asksPerson, reveal() {},
   webContents: {
     id, isDestroyed: () => closed.has(id),
     get mainFrame() { if (!frames) throw new Error("Render frame was disposed"); return { framesInSubtree: frames.map((executeJavaScript) => ({ executeJavaScript })) }; },
@@ -14,7 +14,7 @@ const popup = (id: number, frames: readonly (() => Promise<unknown>)[] | null, a
 const closed = new Set<number>();
 const yes = async () => true, no = async () => false, hangs = () => new Promise(() => {});
 const asked: number[] = [];
-const answers = (...stays: number[]) => async ({ id }: WebContents) => { asked.push(id); return !stays.includes(id); };
+const answers = (...stays: number[]) => async ({ webContents: { id } }: Popup) => { asked.push(id); return !stays.includes(id); };
 afterEach(staysInPopups);
 
 it("asks about each popup with unsaved input once, and about all of them again after somebody stayed", async () => {
@@ -27,12 +27,18 @@ it("asks about each popup with unsaved input once, and about all of them again a
 
 it("does not stay for a popup that closes while its question is open, and asks for a quit and an update one after the other", async () => {
   const open = () => [popup(5, [yes]), popup(6, [yes])];
-  const closes = async ({ id }: WebContents) => { asked.push(id); if (id === 5) closed.add(id); return id !== 5; };
+  const closes = async ({ webContents: { id } }: Popup) => { asked.push(id); if (id === 5) closed.add(id); return id !== 5; };
   assert.deepEqual([await Promise.all([leavePopups(open, closes), leavePopups(open, answers())]), asked.splice(0)], [[true, true], [5, 6]]);
 });
 
 it("asks nobody in an automatic update, which waits for a popup with unsaved input", async () => {
   assert.deepEqual([await leavePopups(() => [popup(1, [no]), popup(2, [yes])]), await leavePopups(() => [popup(1, [no])])], [false, true]);
+  // Nor does it wait for somebody who was asked by a quit.
+  const answer = Promise.withResolvers<boolean>(), open = () => [popup(3, [yes])], quit = leavePopups(open, () => answer.promise);
+  await new Promise((turn) => setImmediate(turn));
+  assert.equal(await leavePopups(open), false);
+  answer.resolve(true);
+  assert.equal(await quit, true);
 });
 
 it("does not wait for good for a page that hangs or crashed", async (test) => {

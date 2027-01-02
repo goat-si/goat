@@ -222,6 +222,8 @@ function cleanupCrashpadOf(ctx: MainQuitContext, platform: NodeJS.Platform): voi
 function showBoxOf(ctx: MainQuitContext, opts: Electron.MessageBoxOptions) {
   // A question on a window that is out of sight would be out of sight too.
   const win = ctx.appWindows().find((one) => one.isVisible());
+  // A popup that was asked about can be in front of it.
+  win?.focus();
   return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
 }
 

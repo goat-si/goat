@@ -1,6 +1,6 @@
-import { BrowserWindow, dialog, type WebContents } from "electron";
+import { BrowserWindow, dialog } from "electron";
 import { desktopText } from "../i18n/desktopText.ts";
-import { hasLeft, leavePopups } from "./leavePopups.ts";
+import { hasLeft, leavePopups, type Popup } from "./leavePopups.ts";
 
 /** Cancel is the default, to protect unsaved work. */
 const question = () => ({
@@ -23,17 +23,21 @@ export function leavesPage(webContentsId: number, win: BrowserWindow | undefined
   return (parent ? dialog.showMessageBoxSync(parent, question()) : dialog.showMessageBoxSync(question())) === 0;
 }
 
-/** On the popup that it is about, which can be covered or minimized, while everything else goes on. */
-async function asksToLeave(popup: WebContents): Promise<boolean> {
-  const closed = new AbortController(), end = () => closed.abort();
+/** A popup that closes ends its question, and macOS can answer that with Cancel before the page is gone. */
+const CLOSES_MS = 200;
+
+/** On the popup that it is about, which can be hidden or minimized, while everything else goes on. */
+async function asksToLeave({ webContents: popup, reveal }: Popup): Promise<boolean> {
+  const closed = new AbortController();
+  const gone = new Promise<boolean>((resolve) => { popup.once("destroyed", () => { closed.abort(); resolve(true); }); });
   const win = BrowserWindow.fromWebContents(popup), options = { ...question(), signal: closed.signal };
-  popup.once("destroyed", end);
+  reveal();
   if (win?.isMinimized()) win.restore();
+  win?.setFocusable(true);
   win?.show();
-  const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
-  if (!popup.isDestroyed()) popup.off("destroyed", end);
-  return response === 0;
+  const answer = (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)).then(({ response }) => response === 0);
+  return await Promise.race([answer, gone]) || Promise.race([gone, new Promise<boolean>((stays) => { setTimeout(stays, CLOSES_MS, false); })]);
 }
 
 /** Before GOAT goes. An automatic update must not ask. */
-export const leavesPopups = (popups: Parameters<typeof leavePopups>[0], mayAsk: boolean) => leavePopups(popups, mayAsk ? asksToLeave : undefined);
+export const leavesPopups = (popups: () => readonly Popup[], mayAsk: boolean) => leavePopups(popups, mayAsk ? asksToLeave : undefined);
