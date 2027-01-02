@@ -163,7 +163,7 @@ Commands:
   cloud keep-awake <session_id> [--off] [--request-id <id>]
   cloud raise-budget <session_id> --max-cost-cents <n> --allow-wake [--request-id <id>]
   doctor    (checks GOAT, its databases, the provider CLIs and this machine, and says how to fix what is wrong; exit 1 when something failed)
-  doctor prompt-audit [--cwd <path>]    (what an agent session reads before its first message: GOAT's prompt, instruction files, skills)
+  doctor prompt-audit [--cwd <path>] [--dry-run | --apply [--plan-hash <hash>]]    (what an agent session reads before its first message, stale-line audit, and safe cleanup)
   doctor hook-footprint [--cwd <path>]    (the hooks your agent CLIs run, and what they add to a start; runs none of them)
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
@@ -355,11 +355,23 @@ pub enum DoctorCommand {
         audit: DoctorAudit,
         cwd: Option<PathBuf>,
     },
+    /// `goat2 doctor prompt-audit` with explicit cleanup preview (`--dry-run` / `--prune-stale`) or apply (`--apply`).
+    PromptAudit {
+        cwd: Option<PathBuf>,
+        mode: PromptAuditMode,
+    },
     /// Rebuild `cards.sqlite` from the thread folders (#5518).
     ReindexThreads,
     /// Move threads idle for `days` days (default 7) into cold storage: through the running host
     /// (`compact_storage`) or, when none runs on the data folder, on the store directly.
     Storage { dry_run: bool, days: Option<u32> },
+}
+
+/// Cleanup mode for `goat2 doctor prompt-audit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptAuditMode {
+    DryRun,
+    Apply { plan_hash: Option<String> },
 }
 
 /// What an agent session costs before its first message.

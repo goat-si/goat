@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::path::{NotesWireError, canonical_note_folder, canonical_note_path, js_trim, utf16_len};
+use super::path::{NotesWireError, canonical_note_folder, canonical_note_path, utf16_len};
 use crate::contracts::RpcRequestSpec;
+use crate::indexes::js_trim;
 
 /// Largest note body the hub accepts (`NOTE_BODY_MAX_BYTES`).
 pub const NOTE_HUB_BODY_MAX_BYTES: usize = 1024 * 1024;

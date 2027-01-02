@@ -92,7 +92,7 @@ class ScreenError extends __guestError {
     Object.defineProperty(this, 'code', { value: code, enumerable: true, writable: true, configurable: true });
     Object.defineProperty(this, 'nothingSent', { value: nothingSent, enumerable: true, writable: true, configurable: true });
     if (host)
-      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'rawCode', 'recoveryAction', 'retryAfterMs', 'retryable', 'candidates', 'candidateWindows', 'evidence', 'receipts', 'limit', 'batchSummary'])
+      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'rawCode', 'recoveryAction', 'retryAfterMs', 'retryable', 'candidates', 'candidateWindows', 'changingNodes', 'evidence', 'receipts', 'limit', 'batchSummary'])
         if (host[key] !== undefined)
           Object.defineProperty(this, key, { value: __guestValue(host[key]), enumerable: true, writable: true, configurable: true });
   }
@@ -2899,7 +2899,7 @@ const __phone = (bound) => {
     waitFor: (text, opts = {}) => phoneCall('phone_wait_for', __phoneWaitText('phone.waitFor', text, opts)),
     waitGone: (text, opts = {}) => phoneCall('phone_wait_gone', __phoneWaitText('phone.waitGone', text, opts)),
     waitStable: (opts = {}) => {
-      const checked = __only('phone waitStable options', opts, ['stableMs', 'timeoutMs']);
+      const checked = __only('phone waitStable options', opts, ['stableMs', 'timeoutMs', 'ignore']);
       if (checked.stableMs !== undefined && (!Number.isInteger(checked.stableMs) || checked.stableMs < 50 || checked.stableMs > 10000))
         throw new ScreenError('invalid_argument', 'phone.waitStable stableMs must be an integer from 50 to 10000; nothing was sent.', true);
       if (checked.timeoutMs !== undefined && (!Number.isInteger(checked.timeoutMs) || checked.timeoutMs < 1 || checked.timeoutMs > 60000))

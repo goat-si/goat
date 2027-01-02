@@ -255,7 +255,7 @@ fn is_known(name: &str) -> bool {
 /// Names in [KNOWN] that a person's own folder can have just as well, with what a host keeps in them. Anything else in
 /// them is the person's (private keys, for one).
 const ORDINARY_NAMES: [(&str, &[&str]); 3] = [
-    ("apps", &["apps.sqlite", "blobs", "kv", "run"]),
+    ("apps", &["apps.sqlite", "assets", "blobs", "kv", "run"]),
     ("keys", &["mcp-lazy.key"]),
     (
         "settings",

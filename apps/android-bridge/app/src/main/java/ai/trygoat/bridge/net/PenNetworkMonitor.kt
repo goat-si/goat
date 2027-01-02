@@ -28,6 +28,7 @@ class PenNetworkMonitor(private val connectivity: ConnectivityManager) {
                 before.copy(
                     interfaceName = properties.interfaceName,
                     addresses = properties.linkAddresses.mapNotNull { it.address?.hostAddress },
+                    dnsServers = properties.dnsServers.mapNotNull { it.hostAddress },
                 )
             }
         }
@@ -37,6 +38,7 @@ class PenNetworkMonitor(private val connectivity: ConnectivityManager) {
                 before.copy(
                     transport = transportName(capabilities),
                     hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                    isValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
                 )
             }
         }

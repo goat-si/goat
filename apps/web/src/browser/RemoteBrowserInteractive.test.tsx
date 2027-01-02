@@ -443,4 +443,33 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     expect(container.querySelector("[data-remote-browser-control-banner]")).toBeNull();
     expect(container.querySelector("[data-remote-browser-take-control]")).not.toBeNull();
   });
+
+  it("implicitly takes control on first qualifying pointerdown or wheel while mouse hover and bare modifier keys never take control", async () => {
+    const { fake, container } = await mountTab(HOST_REF, "tab-1");
+    await emitFrame(fake.previewSubs[0], 1);
+
+    const img = container.querySelector<HTMLImageElement>("img[data-remote-browser-frame]")!;
+    img.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 800, height: 800, right: 800, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    const stage = container.querySelector<HTMLDivElement>("[data-remote-browser-stage]")!;
+
+    // Mouse hover (pointermove without buttons) and bare modifier keydown MUST NOT take control.
+    await act(async () => {
+      stage.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 400, clientY: 400, buttons: 0 }));
+      stage.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift", code: "ShiftLeft", shiftKey: true }));
+    });
+    expect(fake.takeCalls).toHaveLength(0);
+    expect(fake.inputCalls).toHaveLength(0);
+
+    // Quick pointerdown + pointerup while takeControl RPC is pending queues and delivers BOTH down & up.
+    await act(async () => {
+      stage.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 400, clientY: 400, button: 0, buttons: 1 }));
+      stage.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, cancelable: true, clientX: 400, clientY: 400, button: 0, buttons: 0 }));
+    });
+    expect(fake.takeCalls).toHaveLength(1);
+    expect(fake.inputCalls.map((c) => c.event)).toMatchObject([
+      { type: "mouse", action: "down", x: 720, y: 405 },
+      { type: "mouse", action: "up", x: 720, y: 405 },
+    ]);
+  });
 });

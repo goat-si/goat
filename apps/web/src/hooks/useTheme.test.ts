@@ -18,44 +18,32 @@ import {
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 interface MockMediaController {
-  setMatches(matches: boolean): void;
+  /** The event of a change comes a moment after it, and a component can ask for the theme in between. */
+  setMatches(matches: boolean, beforeEvent?: () => void): void;
 }
 
+/** As in a browser, every call makes a new list, and a list made after a change gets no event for it. */
 function installMatchMediaMock(initialMatches: boolean): MockMediaController {
   let matches = initialMatches;
-  const listeners = new Set<(event: MediaQueryListEvent) => void>();
-  const mql = {
-    get matches() {
-      return matches;
-    },
-    media: "(prefers-color-scheme: dark)",
-    onchange: null,
-    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
-    addListener: (listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener);
-    },
-    removeListener: (listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener);
-    },
-    dispatchEvent: () => true,
-  } as unknown as MediaQueryList;
-
+  const lists: { knows: boolean; readonly events: EventTarget }[] = [];
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     writable: true,
-    value: vi.fn(() => mql),
+    value: vi.fn((media: string) => {
+      const events = new EventTarget();
+      lists.push({ knows: matches, events });
+      return Object.defineProperties(events, { matches: { get: () => matches }, media: { value: media } });
+    }),
   });
 
   return {
-    setMatches(next: boolean) {
+    setMatches(next, beforeEvent) {
       matches = next;
-      const event = { matches: next, media: "(prefers-color-scheme: dark)" } as MediaQueryListEvent;
-      for (const listener of [...listeners]) listener(event);
+      beforeEvent?.();
+      for (const list of lists.filter((each) => each.knows !== next)) {
+        list.knows = next;
+        list.events.dispatchEvent(new Event("change"));
+      }
     },
   };
 }
@@ -94,10 +82,12 @@ describe("useTheme reactive store", () => {
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
     expect(document.documentElement.style.colorScheme).toBe("dark");
 
-    media.setMatches(false);
-    expect(getRenderedAppearance()).toBe("light");
+    const told = vi.fn();
+    cleanup = subscribeTheme(told);
+    media.setMatches(false, () => expect(getRenderedAppearance()).toBe("light"));
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(document.documentElement.style.colorScheme).toBe("light");
+    expect(told).toHaveBeenCalledTimes(1);
   });
 
   it("persists light/dark/system in localStorage and syncs DOM classes", () => {

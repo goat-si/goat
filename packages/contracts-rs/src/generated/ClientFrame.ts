@@ -1180,7 +1180,12 @@ options?: CardsOptions,
  * Opt into project paging without a cursor or known cards. Older hosts ignore
  * this field and send a complete snapshot without a `card_page` acknowledgement.
  */
-projectPage?: ProjectCardRequest, } | { "type": "set_push", coalesceMs: number, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
+projectPage?: ProjectCardRequest,
+/**
+ * Per-boot host event-log lineage ID paired with `after` for backup-restore-safe
+ * cursor validation. Absent on legacy clients during rolling upgrades.
+ */
+eventLogId?: string, } | { "type": "set_push", coalesceMs: number, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */
@@ -1227,7 +1232,12 @@ foldSettledTurns?: boolean,
  * `thread_caught_up.replayGap` instead of `thread_reset(too_far_behind)`. Absent or
  * `false` preserves legacy reset semantics; older hosts ignore it. Absent-only.
  */
-allowReplayGap?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "find_in_thread", reqId: string, threadId: ThreadId,
+allowReplayGap?: boolean,
+/**
+ * Per-boot host event-log lineage ID paired with `after` for backup-restore-safe
+ * cursor validation. Absent on legacy clients during rolling upgrades.
+ */
+eventLogId?: string, } | { "type": "unsubscribe", subId: string, } | { "type": "find_in_thread", reqId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */

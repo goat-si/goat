@@ -222,7 +222,17 @@ export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { 
   const owner = options?.owner;
   const machine = parts ? cards[next.threadId]?.machine ?? (owner?.nodeId === parts.nodeId ? owner : undefined) : undefined;
   if (parts && !machine) return { view: { ...next, subscriptionError: REMOTE_MACHINE_UNAVAILABLE }, resumed, frame: null };
-  const frame: SubscribeThreadFrame = { type: "subscribe_thread", subId: view.subId, threadId: parts?.threadId ?? next.threadId, after: next.cursor, includeInherited: true, acceptBatches: true, foldSettledTurns: true, ...(machine ? { machine } : {}) };
+  const frame: SubscribeThreadFrame = {
+    type: "subscribe_thread",
+    subId: view.subId,
+    threadId: parts?.threadId ?? next.threadId,
+    after: next.cursor,
+    includeInherited: true,
+    acceptBatches: true,
+    foldSettledTurns: true,
+    ...(machine ? { machine } : {}),
+    ...(next.cursor !== null && next.eventLogId ? { eventLogId: next.eventLogId } : {}),
+  };
   return { view: next, resumed, frame };
 }
 

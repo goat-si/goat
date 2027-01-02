@@ -738,6 +738,13 @@ impl OutboundWebhookDispatcher {
         delivery: &DeliveryRecord,
         attempt: u32,
     ) -> SendResult {
+        if let Err(hold) = goat2_host_secrets::scan_outbound_egress(
+            "outbound_webhook",
+            &delivery.id,
+            &delivery.body,
+        ) {
+            return SendResult::fail(hold.code, false);
+        }
         let mut url = match self.guard.validate_url(&secrets.url) {
             Ok(url) => url,
             Err(error) => return SendResult::guard(error),
@@ -748,19 +755,20 @@ impl OutboundWebhookDispatcher {
                 Ok(target) => target,
                 Err(error) => return SendResult::guard(error),
             };
-            let client = match reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .https_only(!self.guard.allows_http())
-                .timeout(self.config.request_timeout)
-                .connect_timeout(self.config.connect_timeout)
-                .user_agent(USER_AGENT)
-                .resolve_to_addrs(&target.host, &target.addrs)
-                .build()
-            {
-                Ok(client) => client,
-                Err(_) => return SendResult::fail("client_unavailable", true),
-            };
+            let client =
+                match goat2_host_kit::outbound::hardened_client_builder_for(&target.url, None)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .no_proxy()
+                    .https_only(!self.guard.allows_http())
+                    .timeout(self.config.request_timeout)
+                    .connect_timeout(self.config.connect_timeout)
+                    .user_agent(USER_AGENT)
+                    .resolve_to_addrs(&target.host, &target.addrs)
+                    .build()
+                {
+                    Ok(client) => client,
+                    Err(_) => return SendResult::fail("client_unavailable", true),
+                };
             let timestamp = self.now() / 1000;
             let signature = sign_payload(&secrets.secret, timestamp, &delivery.body);
             let response = client
@@ -777,11 +785,17 @@ impl OutboundWebhookDispatcher {
                 .await;
             let response = match response {
                 Ok(response) => response,
-                Err(error) if error.is_timeout() => return SendResult::fail("timeout", true),
-                Err(error) if error.is_connect() => {
-                    return SendResult::fail("connect_failed", true);
+                Err(error) => {
+                    let _ =
+                        goat2_host_kit::outbound::observe_reqwest_error(&target.url, &error, None);
+                    if error.is_timeout() {
+                        return SendResult::fail("timeout", true);
+                    }
+                    if error.is_connect() {
+                        return SendResult::fail("connect_failed", true);
+                    }
+                    return SendResult::fail("request_failed", true);
                 }
-                Err(_) => return SendResult::fail("request_failed", true),
             };
             let status = response.status().as_u16();
             if (200..300).contains(&status) {

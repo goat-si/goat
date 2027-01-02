@@ -296,6 +296,14 @@ impl EngineFactory for CodexEngineFactory {
         crate::reset_credits::consume(&self.options, &self.reset_gates, target, req).await
     }
 
+    async fn checked_program(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> Option<std::path::PathBuf> {
+        let options = instance_options(&self.options, target.launch.as_ref());
+        crate::probe::resolve_binary(&options.program, &options).map(Into::into)
+    }
+
     /// v1 `checkCodexProviderStatus` (src/probe.rs): install, version, sign-in and Codex's own
     /// model catalog, from a short-lived app-server.
     async fn probe(&self) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {

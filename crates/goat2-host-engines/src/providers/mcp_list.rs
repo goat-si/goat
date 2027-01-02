@@ -13,6 +13,7 @@ use super::account_health::is_api_key;
 use super::capability_manifest::{
     account_signed_out, build_capability_manifest, derive_auth_source, derive_login_state,
 };
+use super::mcp_usage::project_provider_usage;
 use super::{MIN_SECRET_CHARS, Providers};
 
 /// Inputs for projecting the host's provider list into the MCP `provider.list` payload.
@@ -503,6 +504,12 @@ pub fn build_mcp_provider_list(
             });
             if let Some(row) = row.as_object_mut() {
                 row.extend(account_facts(provider, input.providers, input.settings));
+                if let Some(usage) = provider.usage.as_ref() {
+                    row.insert(
+                        "usage".into(),
+                        project_provider_usage(usage, &secrets, &short, &safe),
+                    );
+                }
             }
             if let Some(version) = safe_opt(provider.probe.version.as_deref()) {
                 row["version"] = json!(version);
@@ -764,7 +771,12 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
             "cooldownBucket": "weekly", "credentialGeneration": 7, "diagnosticReason": "The weekly limit is used up.",
         },
         "usage": {
-            "providerInstanceId": "codex_work", "checkedAt": "2026-12-23T00:00:00Z", "windows": [],
+            "providerInstanceId": "codex_work", "checkedAt": "2026-12-23T00:00:00Z", "status": "stale",
+            "accountKey": "acct1_0123456789abcdef0123456789abcdef", "accountLabel": "a\u{2022}\u{2022}\u{2022}@example.com",
+            "windows": [
+                {"id": "gemini-5h", "kind": "session", "label": "Gemini · 5h", "usedPercent": 20.0, "resetsAt": "2026-12-23T05:00:00Z", "modelIds": ["gemini-4-neon"]},
+                {"id": "weekly", "kind": "weekly", "label": "Weekly bob@example.com", "usedPercent": 100.0, "modelIds": []}
+            ],
             "credits": {"hasCredits": true, "unlimited": false, "balance": "12.50"},
             "resetCredits": {"availableCount": 2, "nextExpiresAt": "2026-12-30T00:00:00Z", "nextCreditId": "opaque-1"},
         },
@@ -831,6 +843,21 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
         row["resetCredits"],
         json!({"availableCount": 2, "nextExpiresAt": "2026-12-30T00:00:00Z"})
     );
+    assert_eq!(
+        row["usage"],
+        json!({
+            "checkedAt": "2026-12-23T00:00:00Z",
+            "status": "stale",
+            "windows": [
+                {"id": "gemini-5h", "kind": "session", "label": "Gemini · 5h", "usedPercent": 20.0, "exhausted": false, "resetsAt": "2026-12-23T05:00:00Z", "modelIds": ["gemini-4-neon"]},
+                {"id": "weekly", "kind": "weekly", "label": "Weekly b\u{2022}\u{2022}\u{2022}@example.com", "usedPercent": 100.0, "exhausted": true}
+            ]
+        })
+    );
+    assert!(row["usage"].get("accountKey").is_none() && row["usage"].get("accountLabel").is_none());
+    let mut no_usage = entry.clone();
+    no_usage.usage = None;
+    assert!(list(&no_usage, None).get("usage").is_none());
     assert_eq!(
         (&row["isDriverDefault"], &row["paused"]),
         (&json!(false), &json!(false))

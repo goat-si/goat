@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// How long something that comes again waits while macOS asks a person about its program.
+pub(crate) const HELD_RETRY_MS: i64 = if cfg!(test) { 5 } else { 30_000 };
+
 /// The task's registered project, and the folder its unbound runs and its gate start in: the stored
 /// folder, else the project's own, else this host's default. A task stored before #7236 may hold the
 /// folder of a thread of another project: when another project holds it, the project's own wins.
@@ -43,6 +46,129 @@ fn task_project_and_folder(
         (None, None) => host.options().default_cwd.clone(),
     };
     Ok((project, cwd))
+}
+
+/// The instances whose programs a firing of this task starts.
+fn started_by(host: &Host, task: &TaskRecord) -> Vec<goat2_contracts::ProviderInstanceId> {
+    let of_thread = |thread: &ThreadId| {
+        // With the policy on, a bot has another model for the time when its own cannot run.
+        let has_another = crate::bot::model_policy::enabled(host)
+            && crate::bot::registry::bot_of_thread(host, thread).is_some();
+        let card = host.store().card(thread).filter(|_| !has_another)?;
+        Some(card.engine.provider_instance_id)
+    };
+    let data_dir = &host.options().data_dir;
+    let team = crate::team_routines::resolve_team_routine_from_prompt(data_dir, &task.prompt);
+    if let Ok(Some(team)) = team {
+        let bots = team.steps.iter().filter_map(|step| step.bot(host));
+        return bots
+            .filter_map(|bot| of_thread(&bot.session_thread_id))
+            .collect();
+    }
+    let one = match &task.bound_thread_id {
+        Some(bound) => of_thread(&ThreadId::new(bound.clone())),
+        // A new thread without a model fails later, and says why.
+        None => resolve_new_thread_defaults(host, task)
+            .ok()
+            .map(|(_, selection, ..)| selection.instance_id),
+    };
+    one.into_iter().collect()
+}
+
+impl Runner {
+    /// Waits, for a while, until the first check of the providers is in.
+    pub(super) async fn know_providers(
+        &self,
+        host: &Host,
+        task: &TaskRecord,
+        automatic: bool,
+    ) -> Result<(), ScheduleError> {
+        if host
+            .provider_registry()
+            .current()
+            .as_deref()
+            .is_none_or(|l| !goat2_host_core::providers::list_settled(l))
+        {
+            let _ = host
+                .providers_ready(goat2_host_core::providers::FIRST_LIST_WAIT)
+                .await;
+            // The wait is long enough for the end to come or a later start to be set.
+            self.check_still_runs(
+                &self.store().lock().unwrap_or_else(|p| p.into_inner()),
+                task,
+                automatic,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a firing that no person starts while macOS asks one about a program of it. Its run would wait for the answer.
+    pub(super) async fn refuse_held(
+        &self,
+        host: &Host,
+        task: &TaskRecord,
+        now_ms: i64,
+        automatic: bool,
+    ) -> Result<(), ScheduleError> {
+        if task.bound_thread_id.is_none() {
+            // A new thread may get its model from the list.
+            self.know_providers(host, task, automatic).await?;
+        }
+        let mut refusal = None;
+        for id in started_by(host, task) {
+            let not_held = host.provider_registry().check_not_held(id.as_str()).await;
+            refusal = not_held.err();
+            if refusal.is_some() {
+                break;
+            }
+        }
+        let Some(refusal) = refusal else {
+            return Ok(());
+        };
+        let why = refusal.message;
+        let last_error = task.last_run.as_ref().and_then(|last| last.error.as_ref());
+        let is_known = last_error == Some(&why);
+        let mut is_news = false;
+        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+        if !is_known {
+            let failed_run = LastRunRecord {
+                // The id of a delivery or an event stands for its run, which is still to come.
+                firing_id: crate::util::new_id("fire"),
+                run_id: None,
+                thread_id: task.bound_thread_id.clone(),
+                status: "failed".to_owned(),
+                dispatch_status: "failed".to_owned(),
+                requested_at: format_rfc3339_ms(now_ms),
+                dispatched_at: None,
+                completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                error: Some(why.clone()),
+                notification_suppressed: None,
+                nothing_to_do: None,
+            };
+            // An open question is no fault of the routine, so it does not count toward the ten failures that switch one off.
+            let stored = store.record_uncounted_failure(&task.id, now_ms, failed_run, &why);
+            let runs = stored.ok().flatten().map(|task| task.recent_runs);
+            is_news = runs.is_none_or(|runs| quiet::is_first_failed_start(&runs));
+        }
+        if automatic {
+            let fired_with = (&task.schedule, &task.timing);
+            quiet::apply_failure_backoff(&mut store, &task.id, self.now_ms(), fired_with);
+        }
+        drop(store);
+        if automatic
+            && is_news
+            && let Some(thread) = &task.bound_thread_id
+        {
+            let end = RoutineEnd {
+                title: &task.title,
+                run_id: None,
+                result: Err(&why),
+                important_updates: false,
+            };
+            super::watch::ring_routine(host, &ThreadId::new(thread.clone()), end);
+        }
+        Err(ScheduleError::Held(why))
+    }
 }
 
 pub(crate) fn resolve_new_thread_defaults(

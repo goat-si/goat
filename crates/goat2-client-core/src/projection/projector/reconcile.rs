@@ -1,9 +1,10 @@
 //! Structural reconciliation, keyed order diffing, op emission, and incremental Markdown sync for [super::RowProjector].
 
 use super::RowProjector;
-use super::types::{Segment, Shown, Stream, StreamKey, lane_op, longest_increasing};
+use super::types::{Segment, Shown, Stream, StreamKey, lane_op};
 use crate::cursor::Utf16Text;
 use crate::projection::ids::live_row_id;
+use crate::projection::longest_increasing_indices;
 use crate::projection::row::{FeedRow, FeedRowKind, RowBody, RowOp, TextLane, TextLaneName};
 use crate::scope::StreamLane;
 use std::collections::{HashMap, HashSet};
@@ -158,8 +159,9 @@ impl RowProjector {
         let Some((body, _)) = self.desired_body(id) else {
             return;
         };
+        let kind = body.kind();
         let shown = &self.shown[id];
-        if shown.body.kind() != body.kind() {
+        if shown.body.kind() != kind {
             // Kinds never change in place: the next structural pass moves it.
             self.structure = true;
             self.diff_order();
@@ -170,13 +172,13 @@ impl RowProjector {
             ops.push(RowOp::UpdateItem {
                 row: FeedRow {
                     id: id.to_owned(),
-                    body: body.clone(),
+                    body,
                     text: None,
                     output: None,
                 },
             });
         }
-        for &lane in body.kind().lanes() {
+        for &lane in kind.lanes() {
             if let Some(op) = lane_op(id, lane, shown.lane(lane), self.desired_lane(id, lane)) {
                 ops.push(op);
             }
@@ -193,8 +195,8 @@ impl RowProjector {
             .showing_stream(id)
             .map(|(stream, lane)| (stream.seq, lane));
         let unlisted = self.unlisted_by_id(id).map(|(_, stream)| stream.seq);
-        for lane in [TextLaneName::Text, TextLaneName::Output] {
-            let seq = match (showing, unlisted) {
+        let next =
+            [TextLaneName::Text, TextLaneName::Output].map(|lane| match (showing, unlisted) {
                 (Some((seq, l)), _) if l == lane => Some(seq),
                 (None, Some(seq))
                     if lane == TextLaneName::Text && !self.listed.contains_key(id) =>
@@ -202,11 +204,15 @@ impl RowProjector {
                     Some(seq)
                 }
                 _ => None,
-            };
-            match seq {
-                Some(seq) => self.mirrors.insert((id.to_owned(), lane), seq),
-                None => self.mirrors.remove(&(id.to_owned(), lane)),
-            };
+            });
+        if next.iter().any(Option::is_some) {
+            if let Some(slot) = self.mirrors.get_mut(id) {
+                *slot = next;
+            } else {
+                self.mirrors.insert(id.to_owned(), next);
+            }
+        } else {
+            self.mirrors.remove(id);
         }
     }
 
@@ -237,8 +243,7 @@ impl RowProjector {
                 }
             }
         }
-        let olds: Vec<usize> = kept.iter().map(|&(_, old)| old).collect();
-        let stable: HashSet<usize> = longest_increasing(&olds)
+        let stable: HashSet<usize> = longest_increasing_indices(&kept, |&(_, old)| old)
             .into_iter()
             .map(|i| kept[i].0)
             .collect();
@@ -253,7 +258,7 @@ impl RowProjector {
         if !removed.is_empty() {
             ops.push(RowOp::Remove { ids: removed });
         }
-        let mut after: Option<String> = None;
+        let mut after: Option<&str> = None;
         let mut group: Vec<FeedRow> = Vec::new();
         let mut group_after: Option<String> = None;
         for (i, id) in next.iter().enumerate() {
@@ -266,14 +271,14 @@ impl RowProjector {
                 }
             } else {
                 if group.is_empty() {
-                    group_after = after.clone();
+                    group_after = after.map(str::to_owned);
                 }
                 if let Some(row) = self.desired_row(id) {
                     group.push(row);
                 }
                 self.dirty.remove(id);
             }
-            after = Some(id.clone());
+            after = Some(id.as_str());
         }
         if !group.is_empty() {
             ops.push(RowOp::Insert {
@@ -323,7 +328,7 @@ impl RowProjector {
                 let keep: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
                 self.shown.retain(|id, _| keep.contains(id.as_str()));
                 self.markdown.retain(|id, _| keep.contains(id.as_str()));
-                self.mirrors.retain(|(id, _), _| keep.contains(id.as_str()));
+                self.mirrors.retain(|id, _| keep.contains(id.as_str()));
                 for row in rows {
                     self.show_row(row);
                 }
@@ -384,9 +389,7 @@ impl RowProjector {
                 for id in ids {
                     self.shown.remove(id);
                     self.markdown.remove(id);
-                    for lane in [TextLaneName::Text, TextLaneName::Output] {
-                        self.mirrors.remove(&(id.clone(), lane));
-                    }
+                    self.mirrors.remove(id);
                 }
             }
         }

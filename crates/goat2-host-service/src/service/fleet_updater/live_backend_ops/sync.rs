@@ -11,7 +11,7 @@ fn find_ocx_install(
     match ocx.no_version {
         runtime_install::NoVersion::Held => Err(format!(
             "GOAT did not start OpenCodex. {}",
-            runtime_install::MACOS_ASKS
+            goat2_engine_api::macos_asks::MACOS_ASKS
         )),
         other if other.is_silent() => Err("OpenCodex gave no answer".to_owned()),
         _ => Ok(ocx),

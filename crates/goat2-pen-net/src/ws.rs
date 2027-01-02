@@ -7,6 +7,9 @@
 use crate::clock::{Cancel, Jitter, SharedClock, random_jitter, system_clock, timeout};
 use crate::conn::{CloseError, LinkError, close_code};
 use crate::limits::{ACK_EVERY, MAX_CLOSE_REASON};
+use crate::proxy::{ProxyConfig, dial_tcp_via_route};
+use crate::tls::TlsFailureLogLimiter;
+pub use crate::tls::default_tls;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -46,7 +49,7 @@ pub type Trace = Arc<dyn Fn(&str, &str, Duration) + Send + Sync>;
 pub(crate) type Ws = WebSocketStream<BoxIo>;
 pub(crate) type WsRead = SplitStream<Ws>;
 
-/// What every socket of this crate shares: the clock, the TLS settings and the jitter source.
+/// What every socket of this crate shares: the clock, the TLS settings, optional proxy routing and the jitter source.
 #[derive(Clone)]
 pub struct NetEnv {
     /// The clock every timer runs on.
@@ -55,6 +58,10 @@ pub struct NetEnv {
     pub tls: Arc<rustls::ClientConfig>,
     /// The backoff jitter.
     pub jitter: Jitter,
+    /// Optional outbound proxy configuration for relay/tunnel/uplink dials (never used for `dial_direct`).
+    pub proxy: Option<Arc<ProxyConfig>>,
+    /// Per-key rate limiter for structured TLS handshake failure logs.
+    pub tls_log_limiter: Arc<TlsFailureLogLimiter>,
 }
 
 impl std::fmt::Debug for NetEnv {
@@ -70,12 +77,19 @@ impl Default for NetEnv {
 }
 
 impl NetEnv {
-    /// The system clock, the webpki roots (TLS 1.2 and 1.3 on ring) and the process random source.
+    /// The system clock, webpki roots (TLS 1.2+ on ring), system proxy/PAC resolution, and process jitter.
     pub fn system() -> Self {
+        let clock = system_clock();
         Self {
-            clock: system_clock(),
+            tls_log_limiter: Arc::new(TlsFailureLogLimiter::new(
+                clock.clone(),
+                crate::tls::DEFAULT_TLS_LOG_WINDOW,
+                crate::tls::DEFAULT_TLS_LOG_MAX_KEYS,
+            )),
+            clock,
             tls: default_tls(),
             jitter: random_jitter(),
+            proxy: Some(crate::proxy::shared_system_proxy()),
         }
     }
 
@@ -96,30 +110,23 @@ impl NetEnv {
         self.jitter = jitter;
         self
     }
-}
 
-/// The default TLS client settings: webpki roots, ring, TLS 1.2 and 1.3 (Go's `crypto/tls` minimum is 1.2).
-pub fn default_tls() -> Arc<rustls::ClientConfig> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    #[allow(deprecated)]
-    // rustls 0.23.48+ deprecates ring::default_provider for lack of PQ; GOAT 2 pins ring.
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-        .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-    match cfg {
-        Ok(cfg) => Arc::new(cfg),
-        // The ring provider supports both versions; this arm only keeps the function total.
-        Err(_) => Arc::new(
-            rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .map(|b| {
-                    b.with_root_certificates(rustls::RootCertStore::empty())
-                        .with_no_client_auth()
-                })
-                .unwrap_or_else(|e| panic!("ring TLS defaults: {e}")),
-        ),
+    /// This environment with outbound proxy routing for relay/tunnel/uplink dials.
+    pub fn with_proxy(mut self, proxy: Arc<ProxyConfig>) -> Self {
+        self.proxy = Some(proxy);
+        self
+    }
+
+    /// Disables outbound proxy routing on this environment.
+    pub fn without_proxy(mut self) -> Self {
+        self.proxy = None;
+        self
+    }
+
+    /// This environment with a custom TLS handshake failure log rate limiter.
+    pub fn with_tls_log_limiter(mut self, limiter: Arc<TlsFailureLogLimiter>) -> Self {
+        self.tls_log_limiter = limiter;
+        self
     }
 }
 
@@ -162,13 +169,14 @@ impl From<DialError> for LinkError {
     }
 }
 
-/// Dials a WebSocket: TCP (or `dial`), TLS for `wss`, the upgrade with `headers`, no compression, no redirect, no
-/// proxy, and a read limit of `read_limit` bytes per message.
+/// Dials a WebSocket: TCP (or `dial`, or `env.proxy` when `allow_proxy` is true), TLS 1.2+ for `wss`,
+/// the upgrade with `headers`, no compression, no redirect, and a read limit of `read_limit` bytes per message.
 pub(crate) async fn dial_ws(
     env: &NetEnv,
     ws_url: &str,
     headers: &[(String, String)],
     dial: Option<&DialFn>,
+    allow_proxy: bool,
     read_limit: usize,
 ) -> Result<Ws, DialError> {
     let u = url::Url::parse(ws_url).map_err(|e| DialError::Url(e.to_string()))?;
@@ -190,7 +198,45 @@ pub(crate) async fn dial_ws(
         format!("{host}:{port}")
     };
     let io: BoxIo = match dial {
-        Some(d) => d(addr).await.map_err(|e| DialError::Io(e.to_string()))?,
+        Some(d) => d(addr.clone())
+            .await
+            .map_err(|e| DialError::Io(e.to_string()))?,
+        None if allow_proxy && env.proxy.is_some() => {
+            let proxy_cfg = env
+                .proxy
+                .as_ref()
+                .ok_or_else(|| DialError::Io("missing proxy config".into()))?;
+            let routes = proxy_cfg.resolve_routes(ws_url).await;
+            let mut last_err = None;
+            let mut connected = None;
+            for route in &routes {
+                match dial_tcp_via_route(
+                    &host,
+                    port,
+                    route,
+                    &proxy_cfg.tls,
+                    &proxy_cfg.tls_log_limiter,
+                    proxy_cfg.connect_timeout,
+                )
+                .await
+                {
+                    Ok(stream) => {
+                        connected = Some(stream);
+                        break;
+                    }
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            match connected {
+                Some(stream) => stream,
+                None => {
+                    let msg = last_err
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "no proxy route available".into());
+                    return Err(DialError::Io(msg));
+                }
+            }
+        }
         None => {
             let connect_host = host
                 .trim_start_matches('[')
@@ -213,7 +259,10 @@ pub(crate) async fn dial_ws(
         let stream = tokio_rustls::TlsConnector::from(env.tls.clone())
             .connect(name, io)
             .await
-            .map_err(|e| DialError::Io(format!("tls: {e}")))?;
+            .map_err(|e| {
+                let kind = env.tls_log_limiter.log_io_failure(&addr, &e);
+                DialError::Io(format!("tls ({kind}): {e}"))
+            })?;
         Box::new(stream)
     } else {
         io
@@ -691,7 +740,15 @@ mod tests {
             let io: BoxIo = Box::new(Scripted(chunks.clone(), hold));
             Box::pin(async move { Ok(io) })
         });
-        dial_ws(&env, "ws://relay.test/v1/node/n", &[], Some(&dial), 1024).await
+        dial_ws(
+            &env,
+            "ws://relay.test/v1/node/n",
+            &[],
+            Some(&dial),
+            false,
+            1024,
+        )
+        .await
     }
 
     async fn refuse(chunks: Vec<&'static [u8]>) -> Result<Ws, DialError> {

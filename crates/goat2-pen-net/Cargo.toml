@@ -17,6 +17,7 @@ layer = 2
 # Every dependency lane P1-D needs is declared here by P1-0, so Cargo.lock changes once.
 [dependencies]
 goat2-pen-proto.workspace = true
+base64.workspace = true
 bytes = "1"
 futures-util.workspace = true
 # The direct listener's HTTP/1.1 upgrade.
@@ -37,9 +38,13 @@ tracing.workspace = true
 url.workspace = true
 webpki-roots = "0.26"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
+
 [dev-dependencies]
 # Live tests against a goat2-pen-rust relay serve --plain child: scrub_host_runtime_env for the child.
 goat2-engine-api.workspace = true
 goat2-pen-testkit.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

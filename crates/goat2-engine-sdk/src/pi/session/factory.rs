@@ -683,6 +683,11 @@ impl EngineFactory for PiFactory {
             .map(|(probe, ..)| probe)
     }
 
+    async fn checked_program(&self, target: &ProviderTarget) -> Option<PathBuf> {
+        let (binary, env) = self.probe_launch(target);
+        crate::pi::probe::first_program(&binary, self.profile, &env)
+    }
+
     /// Probe one provider instance with its own binary and environment (the host probes every
     /// instance this way), so a non-default instance's install and sign-in are what it reports.
     async fn probe_instance(

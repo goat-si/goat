@@ -619,4 +619,32 @@ class BridgeRpcDispatcherTest {
         assertEquals("accessibility_unavailable", changing.code)
         assertFalse("the service is there", changing.getJSONObject("error").has("disconnectReason"))
     }
+
+    @Test
+    fun pinchAndRotateEnforceBothFingerPathsForProtectedWindowsImeAndPause() = runTest {
+        val rig = Rig()
+        var recorded: Pair<List<Pair<Int, Int>>, List<Pair<Int, Int>>>? = null
+        rig.device.onMultiStroke = { f1, f2, _, fence -> recorded = f1 to f2; !fence.isLost }
+        assertTrue(rig.call("pinch", "centerX" to 540, "centerY" to 1200, "scale" to 1.5, "spanPt" to 200, "durationMs" to 250).getBoolean("ok"))
+        assertEquals(listOf(440 to 1200, 390 to 1200), listOf(recorded!!.first.first(), recorded!!.first.last()))
+        assertEquals(listOf(640 to 1200, 690 to 1200), listOf(recorded!!.second.first(), recorded!!.second.last()))
+        assertTrue(rig.call("rotate", "centerX" to 540, "centerY" to 1200, "angleRadians" to Math.PI / 2, "radiusPt" to 100, "durationMs" to 250).getBoolean("ok"))
+        assertEquals(640 to 1200, recorded!!.first.first())
+        val split = Rig(listOf(window("com.example.notes", bounds = Bounds(0, 0, 650, 2400)), window(BANK, bounds = Bounds(650, 0, 1080, 2400), active = false, id = 2)))
+        assertEquals("sensitive_app_blocked", split.call("pinch", "centerX" to 500, "centerY" to 1200, "scale" to 2.0, "spanPt" to 200, "durationMs" to 250).code)
+        assertTrue(split.touches.isEmpty())
+        val ime = Rig(listOf(window("com.example.keyboard", kind = WindowKind.INPUT_METHOD, bounds = Bounds(0, 1250, 1080, 2400), active = false, id = 3), window("com.example.notes")))
+        ime.device.focused = passwordField
+        assertEquals("password_field_protected", ime.call("rotate", "centerX" to 540, "centerY" to 1200, "angleRadians" to Math.PI / 2, "radiusPt" to 120, "durationMs" to 250).code)
+        assertTrue(ime.touches.isEmpty())
+        val pausing = Rig().apply { device.onTouch = { control.pause(Origin.PERSON) } }
+        val paused = pausing.call("pinch", "centerX" to 540, "centerY" to 1200, "scale" to 1.5, "durationMs" to 300)
+        assertEquals("gesture_failed", paused.code)
+        assertFalse(paused.getJSONObject("error").getBoolean("retryable"))
+        val bad = Rig()
+        assertEquals("invalid_params", bad.call("pinch", "centerX" to 540, "centerY" to 1200, "scale" to 0.0).code)
+        assertEquals("invalid_params", bad.call("pinch", "centerX" to 50, "centerY" to 1200, "scale" to 2.0, "spanPt" to 200).code)
+        assertEquals("invalid_params", bad.call("rotate", "centerX" to 540, "centerY" to 1200, "angleRadians" to 1.0, "radiusPt" to -10).code)
+        assertTrue(bad.touches.isEmpty())
+    }
 }

@@ -122,7 +122,7 @@ If an element-resolution failure happens after the input already started, the br
   - `blocked_url_scheme`, `invalid_url`, `url_handler_blocked`: `phone.openUrl` takes a valid `https://` or `http://` link, or a link of a GOAT app (`goat2://` and its variants), whose handler is known and not protected. A GOAT link is refused while another app registers the same scheme.
   - `clipboard_scope_denied`, `clipboard_unsupported`: the host keeps the phone's clipboard closed by default, or the driver has none; use `phone.type(target, text)`.
   - `scroll_ref_unsupported`: this driver cannot follow a ref while scrolling; pass `targetText`.
-  - `scroll_keyboard_occludes_surface`: the keyboard covers the list; dismiss it, then scroll.
+  - `scroll_keyboard_occludes_surface`, `keyboard_occludes_target`: the keyboard covers the list or target element; dismiss it, then scroll.
   - `scroll_not_found`, `scroll_max_swipes_reached`, `scroll_at_edge`: the target did not show. This host returns them as the `reason` of a normal `{ found: false }` result; as an error they come from an older GOAT host, so treat them as a miss.
   - `ambiguous_app`, `app_not_found`: the name given to `phone.openApp` fits several installed apps, or none exactly; nothing was launched. Pass the `bundleId` of one of the returned `candidates`, or call `phone.listApps({ query })`.
   - `app_list_unavailable`: the phone's driver could not list the installed apps; pass the exact bundle or package ID.

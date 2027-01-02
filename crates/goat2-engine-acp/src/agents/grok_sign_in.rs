@@ -407,7 +407,7 @@ async fn run_official_grok_login(
 ) -> Result<(), String> {
     let start = tokio::time::Instant::now();
     let selected = crate::probe::support::select_for_action(
-        program,
+        crate::probe::support::cli_candidates(program, env),
         env,
         sensitive,
         Duration::from_millis(crate::probe::grok::VERSION_PROBE_TIMEOUT_MS),

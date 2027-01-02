@@ -17,8 +17,8 @@ pub use driver::{
 };
 pub use scroll::{
     DEFAULT_SCROLL_MAX_SWIPES, DEFAULT_SCROLL_MIN_VISIBLE_RATIO, DEFAULT_SCROLL_SPINNER_GRACE_MS,
-    DEFAULT_SCROLL_STEP_RATIO, ForegroundProbe, KeyboardSummary, MAX_SCROLL_SWIPES,
-    ScrollDirection, ScrollMovement, ScrollUntilVisibleOptions,
+    DEFAULT_SCROLL_STEP_RATIO, ForegroundProbe, KEYBOARD_OCCLUDES_TARGET_CODE, KeyboardSummary,
+    MAX_SCROLL_SWIPES, ScrollDirection, ScrollMovement, ScrollUntilVisibleOptions,
 };
 pub use types::{
     ActionEffect, ActionReceipt, BoundingBox, ClipboardAction, ClipboardCapabilityScope,
@@ -195,6 +195,11 @@ pub enum PhoneCommand {
             alias = "timeout_ms"
         )]
         timeout_ms: u64,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::wait::WaitStableIgnore::is_empty"
+        )]
+        ignore: crate::wait::WaitStableIgnore,
     },
     WaitGone {
         text: String,

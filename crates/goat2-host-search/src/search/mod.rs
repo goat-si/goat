@@ -98,7 +98,7 @@ pub use types::{
     MessageRole, Progress, SearchError, SearchMatch, SearchRequest, SearchResult, SearchResults,
     SyncReport,
 };
-pub use wrapper::{SearchingStore, catch_up_at_start, run_search};
+pub use wrapper::SearchingStore;
 
 /// How long a search waits for index writes handed off before it (a held index lock, a burst).
 const SEARCH_WAITS_FOR_WRITES: Duration = Duration::from_secs(2);
@@ -513,5 +513,49 @@ impl SearchIndex {
             self.documents.wake();
         }
         Ok(())
+    }
+}
+
+/// One search on a blocking thread (the index reads SQLite), for every caller: the UI's
+/// `search_threads` frame and `Host::search_threads`.
+pub async fn run_search(
+    index: Arc<SearchIndex>,
+    req: SearchRequest,
+) -> SearchResult<SearchResults> {
+    tokio::task::spawn_blocking(move || index.search(&req))
+        .await
+        .unwrap_or_else(|e| Err(SearchError::Store(e.to_string())))
+}
+
+/// Start-up catch-up, awaited before the host takes commands (off the async runtime). It reads only the
+/// threads the index is behind (usually the few the store settled at open), and nothing outlives
+/// the host holding the store lock.
+pub async fn catch_up_at_start(index: Arc<SearchIndex>, store: Arc<dyn crate::store::ThreadStore>) {
+    match tokio::task::spawn_blocking(move || index.catch_up(&*store)).await {
+        Ok(Ok(report)) => tracing::info!(?report, "search index caught up"),
+        Ok(Err(why)) => tracing::warn!(%why, "search index catch-up failed"),
+        Err(why) => tracing::warn!(%why, "search index catch-up stopped"),
+    }
+}
+
+#[cfg(test)]
+mod lineage_forwarding_tests {
+    use super::*;
+    use crate::store::{LaneAStore, ThreadStore};
+
+    #[test]
+    fn searching_store_forwards_event_log_lineage_and_rejects_ghost_event_log_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let lane = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let idx = SearchIndex::open(dir.path()).unwrap();
+        let w: Arc<dyn ThreadStore> = Arc::new(SearchingStore::new(lane.clone(), idx));
+        let tid = goat2_contracts::ThreadId::from("thr-search-lineage");
+        w.create(&tid, super::tests::created("l", None)).unwrap();
+        let (id, bad) = (w.event_log_id().unwrap(), Some("deadbeefdeadbeef"));
+        assert_eq!(id, lane.event_log_id().unwrap());
+        assert!(w.holds_cursor(0, Some(&id)) && !w.holds_cursor(0, bad));
+        assert!(w.holds_thread_cursor(&tid, 1, Some(&id)) && !w.holds_thread_cursor(&tid, 1, bad));
+        let report = w.drain_write_pipeline(Duration::from_secs(1));
+        assert!(report.completed_in_budget);
     }
 }

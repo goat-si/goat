@@ -87,13 +87,15 @@ impl CommandEngine {
         if let PhoneCommand::WaitStable {
             stable_ms,
             timeout_ms,
+            ignore,
         } = &command
         {
             let curtain = Arc::clone(&self.privacy_curtain);
-            return crate::wait::wait_until_stable(
+            return crate::wait::wait_until_stable_filtered(
                 method,
                 *stable_ms,
                 *timeout_ms,
+                ignore,
                 || self.observe_receipt(device_id, "phone.observe"),
                 || curtain.snapshot(device_id),
             )
@@ -492,11 +494,39 @@ impl CommandEngine {
                         json!({ "method": method, "reason": "pinch parameters must be finite and positive" }),
                     );
                 }
-                if point_hits_secure_element(&live_obs, center_x, center_y)
-                    || last_obs.as_ref().is_some_and(|obs| {
-                        obs.secure_screen_detected
-                            || point_hits_secure_element(obs, center_x, center_y)
-                    })
+                let viewport = live_obs
+                    .viewport_width
+                    .zip(live_obs.viewport_height)
+                    .or_else(|| {
+                        last_obs
+                            .as_ref()
+                            .and_then(|o| o.viewport_width.zip(o.viewport_height))
+                    });
+                let Some(pinch_segs) = crate::adapter::pinch_finger_segments(
+                    center_x, center_y, scale, span_pt, viewport,
+                ) else {
+                    return refused(
+                        active_snapshot,
+                        "invalid_argument",
+                        json!({ "method": method, "reason": "pinch finger coordinates must stay finite" }),
+                    );
+                };
+                let hits_secure = |obs: &Observation| {
+                    point_hits_secure_element(obs, center_x, center_y)
+                        || pinch_segs.iter().any(|&((sx, sy), (ex, ey))| {
+                            obs.elements.iter().any(|e| {
+                                (e.is_secure
+                                    || crate::cover::is_secure_role(&crate::cover::norm(&e.role)))
+                                    && crate::swipe::segment_intersects_box(
+                                        sx, sy, ex, ey, &e.bounds,
+                                    )
+                            })
+                        })
+                };
+                if hits_secure(&live_obs)
+                    || last_obs
+                        .as_ref()
+                        .is_some_and(|obs| obs.secure_screen_detected || hits_secure(obs))
                 {
                     return refused(
                         active_snapshot,
@@ -545,11 +575,43 @@ impl CommandEngine {
                         json!({ "method": method, "reason": "rotate parameters must be finite" }),
                     );
                 }
-                if point_hits_secure_element(&live_obs, center_x, center_y)
-                    || last_obs.as_ref().is_some_and(|obs| {
-                        obs.secure_screen_detected
-                            || point_hits_secure_element(obs, center_x, center_y)
-                    })
+                let viewport = live_obs
+                    .viewport_width
+                    .zip(live_obs.viewport_height)
+                    .or_else(|| {
+                        last_obs
+                            .as_ref()
+                            .and_then(|o| o.viewport_width.zip(o.viewport_height))
+                    });
+                let Some(rotate_segs) = crate::adapter::rotate_finger_segments(
+                    center_x,
+                    center_y,
+                    angle_radians,
+                    radius_pt,
+                    viewport,
+                ) else {
+                    return refused(
+                        active_snapshot,
+                        "invalid_argument",
+                        json!({ "method": method, "reason": "rotate finger coordinates must stay finite" }),
+                    );
+                };
+                let hits_secure = |obs: &Observation| {
+                    point_hits_secure_element(obs, center_x, center_y)
+                        || rotate_segs.iter().any(|&((sx, sy), (ex, ey))| {
+                            obs.elements.iter().any(|e| {
+                                (e.is_secure
+                                    || crate::cover::is_secure_role(&crate::cover::norm(&e.role)))
+                                    && crate::swipe::segment_intersects_box(
+                                        sx, sy, ex, ey, &e.bounds,
+                                    )
+                            })
+                        })
+                };
+                if hits_secure(&live_obs)
+                    || last_obs
+                        .as_ref()
+                        .is_some_and(|obs| obs.secure_screen_detected || hits_secure(obs))
                 {
                     return refused(
                         active_snapshot,

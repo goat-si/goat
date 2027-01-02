@@ -152,7 +152,7 @@ impl InFlightGuard {
         counter: &Arc<std::sync::atomic::AtomicUsize>,
         threads: &Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
         thread: ThreadId,
-        activity: ActivityHandle,
+        activity: &ActivityHandle,
     ) -> Self {
         counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         *threads
@@ -165,7 +165,7 @@ impl InFlightGuard {
             counter: counter.clone(),
             threads: threads.clone(),
             thread,
-            activity,
+            activity: activity.clone(),
         }
     }
 }

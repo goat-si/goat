@@ -96,12 +96,7 @@ fn is_draft(id: &ThreadId) -> bool {
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 pub fn system_clock() -> Clock {
-    Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    })
+    Arc::new(goat2_host_kit::primitives::now_ms)
 }
 
 /// One upload a thread was given a URL for.

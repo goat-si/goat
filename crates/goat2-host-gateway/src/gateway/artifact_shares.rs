@@ -453,10 +453,7 @@ impl ArtifactShares {
         let (record, text) = self.live_copy(&snapshot)?;
         let framed = matches!(record.kind, ArtifactKind::Html | ArtifactKind::Svg);
         let view = framed.then(|| {
-            let ticket = rand::random::<[u8; 32]>()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
+            let ticket = goat2_host_kit::primitives::random_hex(32);
             let mut tickets = lock(&self.tickets);
             // A copy has one ticket, renewed at half its life: reading one link often holds no more
             // than reading it once, and never ends another guest's.

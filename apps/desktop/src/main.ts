@@ -857,7 +857,7 @@ const mainQuit = createMainQuit({
   abandonSubsystems: () => { subsystemsAbandoned = true; },
   supervisor,
   dataDir: DATA_DIR,
-  appWindows: allAppWindows, putWindowsAway: async (windows) => subsystemsInstalled ? lazy.putWindowsAway(windows) : () => {},
+  appWindows: allAppWindows, leavesPopups: async () => !subsystemsInstalled || lazy.leavesPopups("quit", () => previewManager.listPopups(), true), putWindowsAway: async (windows) => subsystemsInstalled ? lazy.putWindowsAway(windows) : () => {},
   powerGuard,
   backgroundThrottling,
   updater: () => desktopUpdaterBackend,

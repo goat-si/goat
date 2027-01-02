@@ -246,6 +246,7 @@ impl NativeRustIosBackend {
                 PhoneCommand::WaitStable {
                     stable_ms: options.stable_ms,
                     timeout_ms: options.timeout_ms,
+                    ignore: Default::default(),
                 },
             )
             .await;

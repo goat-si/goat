@@ -134,6 +134,7 @@ impl Goat2PhoneAdapter {
         if let PhoneCommand::WaitStable {
             stable_ms,
             timeout_ms,
+            ref ignore,
         } = command
         {
             let method = command.method_name();
@@ -155,10 +156,11 @@ impl Goat2PhoneAdapter {
                 // The pinned daemon's waitStable receipt lacks security flags. Require explicitly
                 // clear background frames without replacing or exposing snapshots.
                 let curtain = Arc::clone(&self.privacy_curtain);
-                let mut settled = crate::wait::wait_until_stable(
+                let mut settled = crate::wait::wait_until_stable_filtered(
                     method,
                     stable_ms,
                     timeout_ms,
+                    ignore,
                     || self.observe_background_for_wait(&target),
                     || curtain.snapshot(&device_id),
                 )
@@ -412,6 +414,34 @@ impl Goat2PhoneAdapter {
                     ) {
                         return refusal;
                     }
+                    let viewport = self
+                        .last_observed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&device_id)
+                        .and_then(|obs| obs.viewport);
+                    let Some(pinch_segs) = super::gestures::pinch_finger_segments(
+                        *center_x, *center_y, *scale, *span_pt, viewport,
+                    ) else {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("invalid_argument".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({
+                                "method": method,
+                                "reason": "pinch finger coordinates must stay finite",
+                            }),
+                        };
+                    };
+                    for ((sx, sy), (ex, ey)) in pinch_segs {
+                        if let Some(refusal) =
+                            self.check_cached_swipe_security_coords(&device_id, sx, sy, ex, ey)
+                        {
+                            return refusal;
+                        }
+                    }
                 }
                 PhoneCommand::Rotate {
                     center_x,
@@ -441,6 +471,38 @@ impl Goat2PhoneAdapter {
                         &device_id, *center_x, *center_y, *center_x, *center_y,
                     ) {
                         return refusal;
+                    }
+                    let viewport = self
+                        .last_observed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&device_id)
+                        .and_then(|obs| obs.viewport);
+                    let Some(rotate_segs) = super::gestures::rotate_finger_segments(
+                        *center_x,
+                        *center_y,
+                        *angle_radians,
+                        *radius_pt,
+                        viewport,
+                    ) else {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("invalid_argument".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({
+                                "method": method,
+                                "reason": "rotate finger coordinates must stay finite",
+                            }),
+                        };
+                    };
+                    for ((sx, sy), (ex, ey)) in rotate_segs {
+                        if let Some(refusal) =
+                            self.check_cached_swipe_security_coords(&device_id, sx, sy, ex, ey)
+                        {
+                            return refusal;
+                        }
                     }
                 }
                 PhoneCommand::PressKey { key }

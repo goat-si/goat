@@ -27,9 +27,11 @@ base64.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
+image.workspace = true
 rand.workspace = true
 regex.workspace = true
 ring.workspace = true
+rqrr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
@@ -61,6 +63,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 goat2-host-testkit.workspace = true
+qrcode = { version = "0.15", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 rustls-pki-types = "1.16"

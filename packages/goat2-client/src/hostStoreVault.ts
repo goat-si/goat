@@ -4,6 +4,14 @@ import { botResultWatermarkSeed } from "./botNotifyDedup.ts";
 import { planThreadSubscribe } from "./commandDispatch.ts";
 import { dropToolOutput, emptyThread, type ApplyResult, type HostState, type ThreadView } from "./hostStore.ts";
 
+/** Retain the previous event-log lineage ID when omitted on same-boot resume; resets clear it. */
+export function nextEventLogId(
+  previous: string | null | undefined,
+  incoming: string | undefined,
+): string | null | undefined {
+  return incoming !== undefined ? incoming : previous;
+}
+
 /** The view emptied for a new replay. Bot results it already counted stay counted. */
 export function resetThreadView(view: ThreadView): ThreadView {
   const botResultSeed = view.botResultSeed !== undefined || view.lines.some((line) => line.type === "user.notified") ? botResultWatermarkSeed(view.botResultSeed, view.lines) : undefined;

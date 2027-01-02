@@ -87,8 +87,14 @@
     if (tag === "INPUT" || tag === "TEXTAREA" || (el && el.isContentEditable)) return { reason: "field_type_mismatch" };
     return { reason: "field_invalid" };
   }
-  function fill(el, value) {
+  function fill(el, value, isSecret) {
     if (args.probe) return;
+    if (isSecret !== false) {
+      try {
+        var watcher = globalThis.__goat2_filled_input_watcher__;
+        if (watcher && typeof watcher.arm === "function") watcher.arm(el, 60000);
+      } catch (_) {}
+    }
     if (typeof el.focus === "function") el.focus();
     var realm = el.ownerDocument.defaultView;
     Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, "value").set.call(el, value);
@@ -109,12 +115,15 @@
     if (!submitValid) return fail("field_mismatch", { reason: "submit_invalid" });
   }
 
-  if (args.kind === "secret" || args.kind === "one_time_code") {
+  if (args.kind === "secret" || args.kind === "one_time_code" || args.kind === "custom_secret") {
     var accepts = function (el) {
       if (!isInput(el)) return false;
       var type = typeOf(el);
       if (type === "password") return true;
       if (args.kind === "secret") return false;
+      if (args.kind === "custom_secret") {
+        return type === "text" || type === "tel" || type === "number";
+      }
       var hints = [el.name, el.id, el.placeholder, el.getAttribute("aria-label")].join(" ");
       return type === "tel" || type === "number" || attr(el, "autocomplete") === "one-time-code" || attr(el, "inputmode") === "numeric" ||
         (type === "text" && (/otp|code|2fa|mfa|totp|pin|token|verif/i.test(hints) || (el.maxLength > 0 && el.maxLength <= 10)));
@@ -122,7 +131,7 @@
     var field = innerInput(self, accepts);
     if (!accepts(field)) return fail("field_mismatch", classifyRejectedField(field));
     if (hasTarget && !shown(field)) return fail("field_mismatch", { field_id: fieldIdOf(field), reason: "not_user_visible" });
-    fill(field, args.value);
+    fill(field, args.value, true);
     return { delivery: "complete" };
   }
 
@@ -148,8 +157,8 @@
     if (wantsPass && !wantsUser && !pass) return fail("field_mismatch", { reason: "element_not_found" });
     if (wantsUser && user && pass && pass !== at && !shown(pass) && shown(user)) pass = inputs.find(function (el) { return isPass(el) && shown(el); }) || null;
     var typed = [];
-    if (wantsUser && user) { fill(user, args.username); typed.push("username"); }
-    if (wantsPass && pass) { fill(pass, args.password); typed.push("password"); }
+    if (wantsUser && user) { fill(user, args.username, false); typed.push("username"); }
+    if (wantsPass && pass) { fill(pass, args.password, true); typed.push("password"); }
     return answer(typed, Number(wantsUser) + Number(wantsPass));
   }
 
@@ -232,7 +241,7 @@
   var done = [];
   function put(el, value, names) {
     if (!el) return;
-    fill(el, value);
+    fill(el, value, true);
     done.push.apply(done, names);
   }
   var hasMonth = given(args.expiryMonth);

@@ -211,16 +211,12 @@ async fn a_mutation_that_times_out_has_an_unknown_outcome() {
 
 #[tokio::test]
 async fn a_mutation_that_cannot_connect_is_a_plain_transport_failure() {
-    // A socket bound but never listening: connecting to it is refused, and it keeps holding the port
-    // so a sibling test's ReplayServer cannot take it and receive this POST (a freed port is reused
-    // under load, which turned this into an answered write and a second request in another test).
-    let closed = tokio::net::TcpSocket::new_v4().unwrap();
-    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let origin = format!("http://{}", closed.local_addr().unwrap());
-    let http = ForgeHttpClient::new(&origin, config(3)).unwrap();
+    // Nobody listens on port 1, and a sibling test's ReplayServer never gets it, so it cannot receive this POST (a
+    // freed port is reused under load). A port held by a socket that does not listen is refused on Linux only: a Mac
+    // lets the connect run into its timeout, and then the outcome is unknown.
+    let http = ForgeHttpClient::new("http://127.0.0.1:1", config(3)).unwrap();
     let sent = http.send(request(&http, ForgeMethod::Post, "/write")).await;
     assert_eq!(sent.unwrap_err(), ForgeHttpError::Transport);
-    drop(closed);
     // The host still treats any failed write as an unknown outcome; Transport is what the helper's
     // result_unknown maps to as well.
     assert_eq!(

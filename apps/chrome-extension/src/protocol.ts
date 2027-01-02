@@ -369,6 +369,13 @@ export interface BridgeUiSnapshot {
   readonly wsFailure: string | null;
 }
 
+export const POPUP_PORT_NAME = "goat.ui.popup";
+
+export interface PopupPushMessage {
+  readonly type: "goat.ui.snapshot";
+  readonly snapshot: BridgeUiSnapshot;
+}
+
 export type UiMessage =
   | { readonly type: "goat.ui.get_status" }
   | { readonly type: "goat.ui.set_profile_label"; readonly profileLabel: string }

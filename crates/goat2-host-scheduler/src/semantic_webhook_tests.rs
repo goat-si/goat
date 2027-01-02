@@ -39,7 +39,7 @@ impl EventClassifier for ScriptedClassifier {
     }
 }
 
-fn verdict(matches: bool, confidence: f64) -> ClassificationVerdict {
+pub(crate) fn verdict(matches: bool, confidence: f64) -> ClassificationVerdict {
     ClassificationVerdict {
         matches,
         confidence,
@@ -47,7 +47,7 @@ fn verdict(matches: bool, confidence: f64) -> ClassificationVerdict {
     }
 }
 
-fn install(
+pub(crate) fn install(
     host: &Host,
     outcome: Result<ClassificationVerdict, ClassifierError>,
 ) -> Arc<AtomicUsize> {
@@ -65,7 +65,7 @@ async fn open_host() -> (tempfile::TempDir, Host) {
     (dir, host)
 }
 
-async fn start_thread(host: &Host, key: &str, cwd: &str) -> ThreadId {
+pub(crate) async fn start_thread(host: &Host, key: &str, cwd: &str) -> ThreadId {
     start_target(
         host,
         key,
@@ -76,7 +76,7 @@ async fn start_thread(host: &Host, key: &str, cwd: &str) -> ThreadId {
     .await
 }
 
-fn webhook_schedule(filters: Option<Vec<StoredWebhookFilter>>) -> StoredSchedule {
+pub(crate) fn webhook_schedule(filters: Option<Vec<StoredWebhookFilter>>) -> StoredSchedule {
     StoredSchedule::Webhook {
         signature: None,
         max_delivery_age_minutes: None,
@@ -87,7 +87,7 @@ fn webhook_schedule(filters: Option<Vec<StoredWebhookFilter>>) -> StoredSchedule
     }
 }
 
-fn semantic(instruction: &str, min_confidence: f64) -> StoredWebhookRouting {
+pub(crate) fn semantic(instruction: &str, min_confidence: f64) -> StoredWebhookRouting {
     StoredWebhookRouting {
         semantic_filter: Some(StoredSemanticFilter {
             instruction: instruction.into(),
@@ -119,7 +119,7 @@ fn delivery(task_id: &str, id: &str, body: &str) -> crate::gateway::store::Pendi
     }
 }
 
-async fn accept(host: &Host, pending: &crate::gateway::store::PendingWebhook) {
+pub(crate) async fn accept(host: &Host, pending: &crate::gateway::store::PendingWebhook) {
     host.scheduled_tasks()
         .accept_webhook(host, pending)
         .await
@@ -144,7 +144,7 @@ fn pending_record(task_id: &str, id: &str) -> WebhookDeliveryRecord {
     }
 }
 
-fn create_task(
+pub(crate) fn create_task(
     host: &Host,
     title: &str,
     prompt: &str,
@@ -171,7 +171,7 @@ fn create_task(
         .scheduled_task_id
 }
 
-fn delivery_row(
+pub(crate) fn delivery_row(
     host: &Host,
     task_id: &str,
     id: &str,

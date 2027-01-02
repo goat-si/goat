@@ -248,6 +248,7 @@ fn build_credential_span(
     }
     if let TextRule::Named {
         name_group,
+        numeric_group,
         decode_name,
         ..
     } = &compiled.rule
@@ -259,6 +260,11 @@ fn build_credential_span(
             _ => raw.to_vec(),
         };
         if !RULES.secret_name.is_match(&name) {
+            return None;
+        }
+        if numeric_group.is_some_and(|group| caps.get(group).is_some())
+            && RULES.exempt_numeric_token_name.is_match(&name)
+        {
             return None;
         }
     }

@@ -38,7 +38,8 @@ impl BrowserLiveFramesHub {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .is_empty()
-                    && !self.control.has_leases();
+                    && !self.control.has_leases()
+                    && !self.cobrowsing.has_any_local_desktop_owned();
                 if !still_empty
                     && self
                         .worker_running
@@ -101,7 +102,7 @@ impl BrowserLiveFramesHub {
         let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         if viewers.is_empty() {
             return CapturePlan {
-                empty: !self.control.has_leases(),
+                empty: !self.control.has_leases() && !self.cobrowsing.has_any_local_desktop_owned(),
                 due: Vec::new(),
                 next_wake: None,
             };

@@ -822,7 +822,7 @@ fn redacted_copy(value: &Value) -> Value {
         Value::Object(source) => {
             let mut map = serde_json::Map::new();
             for (key, v) in source {
-                let v = if goat2_secret_redaction::is_secret_name(key) && !v.is_null() {
+                let v = if goat2_secret_redaction::is_secret_json_value(key, v) {
                     Value::from(goat2_secret_redaction::replacement())
                 } else {
                     redacted_copy(v)

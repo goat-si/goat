@@ -26,6 +26,7 @@ pub mod home;
 pub mod image_tokens;
 pub mod install_lock;
 pub mod loopback_callback;
+pub mod macos_asks;
 pub mod native_work;
 pub mod node_inspector;
 pub mod open_paths;
@@ -99,9 +100,15 @@ pub use schema_failure::*;
 #[path = "lib/empty_thinking.rs"]
 mod empty_thinking;
 pub use empty_thinking::*;
+#[path = "lib/echo_loop.rs"]
+mod echo_loop;
+pub use echo_loop::*;
 #[path = "lib/policy_refusal.rs"]
 mod policy_refusal;
 pub use policy_refusal::*;
+#[path = "lib/refusal_recovery.rs"]
+mod refusal_recovery;
+pub use refusal_recovery::*;
 #[path = "lib/thinking_beta.rs"]
 mod thinking_beta;
 pub use thinking_beta::*;

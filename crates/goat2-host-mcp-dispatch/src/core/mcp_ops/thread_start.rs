@@ -450,6 +450,10 @@ impl McpSurface {
             Ok(selection) => selection,
             Err(e) => return *e,
         };
+        let instance = selection.instance_id.as_str();
+        if let Err(held) = self.provider_registry().check_not_held(instance).await {
+            return crate::mcp::remote_dispatch::account_refused(held);
+        }
         // v1 task.create runtimeMode: a child never runs above this thread (an unknown mode on
         // either side counts as above). v1 resolveRuntimeMode, OrchestratorMcpService.ts:409-440.
         if let Some(mode) = &args.runtime_mode

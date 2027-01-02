@@ -319,9 +319,15 @@ impl AppsHub {
         self.end(&app_id).await;
         let id = app_id.clone();
         let removal = self.blocking(move |hub| hub.store.uninstall(&id).map_err(store_refusal));
-        let revision = removal.await?;
+        let (revision, all_gone) = removal.await?;
         self.tell_changed(&app_id);
-        Ok(json!({ "appId": app_id, "revision": revision }))
+        let mut answer = json!({ "appId": app_id, "revision": revision });
+        if !all_gone {
+            answer["note"] = json!(
+                "The app is removed, but GOAT could not delete everything of it. It tries again when it starts next."
+            );
+        }
+        Ok(answer)
     }
 
     pub(super) async fn publish_prepare(

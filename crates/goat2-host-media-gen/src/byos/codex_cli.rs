@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::byos::{
     ByosCliRunner, CliCommandSpec, find_and_read_generated_image, is_safe_single_segment,
-    signed_in_state, stage_reference_images, user_home_dir,
+    signed_in_state, stage_reference_images, to_check, user_home_dir,
 };
 use crate::error::MediaGenError;
 use crate::imaging;
@@ -100,7 +100,11 @@ fn codex_program(runner: &dyn ByosCliRunner) -> Option<String> {
 
 /// Probe whether `codex` is installed and signed in (`codex login status` -> exit 0 + "Logged in").
 pub async fn probe(runner: &dyn ByosCliRunner) -> MediaCliAuthState {
-    let Some(program) = codex_program(runner) else {
+    let program = match to_check(runner, "codex") {
+        Ok(path) => path.into_os_string().into_string(),
+        Err(state) => return state,
+    };
+    let Ok(program) = program else {
         return MediaCliAuthState::NotInstalled;
     };
     let spec = CliCommandSpec {

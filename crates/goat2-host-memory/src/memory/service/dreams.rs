@@ -201,7 +201,14 @@ impl MemoryService {
             if let Err(e) = self.archive_resolved_task_pages().await {
                 tracing::warn!(%e, "archiving resolved tasks after the dream cycle failed");
             }
-            self.refresh_all_external_sources().await;
+            // Detach external folder refresh so slow mounts never hold the dream slot in Commit.
+            if let Some(svc_arc) = self.upgrade_arc() {
+                tokio::spawn(async move {
+                    svc_arc.refresh_all_external_sources().await;
+                });
+            } else {
+                self.refresh_all_external_sources().await;
+            }
         }
         if !opts.dry_run
             && !outcome.cancelled

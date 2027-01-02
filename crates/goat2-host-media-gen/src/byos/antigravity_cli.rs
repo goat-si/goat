@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::byos::{
     ByosCliRunner, CliCommandSpec, contains_http_status_code, find_and_read_generated_image,
-    is_safe_single_segment, signed_in_state, stage_reference_images, user_home_dir,
+    is_safe_single_segment, signed_in_state, stage_reference_images, to_check, user_home_dir,
 };
 use crate::error::MediaGenError;
 use crate::inputs::AdmittedMediaInput;
@@ -100,8 +100,8 @@ pub fn capability(configured: bool) -> MediaModelCapability {
 
 /// Probe whether `agy` is installed and signed in (`agy login --status`, ACP env stripped).
 pub async fn probe(runner: &dyn ByosCliRunner) -> MediaCliAuthState {
-    if runner.which("agy").is_none() {
-        return MediaCliAuthState::NotInstalled;
+    if let Err(state) = to_check(runner, "agy") {
+        return state;
     }
     let spec = CliCommandSpec {
         program: "agy".to_owned(),

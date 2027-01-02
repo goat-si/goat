@@ -3,7 +3,6 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use goat2_client_core::domains::live_voice::{
     LIVE_VOICE_SCHEMA_VERSION, LiveVoiceAction, LiveVoiceEvent, LiveVoiceSession,
@@ -196,13 +195,6 @@ fn run_live_voice_contained<T>(
     })?
 }
 
-fn current_unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or(0)
-}
-
 impl PenSocketListener for LiveVoiceV2SocketAdapter {
     fn on_open(
         &self,
@@ -252,7 +244,7 @@ impl PenSocketListener for LiveVoiceV2SocketAdapter {
             }
             let Ok(transition) = guard.session.apply(LiveVoiceEvent::IngestServerFrame {
                 raw_json: text,
-                now_ms: current_unix_ms(),
+                now_ms: crate::time_util::unix_now_ms_i64(),
             }) else {
                 return Ok(());
             };

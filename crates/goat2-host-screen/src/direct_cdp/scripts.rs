@@ -59,6 +59,8 @@ pub(crate) const CLEAR_SESSION_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/clear_session_storage.js");
 pub(crate) const FILL_FIELDS_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/fill_fields.js");
+pub(crate) const FILLED_INPUT_WATCHER_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/filled_input_watcher.js");
 pub(crate) const HISTORY_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/sensitive_history.js");
 pub(crate) const HISTORY_READ_FN: &str =
@@ -82,6 +84,24 @@ pub(crate) const MAX_PAGE_WAIT_MS: u64 = 120_000;
 pub(crate) const ACTION_SETTLE_MS: u64 = 50;
 pub(crate) const DEFAULT_WAIT_FOR_MS: u64 = 5_000;
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageWaitClip {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageWaitFrameRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PageWaitArgs {
@@ -97,6 +117,20 @@ pub(crate) struct PageWaitArgs {
     pub checked: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_same_origin_frames: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admitted_origins: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admitted_frames: Option<Vec<PageWaitFrameRule>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset_x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset_y: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<PageWaitClip>,
     pub timeout_ms: u64,
 }
 #[derive(Debug, Clone, Default, Serialize)]

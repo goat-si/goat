@@ -78,6 +78,9 @@ pub(super) async fn run(
     else {
         return refused("params_not_allowed");
     };
+    if let Err(err) = goat2_host_secrets::refuse_vault_fill_marker(&text) {
+        return refused(err.code);
+    }
     if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
         return replace_text(handle, &target, &text, None, effect).await;
     }

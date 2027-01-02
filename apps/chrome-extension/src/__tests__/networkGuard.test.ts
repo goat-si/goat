@@ -3,30 +3,40 @@ import { NetworkNavigationGuard, type NetworkViolation } from "../networkGuard.t
 import { classifyIpAddress, UrlGuard } from "../urlGuard.ts";
 import { makeDebuggerHarness, makeTab } from "./testHelpers.ts";
 
-describe("urlGuard: fail-closed private-IP, IPv6 128-bit, obfuscation, and allowlist policy", () => {
-  it("blocks all loopback, RFC1918, CGNAT, ULA, unspecified, multicast, and metadata IPs by default", () => {
+describe("urlGuard: fail-closed self-origin, metadata/SSRF, IPv6 128-bit, obfuscation, and local/VPN support", () => {
+  it("allows user-reachable localhost/RFC1918/CGNAT/ULA/VPN sites while blocking metadata, unspecified/multicast/transition IPv6, and GOAT self-origins", () => {
     const guard = new UrlGuard();
-    const blockedUrls = [
+    const allowedLocalAndVpnUrls = [
       "http://localhost/",
       "http://localhost:3000/api",
       "http://app.localhost:8080/",
       "http://127.0.0.1/",
       "http://127.255.255.254:9000/",
-      "http://0.0.0.0/",
       "http://10.0.0.1/",
       "http://172.16.0.1/",
       "http://172.31.255.254/",
       "http://192.168.1.1/",
       "http://100.64.0.1/",
+      "http://[::1]:3000/",
+      "http://[0:0:0:0:0:0:0:1]/",
+      "http://[fc00::1]/",
+      "https://example.com/docs",
+      "http://172.32.0.1/",
+      "http://100.128.0.1/",
+    ];
+    for (const url of allowedLocalAndVpnUrls) {
+      expect(guard.checkUrl(url).allowed, `expected allowed: ${url}`).toBe(true);
+    }
+
+    const blockedUrls = [
+      "http://0.0.0.0/",
       "http://100.100.100.200/latest/meta-data/",
       "http://169.254.169.254/latest/meta-data/",
       "http://metadata.google.internal/",
+      "http://metadata.azure.internal/",
       "http://224.0.0.1/",
       "http://240.0.0.1/",
-      "http://[::1]:3000/",
-      "http://[0:0:0:0:0:0:0:1]/",
       "http://[::]/",
-      "http://[fc00::1]/",
       "http://[fd00:ec2::254]/",
       "http://[fe80::1]/",
       "http://[ff02::1]/",
@@ -42,6 +52,15 @@ describe("urlGuard: fail-closed private-IP, IPv6 128-bit, obfuscation, and allow
       "http://[2002:a9fe:a9fe::]/",
       // Teredo wrapping 127.0.0.1 (~0x7f00 = 0x80ff, ~0x0001 = 0xfffe)
       "http://[2001:0000:4136:e378:8000:63bf:80ff:fffe]/",
+      // GOAT control UI self-origins (hosted + local control/bridge ports)
+      "https://app.trygoat.ai/",
+      "https://nightly.app.trygoat.ai/threads",
+      "https://app.goat.si/",
+      "http://127.0.0.1:3873/",
+      "http://localhost:3874/",
+      "http://[::1]:3875/",
+      "http://localhost:5733/",
+      "http://127.0.0.1:17831/",
     ];
     for (const url of blockedUrls) {
       expect(guard.checkUrl(url), `expected blocked: ${url}`).toMatchObject({
@@ -50,9 +69,6 @@ describe("urlGuard: fail-closed private-IP, IPv6 128-bit, obfuscation, and allow
         nothingSent: true,
       });
     }
-    expect(guard.checkUrl("https://example.com/docs").allowed).toBe(true);
-    expect(guard.checkUrl("http://172.32.0.1/").allowed).toBe(true);
-    expect(guard.checkUrl("http://100.128.0.1/").allowed).toBe(true);
   });
 
   it("rejects raw-authority obfuscated IPv4, userinfo @, IPv6 zone IDs, and percent-encoded hosts BEFORE URL normalization", () => {
@@ -101,9 +117,9 @@ describe("urlGuard: fail-closed private-IP, IPv6 128-bit, obfuscation, and allow
     }
   });
 
-  it("enforces allowlist opt-in, blockedHosts precedence, and never-allowlistable metadata IPs", () => {
+  it("enforces blockedHosts precedence, never-allowlistable metadata IPs, and never-allowlistable GOAT self-origins", () => {
     const guard = new UrlGuard();
-    // Metadata/link-local are silently dropped from allowlist and remain permanently blocked.
+    // Metadata/link-local and GOAT self-origins are silently dropped from allowlist and remain permanently blocked.
     guard.setAllowlistedPrivateHosts([
       "127.0.0.1:3000",
       "10.0.0.5",
@@ -112,26 +128,29 @@ describe("urlGuard: fail-closed private-IP, IPv6 128-bit, obfuscation, and allow
       "metadata.google.internal",
       "[fe80::1]",
       "[fd00:ec2::254]",
+      "app.trygoat.ai",
+      "127.0.0.1:3873",
     ]);
 
     expect(guard.checkUrl("http://127.0.0.1:3000/app").allowed).toBe(true);
-    expect(guard.checkUrl("http://127.0.0.1:4000/app")).toMatchObject({
-      allowed: false, code: "blocked_host", nothingSent: true, message: expect.stringMatching(/signed-in.*loopback.*engine: "builtin"/i),
-    });
+    expect(guard.checkUrl("http://127.0.0.1:4000/app").allowed).toBe(true);
     expect(guard.checkUrl("http://10.0.0.5/").allowed).toBe(true);
-    // IP literal rules never match by prefix/subdomain
-    expect(guard.checkUrl("http://10.0.0.50/")).toMatchObject({
-      allowed: false, code: "blocked_host", message: expect.not.stringContaining("builtin"),
-    });
     expect(guard.checkUrl("http://169.254.169.254/").allowed).toBe(false);
     expect(guard.checkUrl("http://100.100.100.200/").allowed).toBe(false);
     expect(guard.checkUrl("http://metadata.google.internal/").allowed).toBe(false);
     expect(guard.checkUrl("http://[fe80::1]/").allowed).toBe(false);
     expect(guard.checkUrl("http://[fd00:ec2::254]/").allowed).toBe(false);
+    expect(guard.checkUrl("https://app.trygoat.ai/").allowed).toBe(false);
+    expect(guard.checkUrl("http://127.0.0.1:3873/").allowed).toBe(false);
 
-    // Explicit blockedHosts ALWAYS overrides allowlistedPrivateHosts
-    guard.setBlockedHosts(["127.0.0.1:3000"]);
+    // Explicit blockedHosts ALWAYS overrides user-reachable local/VPN allowance and allowlistedPrivateHosts
+    guard.setBlockedHosts(["127.0.0.1:3000", "10.0.0.50"]);
     expect(guard.checkUrl("http://127.0.0.1:3000/app")).toMatchObject({
+      allowed: false,
+      code: "blocked_host",
+      nothingSent: true,
+    });
+    expect(guard.checkUrl("http://10.0.0.50/")).toMatchObject({
       allowed: false,
       code: "blocked_host",
       nothingSent: true,
@@ -235,12 +254,19 @@ describe("networkGuard: webRequest / navigation / CDP DNS-rebinding & redirect d
     ).toBeUndefined();
     expect(violations).toHaveLength(0);
 
-    // Tracked tab hitting RFC1918 is cancelled
+    // Tracked tab hitting RFC1918 works seamlessly on user-connected browsers, while GOAT self-origin is cancelled
+    expect(
+      netGuard.handleWebRequestBefore({
+        requestId: "r2-local",
+        tabId: 7,
+        url: "http://192.168.1.1/admin",
+      }),
+    ).toBeUndefined();
     expect(
       netGuard.handleWebRequestBefore({
         requestId: "r2",
         tabId: 7,
-        url: "http://192.168.1.1/admin",
+        url: "http://127.0.0.1:3873/api/threads",
       }),
     ).toEqual({ cancel: true });
     expect(violations).toHaveLength(1);

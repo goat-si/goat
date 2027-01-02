@@ -111,7 +111,7 @@ impl Store {
         // A read-only store never opens cards.sqlite at all (review R2 P1-3): another process may
         // write it at any time, and an immutable read would not see that. The rows are always
         // built in memory from the thread folders.
-        let (index, rebuild) = if read_only.is_some() {
+        let (mut index, rebuild) = if read_only.is_some() {
             (
                 Index::in_memory()?,
                 Some(RebuildReason::ReadOnly(
@@ -143,9 +143,12 @@ impl Store {
         timings.index_open_ms = ms(t);
 
         let epoch = Epoch::new(new_uuid());
-        if read_only.is_none() {
+        let event_log = if read_only.is_none() {
             index.set_meta("epoch", epoch.as_str())?;
-        }
+            index.record_event_log_boot(None)?
+        } else {
+            index::event_log_lineage::EventLogLineage::ephemeral(0)
+        };
         let initial_faults = opts.faults;
         let max_open_logs = opts.max_open_logs;
         let store = Store {
@@ -159,6 +162,8 @@ impl Store {
             shared: Mutex::new(Shared {
                 index,
                 epoch,
+                event_log,
+                lineage_cache: lineage_cache::LineageLruCache::default(),
                 next_card_seq: 1,
                 cards: Default::default(),
                 last_deletion_seq: 0,
@@ -242,6 +247,7 @@ impl Store {
                                 )?;
                                 let epoch = shared.epoch.clone();
                                 shared.index.set_meta("epoch", epoch.as_str())?;
+                                shared.event_log = shared.index.record_event_log_boot(None)?;
                             }
                         }
                         {
@@ -249,6 +255,7 @@ impl Store {
                             shared.cards.clear();
                             shared.summaries.clear();
                             shared.kids.clear();
+                            shared.lineage_cache.clear();
                         }
                         store
                             .slots

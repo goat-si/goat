@@ -41,7 +41,7 @@ mod select;
 mod version;
 
 pub(crate) use rotation::before_logout;
-pub(crate) use select::{command_parts, preflight, terminal_program};
+pub(crate) use select::{command_parts, first_program, preflight, terminal_program};
 
 pub(crate) use auth_status::has_env_api_key;
 pub use auth_status::parse_auth_status;
@@ -406,7 +406,7 @@ fn build_probe_after_version(
 
 async fn probe_core(options: &mut LaunchOptions) -> (ProviderProbeResult, bool) {
     let checked_at = util::now_rfc3339();
-    let version = match select::select_version(options, true).await {
+    let version = match select::select_version(options, select::For::Row).await {
         Ok(version) => version,
         Err(error) => return (version_error_probe(options, checked_at, error), false),
     };
@@ -485,7 +485,11 @@ pub async fn probe_workspace(
     let missing = matches!(path.try_exists(), Ok(false));
     let mut pinned = options.clone();
     let started = Instant::now();
-    let init = if missing || preflight(&mut pinned).await.is_err() {
+    let init = if missing
+        || select::select_version(&mut pinned, select::For::Folder)
+            .await
+            .is_err()
+    {
         None
     } else {
         probe_initialize_only(
@@ -801,7 +805,7 @@ pub(crate) async fn probe_with_usage_budget(
         (None, None)
     };
 
-    let version = match select::select_version(&mut pinned, true).await {
+    let version = match select::select_version(&mut pinned, select::For::Row).await {
         Ok(version) => version,
         Err(error) => {
             if let Some(tx) = init_cancel_tx.take() {

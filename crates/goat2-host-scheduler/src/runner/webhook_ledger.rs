@@ -13,6 +13,7 @@ use goat2_host_kit::durable_fs::{sync_file_durable, sync_parent_dir, write_file_
 use goat2_host_ports::scheduled_tasks::digest_webhook_secret as sha256_hex;
 use serde::{Deserialize, Serialize};
 
+use super::HELD_RETRY_MS;
 use crate::ScheduleError;
 
 const STATE_DIR: &str = "webhook-intake";
@@ -113,6 +114,19 @@ impl Retry {
         };
         format!("gave up after {tried}{seconds} s: {}", self.error)
     }
+}
+
+/// What a try says about its delivery when it started nothing.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Miss {
+    Failed,
+    /// The task was busy, which only uses up time.
+    Busy,
+    /// A person has to answer macOS first, which can take days. The time counts from since_ms, when the delivery could
+    /// have run: if each one had a wait of its own, those behind it would fill the outbox that every task shares.
+    Held {
+        since_ms: i64,
+    },
 }
 
 /// Delay after failed attempt number attempts: 1, 5, 25 and 60 seconds.
@@ -356,12 +370,12 @@ impl Ledger {
         !self.state.retries.is_empty()
     }
 
-    /// Counts one failure of delivery id. waiting: the task was busy, which only uses up time.
+    /// Counts one failure of delivery id.
     pub(super) fn note_failure(
         &mut self,
         id: &str,
         error: &str,
-        waiting: bool,
+        miss: Miss,
         limit_ms: i64,
         now_ms: i64,
     ) {
@@ -375,11 +389,16 @@ impl Ledger {
         let was_exhausted = retry.exhausted(now_ms);
         retry.limit_ms = limit_ms;
         error.clone_into(&mut retry.error);
-        let delay = if waiting {
-            RETRY_BASE_MS
-        } else {
-            retry.attempts = retry.attempts.saturating_add(1);
-            backoff_ms(retry.attempts)
+        let delay = match miss {
+            Miss::Failed => {
+                retry.attempts = retry.attempts.saturating_add(1);
+                backoff_ms(retry.attempts)
+            }
+            Miss::Busy => RETRY_BASE_MS,
+            Miss::Held { since_ms } => {
+                retry.first_at_ms = retry.first_at_ms.min(since_ms);
+                HELD_RETRY_MS
+            }
         };
         // The last failure is settled at once; a settlement that fails itself waits.
         let settle_now = retry.exhausted(now_ms) && !was_exhausted;
@@ -598,13 +617,13 @@ mod tests {
         let mut ledger = Ledger::load(dir.path(), "t");
         for n in 0..MAX_ATTEMPTS {
             assert!(!ledger.retry("d").is_some_and(|r| r.exhausted(0)), "{n}");
-            ledger.note_failure("d", "down", false, DEFAULT_RETRY_WINDOW_MS, 0);
+            ledger.note_failure("d", "down", Miss::Failed, DEFAULT_RETRY_WINDOW_MS, 0);
         }
         // The count survives a restart.
         let mut ledger = Ledger::load(dir.path(), "t");
         assert!(ledger.retry("d").unwrap().exhausted(0));
         for _ in 0..50 {
-            ledger.note_failure("busy", "busy", true, DEFAULT_RETRY_WINDOW_MS, 0);
+            ledger.note_failure("busy", "busy", Miss::Busy, DEFAULT_RETRY_WINDOW_MS, 0);
         }
         let busy = ledger.retry("busy").unwrap();
         assert!(!busy.exhausted(DEFAULT_RETRY_WINDOW_MS - 1));
@@ -618,7 +637,7 @@ mod tests {
         for task in ["live", "deleted"] {
             let mut ledger = Ledger::load(dir.path(), task);
             ledger.claim("a", claim("d", "d", 0)).unwrap();
-            ledger.note_failure("d", "x", false, 1, 0);
+            ledger.note_failure("d", "x", Miss::Failed, 1, 0);
         }
         Ledger::sweep(dir.path(), ["live"].into_iter());
         assert!(Ledger::load(dir.path(), "live").claimed("a", 1).is_some());
@@ -638,7 +657,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ledger = Ledger::load(dir.path(), "t");
         ledger.claim("a", claim("d", "d", 0)).unwrap();
-        ledger.note_failure("d", "x", false, 1, 0);
+        ledger.note_failure("d", "x", Miss::Failed, 1, 0);
         for path in [ledger.state_path(), ledger.journal_path()] {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);

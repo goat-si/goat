@@ -100,6 +100,7 @@ fn copy(path: &str, on_path: bool, version: Option<&str>) -> Copy {
         path: path.into(),
         on_path,
         version: version.map(str::to_owned),
+        held: false,
     }
 }
 

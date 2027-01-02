@@ -6,7 +6,10 @@
 
 use std::time::Duration;
 
-use goat2_phone::{ActionEffect, CommandReceipt, CommandVerdict, PhoneCommand};
+use goat2_phone::{
+    ActionEffect, CommandReceipt, CommandVerdict, PhoneCommand, WaitStableChangingNode,
+    WaitStableIgnore,
+};
 use serde_json::Value;
 
 use super::{
@@ -52,6 +55,7 @@ pub(super) fn check_wait_args(args: &Value, stable: bool) -> Result<(), PhoneErr
                 "waitStable stableMs must not exceed timeoutMs.",
             ));
         }
+        parse_wait_stable_ignore(args)?;
     } else if parse_nonempty_str(args, "text", "text")?.chars().count() > MAX_WAIT_TEXT_CHARS {
         return Err(invalid_arg("Wait text must be at most 256 characters."));
     }
@@ -152,6 +156,7 @@ impl Goat2PhoneEngine {
                 "waitStable stableMs must not exceed timeoutMs.",
             ));
         }
+        let ignore = parse_wait_stable_ignore(args)?;
         let (timeout_ms, hard_stop) = clamp_to_cell(ctx, requested)?;
         if stable_ms > timeout_ms {
             return Err(refusal("deadline_exceeded"));
@@ -167,6 +172,7 @@ impl Goat2PhoneEngine {
                 PhoneCommand::WaitStable {
                     stable_ms,
                     timeout_ms,
+                    ignore,
                 },
             ),
         )
@@ -181,6 +187,14 @@ impl Goat2PhoneEngine {
             return Err(refusal("privacy_curtain_active"));
         }
         map_wait_receipt(receipt)
+    }
+}
+
+/// Parses an optional `ignore` filter for `waitStable`.
+fn parse_wait_stable_ignore(args: &Value) -> Result<WaitStableIgnore, PhoneError> {
+    match args.get("ignore") {
+        None | Some(Value::Null) => Ok(WaitStableIgnore::default()),
+        Some(value) => WaitStableIgnore::from_json(value).map_err(invalid_arg),
     }
 }
 
@@ -252,7 +266,15 @@ pub(super) fn map_wait_receipt(receipt: CommandReceipt) -> Result<PhoneReply, Ph
                 Some(code) => code,
                 None => "phone_refused",
             };
-            Err(super::refusals::surface_refusal(raw, &receipt.detail))
+            let mut err = super::refusals::surface_refusal(raw, &receipt.detail);
+            if raw == "wait_timeout"
+                && let Some(nodes) = receipt.detail.get("changingNodes").and_then(|v| {
+                    serde_json::from_value::<Vec<WaitStableChangingNode>>(v.clone()).ok()
+                })
+            {
+                err = err.with_changing_nodes(nodes);
+            }
+            Err(err)
         }
     }
 }

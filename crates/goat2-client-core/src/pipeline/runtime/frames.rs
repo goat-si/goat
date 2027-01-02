@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cursor::utf16_len;
+use crate::text_util::truncate_utf8;
 
 use super::super::types::{
     ParsedPipelineFrame, ParsedShellCard, PersistDeltaDirective, PipelineChange, PipelineDecision,
@@ -11,7 +12,7 @@ use super::super::types::{
 };
 use super::{
     MAX_PREVIEW_BYTES, NativeClientRuntime, OFFSCREEN_META_SYNC_INTERVAL_MS, ThreadPipelineState,
-    append_preview, truncate_utf8,
+    append_preview,
 };
 
 impl NativeClientRuntime {

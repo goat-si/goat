@@ -4,7 +4,6 @@
 use goat2_contracts::RuntimeMode;
 use rand::Rng;
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
-use sha2::{Digest, Sha256};
 
 use crate::link_revocation::{self, CodeTable, LinkScope};
 
@@ -333,12 +332,5 @@ fn generate_link_code() -> String {
 }
 
 fn hash_link_code(code: &str) -> String {
-    let normalized = code.trim().to_ascii_uppercase();
-    let digest = Sha256::digest(normalized.as_bytes());
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
+    goat2_host_kit::primitives::sha256_hex(code.trim().to_ascii_uppercase().as_bytes())
 }
