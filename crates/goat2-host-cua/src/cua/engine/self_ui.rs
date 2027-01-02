@@ -12,6 +12,16 @@ impl CuaAppEngine {
         &self.self_ui_leases
     }
 
+    #[cfg(test)]
+    pub(super) fn set_self_ui_leases(&mut self, leases: Arc<SelfUiLeaseBoundary>) {
+        *self
+            .stop
+            .self_ui_leases
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Arc::clone(&leases);
+        self.self_ui_leases = leases;
+    }
+
     /// Makes an app_excluded refusal of GOAT's own window more precise. The call is refused either way:
     /// this takes an error and returns one, and only for a call that sent nothing.
     pub(super) async fn explain_self_ui_refusal(
