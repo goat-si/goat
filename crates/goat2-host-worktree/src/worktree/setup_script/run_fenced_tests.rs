@@ -177,19 +177,18 @@ echo $$ >> asked
 for _ in $(seq 1200); do [ -e answer ] && echo /store && exit; sleep 0.05; done
 ";
 
-/// Wait for a sign of another process. Tokio's paused clock stands still meanwhile, so no limit of GOAT runs out.
-async fn until(sign: &'static str, is_there: impl Fn() -> bool + Send + 'static) {
-    let waiting = tokio::task::spawn_blocking(move || {
-        for _ in 0..2000 {
-            if is_there() {
-                return;
-            }
-            // discipline-allow: test-fixed-sleep pause between two looks at another process, bounded by their number
-            std::thread::sleep(Duration::from_millis(5));
+/// Wait for a sign of another process. Tokio's paused clock stands still meanwhile, so no limit of GOAT runs out. Each look wakes the
+/// runtime up, because on Linux it notices only then that a process it stopped has ended.
+async fn until(sign: &str, is_there: impl Fn() -> bool) {
+    for _ in 0..2000 {
+        if is_there() {
+            return;
         }
-        panic!("{sign}");
-    });
-    waiting.await.unwrap();
+        // discipline-allow: test-fixed-sleep pause between two looks at another process, bounded by their number
+        let pause = || std::thread::sleep(Duration::from_millis(5));
+        tokio::task::spawn_blocking(pause).await.unwrap();
+    }
+    panic!("{sign}");
 }
 
 /// It runs in a process of its own, because PATH and the answer of pnpm belong to the whole process.
@@ -237,7 +236,7 @@ async fn a_slow_pnpm_holds_up_neither_a_script_nor_its_stop() {
         ..Default::default()
     };
     let stopping = async {
-        until("pnpm is asked", move || asked().ends_with('\n')).await;
+        until("pnpm is asked", || asked().ends_with('\n')).await;
         stop.send(true).unwrap();
     };
     let ((done, _, started), ()) = tokio::join!(run("true", &dir, guard), stopping);
@@ -246,7 +245,7 @@ async fn a_slow_pnpm_holds_up_neither_a_script_nor_its_stop() {
 
     assert_eq!(next().await, "none\n");
     let pnpm = asked().trim().parse().unwrap();
-    let is_running = move || goat2_engine_api::spawn_guard::process_exists(pnpm);
+    let is_running = || goat2_engine_api::spawn_guard::process_exists(pnpm);
     assert!(is_running(), "nobody cuts it off");
 
     if mode == "answers late" {
@@ -255,7 +254,7 @@ async fn a_slow_pnpm_holds_up_neither_a_script_nor_its_stop() {
         assert_eq!(tokio::join!(next(), known).0, "/store\n");
     } else {
         tokio::time::advance(PNPM_ANSWER_LIMIT).await;
-        until("its end", move || !is_running()).await;
+        until("its end", || !is_running()).await;
         assert_eq!(next().await, "none\n");
     }
     assert_eq!(asked(), format!("{pnpm}\n"), "one question is enough");

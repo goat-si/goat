@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -341,7 +341,10 @@ static PROBED_PNPM_STORE_DIR: OnceCell<Option<PathBuf>> = OnceCell::const_new();
 
 /// The answer of a pnpm behind the Vault fence. It is kept apart, because agents can change that pnpm, and what it says must
 /// not reach a script that runs without the fence later.
-static FENCED_PNPM_STORE_DIR: OnceCell<PathBuf> = OnceCell::const_new();
+static FENCED_PNPM_STORE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Held while a pnpm behind the fence is asked.
+static ASKING_FENCED_PNPM: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn probe_pnpm_store_path() -> Option<PathBuf> {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
@@ -367,16 +370,23 @@ async fn probe_pnpm_store_path() -> Option<PathBuf> {
     }
 }
 
-/// Ask pnpm for its store folder, unless its answer is known. Scripts that start meanwhile wait for the same answer.
+/// Ask pnpm for its store folder, unless its answer is known. Scripts that start meanwhile wait for the same question, also when it
+/// stays without an answer.
 async fn ask_pnpm_for_its_store() {
     if goat2_engine_api::vault_fence::installed().is_none() {
         PROBED_PNPM_STORE_DIR
             .get_or_init(probe_pnpm_store_path)
             .await;
-    } else {
+    } else if let Ok(_asking) = ASKING_FENCED_PNPM.try_lock() {
         // A failure is not kept, because the fence can be the reason and may work next time.
-        let ask = async || probe_pnpm_store_path().await.ok_or(());
-        let _ = FENCED_PNPM_STORE_DIR.get_or_try_init(ask).await;
+        if FENCED_PNPM_STORE_DIR.get().is_none()
+            && let Some(found) = probe_pnpm_store_path().await
+        {
+            let _ = FENCED_PNPM_STORE_DIR.set(found);
+        }
+    } else {
+        // It is being asked for another script.
+        drop(ASKING_FENCED_PNPM.lock().await);
     }
 }
 
