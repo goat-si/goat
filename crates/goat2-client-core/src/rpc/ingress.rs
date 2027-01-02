@@ -126,7 +126,9 @@ impl RpcMultiplexer {
                 cursor,
                 payload_json,
             } => {
-                let Some(sub) = self.subscriptions.match_and_update_cursor(
+                let is_full_reset = frame_type == "thread_reset"
+                    || (frame_type == "cards_reset" && !payload_json.contains("\"machine\""));
+                let Some(mut sub) = self.subscriptions.match_and_update_cursor(
                     environment_id,
                     socket_id,
                     attachment_epoch,
@@ -140,8 +142,14 @@ impl RpcMultiplexer {
                         id: subscription_id,
                     });
                 };
-                if let Some(new_cursor) = cursor {
-                    self.update_desired_subscription_cursor(&sub.subscription_id, new_cursor);
+                if is_full_reset {
+                    self.subscriptions.clear_cursor(&sub.subscription_id);
+                    self.clear_desired_subscription_cursor(&sub.subscription_id);
+                    sub.topic.cursor = None;
+                } else if cursor.is_some()
+                    && let Some(merged_cursor) = sub.topic.cursor.clone()
+                {
+                    self.update_desired_subscription_cursor(&sub.subscription_id, merged_cursor);
                 }
                 Ok(RpcInboundEvent::SubscriptionEvent {
                     environment_id: sub.environment_id,

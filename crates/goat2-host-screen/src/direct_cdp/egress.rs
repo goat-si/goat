@@ -1,4 +1,4 @@
-//! Egress checks shared by navigation and the connection proxy.
+//! Egress checks shared by navigation, the connection proxy, and Layer 3 self-origin protection.
 use futures_util::future::BoxFuture;
 use goat2_contracts::blocked_browser_hosts::{is_own_port, url_is_blocked};
 use goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction;
@@ -8,6 +8,23 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 use url::Url;
+
+/// Authoritative hosted GOAT control UI hosts (documentation host `docs.goat.si` is excluded).
+const GOAT_CONTROL_EXACT_HOSTS: &[&str] = &[
+    "app.trygoat.ai",
+    "auth.trygoat.ai",
+    "relay.trygoat.ai",
+    "app.goat.si",
+    "pair.goat.si",
+    "goat2.app",
+];
+
+const GOAT_CONTROL_HOST_SUFFIXES: &[&str] = &[".app.trygoat.ai", ".app.goat.si", ".goat2.app"];
+
+/// Dedicated GOAT host HTTP/WS control ports (dev/nightly/stable), Vite UI dev port, and WS bridge port.
+const GOAT_CONTROL_PORTS: &[u16] = &[3873, 3874, 3875, 5733, 17831];
+
+const GOAT_CONTROL_SCHEMES: &[&str] = &["goat2", "goat2-dev", "goat2-nightly"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AddressClass {
@@ -30,6 +47,8 @@ impl AgentPolicy {
     pub(crate) fn refusal(&self, url: &str) -> Option<&'static str> {
         if !self.agent_access {
             Some("Agent browser access is turned off on this computer.")
+        } else if is_goat_control_origin(url) {
+            Some("This origin belongs to GOAT's own control UI and cannot be accessed by agents.")
         } else if url_is_blocked(url, &self.blocked_hosts) {
             Some(if is_own_port(url, &self.blocked_hosts) {
                 "This port belongs to GOAT, and agents cannot open it while the Vault fence is on."
@@ -38,6 +57,163 @@ impl AgentPolicy {
             })
         } else {
             None
+        }
+    }
+}
+
+/// Parses an origin/URL or `host[:port]` / `:port` rule into canonical `(host, Option<port>)`.
+pub(crate) fn parse_self_origin_entry(raw: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(port_raw) = trimmed.strip_prefix(':') {
+        let port = port_raw.parse::<u16>().ok().filter(|p| *p > 0)?;
+        return Some((String::new(), Some(port)));
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}/")
+    };
+    let parsed = Url::parse(&with_scheme).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+        return None;
+    }
+    let raw_host = parsed.host_str()?;
+    if raw_host.contains('%') {
+        return None;
+    }
+    let host = normalize(raw_host);
+    if host.is_empty() {
+        return None;
+    }
+    let port = if trimmed.contains("://") {
+        parsed.port_or_known_default()
+    } else {
+        parsed.port()
+    };
+    Some((host, port))
+}
+
+fn env_goat_control_origins() -> Vec<(String, Option<u16>)> {
+    let mut out = Vec::new();
+    for key in ["GOAT2_WEB_URL", "GOAT2_DEV_ALLOWED_ORIGINS"] {
+        if let Ok(val) = std::env::var(key) {
+            for part in val.split(',') {
+                if let Some(parsed) = parse_self_origin_entry(part) {
+                    out.push(parsed);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn matches_self_origin_entry(
+    host: &str,
+    port: Option<u16>,
+    entry_host: &str,
+    entry_port: Option<u16>,
+) -> bool {
+    if let Some(ep) = entry_port
+        && port != Some(ep)
+    {
+        return false;
+    }
+    if entry_host.is_empty() {
+        return entry_port.is_some();
+    }
+    if let Some(suffix) = entry_host.strip_prefix("*.") {
+        return host == suffix || host.ends_with(&format!(".{suffix}"));
+    }
+    host == entry_host
+}
+
+/// True when `(host, port)` targets GOAT's own control UI (built-in hosted origins, dedicated
+/// control/bridge ports, live Vault-fence denied ports, or env-configured control origins).
+pub(crate) fn is_goat_control_host_port(host: &str, port: Option<u16>) -> bool {
+    let h = normalize(host);
+    if h.is_empty() {
+        return false;
+    }
+    if GOAT_CONTROL_EXACT_HOSTS.contains(&h.as_str())
+        || GOAT_CONTROL_HOST_SUFFIXES
+            .iter()
+            .any(|suffix| h.ends_with(suffix))
+    {
+        return true;
+    }
+    if let Some(p) = port {
+        if GOAT_CONTROL_PORTS.contains(&p) {
+            return true;
+        }
+        if goat2_engine_api::vault_fence::denied_ports().contains(&p) {
+            return true;
+        }
+    }
+    env_goat_control_origins()
+        .iter()
+        .any(|(eh, ep)| matches_self_origin_entry(&h, port, eh, *ep))
+}
+
+/// True when `raw` (including `blob:` wrappers and `goat2*:` desktop schemes) targets GOAT's
+/// own control UI origin or port.
+pub(crate) fn is_goat_control_origin(raw: &str) -> bool {
+    let mut current = raw.trim().to_owned();
+    for _ in 0..3 {
+        let Ok(parsed) = Url::parse(&current) else {
+            return false;
+        };
+        if GOAT_CONTROL_SCHEMES.contains(&parsed.scheme()) {
+            return true;
+        }
+        if parsed.scheme() == "blob" {
+            current = parsed.path().to_owned();
+            continue;
+        }
+        if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+            return false;
+        }
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        return is_goat_control_host_port(host, parsed.port_or_known_default());
+    }
+    false
+}
+
+/// True when `ip` is a cloud metadata or link-local address (directly or carried in IPv6).
+pub(crate) fn is_metadata_or_link_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            let is_link_local = (s[0] & 0xffc0) == 0xfe80;
+            let is_aws_imds = v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+            if is_link_local || is_aws_imds {
+                return true;
+            }
+            if let Some(v4) = carried_ipv4(v6)
+                && is_metadata_or_link_local_ip(IpAddr::V4(v4))
+            {
+                return true;
+            }
+            // Local-use NAT64 (64:ff9b:1::/48) and Teredo (2001::/32) carrying metadata IPv4.
+            if s[..3] == [0x64, 0xff9b, 1] {
+                let embedded_a = Ipv4Addr::from_bits(
+                    u32::from(s[3]) << 16 | u32::from(s[4] & 0xff) << 8 | u32::from(s[5] >> 8),
+                );
+                let embedded_b = Ipv4Addr::from_bits(u32::from(s[6]) << 16 | u32::from(s[7]));
+                return is_metadata_or_link_local_ip(IpAddr::V4(embedded_a))
+                    || is_metadata_or_link_local_ip(IpAddr::V4(embedded_b));
+            }
+            if s[..2] == [0x2001, 0] {
+                let teredo_v4 =
+                    Ipv4Addr::from_bits(u32::from(s[6] ^ 0xffff) << 16 | u32::from(s[7] ^ 0xffff));
+                return is_metadata_or_link_local_ip(IpAddr::V4(teredo_v4));
+            }
+            false
         }
     }
 }
@@ -206,12 +382,15 @@ pub(crate) fn is_metadata_hostname(host: &str) -> bool {
             h.as_str(),
             "metadata.google.internal"
                 | "metadata.goog"
+                | "metadata.azure.internal"
                 | "metadata"
                 | "instance-data"
                 | "instance-data.ec2.internal"
         )
         || h.ends_with(".metadata.google.internal")
         || h.ends_with(".metadata.goog")
+        || h.ends_with(".metadata.azure.internal")
+        || h.ends_with(".instance-data.ec2.internal")
 }
 pub(crate) fn is_explicit_loopback_host(host: &str) -> bool {
     let h = normalize(host);
@@ -222,8 +401,11 @@ pub(crate) fn is_explicit_loopback_host(host: &str) -> bool {
             .is_some_and(|ip| classify_ip(ip, &[]) == AddressClass::Loopback)
 }
 pub(crate) fn is_allowed_egress_host(host: &str, opts: EgressOptions) -> bool {
+    if host.contains('%') {
+        return false;
+    }
     let h = normalize(host);
-    if is_metadata_hostname(&h) {
+    if is_metadata_hostname(&h) || is_goat_control_host_port(&h, None) {
         return false;
     }
     if let Ok(ip) = h.parse() {
@@ -247,10 +429,15 @@ pub(crate) fn is_allowed_navigation_url(raw: &str, opts: EgressOptions) -> bool 
     if raw.eq_ignore_ascii_case("about:blank") {
         return true;
     }
+    if is_goat_control_origin(raw) {
+        return false;
+    }
     Url::parse(raw).ok().is_some_and(|u| {
         matches!(u.scheme(), "http" | "https")
-            && u.host_str()
-                .is_some_and(|h| is_allowed_egress_host(h, opts))
+            && u.host_str().is_some_and(|h| {
+                !is_goat_control_host_port(h, u.port_or_known_default())
+                    && is_allowed_egress_host(h, opts)
+            })
     })
 }
 pub(crate) fn is_allowed_subrequest(
@@ -258,19 +445,36 @@ pub(crate) fn is_allowed_subrequest(
     target: &str,
     opts: EgressOptions,
 ) -> bool {
-    if !valid(target) {
+    is_allowed_subrequest_depth(initiator, target, opts, 0)
+}
+
+fn is_allowed_subrequest_depth(
+    initiator: Option<&str>,
+    target: &str,
+    opts: EgressOptions,
+    depth: u8,
+) -> bool {
+    if depth >= 3 || !valid(target) || is_goat_control_origin(target) {
         return false;
     }
     let Ok(u) = Url::parse(target) else {
         return false;
     };
+    if u.scheme() == "blob" {
+        let inner = u.path();
+        if inner.starts_with("null/") {
+            return true;
+        }
+        return !is_goat_control_origin(inner)
+            && is_allowed_subrequest_depth(initiator, inner, opts, depth + 1);
+    }
     if !matches!(u.scheme(), "http" | "https" | "ws" | "wss") {
-        return matches!(u.scheme(), "data" | "blob" | "about");
+        return matches!(u.scheme(), "data" | "about");
     }
     let Some(h) = u.host_str() else {
         return false;
     };
-    if !is_allowed_egress_host(h, opts) {
+    if is_goat_control_host_port(h, u.port_or_known_default()) || !is_allowed_egress_host(h, opts) {
         return false;
     }
     if !is_explicit_loopback_host(h) {
@@ -299,8 +503,11 @@ pub(crate) async fn resolve_allowed_addresses(
     opts: EgressOptions,
     lookup: &Lookup,
 ) -> Option<Vec<SocketAddr>> {
+    if host.contains('%') {
+        return None;
+    }
     let h = normalize(host);
-    if !is_allowed_egress_host(&h, opts) {
+    if is_goat_control_host_port(&h, Some(port)) || !is_allowed_egress_host(&h, opts) {
         return None;
     }
     let own = own_non_loopback_addresses();

@@ -85,7 +85,15 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
 
   const main = (
     <main className="goat-apps-well" data-goat-apps-mode="" aria-label={t("goatApps.nav")}>
-      <GoatAppsTabBar openTabIds={snap.openTabIds} activeTabId={snap.activeTabId} installedById={installedById} />
+      <GoatAppsTabBar
+        openTabIds={snap.openTabIds}
+        activeTabId={snap.activeTabId}
+        installedById={installedById}
+        onOpenPermissions={(app, mode = "toggle") =>
+          setPermissionsAppId((prev) => (mode === "open" ? app.manifest.id : prev === app.manifest.id ? null : app.manifest.id))
+        }
+        onOpenInRightDock={openInRightDock}
+      />
 
       {activeTabApp ? (
         <div className="goat-apps-fulltab-stage" data-fulltab-stage={activeTabApp.manifest.id}>
@@ -101,8 +109,6 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
                 <p className="goat-app-dock-empty-body">{t("goatApps.headless")}</p>
               </div>
             )}
-            onOpenPermissions={() => setPermissionsAppId(activeTabApp.manifest.id)}
-            onOpenInRightDock={() => openInRightDock(activeTabApp)}
           />
           {permissionsApp && permissionsApp.manifest.id === activeTabApp.manifest.id ? (
             <div className="goat-apps-inline-side">

@@ -8,6 +8,7 @@ import type { DebuggerManager } from "./debugger.ts";
 import type { DownloadGuardManager } from "./downloads.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { NativePortManager } from "./nativePort.ts";
+import { broadcastPopupSnapshot, notifyPopupPorts } from "./popupPortHub.ts";
 import {
   BridgeOperationError,
   MAX_UPLOAD_CHUNK_CHARS,
@@ -161,6 +162,23 @@ export async function handleLifecycleReqHelper(
   deps: BridgeRoutesDeps,
   req: LifecycleReqFrame,
 ): Promise<unknown> {
+  const result = await dispatchLifecycleReq(deps, req);
+  if (
+    req.op === "open_tab" ||
+    req.op === "claim_user_tab" ||
+    req.op === "attach_tab" ||
+    req.op === "detach_tab" ||
+    req.op === "close_tab"
+  ) {
+    if (deps.api) notifyPopupPorts(deps.api);
+  }
+  return result;
+}
+
+async function dispatchLifecycleReq(
+  deps: BridgeRoutesDeps,
+  req: LifecycleReqFrame,
+): Promise<unknown> {
   const payload = req.payload ?? {};
   switch (req.op) {
     case "open_tab": {
@@ -259,19 +277,25 @@ export async function handleLifecycleReqHelper(
       const origin = readRequiredString(payload, "origin");
       const ownerAuthorized = payload["ownerAuthorized"] === true;
       const ttlMs = typeof payload["ttlMs"] === "number" ? payload["ttlMs"] : undefined;
-      const tabState = deps.debuggerManager.getTabState(tabId);
-      if (
-        tabState === "user_in_control" ||
-        tabState === "withheld" ||
-        tabState === "devtools_open" ||
-        tabState === "closed"
-      ) {
-        throw new BridgeOperationError({
-          code: "vault_permission_denied",
-          message: `Cannot authorize vault credentials while tab ${tabId} is in "${tabState}" state.`,
-          nothingSent: true,
-        });
+      const assertVaultEligible = (): void => {
+        const tabState = deps.debuggerManager.getTabState(tabId);
+        if (
+          tabState === "user_in_control" ||
+          tabState === "withheld" ||
+          tabState === "devtools_open" ||
+          tabState === "closed"
+        ) {
+          throw new BridgeOperationError({
+            code: "vault_permission_denied",
+            message: `Cannot authorize vault credentials while tab ${tabId} is in "${tabState}" state.`,
+            nothingSent: true,
+          });
+        }
+      };
+      if (deps.debuggerManager.getTabState(tabId) === "devtools_open") {
+        await deps.debuggerManager.probeDevtoolsClosed(tabId);
       }
+      assertVaultEligible();
       const originDecision = deps.urlGuard.checkUrl(origin, { allowAboutBlank: false });
       if (!originDecision.allowed) {
         throw new BridgeOperationError({
@@ -281,6 +305,7 @@ export async function handleLifecycleReqHelper(
         });
       }
       const liveTab = await deps.api.tabs.get(tabId).catch(() => null);
+      assertVaultEligible();
       if (!liveTab || liveTab.discarded === true) {
         throw new BridgeOperationError({
           code: "vault_permission_denied",
@@ -332,6 +357,18 @@ export async function handleLifecycleReqHelper(
 }
 
 export async function handleUiMessageHelper(
+  deps: BridgeRoutesDeps,
+  message: UiMessage,
+): Promise<BridgeUiSnapshot> {
+  const wasPauseSaved = deps.humanYield.isAgentPauseSaved;
+  const snapshot = await runUiMessage(deps, message);
+  if ((message.type !== "goat.ui.get_status" || wasPauseSaved !== deps.humanYield.isAgentPauseSaved) && deps.api) {
+    broadcastPopupSnapshot(deps.api, snapshot);
+  }
+  return snapshot;
+}
+
+async function runUiMessage(
   deps: BridgeRoutesDeps,
   message: UiMessage,
 ): Promise<BridgeUiSnapshot> {

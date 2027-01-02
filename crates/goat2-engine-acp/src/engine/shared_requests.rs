@@ -88,6 +88,10 @@ impl Shared {
             });
             return;
         }
+        if quota::is_payload_free_auth_probe(method, &params) {
+            let _ = responder.respond(json!({}));
+            return;
+        }
         if self.text_generation {
             respond_disabled_request(
                 method,

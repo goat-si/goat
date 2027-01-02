@@ -233,7 +233,7 @@ impl RemotePhoneMethod {
             Self::PressKey => &["key"],
             Self::OpenApp => &["bundleId"],
             Self::WaitFor | Self::WaitGone => &["text", "timeoutMs"],
-            Self::WaitStable => &["stableMs", "timeoutMs"],
+            Self::WaitStable => &["stableMs", "timeoutMs", "ignore"],
             Self::Batch => &[
                 "steps",
                 "expectedForegroundBundle",

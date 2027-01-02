@@ -129,12 +129,12 @@ pub use protocol::{
     ClipboardAction, ClipboardCapabilityScope, CommandReceipt, CommandTarget, CommandVerdict,
     DEFAULT_SCROLL_MAX_SWIPES, DEFAULT_SCROLL_MIN_VISIBLE_RATIO, DEFAULT_SCROLL_SPINNER_GRACE_MS,
     DEFAULT_SCROLL_STEP_RATIO, DeviceCapabilities, DeviceDescriptor, DigitizerEdge, DriverCommand,
-    ElementRef, ExecutionJournal, FillSecretMode, ForegroundProbe, KeyboardSummary, LiveInputEvent,
-    LockStateReport, MAX_CLIPBOARD_BYTES, MAX_SCROLL_SWIPES, Observation, ObservationMedia,
-    ObserveCapture, ObservedElement, Orientation, PhoneCommand, PhoneDriver, PhoneError, Platform,
-    PolicyContext, PolicyDecision, PolicyGuard, ScrollDirection, ScrollMovement,
-    ScrollUntilVisibleOptions, SecretAccessScope, SecretAliasMeta, SecretHandle, SecretProvider,
-    SecretValue, SnapshotId, SwipeMotion, redact_secure_element_values,
+    ElementRef, ExecutionJournal, FillSecretMode, ForegroundProbe, KEYBOARD_OCCLUDES_TARGET_CODE,
+    KeyboardSummary, LiveInputEvent, LockStateReport, MAX_CLIPBOARD_BYTES, MAX_SCROLL_SWIPES,
+    Observation, ObservationMedia, ObserveCapture, ObservedElement, Orientation, PhoneCommand,
+    PhoneDriver, PhoneError, Platform, PolicyContext, PolicyDecision, PolicyGuard, ScrollDirection,
+    ScrollMovement, ScrollUntilVisibleOptions, SecretAccessScope, SecretAliasMeta, SecretHandle,
+    SecretProvider, SecretValue, SnapshotId, SwipeMotion, redact_secure_element_values,
 };
 pub use provision::{
     ANDROID_DEX_ENV, AUTO_INSTALL_ENV, DEV_BIN_ENV, LEGACY_DEV_BIN_ENV, ProvisionError,
@@ -157,4 +157,7 @@ pub use sidecar::{
     sanitize_launch_rejection_reason,
 };
 pub use sidecar_failure::{SidecarFailure, SidecarFailureKind, classify_exit_before_ready};
-pub use wait::{wait_stable_receipt_is_clear, wait_stable_receipt_is_curtained};
+pub use wait::{
+    MAX_WAIT_CHANGING_NODES, MAX_WAIT_IGNORE_ENTRIES, WaitStableBounds, WaitStableChangingNode,
+    WaitStableIgnore, wait_stable_receipt_is_clear, wait_stable_receipt_is_curtained,
+};

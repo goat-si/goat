@@ -1195,6 +1195,12 @@ xcrun clang -bundle -fobjc-arc -fvisibility=hidden -O2 -Wall -Werror -target "$(
   apps/desktop/native/notification-status/NotificationStatus.m -o "$OUT/goat2-notification-status.node"
 install -m 755 "$OUT/goat2-notification-status.node" "$RES/bin/goat2-notification-status.node"
 rm -f "$OUT/goat2-notification-status.node"
+# Finishes an open Korean syllable before a Command key reaches a page (src/window/openSyllable.ts). A Node-API add-on as well.
+xcrun clang -bundle -fobjc-arc -fvisibility=hidden -O2 -Wall -Werror -target "$(uname -m)-apple-macos13.0" \
+  -framework AppKit -framework Carbon -undefined dynamic_lookup \
+  apps/desktop/native/open-syllable/OpenSyllable.m -o "$OUT/goat2-open-syllable.node"
+install -m 755 "$OUT/goat2-open-syllable.node" "$RES/bin/goat2-open-syllable.node"
+rm -f "$OUT/goat2-open-syllable.node"
 # Host.app: a background-only bundle (LSBackgroundOnly) whose launcher checks in with LaunchServices and then
 # execs Contents/Resources/bin/goat2-host in place (apps/desktop/native/host-launcher/main.swift, started by
 # apps/desktop/src/backend/hostLaunch.ts). macOS 27 gives a program without a bundle of its own (an agent's
@@ -1312,6 +1318,7 @@ codesign --verify --strict "$HOST_APP"
 codesign --verify --strict "$RES/bin/goat2-passkey-helper"
 codesign --verify --strict "$RES/bin/goat2-update-supervisor"
 codesign --verify --strict "$RES/bin/goat2-notification-status.node"
+codesign --verify --strict "$RES/bin/goat2-open-syllable.node"
 [[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
@@ -1337,12 +1344,14 @@ if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$SUPERVISOR_TEAM" != "$APP_
   echo "goat2-update-supervisor TeamIdentifier '$SUPERVISOR_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
   exit 1
 fi
-# Library validation refuses an add-on of another team, and the notification status would stay unknown without an error.
-NOTIFICATION_TEAM="$(codesign -dvvv "$RES/bin/goat2-notification-status.node" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$NOTIFICATION_TEAM" != "$APP_TEAM" ]]; then
-  echo "goat2-notification-status.node TeamIdentifier '$NOTIFICATION_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
-  exit 1
-fi
+# Library validation refuses an add-on of another team, and what it does would be missing without an error that a person sees.
+for ADDON in goat2-notification-status.node goat2-open-syllable.node; do
+  ADDON_TEAM="$(codesign -dvvv "$RES/bin/$ADDON" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+  if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$ADDON_TEAM" != "$APP_TEAM" ]]; then
+    echo "$ADDON TeamIdentifier '$ADDON_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+    exit 1
+  fi
+done
 HOST_TEAM="$(codesign -dvvv "$RES/bin/goat2-host" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$HOST_TEAM" != "$APP_TEAM" ]]; then
   echo "goat2-host TeamIdentifier '$HOST_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2

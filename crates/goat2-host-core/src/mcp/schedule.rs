@@ -22,52 +22,34 @@ use goat2_host_ports::mcp::scheduler_status::{
 
 // ---------------------------------------------------------------- scheduler.status
 
-fn local_quotas(host: &Host, status: &PeerHostStatus) -> Vec<Value> {
+fn local_quotas(host: &Host, status: &PeerHostStatus, redaction_values: &[String]) -> Vec<Value> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
+    let entry = |id: &str, w: &[_], at: &str, st: Option<&_>| {
+        quota_entry_from_windows(id, w, at, st, redaction_values)
+    };
     for p in status.providers.iter().take(MAX_PROVIDERS_PER_HOST) {
         seen.insert(p.instance_id.as_str());
-        let entry = if let Some(snapshot) = host.provider_usage(&p.instance_id) {
-            quota_entry_from_windows(
-                &p.instance_id,
-                &snapshot.windows,
-                &snapshot.checked_at,
-                snapshot.status.as_ref(),
-            )
-        } else if let Some(usage) = p.usage.as_ref() {
-            quota_entry_from_windows(
-                &p.instance_id,
-                &usage.windows,
-                &usage.checked_at,
-                usage.status.as_ref(),
-            )
+        let val = if let Some(s) = host.provider_usage(&p.instance_id) {
+            entry(&p.instance_id, &s.windows, &s.checked_at, s.status.as_ref())
         } else {
-            None
+            p.usage
+                .as_ref()
+                .and_then(|u| entry(&p.instance_id, &u.windows, &u.checked_at, u.status.as_ref()))
         };
-        if let Some(value) = entry {
+        if let Some(value) = val {
             out.push(value);
         }
     }
-    // Also include any live provider instance with recorded usage even before a provider probe
-    // populated `status.providers`.
-    if out.len() < MAX_PROVIDERS_PER_HOST {
-        for instance_id in host.inner.providers.instance_ids() {
-            if out.len() >= MAX_PROVIDERS_PER_HOST {
-                break;
-            }
-            if seen.contains(instance_id.as_str()) {
-                continue;
-            }
-            if let Some(snapshot) = host.provider_usage(&instance_id)
-                && let Some(value) = quota_entry_from_windows(
-                    &instance_id,
-                    &snapshot.windows,
-                    &snapshot.checked_at,
-                    snapshot.status.as_ref(),
-                )
-            {
-                out.push(value);
-            }
+    for id in host.inner.providers.instance_ids() {
+        if out.len() >= MAX_PROVIDERS_PER_HOST {
+            break;
+        }
+        if !seen.contains(id.as_str())
+            && let Some(s) = host.provider_usage(&id)
+            && let Some(value) = entry(&id, &s.windows, &s.checked_at, s.status.as_ref())
+        {
+            out.push(value);
         }
     }
     out
@@ -119,6 +101,7 @@ pub async fn execute_scheduler_status(host: &Host, args: SchedulerStatusArgs) ->
         }));
     }
 
+    let redaction_values = host.inner.providers.redaction_values();
     let mut total_running = local_running;
     let mut hosts = vec![json!({
         "host": Value::Null,
@@ -127,7 +110,7 @@ pub async fn execute_scheduler_status(host: &Host, args: SchedulerStatusArgs) ->
         "queued": local_queued,
         "maxThreads": local_max_threads,
         "allowGoals": !local_critical,
-        "quotas": local_quotas(host, &local_status),
+        "quotas": local_quotas(host, &local_status, &redaction_values),
         "refusals": local_refusals,
     })];
 
@@ -227,7 +210,7 @@ pub async fn execute_scheduler_status(host: &Host, args: SchedulerStatusArgs) ->
                             }));
                         }
                     }
-                    host_entry_from_remote(&device_id, &remote_status)
+                    host_entry_from_remote(&device_id, &remote_status, &redaction_values)
                 }
                 Err(PeerStatusError::VersionMismatch) => {
                     unsupported_host_entry(&device_id, "incompatible mesh protocol version")
@@ -239,9 +222,10 @@ pub async fn execute_scheduler_status(host: &Host, args: SchedulerStatusArgs) ->
                     &device_id,
                     None,
                     "remote machine failed Pen 2 identity verification",
+                    &redaction_values,
                 ),
                 Err(PeerStatusError::Unreachable(message)) => {
-                    unreachable_host_entry(&device_id, cached.as_ref(), &message)
+                    unreachable_host_entry(&device_id, cached.as_ref(), &message, &redaction_values)
                 }
                 Err(PeerStatusError::NotFound | PeerStatusError::Ambiguous) => continue,
             };
@@ -252,14 +236,16 @@ pub async fn execute_scheduler_status(host: &Host, args: SchedulerStatusArgs) ->
     let controller_enabled =
         host.inner.bot.scheduled_tasks().is_running() && !host.is_shutting_down();
 
-    SurfaceResult::ok(json!({
+    let mut value = json!({
         "controllerEnabled": controller_enabled,
         "maxRunningThreads": local_max_threads,
         "threads": total_running,
         "hosts": hosts,
         "cooldowns": cooldowns,
         "decisions": decisions,
-    }))
+    });
+    crate::control::redact_host_value(host, &mut value);
+    SurfaceResult::ok(value)
 }
 
 #[cfg(test)]

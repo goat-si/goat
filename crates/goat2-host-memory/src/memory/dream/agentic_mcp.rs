@@ -57,6 +57,118 @@ const ALLOWED_DREAM_MCP_TOOLS: &[&str] =
     &["memory_list", "memory_read", "memory_search", "memory_edit"];
 /// Hard uncached input token ceiling per Agentic Dreaming run (cost runaway guard).
 const DREAM_AGENTIC_MAX_UNCACHED_TOKENS: u64 = 250_000;
+/// Hard total input token ceiling (including cached reads) per Agentic Dreaming run.
+const DREAM_AGENTIC_MAX_TOTAL_INPUT_TOKENS: u64 = 1_500_000;
+/// Hard output token ceiling per Agentic Dreaming run.
+const DREAM_AGENTIC_MAX_OUTPUT_TOKENS: u64 = 64_000;
+const DREAM_SESSION_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+const DREAM_SESSION_INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Race-free cancellation waiter using `Notified::enable()` before checking `cancel_flag`.
+pub(super) async fn wait_cancelled(
+    cancel_flag: &std::sync::atomic::AtomicBool,
+    cancel_notify: &tokio::sync::Notify,
+) {
+    let notified = cancel_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if cancel_flag.load(Ordering::SeqCst) {
+        return;
+    }
+    notified.await;
+}
+
+async fn interrupt_bounded(session: &dyn goat2_engine_api::EngineSession, turn_id: &str) {
+    let _ = tokio::time::timeout(DREAM_SESSION_INTERRUPT_TIMEOUT, session.interrupt(turn_id)).await;
+}
+
+async fn answer_request_bounded(
+    session: &dyn goat2_engine_api::EngineSession,
+    key: &str,
+    answer: RequestAnswer,
+) {
+    let _ = tokio::time::timeout(
+        DREAM_SESSION_RPC_TIMEOUT,
+        session.answer_request(key, answer),
+    )
+    .await;
+}
+
+async fn shutdown_bounded(session: &dyn goat2_engine_api::EngineSession) {
+    if tokio::time::timeout(DREAM_SESSION_RPC_TIMEOUT, session.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            target: "goat2_host_memory::memory::dream",
+            "agentic dream session shutdown timed out after {}s",
+            DREAM_SESSION_RPC_TIMEOUT.as_secs()
+        );
+    }
+}
+
+#[derive(Default)]
+struct AgenticTokenTracker {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    uncached_input_tokens: u64,
+    last_step_key: Option<(u64, u64, u64)>,
+}
+
+impl AgenticTokenTracker {
+    fn record(&mut self, usage: &goat2_contracts::ThreadTokenUsageSnapshot) -> bool {
+        let inp = usage.input_tokens.unwrap_or(usage.used_tokens);
+        let cached = usage.cached_input_tokens.unwrap_or(0);
+        let out = usage.output_tokens.unwrap_or(0);
+        if usage.total_processed_tokens.is_some() {
+            // Cumulative session snapshot (e.g. Codex): monotonic max without carrying stale cache.
+            self.input_tokens = Some(self.input_tokens.unwrap_or(0).max(inp));
+            if usage.output_tokens.is_some() {
+                self.output_tokens = Some(self.output_tokens.unwrap_or(0).max(out));
+            }
+            self.uncached_input_tokens = self.uncached_input_tokens.max(inp.saturating_sub(cached));
+        } else {
+            // Per-message snapshot (e.g. Claude): within one message, message_start ->
+            // message_delta -> on_assistant/on_result keep (inp, cached) constant while output
+            // grows monotonically; count only the output delta instead of double-counting input.
+            let key = (inp, cached, out);
+            if let Some((li, lc, lo)) = self.last_step_key
+                && li == inp
+                && lc == cached
+            {
+                if usage.cost.is_some() && out <= lo {
+                    return self.exceeds_budget();
+                }
+                if out >= lo {
+                    let delta_out = out.saturating_sub(lo);
+                    if delta_out > 0 || usage.output_tokens.is_some() {
+                        self.output_tokens =
+                            Some(self.output_tokens.unwrap_or(0).saturating_add(delta_out));
+                    }
+                    self.last_step_key = Some(key);
+                    return self.exceeds_budget();
+                }
+            }
+            self.last_step_key = Some(key);
+            if inp > 0 || usage.input_tokens.is_some() {
+                self.input_tokens = Some(self.input_tokens.unwrap_or(0).saturating_add(inp));
+            }
+            if usage.output_tokens.is_some() {
+                self.output_tokens = Some(self.output_tokens.unwrap_or(0).saturating_add(out));
+            }
+            self.uncached_input_tokens = self
+                .uncached_input_tokens
+                .saturating_add(inp.saturating_sub(cached));
+        }
+        self.exceeds_budget()
+    }
+
+    fn exceeds_budget(&self) -> bool {
+        self.uncached_input_tokens > DREAM_AGENTIC_MAX_UNCACHED_TOKENS
+            || self.input_tokens.unwrap_or(0) > DREAM_AGENTIC_MAX_TOTAL_INPUT_TOKENS
+            || self.output_tokens.unwrap_or(0) > DREAM_AGENTIC_MAX_OUTPUT_TOKENS
+    }
+}
 
 /// Empty private temporary directory removed automatically when dropped.
 struct EmptyScratchDir(PathBuf);
@@ -225,6 +337,7 @@ impl ServerHandler for DreamSandboxMcpServer {
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if self.consecutive_errors.load(Ordering::Acquire) >= 6 {
+            let _ = self.sandbox.consume_tool_call();
             return Ok(Self::json_err(
                 "dream_consecutive_error_limit: too many consecutive tool errors; stop editing and conclude.",
             ));
@@ -442,7 +555,7 @@ pub async fn run_agentic_dream_with_factory(
         .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
     let mut handle = tokio::select! {
         biased;
-        _ = req.cancel_notify.notified() => {
+        _ = wait_cancelled(&req.cancel_flag, &req.cancel_notify) => {
             return Err(DreamSemanticError::Cancelled);
         }
         res = tokio::time::timeout(
@@ -458,7 +571,7 @@ pub async fn run_agentic_dream_with_factory(
         }
     };
     if req.cancel_flag.load(Ordering::SeqCst) {
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
+        shutdown_bounded(handle.session.as_ref()).await;
         return Err(DreamSemanticError::Cancelled);
     }
 
@@ -466,7 +579,7 @@ pub async fn run_agentic_dream_with_factory(
     let service = &req.sandbox.service;
     let permit = service.try_send_fence_read();
     if permit.is_none() || !service.may_send_dream(&model_selection) {
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
+        shutdown_bounded(handle.session.as_ref()).await;
         return Err(DreamSemanticError::PolicyViolation {
             reason: "memory_egress_withdrawn".into(),
         });
@@ -487,8 +600,8 @@ pub async fn run_agentic_dream_with_factory(
         .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
     let start_res = tokio::select! {
         biased;
-        _ = req.cancel_notify.notified() => {
-            let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
+        _ = wait_cancelled(&req.cancel_flag, &req.cancel_notify) => {
+            shutdown_bounded(handle.session.as_ref()).await;
             return Err(DreamSemanticError::Cancelled);
         }
         res = tokio::time::timeout(
@@ -503,68 +616,58 @@ pub async fn run_agentic_dream_with_factory(
         Ok(TurnStartResult::Declined { reason })
         | Ok(TurnStartResult::RefusedUnowned { reason })
         | Ok(TurnStartResult::Unknown { reason }) => {
-            let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
+            shutdown_bounded(handle.session.as_ref()).await;
             return Err(DreamSemanticError::ModelFailure {
                 reason: format!("agentic_turn_start_rejected:{reason}"),
             });
         }
         Err(_) => {
-            let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
+            shutdown_bounded(handle.session.as_ref()).await;
             return Err(DreamSemanticError::ModelFailure {
                 reason: "agentic_turn_start_timeout".to_owned(),
             });
         }
     };
 
+    let idle_timeout = req.bounds.idle_timeout.max(Duration::from_secs(5));
+    let mut idle_deadline = tokio::time::Instant::now() + idle_timeout;
     let mut turns: u32 = 1;
-    let mut input_tokens: Option<u64> = None;
-    let mut output_tokens: Option<u64> = None;
-    let mut cached_input_tokens: Option<u64> = None;
+    let mut token_tracker = AgenticTokenTracker::default();
     let mut denied_requests: u32 = 0;
     let mut last_assistant_summary: Option<String> = None;
     let mut finished_err: Option<DreamSemanticError> = None;
 
     loop {
         if req.cancel_flag.load(Ordering::SeqCst) {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                handle.session.interrupt(&active_turn_id),
-            )
-            .await;
+            interrupt_bounded(handle.session.as_ref(), &active_turn_id).await;
             finished_err = Some(DreamSemanticError::Cancelled);
             break;
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                handle.session.interrupt(&active_turn_id),
-            )
-            .await;
+            interrupt_bounded(handle.session.as_ref(), &active_turn_id).await;
             finished_err = Some(DreamSemanticError::ModelFailure {
                 reason: "agentic_turn_timeout".to_owned(),
             });
             break;
         }
+        let wake_at = deadline.min(idle_deadline);
         let event_opt = tokio::select! {
             biased;
-            _ = req.cancel_notify.notified() => {
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    handle.session.interrupt(&active_turn_id),
-                )
-                .await;
+            _ = wait_cancelled(&req.cancel_flag, &req.cancel_notify) => {
+                interrupt_bounded(handle.session.as_ref(), &active_turn_id).await;
                 finished_err = Some(DreamSemanticError::Cancelled);
                 break;
             }
-            _ = tokio::time::sleep_until(deadline) => {
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    handle.session.interrupt(&active_turn_id),
-                )
-                .await;
+            _ = tokio::time::sleep_until(wake_at) => {
+                interrupt_bounded(handle.session.as_ref(), &active_turn_id).await;
+                let reason = if tokio::time::Instant::now() >= deadline {
+                    "agentic_turn_timeout"
+                } else {
+                    "agentic_idle_timeout"
+                };
                 finished_err = Some(DreamSemanticError::ModelFailure {
-                    reason: "agentic_turn_timeout".to_owned(),
+                    reason: reason.to_owned(),
                 });
                 break;
             }
@@ -576,6 +679,7 @@ pub async fn run_agentic_dream_with_factory(
             });
             break;
         };
+        idle_deadline = tokio::time::Instant::now() + idle_timeout;
 
         match event {
             EngineEvent::RequestOpened {
@@ -615,9 +719,9 @@ pub async fn run_agentic_dream_with_factory(
                         answers: None,
                     }
                 };
-                let _ = handle.session.answer_request(&key, answer).await;
+                answer_request_bounded(handle.session.as_ref(), &key, answer).await;
                 if denied_requests >= 6 {
-                    let _ = handle.session.interrupt(&active_turn_id).await;
+                    interrupt_bounded(handle.session.as_ref(), &active_turn_id).await;
                     finished_err = Some(DreamSemanticError::PolicyViolation {
                         reason: "agentic_repeated_disallowed_tool_requests".to_owned(),
                     });
@@ -626,53 +730,36 @@ pub async fn run_agentic_dream_with_factory(
             }
             EngineEvent::AuthRequired { key, .. } => {
                 if let Some(k) = key {
-                    let _ = handle
-                        .session
-                        .answer_request(
-                            &k,
-                            RequestAnswer {
-                                outcome: RequestOutcome::Decline,
-                                text: None,
-                                answers: None,
-                            },
-                        )
-                        .await;
+                    answer_request_bounded(
+                        handle.session.as_ref(),
+                        &k,
+                        RequestAnswer {
+                            outcome: RequestOutcome::Decline,
+                            text: None,
+                            answers: None,
+                        },
+                    )
+                    .await;
                 }
-                let _ = handle.session.interrupt(&active_turn_id).await;
+                interrupt_bounded(handle.session.as_ref(), &active_turn_id).await;
                 finished_err = Some(DreamSemanticError::ModelFailure {
                     reason: "agentic_auth_required".to_owned(),
                 });
                 break;
             }
             EngineEvent::UsageLimited { .. } => {
-                let _ = handle.session.interrupt(&active_turn_id).await;
+                interrupt_bounded(handle.session.as_ref(), &active_turn_id).await;
                 finished_err = Some(DreamSemanticError::ModelFailure {
                     reason: "agentic_usage_limited".to_owned(),
                 });
                 break;
             }
-            EngineEvent::TokenUsage { usage, .. } => {
-                if let Some(inp) = usage.input_tokens {
-                    input_tokens = Some(inp);
-                } else if usage.used_tokens > 0 {
-                    input_tokens = Some(usage.used_tokens);
-                }
-                if let Some(out) = usage.output_tokens {
-                    output_tokens = Some(out);
-                }
-                if let Some(cached) = usage.cached_input_tokens {
-                    cached_input_tokens = Some(cached);
-                }
-                let uncached = input_tokens
-                    .unwrap_or(0)
-                    .saturating_sub(cached_input_tokens.unwrap_or(0));
-                if uncached > DREAM_AGENTIC_MAX_UNCACHED_TOKENS {
-                    let _ = handle.session.interrupt(&active_turn_id).await;
-                    finished_err = Some(DreamSemanticError::PolicyViolation {
-                        reason: "agentic_token_budget_exceeded".to_owned(),
-                    });
-                    break;
-                }
+            EngineEvent::TokenUsage { usage, .. } if token_tracker.record(&usage) => {
+                interrupt_bounded(handle.session.as_ref(), &active_turn_id).await;
+                finished_err = Some(DreamSemanticError::PolicyViolation {
+                    reason: "agentic_token_budget_exceeded".to_owned(),
+                });
+                break;
             }
             EngineEvent::ItemCompleted { item, .. } => {
                 if let TurnItemBody::AssistantMessage { text, .. } = &item.body {
@@ -683,7 +770,7 @@ pub async fn run_agentic_dream_with_factory(
                     }
                 }
                 if turns > req.bounds.max_turns {
-                    let _ = handle.session.interrupt(&active_turn_id).await;
+                    interrupt_bounded(handle.session.as_ref(), &active_turn_id).await;
                     finished_err = Some(DreamSemanticError::PolicyViolation {
                         reason: "agentic_max_turns_exceeded".to_owned(),
                     });
@@ -715,7 +802,7 @@ pub async fn run_agentic_dream_with_factory(
         }
     }
 
-    handle.session.shutdown().await;
+    shutdown_bounded(handle.session.as_ref()).await;
     drop(mcp_handle);
     drop(empty_cwd);
 
@@ -731,8 +818,8 @@ pub async fn run_agentic_dream_with_factory(
         turns: turns.max(1),
         tool_calls,
         duration_ms: started.elapsed().as_millis() as u64,
-        input_tokens,
-        output_tokens,
+        input_tokens: token_tracker.input_tokens,
+        output_tokens: token_tracker.output_tokens,
         summary: last_assistant_summary,
     })
 }

@@ -192,7 +192,7 @@ impl MemoryService {
             })
             .await?;
 
-        let leader = self.dream.leader_status().await;
+        let leader = self.dream.leader_status_bounded().await;
         let dream = Arc::clone(&self.dream);
         let root_for_git = self.memory_root.clone();
         let (cursor, pending_l1_approvals, has_git_dir) = tokio::task::spawn_blocking(move || {
@@ -553,7 +553,14 @@ impl MemoryService {
 
     pub async fn compact(&self) -> Result<MemoryCompactResult, MemoryError> {
         let now = now_unix_ms();
-        let res = self.run_blocking(move |s| s.gc_and_compact(now)).await?;
+        let bot_notes = Arc::clone(&self.bot_notes);
+        let res = self
+            .run_blocking(move |s| {
+                let res = s.gc_and_compact(now)?;
+                bot_notes.maintain(true);
+                Ok(res)
+            })
+            .await?;
         self.mark_status_dirty();
         Ok(res)
     }
@@ -562,7 +569,14 @@ impl MemoryService {
     /// its idle sweep is due), so an idle store does no file reads and sends no status update.
     pub async fn compact_if_needed(&self) -> Result<Option<MemoryCompactResult>, MemoryError> {
         let now = now_unix_ms();
-        let res = self.run_blocking(move |s| s.compact_if_needed(now)).await?;
+        let bot_notes = Arc::clone(&self.bot_notes);
+        let res = self
+            .run_blocking(move |s| {
+                let res = s.compact_if_needed(now)?;
+                bot_notes.maintain_if_dirty(true);
+                Ok(res)
+            })
+            .await?;
         if res.is_some() {
             self.mark_status_dirty();
         }

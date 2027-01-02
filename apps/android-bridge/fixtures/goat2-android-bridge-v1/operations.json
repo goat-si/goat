@@ -153,6 +153,36 @@
       "result": {}
     },
     {
+      "name": "pinch",
+      "request": {
+        "id": "r26",
+        "op": "pinch",
+        "params": {
+          "centerX": 540,
+          "centerY": 1200,
+          "scale": 1.5,
+          "spanPt": 200,
+          "durationMs": 250
+        }
+      },
+      "result": {}
+    },
+    {
+      "name": "rotate",
+      "request": {
+        "id": "r27",
+        "op": "rotate",
+        "params": {
+          "centerX": 540,
+          "centerY": 1200,
+          "angleRadians": 0.7853981633974483,
+          "radiusPt": 120,
+          "durationMs": 250
+        }
+      },
+      "result": {}
+    },
+    {
       "name": "type",
       "request": {
         "id": "r7",

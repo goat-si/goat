@@ -11,6 +11,8 @@ export interface PreviewPort {
   /** The run of this desktop that the host knows, for every manager on this port. */
   readonly epoch?: string;
   readonly windowInBackground?: (contents: Electron.WebContents) => boolean;
+  /** An action of the app's menu on macOS, by its system name. */
+  readonly sendAppAction?: (action: string) => void;
   /** Milliseconds since the epoch (v1 Clock.currentTimeMillis). */
   readonly now: () => number;
   readonly setTimeout: (callback: () => void, delayMs: number) => unknown;

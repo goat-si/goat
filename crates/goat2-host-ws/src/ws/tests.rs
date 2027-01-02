@@ -1487,6 +1487,7 @@ fn start_owner_subscription(
         "s".into(),
         ThreadId::new("t"),
         None,
+        None,
         TailBudget::from_subscribe(None, None, None),
         false,
         false,
@@ -2041,6 +2042,7 @@ fn a_run_finishing_during_a_resume_keeps_the_native_history() {
         &id,
         Some(cursor),
         None,
+        None,
         super::TailBudget::default(),
     )
     .unwrap();
@@ -2072,7 +2074,8 @@ fn an_epoch_moving_during_the_replay_reads_again() {
         epochs: std::sync::Mutex::new(vec![Epoch::new("old")]),
         page: std::sync::Mutex::new(None),
     };
-    let replay = super::replay(&racing, &id, None, None, super::TailBudget::default()).unwrap();
+    let replay =
+        super::replay(&racing, &id, None, None, None, super::TailBudget::default()).unwrap();
     assert_eq!(
         replay.epoch, real,
         "read again with the thread's current epoch"
@@ -10007,38 +10010,25 @@ fn cursor_resume_uses_card_fold_without_disk_scan_when_upto_equals_last() {
     .unwrap();
     let (card, fold) = raw.card_and_fold(&id).unwrap();
     let counting = ReplayCountingStore::new(raw.clone());
-    let cursor_at_head = ThreadCursor {
-        epoch: card.epoch.clone(),
-        seq: card.applied_seq,
-    };
-    let res_head = super::replay::replay_once(
-        &counting,
-        &id,
-        Some(cursor_at_head),
-        None,
+    let (c_head, budget) = (
+        ThreadCursor {
+            epoch: card.epoch.clone(),
+            seq: card.applied_seq,
+        },
         super::replay::TailBudget::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        counting.page_cursor.load(Ordering::SeqCst),
-        0,
-        "cursor resume at head must reuse card_fold without disk scan"
     );
+    let res_head =
+        super::replay::replay_once(&counting, &id, Some(c_head), None, None, budget).unwrap();
+    assert_eq!(counting.page_cursor.load(Ordering::SeqCst), 0);
     assert_eq!(res_head.native.last_settled, fold.last_settled_turn_id);
     assert_eq!(res_head.native.from, fold.native_agents_from);
 
-    let cursor_before_tail = ThreadCursor {
+    let c_prev = ThreadCursor {
         epoch: card.epoch.clone(),
         seq: card.applied_seq - 1,
     };
-    let res_delta = super::replay::replay_once(
-        &counting,
-        &id,
-        Some(cursor_before_tail),
-        None,
-        super::replay::TailBudget::default(),
-    )
-    .unwrap();
+    let res_delta =
+        super::replay::replay_once(&counting, &id, Some(c_prev), None, None, budget).unwrap();
     assert_eq!(
         counting.page_cursor.load(Ordering::SeqCst),
         0,
@@ -10296,6 +10286,7 @@ async fn send_child_keys_and_resumed_cards_answer_avoid_redundant_full_store_sca
         let mut client = CardsClient {
             local_management: true,
             cursor: Some(cursor.clone()),
+            event_log_id: None,
             bots: HashSet::new(),
             policy: None,
             pages: None,

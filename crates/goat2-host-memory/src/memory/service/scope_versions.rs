@@ -24,8 +24,6 @@ use goat2_memory::{ApplySnapshotOutcome, MemoryError, MemoryStore};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::atomic_write_service_file;
-
 /// The committed versions, beside the sync database (neither synced nor watched).
 pub(super) const REL_PATH: &str = ".sync/committed_scope_versions.json";
 const SYNC_DB_REL_PATH: &str = ".sync/sync.sqlite";
@@ -103,8 +101,7 @@ impl CommittedScopeVersions {
         for scope in self.scopes.values_mut() {
             scope.scope_version = scope.version();
         }
-        let path = resolve_no_symlinks(root, Path::new(REL_PATH))?;
-        atomic_write_service_file(&path, &serde_json::to_vec(self)?)
+        goat2_memory::io::atomic_write(root, Path::new(REL_PATH), &serde_json::to_vec(self)?)
     }
 
     fn committed(&self, scope: &str, path: &str) -> Option<&CommittedFile> {

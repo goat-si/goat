@@ -20,6 +20,10 @@ pub const DEFAULT_SCROLL_SPINNER_GRACE_MS: u64 = 600;
 /// Default minimum visible area ratio (`0.50`) required to treat a target as comfortably visible.
 pub const DEFAULT_SCROLL_MIN_VISIBLE_RATIO: f64 = 0.50;
 
+/// Typed error code emitted when `scroll_until_visible` stalls while the matched element remains
+/// obscured by the on-screen keyboard below `min_visible_ratio`.
+pub const KEYBOARD_OCCLUDES_TARGET_CODE: &str = "keyboard_occludes_target";
+
 /// Semantic content-discovery scroll direction.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,4 +270,29 @@ pub struct KeyboardSummary {
     pub omitted_key_count: usize,
     #[serde(default, alias = "action_keys")]
     pub action_keys: Vec<String>,
+}
+
+impl KeyboardSummary {
+    /// Returns the keyboard bounding box when finite and positive in both dimensions.
+    pub fn positive_bounds(&self) -> Option<BoundingBox> {
+        self.bounds.filter(|b| {
+            [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite())
+                && b.width > 0.0
+                && b.height > 0.0
+        })
+    }
+
+    /// Returns `true` when the summary reports `visible: true` without any positive on-screen
+    /// bounds, omitted keys, or action keys (for example a hardware-keyboard ghost window on iOS).
+    pub fn is_ghost(&self) -> bool {
+        self.visible
+            && self.positive_bounds().is_none()
+            && self.omitted_key_count == 0
+            && self.action_keys.is_empty()
+    }
+
+    /// Returns `true` when the summary attests actual on-screen keyboard presence.
+    pub fn has_on_screen_presence(&self) -> bool {
+        self.visible && !self.is_ghost()
+    }
 }

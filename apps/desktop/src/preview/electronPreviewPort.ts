@@ -1,5 +1,5 @@
 // What the tab code needs of Electron.
-import { nativeImage, webContents } from "electron";
+import { Menu, nativeImage, webContents } from "electron";
 import { newAutomationEpoch } from "./automation/AutomationPort.ts";
 import type { PreviewPort } from "./previewPort.ts";
 
@@ -7,6 +7,8 @@ export const electronPreviewPort = (own: Required<Pick<PreviewPort, "log" | "win
   ...own,
   fromId: (id) => webContents.fromId(id),
   platform: process.platform,
+  // The action comes later, because it can close the page that is still handing over the key.
+  sendAppAction: (action) => void setImmediate(() => Menu.sendActionToFirstResponder(action)),
   epoch: newAutomationEpoch(),
   now: () => Date.now(),
   setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),

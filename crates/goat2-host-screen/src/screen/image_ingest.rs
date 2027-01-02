@@ -5,7 +5,9 @@
 //! caller asks for high detail), and a large opaque PNG becomes a JPEG. An image is never enlarged.
 //! The caller keeps the returned sizes to turn a pixel of the delivered image back into a point.
 
-use image::{DynamicImage, ExtendedColorType, ImageFormat, ImageReader, imageops::FilterType};
+use image::{
+    DynamicImage, ExtendedColorType, ImageFormat, ImageReader, Limits, imageops::FilterType,
+};
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
 
@@ -22,6 +24,7 @@ pub const SCALE_RANGE: std::ops::RangeInclusive<f64> = 0.1..=2.0;
 
 const MAX_SIDE: u32 = 16_384;
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+const MAX_ALLOC: u64 = MAX_PIXELS * 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImageDetail {
@@ -132,20 +135,214 @@ fn sniff(bytes: &[u8]) -> Option<(ImageFormat, &'static str)> {
         Some((ImageFormat::Png, "image/png"))
     } else if bytes.starts_with(&[0xFF, 0xD8]) {
         Some((ImageFormat::Jpeg, "image/jpeg"))
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some((ImageFormat::WebP, "image/webp"))
     } else {
         None
     }
 }
 
-fn decode(bytes: &[u8], format: ImageFormat) -> Option<DynamicImage> {
-    let (width, height) = ImageReader::with_format(Cursor::new(bytes), format)
-        .into_dimensions()
-        .ok()?;
-    let sane = (1..=MAX_SIDE).contains(&width)
+fn bounded_reader(bytes: &[u8], format: ImageFormat) -> ImageReader<Cursor<&[u8]>> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_ALLOC);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    reader
+}
+
+fn within_limits(width: u32, height: u32) -> bool {
+    (1..=MAX_SIDE).contains(&width)
         && (1..=MAX_SIDE).contains(&height)
-        && u64::from(width) * u64::from(height) <= MAX_PIXELS;
-    sane.then(|| image::load_from_memory_with_format(bytes, format).ok())
-        .flatten()
+        && u64::from(width) * u64::from(height) <= MAX_PIXELS
+}
+
+fn vp8l_single_huffman_group(bitstream: &[u8]) -> Option<bool> {
+    let mut bit_pos = 0usize;
+    let read = |pos: &mut usize, n: usize| -> Option<u8> {
+        let mut val = 0u8;
+        for i in 0..n {
+            let byte = *bitstream.get(*pos / 8)?;
+            val |= ((byte >> (*pos % 8)) & 1) << i;
+            *pos += 1;
+        }
+        Some(val)
+    };
+    let mut seen = [false; 4];
+    while read(&mut bit_pos, 1)? == 1 {
+        let kind = usize::from(read(&mut bit_pos, 2)?);
+        if seen[kind] {
+            return Some(false);
+        }
+        seen[kind] = true;
+        match kind {
+            2 => {}
+            0 | 1 | 3 => {
+                // Skip constant-symbol transform sub-images (zero pixel bits), including image-webp's default predictor.
+                read(&mut bit_pos, if kind == 3 { 8 } else { 3 })?;
+                if read(&mut bit_pos, 1)? == 1 {
+                    read(&mut bit_pos, 4)?;
+                }
+                for _ in 0..5 {
+                    if read(&mut bit_pos, 1)? != 1 || read(&mut bit_pos, 1)? != 0 {
+                        return Some(false);
+                    }
+                    let wide = read(&mut bit_pos, 1)?;
+                    read(&mut bit_pos, if wide == 1 { 8 } else { 1 })?;
+                }
+            }
+            _ => return Some(false),
+        }
+    }
+    if read(&mut bit_pos, 1)? == 1 {
+        read(&mut bit_pos, 4)?;
+    }
+    Some(read(&mut bit_pos, 1)? == 0)
+}
+
+fn lossless_extra_alloc(w: u32, h: u32, bitstream: &[u8]) -> u64 {
+    let sub_blocks = u64::from(w.div_ceil(4)) * u64::from(h.div_ceil(4));
+    let transform_and_row = sub_blocks
+        .saturating_mul(14)
+        .saturating_add(u64::from(w).saturating_mul(8))
+        .saturating_add(16_384);
+    let huffman = if vp8l_single_huffman_group(bitstream) == Some(true) {
+        32 * 1024
+    } else {
+        (bitstream.len() as u64)
+            .saturating_mul(1024)
+            .min(65_536 * 28 * 1024)
+    };
+    transform_and_row.saturating_add(huffman)
+}
+
+fn validate_webp(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    let riff_size = usize::try_from(u32::from_le_bytes(bytes[4..8].try_into().ok()?)).ok()?;
+    let riff_end = (riff_size >= 4).then(|| 8usize.checked_add(riff_size))??;
+    if riff_end > bytes.len() {
+        return None;
+    }
+    let container = &bytes[12..riff_end];
+    let (mut offset, mut vp8x, mut alph, mut saw_image) = (0usize, None, None, false);
+    while offset < container.len() {
+        let header = container.get(offset..offset + 8)?;
+        let fourcc = &header[0..4];
+        let chunk_size = usize::try_from(u32::from_le_bytes(header[4..8].try_into().ok()?)).ok()?;
+        let payload_start = offset + 8;
+        let payload_end = payload_start.checked_add(chunk_size)?;
+        let padded_end = payload_end.checked_add(chunk_size & 1)?;
+        if padded_end > container.len() {
+            return None;
+        }
+        let payload = &container[payload_start..payload_end];
+        match fourcc {
+            b"VP8X" => {
+                if offset != 0 || payload.len() != 10 || payload[0] & 0x02 != 0 {
+                    return None;
+                }
+                let w = 1 + u32::from_le_bytes([payload[4], payload[5], payload[6], 0]);
+                let h = 1 + u32::from_le_bytes([payload[7], payload[8], payload[9], 0]);
+                if !within_limits(w, h) {
+                    return None;
+                }
+                vp8x = Some((w, h, payload[0] & 0x10 != 0));
+            }
+            b"ANIM" | b"ANMF" => return None,
+            b"ALPH" => {
+                if vp8x.is_none() || saw_image || alph.is_some() || payload.is_empty() {
+                    return None;
+                }
+                let compression = payload[0] & 0x03;
+                if compression > 1 {
+                    return None;
+                }
+                alph = Some((compression, &payload[1..]));
+            }
+            b"VP8 " => {
+                if saw_image
+                    || payload.len() < 10
+                    || payload[0] & 0x01 != 0
+                    || payload[3..6] != [0x9D, 0x01, 0x2A]
+                {
+                    return None;
+                }
+                let w = u32::from(u16::from_le_bytes([payload[6], payload[7]]) & 0x3FFF);
+                let h = u32::from(u16::from_le_bytes([payload[8], payload[9]]) & 0x3FFF);
+                if !within_limits(w, h) || vp8x.is_some_and(|(cw, ch, _)| (cw, ch) != (w, h)) {
+                    return None;
+                }
+                // Account for image-webp Y/U/V planes, row scratch, 2x partition copies, output, and ALPH buffers.
+                let pixels = u64::from(w) * u64::from(h);
+                let mb_pixels = u64::from(w.div_ceil(16) * 16) * u64::from(h.div_ceil(16) * 16);
+                let yuv_and_row = (mb_pixels * 3 / 2)
+                    .saturating_add(u64::from(w.div_ceil(16)) * 64)
+                    .saturating_add(u64::from(w) * 4);
+                let partitions = (payload.len() as u64).saturating_mul(2);
+                let out_and_alph = match (vp8x.is_some_and(|(_, _, a)| a), alph) {
+                    (true, Some((1, alph_stream))) => pixels
+                        .saturating_mul(9)
+                        .saturating_add(lossless_extra_alloc(w, h, alph_stream)),
+                    (true, Some((0, _))) => pixels.saturating_mul(5),
+                    (true, _) => return None,
+                    (false, _) => pixels.saturating_mul(3),
+                };
+                let peak = yuv_and_row
+                    .saturating_add(partitions)
+                    .saturating_add(out_and_alph);
+                if peak > MAX_ALLOC {
+                    return None;
+                }
+                saw_image = true;
+            }
+            b"VP8L" => {
+                if saw_image || payload.len() < 5 || payload[0] != 0x2F {
+                    return None;
+                }
+                let bits = u32::from_le_bytes(payload[1..5].try_into().ok()?);
+                if bits >> 29 != 0 {
+                    return None;
+                }
+                let (w, h) = ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1);
+                if !within_limits(w, h) || vp8x.is_some_and(|(cw, ch, _)| (cw, ch) != (w, h)) {
+                    return None;
+                }
+                // Extended VP8L uses VP8X's alpha flag; include transform/entropy and variable Huffman budgets.
+                let has_alpha = vp8x.map_or((bits >> 28) & 1 != 0, |(_, _, alpha)| alpha);
+                let out_bpp = if has_alpha { 4 } else { 7 };
+                let peak = (u64::from(w) * u64::from(h))
+                    .saturating_mul(out_bpp)
+                    .saturating_add(lossless_extra_alloc(w, h, &payload[5..]));
+                if peak > MAX_ALLOC {
+                    return None;
+                }
+                saw_image = true;
+            }
+            _ => {
+                vp8x?;
+            }
+        }
+        offset = padded_end;
+    }
+    saw_image.then_some(riff_end)
+}
+
+fn decode(bytes: &[u8], format: ImageFormat) -> Option<(DynamicImage, bool)> {
+    let (source, exact_container) = if format == ImageFormat::WebP {
+        let riff_end = validate_webp(bytes)?;
+        (&bytes[..riff_end], riff_end == bytes.len())
+    } else {
+        (bytes, true)
+    };
+    let (width, height) = bounded_reader(source, format).into_dimensions().ok()?;
+    if !within_limits(width, height) {
+        return None;
+    }
+    let decoded = bounded_reader(source, format).decode().ok()?;
+    within_limits(decoded.width(), decoded.height()).then_some((decoded, exact_container))
 }
 
 fn short_hash(digest: Sha256) -> String {
@@ -197,7 +394,14 @@ fn opaque(image: &DynamicImage) -> Option<image::RgbImage> {
     Some(image.to_rgb8())
 }
 
+#[cfg(test)]
+thread_local! {
+    static PNG_ENCODE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn png(image: &DynamicImage) -> Result<Vec<u8>, IngestError> {
+    #[cfg(test)]
+    PNG_ENCODE_CALLS.with(|calls| calls.set(calls.get() + 1));
     let mut out = Vec::new();
     image
         .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
@@ -219,6 +423,13 @@ pub fn jpeg(image: &image::RgbImage, quality: u8) -> Result<Vec<u8>, IngestError
     Ok(out)
 }
 
+fn jpeg_dynamic(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, IngestError> {
+    match image {
+        DynamicImage::ImageRgb8(rgb) => jpeg(rgb, quality),
+        other => jpeg(&other.to_rgb8(), quality),
+    }
+}
+
 /// Encodes finished pixels: PNG, or JPEG when asked for or when a large opaque PNG shrinks by it.
 pub fn encode(
     image: &DynamicImage,
@@ -227,7 +438,7 @@ pub fn encode(
 ) -> Result<(Vec<u8>, &'static str), IngestError> {
     let quality = quality.unwrap_or(DEFAULT_JPEG_QUALITY);
     match codec {
-        Some(ImageCodec::Jpeg) => Ok((jpeg(&image.to_rgb8(), quality)?, "image/jpeg")),
+        Some(ImageCodec::Jpeg) => Ok((jpeg_dynamic(image, quality)?, "image/jpeg")),
         Some(ImageCodec::Png) => Ok((png(image)?, "image/png")),
         None => {
             let Some(rgb) = opaque(image) else {
@@ -236,7 +447,7 @@ pub fn encode(
             let flat = DynamicImage::ImageRgb8(rgb);
             let as_png = png(&flat)?;
             if as_png.len() > JPEG_ABOVE_BYTES {
-                let as_jpeg = jpeg(&flat.to_rgb8(), quality)?;
+                let as_jpeg = jpeg_dynamic(&flat, quality)?;
                 if as_jpeg.len() < as_png.len() {
                     return Ok((as_jpeg, "image/jpeg"));
                 }
@@ -249,7 +460,7 @@ pub fn encode(
 /// Cuts, shrinks and encodes one capture. Bytes that already fit are returned unchanged, unless the options say otherwise.
 pub fn ingest(bytes: &[u8], options: &IngestOptions) -> Result<Ingested, IngestError> {
     let (format, mime_type) = sniff(bytes).ok_or(IngestError::Unreadable)?;
-    let Some(decoded) = decode(bytes, format) else {
+    let Some((decoded, exact_container)) = decode(bytes, format) else {
         return Err(IngestError::Unreadable);
     };
     let cut = match options.crop {
@@ -281,15 +492,29 @@ pub fn ingest(bytes: &[u8], options: &IngestOptions) -> Result<Ingested, IngestE
     };
     let hash = pixel_hash(&shown);
     let codec_kept = match options.codec {
-        None => format == ImageFormat::Jpeg || bytes.len() <= JPEG_ABOVE_BYTES,
+        None => {
+            matches!(format, ImageFormat::Jpeg | ImageFormat::WebP)
+                || bytes.len() <= JPEG_ABOVE_BYTES
+        }
         Some(ImageCodec::Png) => format == ImageFormat::Png,
         Some(ImageCodec::Jpeg) => format == ImageFormat::Jpeg,
     };
-    let is_kept = !resized && options.crop.is_none() && codec_kept && !options.always_encode;
+    let is_kept = !resized
+        && options.crop.is_none()
+        && codec_kept
+        && exact_container
+        && !options.always_encode;
     let (bytes, mime_type) = if is_kept {
         (bytes.to_vec(), mime_type)
     } else {
-        encode(&shown, options.codec, options.quality)?
+        let codec = match options.codec {
+            Some(codec) => Some(codec),
+            None if format == ImageFormat::Jpeg && !shown.color().has_alpha() => {
+                Some(ImageCodec::Jpeg)
+            }
+            None => None,
+        };
+        encode(&shown, codec, options.quality)?
     };
     Ok(Ingested {
         bytes,

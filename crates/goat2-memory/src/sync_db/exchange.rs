@@ -273,6 +273,8 @@ impl SyncDb {
     }
 
     /// Registers or refreshes a peer's presence/state without advancing its ACK vector.
+    /// Failed or connecting outbound attempts do not refresh `last_seen_at_ms` on an existing row
+    /// so unreachable peers cannot look perpetually active.
     pub fn upsert_peer_status(
         &self,
         peer_device_id: &str,
@@ -283,6 +285,10 @@ impl SyncDb {
         last_error: Option<&str>,
     ) -> Result<(), MemoryError> {
         let empty_vec = serde_json::to_string(&MemoryVersionVector::default())?;
+        let refresh_seen = !matches!(
+            state,
+            MemorySyncPeerState::Connecting | MemorySyncPeerState::Error
+        );
         self.conn.execute(
             "INSERT INTO sync_peers
              (device_id, node_id, name, state, ack_vector_json, last_seen_at_ms, last_synced_at_ms, snapshot_needed, last_error)
@@ -291,7 +297,7 @@ impl SyncDb {
                node_id = COALESCE(excluded.node_id, sync_peers.node_id),
                name = COALESCE(excluded.name, sync_peers.name),
                state = excluded.state,
-               last_seen_at_ms = excluded.last_seen_at_ms,
+               last_seen_at_ms = CASE WHEN ?8 THEN excluded.last_seen_at_ms ELSE sync_peers.last_seen_at_ms END,
                last_error = excluded.last_error",
             params![
                 peer_device_id,
@@ -301,23 +307,24 @@ impl SyncDb {
                 empty_vec,
                 now_ms as i64,
                 last_error,
+                if refresh_seen { 1i64 } else { 0i64 },
             ],
         )?;
         Ok(())
     }
 
-    /// Immediately deletes every `sync_ops` row ACKed by ALL live peers (seen within `peer_live_window_secs`)
-    /// and runs `PRAGMA incremental_vacuum(vacuum_pages)`.
+    /// Immediately deletes every `sync_ops` row ACKed by ALL live peers (synced within
+    /// `peer_live_window_secs`) and runs `PRAGMA incremental_vacuum(vacuum_pages)`.
     pub fn gc_acked_ops(&self, now_ms: u64) -> Result<GcOutcome, MemoryError> {
         let mut outcome = GcOutcome::default();
         let live_window_ms = self.limits.peer_live_window_secs.saturating_mul(1000);
         let live_cutoff = now_ms.saturating_sub(live_window_ms);
 
-        // Only peers that have completed at least one ACK participate in GC so a peer stuck in
-        // `Connecting` with an empty ACK vector can never permanently pin the journal.
+        // Only peers that actually synced within the live window participate in GC so an
+        // unreachable peer retrying dials can never permanently pin the journal.
         let mut stmt = self.conn.prepare(
             "SELECT device_id, ack_vector_json FROM sync_peers
-             WHERE last_seen_at_ms >= ?1 AND last_synced_at_ms IS NOT NULL",
+             WHERE last_synced_at_ms IS NOT NULL AND last_synced_at_ms >= ?1",
         )?;
         let live_peers: Vec<(String, MemoryVersionVector)> = stmt
             .query_map(params![live_cutoff as i64], |r| {

@@ -35,6 +35,12 @@ const META_AUTO_VACUUM_CONVERSION: &str = "auto_vacuum_conversion";
 pub enum CacheError {
     #[error("remote card cache SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("remote card cache SQLite open failed: {source} ({diagnostic})")]
+    SqliteOpen {
+        #[source]
+        source: rusqlite::Error,
+        diagnostic: Box<crate::sqlite_open_diag::SqliteOpenDiagnostic>,
+    },
     #[error("remote card cache JSON error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("unsupported remote card cache schema {0}")]
@@ -58,6 +64,28 @@ pub enum CacheError {
 }
 
 type Result<T> = std::result::Result<T, CacheError>;
+
+impl CacheError {
+    fn sqlite_open(path: &Path, source: rusqlite::Error) -> Self {
+        if crate::sqlite_open_diag::is_open_storage_error(&source) {
+            Self::SqliteOpen {
+                diagnostic: Box::new(crate::sqlite_open_diag::probe_sqlite_open_failure(
+                    path, &source,
+                )),
+                source,
+            }
+        } else {
+            Self::Sqlite(source)
+        }
+    }
+
+    pub fn sqlite_open_diagnostic(&self) -> Option<&crate::sqlite_open_diag::SqliteOpenDiagnostic> {
+        match self {
+            Self::SqliteOpen { diagnostic, .. } => Some(diagnostic),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedRemoteCursor {
@@ -109,16 +137,22 @@ pub struct RemoteCardCache {
 impl RemoteCardCache {
     /// Opens a dedicated cache file. A failed migration or unknown version leaves data intact.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let mut conn = Connection::open(path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.pragma_update(None, "foreign_keys", true)?;
+        let path = path.as_ref();
+        let map_open = |err: rusqlite::Error| CacheError::sqlite_open(path, err);
+        let mut conn = Connection::open(path).map_err(map_open)?;
+        conn.busy_timeout(BUSY_TIMEOUT).map_err(map_open)?;
+        conn.pragma_update(None, "foreign_keys", true)
+            .map_err(map_open)?;
         // Check the schema before changing persistent journal mode, then repeat under the write lock.
         schema_version(&conn)?;
         // Brand-new files start incremental before WAL writes the first page. Existing NONE
         // databases convert lazily off the startup path on the writer thread.
-        sqlite_space::prefer_incremental(&conn)?;
-        conn.pragma_update(None, "journal_size_limit", 33_554_432_i64)?;
-        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        sqlite_space::prefer_incremental(&conn).map_err(map_open)?;
+        conn.pragma_update(None, "journal_size_limit", 33_554_432_i64)
+            .map_err(map_open)?;
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .map_err(map_open)?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(CacheError::WalUnavailable);
         }

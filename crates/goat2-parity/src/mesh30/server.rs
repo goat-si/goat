@@ -508,6 +508,7 @@ pub fn answer_frames(sub_id: &str, answer: &super::world::Answer) -> Vec<HostFra
         sub_id: sub_id.to_owned(),
         cursor: answer.cursor.clone(),
         delta: false,
+        event_log_id: None,
     });
     frames
 }

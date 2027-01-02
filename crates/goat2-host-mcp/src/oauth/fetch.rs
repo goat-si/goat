@@ -129,7 +129,10 @@ async fn send_now(
             Some(url::form_urlencoded::byte_serialize(pass.as_bytes()).collect::<String>()),
         );
     }
-    let mut resp = req.send().await.map_err(|_| FetchError::Network)?;
+    let mut resp = req.send().await.map_err(|err| {
+        let _ = goat2_host_kit::outbound::observe_reqwest_error(&checked.url, &err, None);
+        FetchError::Network
+    })?;
     let status = resp.status().as_u16();
     let www_authenticate = resp
         .headers()

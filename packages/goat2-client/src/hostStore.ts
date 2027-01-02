@@ -8,7 +8,7 @@ import type {
 import { endingWorkAfter, endingWorkWithLine } from "./endingWork.ts";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, visibleBotCard, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
-import { readThroughSeq, rereadScrubbedThread, resetThreadView } from "./hostStoreVault.ts";
+import { nextEventLogId, readThroughSeq, rereadScrubbedThread, resetThreadView } from "./hostStoreVault.ts";
 import {
   advanceReplayGap,
   appendStream as sharedAppendStream,
@@ -58,7 +58,7 @@ export interface ThreadView {
   /** Current subscription id; frames from older subscriptions are dropped. */
   subId: string | null;
   caughtUp: boolean;
-  cursor: ThreadCursor | null;
+  cursor: ThreadCursor | null; eventLogId?: string | null | undefined;
   /** Set once a replay caught up: held lines show the log as it was at this seq or later (hostStoreVault.ts). */
   readThroughSeq?: number | undefined;
   lines: LogLine[];
@@ -128,7 +128,7 @@ export interface HostState {
   cardsResets?: number;
   /** Machines currently replaying cards after a machine-scoped cards_reset. */
   machinesReplaying?: readonly string[];
-  cardCursor: CardCursor | null;
+  cardCursor: CardCursor | null; cardEventLogId?: string | null | undefined;
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
   botWork?: Readonly<Record<string, ReadonlyArray<BotWorkRow>>>;
@@ -380,7 +380,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const machinesReplaying = [...(state.machinesReplaying ?? []).filter((id) => id !== nodeId), nodeId];
         return none({ ...state, cards, cardCursor, cardsResets, machinesReplaying });
       }
-      return none({ ...state, cards: {}, bots: {}, botWork: {}, cardsCaughtUp: false, cardCursor: null, cardsResets, machinesReplaying: [] });
+      return none({ ...state, cards: {}, bots: {}, botWork: {}, cardsCaughtUp: false, cardCursor: null, cardEventLogId: null, cardsResets, machinesReplaying: [] });
     }
     case "card_changed": {
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -409,7 +409,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "cards_caught_up":
       if (frame.subId !== state.cardsSubId) return none(state);
       // Preserve empty-array identity so card watchers do not re-scan on steady catch-ups.
-      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, machinesReplaying: state.machinesReplaying?.length === 0 ? state.machinesReplaying : [] });
+      return none({ ...state, cardsCaughtUp: true, cardCursor: frame.cursor, cardEventLogId: nextEventLogId(state.cardEventLogId, frame.eventLogId), machinesReplaying: state.machinesReplaying?.length === 0 ? state.machinesReplaying : [] });
     case "bot_changed":
       if (frame.subId !== state.cardsSubId) return none(state);
       if (state.bots[frame.bot.botId] === frame.bot) return none(state);
@@ -650,7 +650,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const replayGap = mergeReplayGap(v.replayGap, frame.replayGap);
         const hasGap = replayGap !== null || newestSeqGapBefore(v.lines, folded, v.clearedGapBefores) !== null;
         return {
-          ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor, readThroughSeq: readThroughSeq(v, frame.cursor.seq),
+          ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor, eventLogId: nextEventLogId(v.eventLogId, frame.eventLogId), readThroughSeq: readThroughSeq(v, frame.cursor.seq),
           childHasOlder: v.childHasOlder || hasGap || inherited?.status === "pending",
           hasOlder: v.hasOlder || hasGap || inherited?.status === "pending" || inherited?.nextCursor !== undefined,
           ...(replayGap !== null ? { replayGap } : { replayGap: null }),

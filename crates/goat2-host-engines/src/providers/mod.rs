@@ -197,6 +197,7 @@ mod instances;
 mod launch;
 mod lifecycle;
 pub mod mcp_list;
+pub mod mcp_usage;
 mod refresh;
 mod registry_agents;
 pub mod routes;

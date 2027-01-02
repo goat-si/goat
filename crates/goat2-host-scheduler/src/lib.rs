@@ -36,8 +36,8 @@ pub(crate) use goat2_host_core::{engine, stall, store, test_store};
 pub(crate) use goat2_host_ports::scheduled_tasks::*;
 #[cfg(not(test))]
 pub(crate) use goat2_host_ports::scheduled_tasks::{
-    LastRunRecord, RunSettlement, ScheduleClock, ScheduleStore, StoredSchedule, TaskRecord,
-    WebhookDeliveryRecord, time,
+    LastRunRecord, RunSettlement, ScheduleStore, StoredSchedule, TaskRecord, WebhookDeliveryRecord,
+    time,
 };
 
 /// Installs the scheduled-task background runner on [HostOptions::with_scheduler_runner].

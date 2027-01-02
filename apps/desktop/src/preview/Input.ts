@@ -1,6 +1,7 @@
 import { isAppContents } from "../appPages/appPageContents.ts";
 import { forwardCommand, shortcutsOf, stopReload } from "../appPages/appPageShortcuts.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
+import { withAppShortcuts } from "./appShortcuts.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { isInputOverCdp, PERSON_ACTS } from "./cdpInput.ts";
 import { popupMouseInput } from "./previewGuest.ts";
@@ -617,7 +618,8 @@ export const createGuestInput = (deps: {
       } catch {
       }
     };
-    const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
+    // A popup has no window of GOAT that could get a forwarded shortcut.
+    const beforeInput = withAppShortcuts(port, (input) => !isInputOverCdp(wc) && !isAgentInjectingInput(tabId) && holdsKeyboardFocus(wc) && !(wc.hostWebContents && forwardedCommandOf(input, wc)), (event, input) => {
       if (isInputOverCdp(wc)) {
         // The last key of the person may have left the menu open to the page. An agent's key has no business there.
         if (isAppContents(wc)) applyIgnoreMenuShortcuts(wc, true);
@@ -645,8 +647,7 @@ export const createGuestInput = (deps: {
           handleHumanInput(rawKey);
         }
       }
-      const imeComposing = isImeComposingInput(input);
-      if (!input.meta && !input.control && imeComposing) return;
+      if (!input.meta && !input.control && isImeComposingInput(input)) return;
       if (passShortcut(event, input, wc)) return;
       if (isPreviewHardReloadShortcut(input, hostPlatform)) {
         event.preventDefault();
@@ -657,7 +658,7 @@ export const createGuestInput = (deps: {
         }
         return;
       }
-      if ((!imeComposing || input.meta || input.control) && isPreviewRefreshShortcut(input, hostPlatform)) {
+      if (isPreviewRefreshShortcut(input, hostPlatform)) {
         event.preventDefault();
         try {
           attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => wc.reload());
@@ -665,7 +666,7 @@ export const createGuestInput = (deps: {
         }
         return;
       }
-    };
+    });
     const unhandledShortcut = (event: Electron.IpcMainEvent, input: unknown) => {
       const host = wc.hostWebContents;
       if (event.senderFrame !== wc.mainFrame || !host || host.isDestroyed() || !holdsKeyboardFocus(wc))
