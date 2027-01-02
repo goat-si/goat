@@ -122,18 +122,9 @@ pub fn read_preview(data_dir: &Path) -> Option<PreviewState> {
 }
 
 pub fn write_preview(data_dir: &Path, state: &PreviewState) -> Result<(), String> {
-    use std::io::Write;
     let file = preview_file(data_dir);
-    let tmp = file.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(&bytes).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
-    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())?;
-    crate::worktree::snapshot::sync_dir_after_rename(data_dir);
-    Ok(())
+    goat2_host_kit::durable_fs::write_file_atomic(&file, &bytes).map_err(|e| e.to_string())
 }
 
 fn remove_preview_file(data_dir: &Path) -> Result<(), String> {

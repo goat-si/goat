@@ -200,6 +200,7 @@ async fn each_kind_of_item_answers_only_its_own_kind_of_request() {
             password: password.into(),
             totp: None,
             previous_passwords: vec!["canary-earlier".into()],
+            custom_fields: Vec::new(),
         })
     };
     let card = || {

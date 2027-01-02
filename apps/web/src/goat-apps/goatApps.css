@@ -500,6 +500,9 @@
   justify-content: space-between;
   margin-top: 4px;
 }
+.goat-apps-catalog-card-foot .goat-apps-card-actions {
+  flex: none;
+}
 
 /* Monochrome controls (INV-01, PHIL-03, PHIL-05) */
 .goat-app-btn-primary, .goat-app-btn-secondary, .goat-app-btn-quiet, .goat-app-icon-btn {

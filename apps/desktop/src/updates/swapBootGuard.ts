@@ -54,6 +54,33 @@ export async function readSwapLock(updatesDir: string): Promise<SwapLockRecord |
   }
 }
 
+/**
+ * Checks whether an active (non-stale) `swap.lock` is held. Must be called under `withSwapLockMutex`.
+ * Clears a provably stale `swap.lock` (expired deadline or dead helper PID) so a crashed updater
+ * helper never wedges future updates in a running session.
+ */
+export async function hasActiveSwapLockLocked(
+  updatesDir: string,
+  deps: Pick<BootGuardDeps, "now" | "isPidAlive"> = {},
+): Promise<boolean> {
+  const now = deps.now ?? Date.now;
+  const isPidAlive = deps.isPidAlive ?? defaultIsPidAlive;
+  const lockPath = join(updatesDir, SWAP_LOCK_FILENAME);
+  const st = await lstat(lockPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (st === null) return false;
+  const existing = await readSwapLock(updatesDir);
+  if (existing !== null) {
+    if (!isSwapLockStale(existing, now(), isPidAlive)) return true;
+  } else if (now() - st.mtimeMs <= SWAP_LOCK_NO_HELPER_GRACE_MS) {
+    return true;
+  }
+  await rm(lockPath, { force: true }).catch(() => undefined);
+  return false;
+}
+
 async function writeTempLockFile(tmpPath: string, body: string): Promise<void> {
   const handle = await open(tmpPath, "wx", 0o600);
   try {

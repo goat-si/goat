@@ -21,6 +21,7 @@ pub const MAX_DCR_RESPONSE_BYTES: usize = 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchError {
     Guard(GuardRefusal),
+    ForbiddenHeader,
     Network,
     TooLarge,
 }
@@ -104,6 +105,9 @@ async fn send_now(
     configured: &ServerHeaders,
     max_bytes: usize,
 ) -> Result<Fetched, FetchError> {
+    if configured.has_forbidden_header() {
+        return Err(FetchError::ForbiddenHeader);
+    }
     let checked = guard.check(url, policy).await.map_err(FetchError::Guard)?;
     let client = guard.client_for(&checked).map_err(FetchError::Guard)?;
     let mut req = client

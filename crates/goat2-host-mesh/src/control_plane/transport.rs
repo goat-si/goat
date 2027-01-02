@@ -28,6 +28,12 @@ pub type RaftDialFuture = Pin<Box<dyn Future<Output = io::Result<BoxedRaftStream
 /// Object-safe dialer for opening a Raft byte stream to a peer node.
 pub trait RaftDialer: Send + Sync + 'static {
     fn dial(&self, target: NodeId, addr: &str) -> RaftDialFuture;
+
+    /// Read-only fast-fail check when the peer is already known to be offline inside its bounded
+    /// probe interval, avoiding spawning a dial task on every heartbeat.
+    fn fast_fail_offline(&self, _target: NodeId, _addr: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Explicit addressing record associating a Raft node id, machine id, and Pen 2 node id.
@@ -336,6 +342,33 @@ impl PeerDirectory {
         Self::resolve_member_locked(&inner, target, addr, bindings).map(|(st, _)| st)
     }
 
+    /// Read-only check returning an offline fast-fail reason when the live Pen snapshot marks the
+    /// peer offline and a recovery probe was already attempted within [`OFFLINE_PROBE_INTERVAL`].
+    pub fn fast_fail_offline(
+        &self,
+        target: NodeId,
+        addr: &str,
+        bindings: Option<&Bindings>,
+    ) -> Option<String> {
+        let inner = self.inner.read().unwrap_or_else(|p| p.into_inner());
+        let (service_target, snapshot_offline) =
+            Self::resolve_member_locked(&inner, target, addr, bindings)?;
+        if !snapshot_offline {
+            return None;
+        }
+        let now = tokio::time::Instant::now();
+        inner
+            .offline_probed_at
+            .get(&service_target.node_id)
+            .is_some_and(|last| now.saturating_duration_since(*last) < OFFLINE_PROBE_INTERVAL)
+            .then(|| {
+                format!(
+                    "Pen snapshot marks peer {} offline for raft node {target} ({addr})",
+                    service_target.node_id
+                )
+            })
+    }
+
     /// Resolves a Raft dial target while applying the bounded offline-probe gate when the live
     /// Pen snapshot currently marks the peer `online == false`.
     ///
@@ -353,7 +386,20 @@ impl PeerDirectory {
             match Self::resolve_member_locked(&inner, target, addr, bindings) {
                 None => return DialTarget::NoRoute,
                 Some((service_target, false)) => return DialTarget::Ready(service_target),
-                Some((_, true)) => {}
+                Some((service_target, true)) => {
+                    let now = tokio::time::Instant::now();
+                    if inner
+                        .offline_probed_at
+                        .get(&service_target.node_id)
+                        .is_some_and(|last| {
+                            now.saturating_duration_since(*last) < OFFLINE_PROBE_INTERVAL
+                        })
+                    {
+                        return DialTarget::OfflineFastFail {
+                            pen_node_id: service_target.node_id,
+                        };
+                    }
+                }
             }
         }
         let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
@@ -632,6 +678,15 @@ impl goat2_control::wire::Dialer for SwappableRaftDialer {
             dialer.dial(target, &addr).await
         }
     }
+
+    fn fast_fail_offline(&self, target: NodeId, addr: &str) -> Option<String> {
+        let dialer = self
+            .inner
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        dialer.fast_fail_offline(target, addr)
+    }
 }
 
 /// Production Pen 2 dialer opening `goat2-raft` streams via [crate::pen_dial::open_pen_service] (the Pen node's
@@ -679,6 +734,11 @@ impl RaftDialer for PenRaftDialer {
             .map_err(|e| io::Error::other(e.to_string()))?;
             Ok(Box::pin(stream) as BoxedRaftStream)
         })
+    }
+
+    fn fast_fail_offline(&self, target: NodeId, addr: &str) -> Option<String> {
+        self.peers
+            .fast_fail_offline(target, addr, Some(&self.bindings))
     }
 }
 
@@ -767,6 +827,10 @@ impl goat2_control::wire::Dialer for ClusterDialer {
             return Ok(Box::pin(local) as BoxedRaftStream);
         }
         Ok(stream)
+    }
+
+    fn fast_fail_offline(&self, target: NodeId, addr: &str) -> Option<String> {
+        goat2_control::wire::Dialer::fast_fail_offline(&self.inner, target, addr)
     }
 }
 

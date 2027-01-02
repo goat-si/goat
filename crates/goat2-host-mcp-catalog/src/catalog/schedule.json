@@ -16,7 +16,7 @@
     },
     "summary": "Schedule a recurring task",
     "description": "Create persistent timer, webhook, or event-triggered tasks in the host scheduler. Reconcile retries via schedule.list or clientRequestId.",
-    "guide": "Triggers: interval {everyMs>=60000}; fixed_time {timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sun, local); webhook (/v1/hooks/<id>/<token>; scheme hmac|github|slack|standard_webhooks, signature.secretRef via handoff.create, captureMode:true, local only); mcp_event {server,eventKind,filter?}; thread_event {eventKind,filter?}. Default posts here; bindToCurrentThread:false opens a fresh thread. With host (full peer; worker: not_authorized): projectId required, bindToCurrentThread!=true. Older host: remote_outdated; lost reply: unknown_outcome (check schedule.list).",
+    "guide": "Triggers: interval {everyMs>=60000}; fixed_time {timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sun, local; One-time run: startsAt/expiresAt); webhook (/v1/hooks/<id>/<token>; scheme hmac|github|slack|standard_webhooks, signature.secretRef via handoff.create, captureMode:true, local only); mcp_event {server,eventKind,filter?}; thread_event {eventKind,filter?}. Default posts here; bindToCurrentThread:false opens a fresh thread. With host (full peer; worker: not_authorized): projectId required, bindToCurrentThread!=true. Older host: remote_outdated; lost reply: unknown_outcome (check schedule.list).",
     "inputSchema": {
       "type": "object",
       "properties": {

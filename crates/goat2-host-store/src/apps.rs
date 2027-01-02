@@ -3,6 +3,7 @@
 //! `overlay` layer over it, so an update moves the base and keeps them, and neither layer ever holds what
 //! the app stored: that is in `kv/`.
 
+pub mod assets;
 mod files;
 mod record;
 mod settings;
@@ -16,6 +17,10 @@ use goat2_contracts::goat_app::GoatAppOrigin;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::artifacts::{Clock, blobs, kv, sqlite};
+pub use assets::{
+    AppAssetError, AppAssetGcReport, AppAssetLimits, AppAssetMeta, AppAssetStore, AppAssetUsage,
+    DEFAULT_APP_ASSET_QUOTA_BYTES, OpenedAppAsset,
+};
 pub use files::AppFile;
 use files::Files;
 pub use record::{AppRecord, StoredFile, bundle_id, folders, storage_id};
@@ -93,6 +98,16 @@ impl From<rusqlite::Error> for AppStoreError {
     }
 }
 
+impl From<AppAssetError> for AppStoreError {
+    fn from(err: AppAssetError) -> Self {
+        match err {
+            AppAssetError::Io(io) => Self::Io(io),
+            AppAssetError::Corrupt { .. } => Self::Corrupt,
+            other => Self::Invalid(other.to_string()),
+        }
+    }
+}
+
 fn invalid<T>(message: impl Into<String>) -> Result<T, AppStoreError> {
     Err(AppStoreError::Invalid(message.into()))
 }
@@ -106,6 +121,7 @@ pub struct AppStore {
     db: Mutex<Connection>,
     files: Files,
     kv: kv::ArtifactKv,
+    assets: AppAssetStore,
     clock: Clock,
 }
 
@@ -134,11 +150,13 @@ impl AppStore {
         };
         let files = Files::open(&root)?;
         files.sweep(&named_files(&conn)?)?;
+        let assets = AppAssetStore::open(root.join(assets::ASSETS_DIR), AppAssetLimits::default())?;
         let store = Self {
             changing: Mutex::default(),
             db: Mutex::new(conn),
             files,
             kv: kv::ArtifactKv::new(root.join(kv::KV_DIR), limits, clock.clone()),
+            assets,
             clock,
         };
         let left: Vec<String> = {
@@ -156,6 +174,11 @@ impl AppStore {
     /// The storage of every app, by [storage_id].
     pub fn kv(&self) -> &kv::ArtifactKv {
         &self.kv
+    }
+
+    /// The streaming SHA-256 disk blob store for app binary assets.
+    pub fn assets(&self) -> &AppAssetStore {
+        &self.assets
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
@@ -377,6 +400,7 @@ impl AppStore {
                 tracing::warn!(app = %app_id, code, "the storage of a removed app cannot be deleted");
                 AppStoreError::Database
             })?;
+            self.assets.remove_app(app_id)?;
         }
         tx.execute("DELETE FROM app_removals WHERE app_id = ?1", [app_id])?;
         Ok(())

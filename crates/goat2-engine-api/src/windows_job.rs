@@ -125,7 +125,7 @@ pub(crate) fn own_before_resume(child: &tokio::process::Child) -> std::io::Resul
 
 /// [own_before_resume] for a std child, which its caller must end on an error: std has no
 /// kill-on-drop.
-pub(crate) fn own_std_before_resume(child: &std::process::Child) -> std::io::Result<OwnedHandle> {
+pub fn own_std_before_resume(child: &std::process::Child) -> std::io::Result<OwnedHandle> {
     let job = own_process(child.as_raw_handle())?;
     resume(child.as_raw_handle(), child.id())?;
     Ok(job)

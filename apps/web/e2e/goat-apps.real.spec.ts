@@ -464,6 +464,7 @@ test.describe("an app's life", () => {
       if (!await page.locator('[data-sha-editor="goat-canvas"]').isVisible()) await page.locator('[data-open-update-sha="goat-canvas"]').click();
       await page.locator('[data-sha-editor="goat-canvas"] input').fill(sha);
       await page.locator('[data-sha-editor="goat-canvas"] button').click();
+      await question(page).filter({ hasText: /loads the app again|has to load again/ }).getByRole("button").last().click();
       if (sha === NO_SUCH_COMMIT) await expect(page.getByRole("alert").first()).toBeVisible();
       await expect(card(page, CANVAS)).toContainText(shown.slice(0, 10));
     }

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::ControlFlow;
 
 /// The launcher names an update may switch.
-pub const LAUNCHERS: [&str; 3] = ["goat2-host", "goat2", "goat2-pen"];
+pub const LAUNCHERS: [&str; 4] = ["goat2-host", "goat2", "goat2-pen", "goat2-pen-rust"];
 /// The journal's file name in `<prefix>/versions`.
 pub const JOURNAL: &str = ".activation.json";
 /// The prefix of the folder in `<prefix>/versions` where `update --stage-only` keeps a verified
@@ -412,20 +412,30 @@ fn recover_inner(
         let _ = fs::remove_file(&path);
         return Ok(Some("removed an unreadable activation journal".to_owned()));
     };
+    let young = now_ms.saturating_sub(journal.started_ms)
+        < u64::try_from(JOURNAL_STALE.as_millis()).unwrap_or(u64::MAX);
+    let updater_alive = journal.pid != std::process::id() && young && alive(journal.pid);
     if let Some(bin) = bin {
         let expected =
             fs::canonicalize(bin).map_err(|e| format!("cannot resolve launcher directory: {e}"))?;
-        let recorded = fs::canonicalize(&journal.previous.bin)
-            .map_err(|e| format!("cannot resolve journal launcher directory: {e}"))?;
+        let recorded = match fs::canonicalize(&journal.previous.bin) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !updater_alive => {
+                let _ = fs::remove_file(&path);
+                return Ok(Some(
+                    "removed an activation journal whose launcher directory no longer exists"
+                        .to_owned(),
+                ));
+            }
+            Err(e) => return Err(format!("cannot resolve journal launcher directory: {e}")),
+        };
         if expected != recorded {
             return Err(
                 "activation journal names a different launcher directory; refusing recovery".into(),
             );
         }
     }
-    let young = now_ms.saturating_sub(journal.started_ms)
-        < u64::try_from(JOURNAL_STALE.as_millis()).unwrap_or(u64::MAX);
-    if journal.pid != std::process::id() && young && alive(journal.pid) {
+    if updater_alive {
         return Err("another update is switching launchers now; try again when it ends".into());
     }
     let _ended = end_or_warn(home);
@@ -461,7 +471,7 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
     };
     entries
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.'))
+        .filter(|name| !name.starts_with('.') || is_win_installer_staging_name(name))
         .filter(|name| {
             #[cfg(windows)]
             if old_versions::names(&[text.to_owned()], name) {
@@ -475,6 +485,50 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
             })
         })
         .collect()
+}
+
+fn is_win_installer_staging_name(name: &str) -> bool {
+    cfg!(windows)
+        && name
+            .strip_prefix(".i-")
+            .is_some_and(|hex| hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[cfg(windows)]
+fn is_win_installer_staging_dir(path: &Path, name: &str) -> bool {
+    if !is_win_installer_staging_name(name) {
+        return false;
+    }
+    // Fail closed on any published layout (root `goat2-host.exe`) or unreadable metadata.
+    if !matches!(
+        fs::symlink_metadata(path.join("goat2-host.exe")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound
+    ) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    let (mut empty, mut has_artifact) = (true, false);
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        empty = false;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if matches!(
+            name.as_ref(),
+            "SHA256SUMS" | "SHA256SUMS.sig" | "u" | "version"
+        ) || name.ends_with(".zip")
+        {
+            has_artifact = true;
+        }
+    }
+    empty || has_artifact
+}
+
+#[cfg(not(windows))]
+fn is_win_installer_staging_dir(_path: &Path, _name: &str) -> bool {
+    false
 }
 
 /// The texts of this user's GOAT service definitions that may name a version folder: systemd user
@@ -667,7 +721,11 @@ pub fn collect_garbage(
         if !meta.is_dir() || meta.file_type().is_symlink() {
             continue;
         }
-        let is_staging = name.starts_with(".update.") || name.starts_with(KEPT_PREFIX);
+        let is_win_installer_staging =
+            !protected.versions.contains(&name) && is_win_installer_staging_dir(&path, &name);
+        let is_staging = name.starts_with(".update.")
+            || name.starts_with(KEPT_PREFIX)
+            || is_win_installer_staging;
         if is_left_over(&name) || (is_staging && age(&meta) > STAGING_STALE) {
             if !take(path) {
                 return done;

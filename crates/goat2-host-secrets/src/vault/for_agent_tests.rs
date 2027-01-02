@@ -173,3 +173,278 @@ fn before_commit_abort_leaves_vault_untouched_for_create_rotate_and_delete() {
         "initial-canary-value"
     );
 }
+
+#[test]
+fn bound_site_immutability_rejects_agent_site_origin_and_url_mutations() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = open(&dir);
+    let created = vault
+        .create_login_for_agent(
+            AgentCreateLoginInput {
+                name: "Bank Login".into(),
+                site: "https://bank.example".into(),
+                username: "alice".into(),
+                password: None,
+                generate: Some(PasswordGenerationSpec {
+                    length: Some(20),
+                    ..Default::default()
+                }),
+                custom_fields: vec![],
+            },
+            no_abort,
+        )
+        .unwrap();
+
+    for attempt in [
+        AgentSiteBindingAttempt {
+            site_present: true,
+            ..Default::default()
+        },
+        AgentSiteBindingAttempt {
+            origin_present: true,
+            ..Default::default()
+        },
+        AgentSiteBindingAttempt {
+            origins_present: true,
+            ..Default::default()
+        },
+        AgentSiteBindingAttempt {
+            url_present: true,
+            ..Default::default()
+        },
+        AgentSiteBindingAttempt {
+            urls_present: true,
+            ..Default::default()
+        },
+        AgentSiteBindingAttempt {
+            domain_present: true,
+            ..Default::default()
+        },
+    ] {
+        let err = vault
+            .update_for_agent(
+                AgentUpdateInput {
+                    id: Some(created.entry.id.clone()),
+                    generate: Some(PasswordGenerationSpec::default()),
+                    site_binding_attempt: attempt.clone(),
+                    ..Default::default()
+                },
+                no_abort,
+            )
+            .unwrap_err();
+        assert_eq!(err, AgentVaultError::SiteBindingImmutable, "{attempt:?}");
+    }
+
+    // Confirm bound site was never altered.
+    let saved = vault.read_item(&created.entry).unwrap();
+    assert_eq!(saved.domain.as_deref(), Some("https://bank.example"));
+}
+
+#[test]
+fn zero_knowledge_generation_previous_password_rollback_and_custom_secondary_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = open(&dir);
+    let thread = goat2_contracts::ThreadId::new("thr-agent-zk");
+
+    // Create login with server-generated password and generated numeric PIN custom field.
+    let created = vault
+        .create_login_for_agent(
+            AgentCreateLoginInput {
+                name: "Corp SSO".into(),
+                site: "https://sso.corp.example".into(),
+                username: "alice@corp.example".into(),
+                password: None,
+                generate: Some(PasswordGenerationSpec {
+                    password_rules: Some(
+                        "minlength: 18; maxlength: 24; required: upper; required: lower; required: digit;"
+                            .into(),
+                    ),
+                    length: Some(20),
+                    ..Default::default()
+                }),
+                custom_fields: vec![AgentCustomFieldInput {
+                    label: "PIN".into(),
+                    value: None,
+                    generate: Some(PasswordGenerationSpec {
+                        length: Some(6),
+                        include: Some(vec!["digit".into()]),
+                        ..Default::default()
+                    }),
+                }],
+            },
+            no_abort,
+        )
+        .unwrap();
+    assert!(created.generated);
+    assert_eq!(created.generated_length, Some(20));
+    assert_eq!(created.custom_field_labels, vec!["PIN".to_owned()]);
+
+    let initial_pw = vault
+        .resolve_login_field_for_agent(
+            Some(&created.entry.id),
+            None,
+            "https://sso.corp.example",
+            &AgentLoginField::Password,
+            &thread,
+            no_abort,
+        )
+        .unwrap();
+    assert_eq!(initial_pw.value.len(), 20);
+    let initial_pin = vault
+        .resolve_login_field_for_agent(
+            Some(&created.entry.id),
+            None,
+            "https://sso.corp.example",
+            &AgentLoginField::Custom("pin".into()),
+            &thread,
+            no_abort,
+        )
+        .unwrap();
+    assert_eq!(initial_pin.value.len(), 6);
+    assert!(initial_pin.value.bytes().all(|b| b.is_ascii_digit()));
+
+    // No previous password yet.
+    assert_eq!(
+        vault
+            .resolve_login_field_for_agent(
+                Some(&created.entry.id),
+                None,
+                "https://sso.corp.example",
+                &AgentLoginField::PreviousPassword,
+                &thread,
+                no_abort,
+            )
+            .unwrap_err(),
+        AgentVaultError::NoPreviousPassword
+    );
+
+    // Rotate password via declarative generate + add another custom field.
+    let rotated = vault
+        .update_for_agent(
+            AgentUpdateInput {
+                id: Some(created.entry.id.clone()),
+                generate: Some(PasswordGenerationSpec {
+                    length: Some(24),
+                    symbols: Some("!@#".into()),
+                    ..Default::default()
+                }),
+                custom_fields: vec![AgentCustomFieldInput {
+                    label: "Recovery Code".into(),
+                    value: Some("RC-9988-7766".into()),
+                    generate: None,
+                }],
+                ..Default::default()
+            },
+            no_abort,
+        )
+        .unwrap();
+    assert_eq!(rotated.outcome, AgentSaveOutcome::Rotated);
+    assert!(rotated.generated);
+    assert_eq!(rotated.generated_length, Some(24));
+    assert!(rotated.entry.vault.as_ref().unwrap().has_previous_password);
+    assert_eq!(
+        rotated.custom_field_labels,
+        vec!["PIN".to_owned(), "Recovery Code".to_owned()]
+    );
+
+    // Resolve rotated password before rollback so we can verify rollback swaps without data loss.
+    let rotated_pw = vault
+        .resolve_login_field_for_agent(
+            Some(&created.entry.id),
+            None,
+            "https://sso.corp.example",
+            &AgentLoginField::Password,
+            &thread,
+            no_abort,
+        )
+        .unwrap();
+    assert_ne!(rotated_pw.value.as_str(), initial_pw.value.as_str());
+
+    // `previous-password` field fill resolves the old password; wrong site is refused.
+    let prev = vault
+        .resolve_login_field_for_agent(
+            Some(&created.entry.id),
+            None,
+            "https://sso.corp.example",
+            &AgentLoginField::PreviousPassword,
+            &thread,
+            no_abort,
+        )
+        .unwrap();
+    assert_eq!(prev.value.as_str(), initial_pw.value.as_str());
+    assert_eq!(
+        vault
+            .resolve_login_field_for_agent(
+                Some(&created.entry.id),
+                None,
+                "https://phishing.example",
+                &AgentLoginField::PreviousPassword,
+                &thread,
+                no_abort,
+            )
+            .unwrap_err(),
+        AgentVaultError::OtherSite
+    );
+
+    // Roll back to previous password cleanly (swaps active <-> previous so the replaced password is preserved).
+    let restored = vault
+        .restore_previous_password_for_agent(Some(&created.entry.id), None, no_abort)
+        .unwrap();
+    assert_eq!(restored.outcome, AgentSaveOutcome::Restored);
+    assert!(restored.entry.vault.as_ref().unwrap().has_previous_password);
+    let active_after_restore = vault
+        .resolve_login_field_for_agent(
+            Some(&created.entry.id),
+            None,
+            "https://sso.corp.example",
+            &AgentLoginField::Password,
+            &thread,
+            no_abort,
+        )
+        .unwrap();
+    assert_eq!(
+        active_after_restore.value.as_str(),
+        initial_pw.value.as_str()
+    );
+
+    // Rolling back again swaps the replaced password back into active position.
+    let restored_back = vault
+        .restore_previous_password_for_agent(Some(&created.entry.id), None, no_abort)
+        .unwrap();
+    assert_eq!(restored_back.outcome, AgentSaveOutcome::Restored);
+    let active_second = vault
+        .resolve_login_field_for_agent(
+            Some(&created.entry.id),
+            None,
+            "https://sso.corp.example",
+            &AgentLoginField::Password,
+            &thread,
+            no_abort,
+        )
+        .unwrap();
+    assert_eq!(active_second.value.as_str(), rotated_pw.value.as_str());
+
+    // A login with no password history still returns NoPreviousPassword.
+    let fresh = vault
+        .create_login_for_agent(
+            AgentCreateLoginInput {
+                name: "Fresh Login".into(),
+                site: "https://fresh.corp.example".into(),
+                username: "bob".into(),
+                password: None,
+                generate: Some(PasswordGenerationSpec {
+                    length: Some(16),
+                    ..Default::default()
+                }),
+                custom_fields: Vec::new(),
+            },
+            no_abort,
+        )
+        .unwrap();
+    assert_eq!(
+        vault
+            .restore_previous_password_for_agent(Some(&fresh.entry.id), None, no_abort)
+            .unwrap_err(),
+        AgentVaultError::NoPreviousPassword
+    );
+}

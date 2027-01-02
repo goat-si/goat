@@ -179,15 +179,7 @@ pub fn clamp_height(height: f64) -> i64 {
 /// splits a surrogate pair (v1's slice could leave half of one).
 pub fn page_title(title: &str) -> String {
     let trimmed = title.trim_matches(scan::js_space);
-    let mut units = 0;
-    let mut end = 0;
-    for (i, c) in trimmed.char_indices() {
-        if units + c.len_utf16() > MAX_TITLE_LENGTH {
-            break;
-        }
-        units += c.len_utf16();
-        end = i + c.len_utf8();
-    }
+    let end = goat2_host_kit::primitives::utf16_prefix_byte_len(trimmed, MAX_TITLE_LENGTH);
     let title = trimmed[..end].trim_end_matches(scan::js_space);
     if title.is_empty() {
         "HTML".to_string()

@@ -45,10 +45,6 @@ pub const MAX_STEP_OUTPUT_BYTES: usize = 16 * 1024;
 /// Maximum combined upstream step context bytes injected into a downstream step (48 KiB).
 pub const MAX_TOTAL_STEP_CONTEXT_BYTES: usize = 48 * 1024;
 
-fn default_true() -> bool {
-    true
-}
-
 fn default_parallel() -> usize {
     DEFAULT_TEAM_PARALLEL_STEPS
 }
@@ -93,7 +89,7 @@ pub struct TeamRoutineStep {
 pub struct TeamRoutineSpec {
     pub id: String,
     pub name: String,
-    #[serde(default = "default_true")]
+    #[serde(default = "goat2_host_kit::primitives::default_true")]
     pub enabled: bool,
     pub schedule: StoredSchedule,
     #[serde(default, skip_serializing_if = "Option::is_none")]

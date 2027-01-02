@@ -70,9 +70,19 @@ fn equal_files_are_stored_once_and_go_with_their_last_app() {
     let kept = |app: &str| store.kv().get(&storage_id(app), "doc").unwrap();
     store.kv().set(&storage_id("one"), "doc", "mine").unwrap();
     store.kv().set(&storage_id("two"), "doc", "too").unwrap();
+    let asset_one = store.assets().put("one", &b"asset-one"[..]).unwrap();
+    let asset_two = store.assets().put("two", &b"asset-two"[..]).unwrap();
     let (removal, all_gone) = store.uninstall("one").unwrap();
     assert!(all_gone);
     assert_eq!((kept("one"), kept("two")), (None, Some("too".into())));
+    assert!(matches!(
+        store.assets().get("one", &asset_one.sha256),
+        Err(AppAssetError::NotFound)
+    ));
+    assert_eq!(
+        store.assets().get("two", &asset_two.sha256).unwrap(),
+        b"asset-two"
+    );
     let two = store.get("two").unwrap();
     assert!(two.revision < removal);
     assert_eq!(store.list().unwrap(), (vec![two.clone()], removal));
@@ -94,9 +104,16 @@ fn an_app_goes_before_what_it_stored_and_never_after() {
     let (dir, store) = store();
     let page = [file("index.html", "<p>notes</p>")];
     let install = |store: &AppStore| store.install(&manifest("notes", 1000), &source(SHA_A), &page);
-    let kept = |store: &AppStore| store.kv().get(&storage_id("notes"), "doc").unwrap();
+    let kept = |store: &AppStore| {
+        let assets = store.assets().usage("notes").unwrap().blob_count;
+        (store.kv().get(&storage_id("notes"), "doc").unwrap(), assets)
+    };
+    let keep = |store: &AppStore, text: &str| {
+        store.kv().set(&storage_id("notes"), "doc", text).unwrap();
+        store.assets().put("notes", &b"picture"[..]).unwrap();
+    };
     install(&store).unwrap();
-    store.kv().set(&storage_id("notes"), "doc", "mine").unwrap();
+    keep(&store, "mine");
     // The removal cannot be committed, so the app is still there, and what it stored has to be too.
     let holds =
         "CREATE TABLE holds (app_id TEXT REFERENCES apps(app_id) DEFERRABLE INITIALLY DEFERRED);
@@ -105,17 +122,14 @@ fn an_app_goes_before_what_it_stored_and_never_after() {
     assert!(store.uninstall("notes").is_err());
     store.db().execute_batch("DROP TABLE holds").unwrap();
     assert!(store.get("notes").is_ok());
-    assert_eq!(kept(&store), Some("mine".into()));
+    assert_eq!(kept(&store), (Some("mine".into()), 1));
     // The host ended right after the removal was written down. An app installed later finds nothing.
     let cut_off = "DELETE FROM apps; INSERT INTO app_removals VALUES ('notes')";
     store.db().execute_batch(cut_off).unwrap();
     install(&store).unwrap();
-    assert_eq!(kept(&store), None);
+    assert_eq!(kept(&store), (None, 0));
     // It cannot be deleted. The app goes all the same, and comes back only when nothing of it is left.
-    store
-        .kv()
-        .set(&storage_id("notes"), "doc", "again")
-        .unwrap();
+    keep(&store, "again");
     let stored = std::fs::read_dir(dir.path().join("apps").join(kv::KV_DIR)).unwrap();
     let mut stored = stored.map(|entry| entry.unwrap().path());
     let stored = stored
@@ -134,17 +148,15 @@ fn an_app_goes_before_what_it_stored_and_never_after() {
     drop(store);
     let store = AppStore::open(dir.path(), Arc::new(|| 7)).unwrap();
     assert!(!stored.exists() && !other_program.exists());
+    assert_eq!(store.assets().usage("notes").unwrap().blob_count, 0);
     // An older GOAT installed the app again and left the note of its removal.
     install(&store).unwrap();
-    store
-        .kv()
-        .set(&storage_id("notes"), "doc", "newer")
-        .unwrap();
+    keep(&store, "newer");
     let left = "INSERT INTO app_removals VALUES ('notes')";
     store.db().execute_batch(left).unwrap();
     drop(store);
     let store = AppStore::open(dir.path(), Arc::new(|| 7)).unwrap();
-    assert_eq!(kept(&store), Some("newer".into()));
+    assert_eq!(kept(&store), (Some("newer".into()), 1));
 }
 
 #[test]

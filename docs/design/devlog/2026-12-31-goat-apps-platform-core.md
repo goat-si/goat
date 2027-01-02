@@ -45,6 +45,7 @@ The removal is committed first, with a row in `app_removals`. Then GOAT deletes 
 cut off is finished when the store opens, or before the same app is installed again, so no app installed later finds old
 data (one exception is gap 12). Before, the data went before the commit, and a host that died in between left the app installed without it.
 
+- "What the app stored" is its key-value storage and its large files in `assets/`. Both go after the commit.
 - Storage that cannot be deleted no longer keeps the app. It goes, the answer says in `note` that something is left, and the
   log names the reason. Until it is gone the app cannot be installed again.
 - The unpacked program goes too. A folder that is stuck is named in the same way and keeps nobody from installing the app.

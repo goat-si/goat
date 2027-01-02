@@ -336,7 +336,7 @@ impl McpOAuthBroker {
                 );
                 RevokeOutcome::Transient
             }
-            Err(FetchError::Guard(_)) => {
+            Err(FetchError::Guard(_) | FetchError::ForbiddenHeader) => {
                 tracing::warn!(
                     server = %pending.server,
                     "MCP OAuth revocation refused by endpoint policy; dropping"

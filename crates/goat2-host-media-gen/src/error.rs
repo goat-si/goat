@@ -40,6 +40,15 @@ pub enum MediaGenError {
     WorkspaceData,
 }
 
+impl From<goat2_host_kit::save_path::SavePathError> for MediaGenError {
+    fn from(err: goat2_host_kit::save_path::SavePathError) -> Self {
+        match err {
+            goat2_host_kit::save_path::SavePathError::PathDenied(msg) => Self::PathDenied(msg),
+            goat2_host_kit::save_path::SavePathError::Storage(msg) => Self::Storage(msg),
+        }
+    }
+}
+
 impl MediaGenError {
     /// Stable low-cardinality machine error code.
     pub fn code(&self) -> &'static str {

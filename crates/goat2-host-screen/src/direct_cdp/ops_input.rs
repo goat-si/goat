@@ -131,6 +131,9 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
     let (Some(text), Some(html), true) = (text, html, known) else {
         return refused("params_not_allowed");
     };
+    if let Err(err) = goat2_host_secrets::refuse_vault_fill_marker(&text) {
+        return refused(err.code);
+    }
     let (on, id, element) = match &target {
         None => (handle.clone(), None, None),
         Some(target) => match actions::admitted_element(handle, target).await {

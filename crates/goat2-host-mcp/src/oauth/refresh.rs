@@ -92,7 +92,9 @@ fn read_answer(answer: Result<Fetched, FetchError>) -> RefreshAnswer {
         Err(FetchError::Network | FetchError::Guard(GuardRefusal::Resolve)) => {
             return RefreshAnswer::Transient;
         }
-        Err(FetchError::TooLarge | FetchError::Guard(_)) => return RefreshAnswer::Rejected,
+        Err(FetchError::TooLarge | FetchError::Guard(_) | FetchError::ForbiddenHeader) => {
+            return RefreshAnswer::Rejected;
+        }
     };
     if let Some(tokens) = parse_token_response(&resp) {
         return RefreshAnswer::Tokens(tokens);

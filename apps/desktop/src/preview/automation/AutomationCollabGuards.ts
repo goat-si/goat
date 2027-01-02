@@ -14,11 +14,15 @@ export interface FieldBaselineElement {
 }
 
 const BASELINE_FIELD_KINDS: ReadonlySet<string> = new Set(["text", "email", "number", "tel", "url", "search", "textarea"]);
+const RAW_COORD_CDP_METHODS: ReadonlySet<string> = new Set(["Input.dispatchMouseEvent", "Input.dispatchTouchEvent", "Input.dispatchDragEvent"]);
 
 export type FieldValueMatch = (expectedValue: string) => Promise<{ readonly matches: boolean } | AutomationRefusal>;
 
 export interface AutomationCollabGuards {
   markNeedsFreshObserve(runtimeTabId: string): void;
+  /** Scroll-only human episode: invalidates raw `(x, y)` coordinates while preserving valid DOM refs. */
+  markScrollOnlyReturn?(runtimeTabId: string): void;
+  areRawCoordsInvalidated?(runtimeTabId: string): boolean;
   /** An `unseen` or `internal` look was for GOAT itself. */
   markObserved(runtimeTabId: string, elements?: ReadonlyArray<FieldBaselineElement>, look?: boolean | { readonly unseen?: boolean; readonly internal?: boolean }): void;
   noteHumanEpisode(runtimeTabId: string): void;
@@ -33,7 +37,7 @@ export interface AutomationCollabGuards {
   needsFreshObserve(runtimeTabId: string): boolean;
   checkMutationAllowed(
     runtimeTabId: string,
-    options?: { readonly allowDialogAnswer?: boolean },
+    options?: { readonly allowDialogAnswer?: boolean; readonly isRawCoordMethod?: boolean; readonly cdpMethod?: string },
   ): AutomationRefusal | null;
   clearTab(runtimeTabId: string): void;
   clearAll(): void;
@@ -41,6 +45,7 @@ export interface AutomationCollabGuards {
 
 export function createAutomationCollabGuards(): AutomationCollabGuards {
   const freshObserveRequired = new Set<string>();
+  const rawCoordsInvalidated = new Set<string>();
   const unknownEffects = new Map<string, UnknownEffectRecord>();
   const known = new Map<string, Map<number, string>>();
   /** Per tab: field -> value frozen when a person started using the tab, still to be verified. */
@@ -69,10 +74,18 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
   return {
     markNeedsFreshObserve(runtimeTabId) {
       freshObserveRequired.add(runtimeTabId);
+      rawCoordsInvalidated.add(runtimeTabId);
+    },
+    markScrollOnlyReturn(runtimeTabId) {
+      rawCoordsInvalidated.add(runtimeTabId);
+    },
+    areRawCoordsInvalidated(runtimeTabId) {
+      return rawCoordsInvalidated.has(runtimeTabId);
     },
     markObserved(runtimeTabId, elements, look) {
       if (look === true || (typeof look === "object" && (look?.unseen === true || look?.internal === true))) return;
       freshObserveRequired.delete(runtimeTabId);
+      rawCoordsInvalidated.delete(runtimeTabId);
       unknownEffects.delete(runtimeTabId);
       if (!elements) return;
       const values = tabMap(known, runtimeTabId);
@@ -145,10 +158,17 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
           "The person interacted with this tab; call observe() before mutating again so stale refs and user edits are preserved.",
         );
       }
+      if ((options?.isRawCoordMethod === true || (options?.cdpMethod !== undefined && RAW_COORD_CDP_METHODS.has(options.cdpMethod))) && rawCoordsInvalidated.has(runtimeTabId)) {
+        return refusal(
+          "stale_generation",
+          "The person scrolled this tab since your last observation; raw coordinates are no longer valid. Call observe() before clicking by coordinates.",
+        );
+      }
       return null;
     },
     clearTab(runtimeTabId) {
       freshObserveRequired.delete(runtimeTabId);
+      rawCoordsInvalidated.delete(runtimeTabId);
       unknownEffects.delete(runtimeTabId);
       known.delete(runtimeTabId);
       frozen.delete(runtimeTabId);
@@ -157,6 +177,7 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
     },
     clearAll() {
       freshObserveRequired.clear();
+      rawCoordsInvalidated.clear();
       unknownEffects.clear();
       known.clear();
       frozen.clear();
