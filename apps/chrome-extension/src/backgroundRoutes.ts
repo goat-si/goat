@@ -259,19 +259,25 @@ export async function handleLifecycleReqHelper(
       const origin = readRequiredString(payload, "origin");
       const ownerAuthorized = payload["ownerAuthorized"] === true;
       const ttlMs = typeof payload["ttlMs"] === "number" ? payload["ttlMs"] : undefined;
-      const tabState = deps.debuggerManager.getTabState(tabId);
-      if (
-        tabState === "user_in_control" ||
-        tabState === "withheld" ||
-        tabState === "devtools_open" ||
-        tabState === "closed"
-      ) {
-        throw new BridgeOperationError({
-          code: "vault_permission_denied",
-          message: `Cannot authorize vault credentials while tab ${tabId} is in "${tabState}" state.`,
-          nothingSent: true,
-        });
+      const assertVaultEligible = (): void => {
+        const tabState = deps.debuggerManager.getTabState(tabId);
+        if (
+          tabState === "user_in_control" ||
+          tabState === "withheld" ||
+          tabState === "devtools_open" ||
+          tabState === "closed"
+        ) {
+          throw new BridgeOperationError({
+            code: "vault_permission_denied",
+            message: `Cannot authorize vault credentials while tab ${tabId} is in "${tabState}" state.`,
+            nothingSent: true,
+          });
+        }
+      };
+      if (deps.debuggerManager.getTabState(tabId) === "devtools_open") {
+        await deps.debuggerManager.probeDevtoolsClosed(tabId);
       }
+      assertVaultEligible();
       const originDecision = deps.urlGuard.checkUrl(origin, { allowAboutBlank: false });
       if (!originDecision.allowed) {
         throw new BridgeOperationError({
@@ -281,6 +287,7 @@ export async function handleLifecycleReqHelper(
         });
       }
       const liveTab = await deps.api.tabs.get(tabId).catch(() => null);
+      assertVaultEligible();
       if (!liveTab || liveTab.discarded === true) {
         throw new BridgeOperationError({
           code: "vault_permission_denied",

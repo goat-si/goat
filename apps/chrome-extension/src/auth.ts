@@ -288,33 +288,79 @@ export function parseAuthErrorFrame(raw: Record<string, unknown>): AuthErrorFram
   };
 }
 
-export function detectBrowserFamilyAndVersion(userAgent: string): {
+export interface BrowserBrandEntry {
+  readonly brand: string;
+  readonly version?: string;
+}
+
+export interface BrowserDetectionHints {
+  readonly brands?: readonly BrowserBrandEntry[];
+  readonly hasBraveRuntime?: boolean;
+  readonly isAside?: boolean;
+}
+
+interface NavigatorWithBrowserHints {
+  readonly brave?: unknown;
+  readonly userAgentData?: {
+    readonly brands?: readonly BrowserBrandEntry[];
+  };
+}
+
+export function detectBrowserFamilyAndVersion(
+  userAgent: string,
+  hints?: BrowserDetectionHints,
+): {
   readonly browserFamily: string;
   readonly chromeVersion: string;
 } {
-  const firefoxMatch = /Firefox\/(\d+(?:\.\d+)*)/u.exec(userAgent);
+  const firefoxMatch = /\bFirefox\/(\d+(?:\.\d+)*)/u.exec(userAgent);
   if (firefoxMatch) {
     return { browserFamily: "firefox", chromeVersion: firefoxMatch[1] ?? "128.0" };
   }
   if (
-    /Safari\//u.test(userAgent) &&
-    !/(?:Chrome|Chromium|Edg|OPR|Vivaldi|Firefox)\//u.test(userAgent)
+    /\bSafari\//u.test(userAgent) &&
+    !/(?:Chrome|Chromium|Edg(?:A|iOS)?|OPR|Opera|Vivaldi|Brave|Arc|Aside|Firefox)\//u.test(userAgent)
   ) {
-    const versionMatch = /Version\/(\d+(?:\.\d+)*)/u.exec(userAgent);
+    const versionMatch = /\bVersion\/(\d+(?:\.\d+)*)/u.exec(userAgent);
     return { browserFamily: "safari", chromeVersion: versionMatch?.[1] ?? "17.0" };
   }
-  const chromeMatch = /Chrome\/(\d+\.\d+\.\d+\.\d+)/u.exec(userAgent);
+  const chromeMatch = /\b(?:Chrome|Chromium)\/(\d+(?:\.\d+)*)/u.exec(userAgent);
   const chromeVersion = chromeMatch?.[1] ?? "125.0.0.0";
-  if (/Edg\//u.test(userAgent)) {
+
+  const nav =
+    typeof navigator !== "undefined" ? (navigator as unknown as NavigatorWithBrowserHints) : undefined;
+  const brands = hints?.brands ?? nav?.userAgentData?.brands ?? [];
+  const hasBrand = (pattern: RegExp): boolean =>
+    brands.some((entry) => typeof entry?.brand === "string" && pattern.test(entry.brand));
+  const isAside = hints?.isAside ?? isAsideBrowser();
+  const hasBraveRuntime =
+    hints?.hasBraveRuntime ?? (typeof nav?.brave === "object" && nav.brave !== null);
+
+  if (isAside || /\bAside\//u.test(userAgent) || hasBrand(/\bAside\b/iu)) {
+    return { browserFamily: "aside", chromeVersion };
+  }
+  if (/\bEdg(?:A|iOS)?\//u.test(userAgent) || hasBrand(/\bMicrosoft Edge\b/iu)) {
     return { browserFamily: "edge", chromeVersion };
   }
-  if (/OPR\//u.test(userAgent)) {
+  if (/\b(?:OPR|Opera)\//u.test(userAgent) || hasBrand(/\bOpera\b/iu)) {
     return { browserFamily: "opera", chromeVersion };
   }
-  if (/Vivaldi\//u.test(userAgent)) {
+  if (/\bVivaldi\//u.test(userAgent) || hasBrand(/\bVivaldi\b/iu)) {
     return { browserFamily: "vivaldi", chromeVersion };
   }
-  return { browserFamily: isAsideBrowser() ? "aside" : "chrome", chromeVersion };
+  if (/\bBrave\//u.test(userAgent) || hasBraveRuntime || hasBrand(/\bBrave\b/iu)) {
+    return { browserFamily: "brave", chromeVersion };
+  }
+  if (/\bArc\//u.test(userAgent) || hasBrand(/\bArc\b/iu)) {
+    return { browserFamily: "arc", chromeVersion };
+  }
+  if (
+    /\bChromium\//u.test(userAgent) ||
+    (hasBrand(/^Chromium$/iu) && !hasBrand(/\bGoogle Chrome\b/iu))
+  ) {
+    return { browserFamily: "chromium", chromeVersion };
+  }
+  return { browserFamily: "chrome", chromeVersion };
 }
 
 export function buildHelloFrame(params: {
