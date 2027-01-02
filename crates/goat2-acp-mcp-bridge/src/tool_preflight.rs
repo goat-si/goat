@@ -6,6 +6,9 @@
 //!
 //! Pure JSON: the host's MCP gateway, the stdio bridge and the lazy-stdio proxy share it.
 
+use crate::tool_arg_repair::{
+    DeclaredKeyPaths, RepairError, ToolCallSanitizeReport, sanitize_tools_call_message,
+};
 use crate::tool_catalog::{self, composes};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -30,6 +33,7 @@ const MAX_SHOWN_CHARS: usize = 64;
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Contract {
     declared: BTreeSet<String>,
+    declared_paths: DeclaredKeyPaths,
     required: Vec<String>,
     /// Refuses names it does not declare.
     strict: bool,
@@ -47,7 +51,14 @@ impl Listed {
     /// Bytes of the names in it.
     fn size(&self) -> usize {
         match self {
-            Self::Tool(c) => c.declared.iter().chain(&c.required).map(String::len).sum(),
+            Self::Tool(c) => {
+                c.declared
+                    .iter()
+                    .chain(&c.required)
+                    .map(String::len)
+                    .sum::<usize>()
+                    + c.declared_paths.byte_size()
+            }
             Self::Quarantined => 0,
         }
     }
@@ -118,6 +129,66 @@ impl ToolIndex {
             Listed::Tool(contract) => Some(contract),
             Listed::Quarantined => None,
         }
+    }
+
+    /// Declared schema paths for `tool`, if listed.
+    pub fn declared_paths(&self, tool: &str) -> Option<&DeclaredKeyPaths> {
+        self.contract(tool).map(|c| &c.declared_paths)
+    }
+
+    /// Repairs stringified LLM `tools/call` arguments (fail-closed on duplicate keys or ambiguous
+    /// tails) and strips stray nested routing wrapper keys (`namespace`, `toolName`) not declared
+    /// in the tool's `inputSchema`.
+    pub fn sanitize_tool_call(
+        &self,
+        message: &mut Value,
+    ) -> Result<Vec<ToolCallSanitizeReport>, RepairError> {
+        if let Value::Array(items) = message {
+            let mut reports = Vec::new();
+            for item in items {
+                reports.extend(self.sanitize_tool_call(item)?);
+            }
+            return Ok(reports);
+        }
+        let declared = called(message)
+            .and_then(|(tool, _)| self.contract(tool))
+            .map(|c| &c.declared_paths);
+        let report = sanitize_tools_call_message(message, declared)?;
+        Ok(if report.modified {
+            vec![report]
+        } else {
+            Vec::new()
+        })
+    }
+
+    /// Repairs stringified LLM `tools/call` arguments while preserving schema-declared keys
+    /// (used when the gateway owns full schema checking and internal-key stripping).
+    pub fn sanitize_stringified_tool_calls(
+        &self,
+        message: &mut Value,
+    ) -> Result<Vec<ToolCallSanitizeReport>, RepairError> {
+        if let Value::Array(items) = message {
+            let mut reports = Vec::new();
+            for item in items {
+                reports.extend(self.sanitize_stringified_tool_calls(item)?);
+            }
+            return Ok(reports);
+        }
+        if !message
+            .pointer("/params/arguments")
+            .is_some_and(Value::is_string)
+        {
+            return Ok(Vec::new());
+        }
+        let declared = called(message)
+            .and_then(|(tool, _)| self.contract(tool))
+            .map(|c| &c.declared_paths);
+        let report = sanitize_tools_call_message(message, declared)?;
+        Ok(if report.modified {
+            vec![report]
+        } else {
+            Vec::new()
+        })
     }
 
     /// Takes [INTERNAL_ARGUMENTS] the tool does not declare out of the tools/call messages in message. Whether it
@@ -234,6 +305,9 @@ fn contract(tool: &Value) -> Option<Contract> {
         .flatten()
         .map(|(k, _)| k.clone())
         .collect();
+    if let Some(schema_val) = tool.get("inputSchema") {
+        out.declared_paths = DeclaredKeyPaths::from_input_schema(schema_val);
+    }
     // Beside a $ref older schemas ignore every other key.
     if !schema.contains_key("$ref") {
         let names = required.into_iter().flatten().filter_map(Value::as_str);

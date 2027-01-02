@@ -43,9 +43,29 @@ impl Proxy {
 
     pub(super) async fn on_client_line(&mut self, bytes: &[u8]) {
         self.last_activity = Instant::now();
-        let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        let Ok(raw) = std::str::from_utf8(bytes) else {
             return;
         };
+        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
+        if let Err(err) = crate::tool_arg_repair::reject_duplicate_keys_in_json(raw) {
+            match value {
+                Value::Array(items) => {
+                    for item in items {
+                        if let Some(id) = item.get("id").filter(|v| !v.is_null()).cloned() {
+                            self.send_client(&err.answer(id));
+                        }
+                    }
+                }
+                other => {
+                    if let Some(id) = other.get("id").filter(|v| !v.is_null()).cloned() {
+                        self.send_client(&err.answer(id));
+                    }
+                }
+            }
+            return;
+        }
         match value {
             Value::Array(items) => {
                 for item in items {
@@ -125,14 +145,32 @@ impl Proxy {
                 self.shorten(&mut tools, true);
                 self.reply_result(id, tools);
             }
-            "tools/call"
+            "tools/call" => {
+                match self.tools.sanitize_tool_call(&mut msg) {
+                    Ok(reports) => {
+                        for report in &reports {
+                            for event in report.telemetry_events() {
+                                eprintln!("lazy-stdio: {event}");
+                                self.emit_spool_event(
+                                    "tool_args_sanitized",
+                                    Some("tools/call"),
+                                    None,
+                                    event,
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.send_client(&err.answer(id));
+                        return;
+                    }
+                }
                 if self.cfg.short_lists
                     && !self.describe_name_taken
-                    && let Some(call) = tool_catalog::describe_call(&msg) =>
-            {
-                self.describe(id, call).await;
-            }
-            "tools/call" => {
+                    && let Some(call) = tool_catalog::describe_call(&msg)
+                {
+                    return self.describe(id, call).await;
+                }
                 self.tools.strip_internal(&mut msg);
                 // Before the server is started for a call it would refuse.
                 match self.tools.check(&msg) {

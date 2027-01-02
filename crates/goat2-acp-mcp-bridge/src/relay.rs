@@ -363,9 +363,60 @@ impl HttpRelay {
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
     {
-        let mut message: Value = serde_json::from_str(line).unwrap_or(Value::Null);
-        self.record_cancelled_in_message(&message);
+        let mut message: Value = serde_json::from_str(line).map_err(|err| {
+            BridgeError::new(
+                ErrorKind::Protocol,
+                format!("GOAT MCP bridge refused malformed JSON payload: {err}"),
+            )
+        })?;
         let mut open = requests_in(&message);
+        if let Err(err) = crate::tool_arg_repair::reject_duplicate_keys_in_json(line) {
+            if open.is_empty() {
+                return Err(BridgeError::new(ErrorKind::Protocol, err.to_string()));
+            }
+            for id in open {
+                emit(err.answer(id)).await?;
+            }
+            return Ok(());
+        }
+        self.record_cancelled_in_message(&message);
+        let has_tool_call = items(&message)
+            .iter()
+            .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
+        let mut modified = false;
+        let sanitize_result = {
+            let tools = self.tools();
+            if self.checks != Checks::Gateway {
+                let res = tools.sanitize_tool_call(&mut message);
+                let stripped = tools.strip_internal(&mut message);
+                res.map(|reports| (reports, stripped))
+            } else {
+                tools
+                    .sanitize_stringified_tool_calls(&mut message)
+                    .map(|reports| (reports, false))
+            }
+        };
+        match sanitize_result {
+            Ok((reports, stripped_internal)) => {
+                if stripped_internal || !reports.is_empty() {
+                    modified = true;
+                }
+                for report in &reports {
+                    for event in report.telemetry_events() {
+                        eprintln!("acp-mcp-bridge: {event}");
+                    }
+                }
+            }
+            Err(err) => {
+                if open.is_empty() {
+                    return Err(BridgeError::new(ErrorKind::Protocol, err.to_string()));
+                }
+                for id in open {
+                    emit(err.answer(id)).await?;
+                }
+                return Ok(());
+            }
+        }
         if let Some(refusal) = self.refusal(&message) {
             if open.is_empty() {
                 return Err(BridgeError::new(ErrorKind::Protocol, refusal.message()));
@@ -375,12 +426,10 @@ impl HttpRelay {
             }
             return Ok(());
         }
-        let (stripped, changes) = {
-            let tools = self.tools();
-            let stripped = self.checks != Checks::Gateway && tools.strip_internal(&mut message);
-            (stripped, tools.changes_something(&message))
-        };
-        let line = if stripped {
+        let changes = self.tools().changes_something(&message);
+        // Canonically re-serialize any modified or tools/call payload so upstream never sees raw
+        // uninspected bytes.
+        let line = if modified || has_tool_call {
             Cow::Owned(message.to_string())
         } else {
             Cow::Borrowed(line)
