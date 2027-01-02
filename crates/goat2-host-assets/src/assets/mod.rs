@@ -31,6 +31,7 @@ mod thread_folder_media_tests;
 mod thread_media;
 mod thread_referenced;
 pub mod video_metadata;
+pub mod youtube;
 pub use host_media::is_absolute_or_home_media_path;
 pub use thread_media::is_absolute_media_path;
 mod http;

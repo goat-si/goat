@@ -27,11 +27,15 @@ mod options_tests;
 mod tests;
 
 pub use byos::probe::{ByosRuntime, LiveRoutesSnapshot};
+pub use byos::video_backend::{
+    ByosVideoBackend, ByosVideoBackendSpec, ByosVideoBackendStatus, ByosVideoExecutionInputs,
+    ByosVideoReadiness, ByosVideoRegistry, GROK_CLI_VIDEO_BACKEND_SPEC,
+};
 pub use byos::{ByosCliRunner, CliCommandOutput, CliCommandSpec};
 pub use capabilities::{
     MODEL_PROFILES, ModelProfile, SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY,
     SECRET_VERTEX_ACCESS_TOKEN, SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY,
-    build_capabilities, default_model_for, find_model,
+    build_capabilities, default_model_for, find_model, to_byos_wire_capability,
 };
 pub use circuit_breaker::{
     ByokCircuitBreaker, ByokCircuitConfig, ByokCircuitConfigError, ByokCircuitOpen,
