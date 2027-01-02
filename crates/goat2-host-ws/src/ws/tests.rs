@@ -5610,6 +5610,7 @@ async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
     .to_string_lossy()
     .into_owned();
     let worktree_env = json!({
+        "COLORTERM": "truecolor",
         "GOAT_PROJECT_ROOT": root,
         "GOAT_SCRATCH": worktree_scratch,
         "GOAT_WORKTREE_PATH": worktree,
@@ -5624,10 +5625,13 @@ async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
         vec![
             worktree_env.clone(),
             json!({
+                "COLORTERM": "truecolor",
                 "GOAT_PROJECT_ROOT": root,
                 "GOAT_SCRATCH": root_scratch,
             }),
-            json!({}),
+            json!({
+                "COLORTERM": "truecolor",
+            }),
             worktree_env,
         ],
         "worktree thread, local project thread, thread without a workspace, restarted worktree terminal"
