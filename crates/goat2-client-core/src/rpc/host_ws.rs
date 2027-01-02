@@ -88,10 +88,7 @@ pub(crate) fn build_subscribe_value(
                         if let Some(Value::String(event_log_id)) = after_map.remove("eventLogId") {
                             let trimmed = event_log_id.trim();
                             if !trimmed.is_empty() && !obj.contains_key("eventLogId") {
-                                obj.insert(
-                                    "eventLogId".into(),
-                                    Value::String(trimmed.to_owned()),
-                                );
+                                obj.insert("eventLogId".into(), Value::String(trimmed.to_owned()));
                             }
                         }
                         obj.insert("after".into(), Value::Object(after_map));
@@ -474,45 +471,48 @@ fn extract_host_ws_cursor(value: Option<&Value>) -> Result<Option<String>, RpcEr
 #[cfg(test)]
 mod tests {
     use super::Value;
-    use crate::rpc::{RpcMultiplexer, StreamTopic};
+    use crate::rpc::{RpcMultiplexer as Mux, StreamTopic};
 
     #[test]
-    fn event_log_id_persists_with_cursor_across_reconnect_and_clears_on_reset() {
-        let mut mux = RpcMultiplexer::with_defaults();
-        let a1 = mux.attach_socket("env-1", "s1").unwrap();
-        let c_id = mux
-            .subscribe("sc-c", "s1", a1.attachment_epoch, StreamTopic { environment_id: "env-1".into(), topic: "subscribe_cards".into(), cursor: None }, None)
-            .unwrap().subscription_id.unwrap();
-        let t_id = mux
-            .subscribe("sc-t", "s1", a1.attachment_epoch, StreamTopic { environment_id: "env-1".into(), topic: "subscribe_thread".into(), cursor: None }, Some(r#"{"threadId":"t-1"}"#))
-            .unwrap().subscription_id.unwrap();
-
-        mux.handle_ingress_frame("env-1", "s1", a1.attachment_epoch, &format!(r#"{{"type":"cards_caught_up","subId":"{c_id}","cursor":{{"epoch":"ep-1","cardSeq":12}},"eventLogId":"0123456789abcdef"}}"#)).unwrap();
-        mux.handle_ingress_frame("env-1", "s1", a1.attachment_epoch, &format!(r#"{{"type":"thread_caught_up","subId":"{t_id}","threadId":"t-1","cursor":{{"epoch":"ep-t","seq":5}},"eventLogId":"0123456789abcdef"}}"#)).unwrap();
-
-        mux.on_socket_closed("env-1", "s1", a1.attachment_epoch, None).unwrap();
-        let a2 = mux.attach_socket("env-1", "s2").unwrap();
-        let replayed = mux.replay_subscriptions_for_environment("env-1", "s2", a2.attachment_epoch).unwrap();
-        assert_eq!(replayed.len(), 2);
-        let (mut c2, mut t2) = (String::new(), String::new());
-        for frame in &replayed {
-            let v: Value = serde_json::from_str(&frame.payload_json).unwrap();
-            assert_eq!(v["eventLogId"], "0123456789abcdef");
-            if v["type"] == "subscribe_cards" { assert_eq!(v["after"]["cardSeq"], 12); c2 = frame.subscription_id.clone().unwrap(); }
-            if v["type"] == "subscribe_thread" { assert_eq!(v["after"]["seq"], 5); t2 = frame.subscription_id.clone().unwrap(); }
-        }
-        assert!(!c2.is_empty() && !t2.is_empty());
-
-        mux.handle_ingress_frame("env-1", "s2", a2.attachment_epoch, &format!(r#"{{"type":"thread_reset","subId":"{t2}","threadId":"t-1","reason":"epoch_changed"}}"#)).unwrap();
-        mux.handle_ingress_frame("env-1", "s2", a2.attachment_epoch, &format!(r#"{{"type":"cards_reset","subId":"{c2}","reason":"epoch_changed"}}"#)).unwrap();
-        mux.on_socket_closed("env-1", "s2", a2.attachment_epoch, None).unwrap();
-        let a3 = mux.attach_socket("env-1", "s3").unwrap();
-        let after_reset = mux.replay_subscriptions_for_environment("env-1", "s3", a3.attachment_epoch).unwrap();
-        assert_eq!(after_reset.len(), 2);
-        for frame in &after_reset {
-            let v: Value = serde_json::from_str(&frame.payload_json).unwrap();
-            assert!(v["after"].is_null());
-            assert!(v.get("eventLogId").is_none());
-        }
+    fn thread_event_log_id_persists_across_reconnect_and_clears_on_reset() {
+        let (mut m, id) = (Mux::with_defaults(), "0123456789abcdef");
+        let a1 = m.attach_socket("e", "s1").unwrap().attachment_epoch;
+        let st = StreamTopic {
+            environment_id: "e".into(),
+            topic: "subscribe_thread".into(),
+            cursor: None,
+        };
+        let sub = m
+            .subscribe("st", "s1", a1, st, Some(r#"{"threadId":"t"}"#))
+            .unwrap();
+        let tid = sub.subscription_id.unwrap();
+        let cu = format!(
+            r#"{{"type":"thread_caught_up","subId":"{tid}","threadId":"t","cursor":{{"epoch":"et","seq":5}},"eventLogId":"{id}"}}"#
+        );
+        m.handle_ingress_frame("e", "s1", a1, &cu).unwrap();
+        m.on_socket_closed("e", "s1", a1, None).unwrap();
+        let a2 = m.attach_socket("e", "s2").unwrap().attachment_epoch;
+        let f = m
+            .replay_subscriptions_for_environment("e", "s2", a2)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let v: Value = serde_json::from_str(&f.payload_json).unwrap();
+        assert_eq!(v["eventLogId"], id);
+        assert_eq!(v["after"]["seq"], 5);
+        let t2 = f.subscription_id.unwrap();
+        let rs = format!(
+            r#"{{"type":"thread_reset","subId":"{t2}","threadId":"t","reason":"epoch_changed"}}"#
+        );
+        m.handle_ingress_frame("e", "s2", a2, &rs).unwrap();
+        m.on_socket_closed("e", "s2", a2, None).unwrap();
+        let a3 = m.attach_socket("e", "s3").unwrap().attachment_epoch;
+        let f2 = m
+            .replay_subscriptions_for_environment("e", "s3", a3)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let v2: Value = serde_json::from_str(&f2.payload_json).unwrap();
+        assert!(v2["after"].is_null() && v2.get("eventLogId").is_none());
     }
 }

@@ -407,7 +407,10 @@ impl Index {
     }
 
     /// Run one measured `PRAGMA incremental_vacuum` step so the store can drop its mutex while resting.
-    pub fn idle_reclaim_step(&self, batch_pages: u32) -> crate::sqlite_space::DutyCycledStepOutcome {
+    pub fn idle_reclaim_step(
+        &self,
+        batch_pages: u32,
+    ) -> crate::sqlite_space::DutyCycledStepOutcome {
         crate::sqlite_space::duty_cycled_vacuum_step(&self.conn, batch_pages).unwrap_or(
             crate::sqlite_space::DutyCycledStepOutcome {
                 done: true,
@@ -448,7 +451,8 @@ impl Index {
     }
 
     /// Backfill `thread_lineage_state` from `cards` once for upgraded databases before pruning.
-    pub fn backfill_lineage_state_if_needed(&mut self) -> Result<()> {
+    /// Returns `false` if any card row cannot be decoded (fail closed: skip pruning).
+    pub fn backfill_lineage_state_if_needed(&mut self) -> Result<bool> {
         step_retention::backfill_lineage_state_if_needed(&mut self.conn)
     }
 
@@ -629,8 +633,11 @@ impl Index {
                     *active_run as i64,
                     doc,
                 ])?;
-                let mut protection =
-                    step_retention::ThreadProtectionState::from_card_and_fold(card, None, *active_run);
+                let mut protection = step_retention::ThreadProtectionState::from_card_and_fold(
+                    card,
+                    None,
+                    *active_run,
+                );
                 if doc.contains("\"pendingHandoff\"") {
                     protection.has_pending_transfer = true;
                 }

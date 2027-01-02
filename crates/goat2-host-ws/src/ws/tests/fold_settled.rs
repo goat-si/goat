@@ -235,7 +235,8 @@ fn folded_fresh_replay_charges_only_the_lines_it_sends_against_the_budget() {
 
     // Folded: every turn up to max_turns fits, because the left-out lines cost nothing.
     let folded_budget = budget.with_fold_settled(Some(true));
-    let folded = super::super::replay::replay(&store, &id, None, None, None, folded_budget).unwrap();
+    let folded =
+        super::super::replay::replay(&store, &id, None, None, None, folded_budget).unwrap();
     assert_eq!(turns(&folded.lines), 10, "all ten turns open folded");
     assert_eq!(
         folded.folded.len(),

@@ -1,7 +1,8 @@
-//! Recursively-protected step retention for completed tool outputs and reasoning on idle threads.
+//! Recursively-protected step retention index for completed tool outputs and reasoning on idle threads.
 //!
-//! Prunes old completed tool outputs and reasoning steps on idle threads (> N days; shorter for
-//! subagents) while recursively protecting:
+//! Prunes old completed tool-output and reasoning index rows from `prunable_steps` on idle threads
+//! (> N days; shorter for subagents) without unlinking user-visible log or blob files on disk,
+//! while recursively protecting:
 //! - active threads (`active_run != 0`)
 //! - side chats (`side_chat_of_thread_id IS NOT NULL`) and their owning threads
 //! - pending transfers / provider handoffs (`has_pending_transfer != 0`)
@@ -84,7 +85,7 @@ pub struct PrunedStep {
     pub size_bytes: u64,
 }
 
-/// Totals returned by [`prune_steps`].
+/// Totals returned by step retention pruning (`Store::prune_old_steps` / [`prune_steps_batch`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StepRetentionReport {
     pub steps_pruned: u64,
@@ -130,7 +131,10 @@ impl ThreadProtectionState {
             thread_id: card.id.as_str().to_owned(),
             is_subagent,
             active_run: active_run || card.active_run_id.is_some(),
-            parent_thread_id: card.parent.as_ref().map(|p| p.thread_id.as_str().to_owned()),
+            parent_thread_id: card
+                .parent
+                .as_ref()
+                .map(|p| p.thread_id.as_str().to_owned()),
             forked_from_thread_id: card
                 .forked_from
                 .as_ref()
@@ -168,8 +172,8 @@ pub fn classify_completed_step(
             exit_code,
             ..
         } => {
-            let failed = *output_indicates_failure == Some(true)
-                || exit_code.is_some_and(|code| code != 0);
+            let failed =
+                *output_indicates_failure == Some(true) || exit_code.is_some_and(|code| code != 0);
             let bytes = output.as_deref().map_or(0, |s| s.len() as u64);
             ("tool_output", failed, false, bytes)
         }
@@ -194,9 +198,7 @@ pub fn classify_completed_step(
         );
     let blob_path = completed.blob.as_ref().map(|b| b.path.clone());
     let has_recording_ref = body_recording
-        || blob_path
-            .as_deref()
-            .is_some_and(path_references_recording)
+        || blob_path.as_deref().is_some_and(path_references_recording)
         || completed
             .full_item
             .as_ref()
@@ -331,7 +333,9 @@ pub(super) fn delete_thread(tx: &Transaction<'_>, thread_id: &str) -> Result<()>
 
 /// Backfill `thread_lineage_state` from `cards.doc` for any rows that predate retention tracking
 /// so upgraded databases protect all existing forks, side chats, parents, and active runs.
-pub fn backfill_lineage_state_if_needed(conn: &mut Connection) -> Result<()> {
+/// Returns `Ok(false)` (fail closed) if any card cannot be decoded, so pruning skips rather than
+/// risking unprotected ancestors.
+pub fn backfill_lineage_state_if_needed(conn: &mut Connection) -> Result<bool> {
     let missing: i64 = conn.query_row(
         "SELECT EXISTS (
            SELECT 1 FROM cards c
@@ -341,7 +345,7 @@ pub fn backfill_lineage_state_if_needed(conn: &mut Connection) -> Result<()> {
         |r| r.get(0),
     )?;
     if missing == 0 {
-        return Ok(());
+        return Ok(true);
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let to_backfill: Vec<(String, i64, Option<String>)> = {
@@ -350,29 +354,30 @@ pub fn backfill_lineage_state_if_needed(conn: &mut Connection) -> Result<()> {
              WHERE NOT EXISTS (SELECT 1 FROM thread_lineage_state t WHERE t.thread_id = c.id)",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        rows.flatten().collect()
-    };
-    for (id, active_run, doc) in to_backfill {
-        let state = match doc.as_deref().and_then(crate::index::decode_doc) {
-            Some(file) => {
-                ThreadProtectionState::from_card_and_fold(&file.card, Some(&file.fold), active_run != 0)
+        let mut out = Vec::new();
+        for row in rows {
+            match row {
+                Ok(entry) => out.push(entry),
+                Err(_) => return Ok(false),
             }
-            None => ThreadProtectionState {
-                thread_id: id,
-                is_subagent: false,
-                active_run: active_run != 0,
-                parent_thread_id: None,
-                forked_from_thread_id: None,
-                side_chat_of_thread_id: None,
-                has_pending_transfer: false,
-                has_recording_ref: false,
-                updated_at_ms: 0,
-            },
+        }
+        out
+    };
+    let mut complete = true;
+    for (_id, active_run, doc) in to_backfill {
+        let Some(file) = doc.as_deref().and_then(crate::index::decode_doc) else {
+            complete = false;
+            continue;
         };
+        let state = ThreadProtectionState::from_card_and_fold(
+            &file.card,
+            Some(&file.fold),
+            active_run != 0,
+        );
         upsert_lineage_state(&tx, &state)?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(complete)
 }
 
 /// Execute one atomic `BEGIN IMMEDIATE` `DELETE ... RETURNING` batch that re-verifies the entire
@@ -473,39 +478,6 @@ pub fn prune_steps_batch(
     Ok((pruned, damaged_rows_skipped))
 }
 
-/// Run up to `max_batches` protected retention transactions, stopping early when no more steps
-/// qualify or `stop()` returns `true`.
-pub fn prune_steps(
-    conn: &mut Connection,
-    policy: &StepRetentionPolicy,
-    now_ms: i64,
-    max_batches: u32,
-    stop: &dyn Fn() -> bool,
-) -> Result<StepRetentionReport> {
-    let mut report = StepRetentionReport::default();
-    for _ in 0..max_batches {
-        if stop() {
-            break;
-        }
-        let (batch, damaged) = prune_steps_batch(conn, policy, now_ms)?;
-        report.damaged_rows_skipped = report.damaged_rows_skipped.saturating_add(damaged);
-        if batch.is_empty() {
-            break;
-        }
-        report.batches_run = report.batches_run.saturating_add(1);
-        let count = batch.len();
-        for step in batch {
-            report.steps_pruned = report.steps_pruned.saturating_add(1);
-            report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(step.size_bytes);
-            report.pruned.push(step);
-        }
-        if count < policy.batch_limit.max(1) {
-            break;
-        }
-    }
-    Ok(report)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Barrier};
@@ -522,59 +494,120 @@ mod tests {
         LogEvent::ItemCompleted(Box::new(ItemCompleted {
             run_id: RunId::new(run),
             item: TurnItem {
-                id: ItemId::new(item), thread_id: id.clone(), run_id: Some(RunId::new(run)),
-                provider_thread_id: None, provider_turn_id: None, native_item_ref: None,
-                parent_item_id: None, ordinal: 1,
-                status: if failed { TurnItemStatus::Failed } else { TurnItemStatus::Completed },
-                title: None, started_at: None, completed_at: None,
+                id: ItemId::new(item),
+                thread_id: id.clone(),
+                run_id: Some(RunId::new(run)),
+                provider_thread_id: None,
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: 1,
+                status: if failed {
+                    TurnItemStatus::Failed
+                } else {
+                    TurnItemStatus::Completed
+                },
+                title: None,
+                started_at: None,
+                completed_at: None,
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 body: TurnItemBody::CommandExecution {
-                    input: "echo ok".into(), command_actions: None, output: Some(out.into()),
-                    output_omitted: None, output_indicates_failure: Some(failed),
+                    input: "echo ok".into(),
+                    command_actions: None,
+                    output: Some(out.into()),
+                    output_omitted: None,
+                    output_indicates_failure: Some(failed),
                     exit_code: Some(if failed { 1 } else { 0 }),
                 },
             },
-            blob: None, full_item: None, engine_locator: None,
+            blob: None,
+            full_item: None,
+            engine_locator: None,
         }))
     }
 
     fn finish_turn(store: &Store, id: &ThreadId, run: &str, item: &str, out: &str, failed: bool) {
-        store.append(id, vec![
-            LogEvent::RunStarted(RunStarted { run_id: RunId::new(run), input_ids: Vec::new(), generation: 0, engine_ref: None }),
-            completed_cmd(id, run, item, out, failed),
-            LogEvent::RunFinished(RunFinished {
-                run_id: RunId::new(run),
-                outcome: if failed { RunOutcome::Failed } else { RunOutcome::Completed },
-                reason: None, stopped_by: None, token_usage: None, model_unavailable: None,
-            }),
-        ]).unwrap();
+        store
+            .append(
+                id,
+                vec![
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: RunId::new(run),
+                        input_ids: Vec::new(),
+                        generation: 0,
+                        engine_ref: None,
+                    }),
+                    completed_cmd(id, run, item, out, failed),
+                    LogEvent::RunFinished(RunFinished {
+                        run_id: RunId::new(run),
+                        outcome: if failed {
+                            RunOutcome::Failed
+                        } else {
+                            RunOutcome::Completed
+                        },
+                        reason: None,
+                        stopped_by: None,
+                        token_usage: None,
+                        model_unavailable: None,
+                    }),
+                ],
+            )
+            .unwrap();
     }
 
     #[test]
     fn step_retention_protects_graph_handles_concurrent_wake_fork_race_guards_upserts_and_drains() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("cards.sqlite");
-        let (store, _) = Store::open(dir.path(), StoreOptions { fsync: false, ..StoreOptions::default() }).unwrap();
+        let (store, _) = Store::open(
+            dir.path(),
+            StoreOptions {
+                fsync: false,
+                ..StoreOptions::default()
+            },
+        )
+        .unwrap();
         let (t_idle, t_sub_old, t_active, t_owner, t_side, t_root, t_mid, t_leaf) = (
-            ThreadId::new("t-idle"), ThreadId::new("t-sub-old"), ThreadId::new("t-active"),
-            ThreadId::new("t-side-owner"), ThreadId::new("t-side-chat"), ThreadId::new("t-fork-root"),
-            ThreadId::new("t-fork-mid"), ThreadId::new("t-fork-leaf"),
+            ThreadId::new("t-idle"),
+            ThreadId::new("t-sub-old"),
+            ThreadId::new("t-active"),
+            ThreadId::new("t-side-owner"),
+            ThreadId::new("t-side-chat"),
+            ThreadId::new("t-fork-root"),
+            ThreadId::new("t-fork-mid"),
+            ThreadId::new("t-fork-leaf"),
         );
         for id in [&t_idle, &t_active, &t_owner, &t_root] {
-            store.create_thread(Some(id.clone()), test_common::created(id.as_str(), "/tmp")).unwrap();
+            store
+                .create_thread(Some(id.clone()), test_common::created(id.as_str(), "/tmp"))
+                .unwrap();
         }
         let mut sub_c = test_common::created("subagent", "/tmp");
         sub_c.kind = ThreadKind::Worker;
-        sub_c.parent = Some(ParentRef { thread_id: t_idle.clone(), by_item_id: ItemId::new("i-p"), wake_policy: Default::default() });
+        sub_c.parent = Some(ParentRef {
+            thread_id: t_idle.clone(),
+            by_item_id: ItemId::new("i-p"),
+            wake_policy: Default::default(),
+        });
         store.create_thread(Some(t_sub_old.clone()), sub_c).unwrap();
         let mut side_c = test_common::created("side", "/tmp");
         side_c.side_chat_of = Some(t_owner.clone());
         store.create_thread(Some(t_side.clone()), side_c).unwrap();
         let mut mid_c = test_common::created("mid", "/tmp");
-        mid_c.forked_from = Some(ForkedFrom { thread_id: t_root.clone(), seq: 1, epoch: None, run_id: None });
+        mid_c.forked_from = Some(ForkedFrom {
+            thread_id: t_root.clone(),
+            seq: 1,
+            epoch: None,
+            run_id: None,
+        });
         store.create_thread(Some(t_mid.clone()), mid_c).unwrap();
         let mut leaf_c = test_common::created("leaf", "/tmp");
-        leaf_c.forked_from = Some(ForkedFrom { thread_id: t_mid.clone(), seq: 1, epoch: None, run_id: None });
+        leaf_c.forked_from = Some(ForkedFrom {
+            thread_id: t_mid.clone(),
+            seq: 1,
+            epoch: None,
+            run_id: None,
+        });
         store.create_thread(Some(t_leaf.clone()), leaf_c).unwrap();
 
         finish_turn(&store, &t_idle, "r1", "ok-step", "big", false);
@@ -585,25 +618,54 @@ mod tests {
         finish_turn(&store, &t_root, "rr", "root-step", "root", false);
         finish_turn(&store, &t_mid, "rm", "mid-step", "mid", false);
         finish_turn(&store, &t_leaf, "rl", "leaf-step", "leaf", false);
-        store.append(&t_active, vec![
-            LogEvent::RunStarted(RunStarted { run_id: RunId::new("r-live"), input_ids: Vec::new(), generation: 0, engine_ref: None }),
-            completed_cmd(&t_active, "r-live", "live-step", "live", false),
-        ]).unwrap();
+        store
+            .append(
+                &t_active,
+                vec![
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: RunId::new("r-live"),
+                        input_ids: Vec::new(),
+                        generation: 0,
+                        engine_ref: None,
+                    }),
+                    completed_cmd(&t_active, "r-live", "live-step", "live", false),
+                ],
+            )
+            .unwrap();
         store.flush().unwrap();
 
         let leaf_lineage = store.thread_lineage(&t_leaf).unwrap();
         assert_eq!(leaf_lineage.root_thread_id, t_root);
-        assert_eq!(leaf_lineage.fork_ancestors, vec![t_mid.clone(), t_root.clone()]);
+        assert_eq!(
+            leaf_lineage.fork_ancestors,
+            vec![t_mid.clone(), t_root.clone()]
+        );
         assert!(store.thread_lineage(&t_sub_old).unwrap().is_subagent);
         assert_eq!(LINEAGE_LRU_CAPACITY, 4_096);
 
         let (now_ms, day_ms): (i64, i64) = (1_800_000_000_000, 86_400_000);
         {
             let conn = Connection::open(&db_path).unwrap();
-            conn.execute("UPDATE thread_lineage_state SET updated_at_ms = ?1", [now_ms - 25 * day_ms]).unwrap();
-            conn.execute("UPDATE prunable_steps SET completed_at_ms = ?1", [now_ms - 25 * day_ms]).unwrap();
-            conn.execute("UPDATE thread_lineage_state SET updated_at_ms = ?1 WHERE thread_id = 't-sub-old'", [now_ms - 5 * day_ms]).unwrap();
-            conn.execute("UPDATE prunable_steps SET completed_at_ms = ?1 WHERE thread_id = 't-sub-old'", [now_ms - 5 * day_ms]).unwrap();
+            conn.execute(
+                "UPDATE thread_lineage_state SET updated_at_ms = ?1",
+                [now_ms - 25 * day_ms],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE prunable_steps SET completed_at_ms = ?1",
+                [now_ms - 25 * day_ms],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE thread_lineage_state SET updated_at_ms = ?1 WHERE thread_id = 't-sub-old'",
+                [now_ms - 5 * day_ms],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE prunable_steps SET completed_at_ms = ?1 WHERE thread_id = 't-sub-old'",
+                [now_ms - 5 * day_ms],
+            )
+            .unwrap();
             conn.execute("INSERT INTO prunable_steps (thread_id, seq, item_id, step_kind, failed, has_recording_ref, blob_path, size_bytes, completed_at_ms) VALUES ('t-idle', 999, 'rec-step', 'tool_output', 0, 1, 'blobs/rec.mp4', 4096, ?1)", [now_ms - 25 * day_ms]).unwrap();
             conn.execute("INSERT INTO thread_lineage_state (thread_id, is_subagent, active_run, has_pending_transfer, updated_at_ms) VALUES ('t-transfer', 0, 0, 1, ?1)", [now_ms - 25 * day_ms]).unwrap();
             conn.execute("INSERT INTO prunable_steps (thread_id, seq, item_id, step_kind, failed, has_recording_ref, blob_path, size_bytes, completed_at_ms) VALUES ('t-transfer', 1, 'xfer-step', 'reasoning', 0, 0, NULL, 1024, ?1)", [now_ms - 25 * day_ms]).unwrap();
@@ -612,13 +674,35 @@ mod tests {
         // must reconstruct it from cards.doc before pruning (protecting t-side-owner).
         {
             let conn = Connection::open(&db_path).unwrap();
-            conn.execute("DELETE FROM thread_lineage_state WHERE thread_id = 't-side-chat'", []).unwrap();
+            conn.execute(
+                "DELETE FROM thread_lineage_state WHERE thread_id = 't-side-chat'",
+                [],
+            )
+            .unwrap();
         }
-        let policy = StepRetentionPolicy { thread_max_age: Duration::from_secs(14 * 86_400), subagent_max_age: Duration::from_secs(3 * 86_400), batch_limit: 64 };
-        let report = store.prune_old_steps(&policy, now_ms, 8, &|| false).unwrap();
+        let policy = StepRetentionPolicy {
+            thread_max_age: Duration::from_secs(14 * 86_400),
+            subagent_max_age: Duration::from_secs(3 * 86_400),
+            batch_limit: 64,
+        };
+        let report = store
+            .prune_old_steps(&policy, now_ms, 8, &|| false)
+            .unwrap();
         let ids: Vec<&str> = report.pruned.iter().map(|s| s.item_id.as_str()).collect();
-        assert!(ids.contains(&"ok-step") && ids.contains(&"sub-step"), "{ids:?}");
-        for kept in ["fail-step", "rec-step", "xfer-step", "live-step", "side-step", "owner-step", "root-step", "mid-step"] {
+        assert!(
+            ids.contains(&"ok-step") && ids.contains(&"sub-step"),
+            "{ids:?}"
+        );
+        for kept in [
+            "fail-step",
+            "rec-step",
+            "xfer-step",
+            "live-step",
+            "side-step",
+            "owner-step",
+            "root-step",
+            "mid-step",
+        ] {
             assert!(!ids.contains(&kept), "{kept} must stay protected: {ids:?}");
         }
 
@@ -640,12 +724,22 @@ mod tests {
             b2.wait();
             prune_steps_batch(&mut c2, &policy, now_ms).unwrap().0.len()
         });
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
         barrier.wait();
-        tx.execute("UPDATE thread_lineage_state SET active_run = 1 WHERE thread_id = 't-wake'", []).unwrap();
+        tx.execute(
+            "UPDATE thread_lineage_state SET active_run = 1 WHERE thread_id = 't-wake'",
+            [],
+        )
+        .unwrap();
         tx.execute("INSERT INTO thread_lineage_state (thread_id, forked_from_thread_id, updated_at_ms) VALUES ('t-new-fork', 't-fork-target', ?1)", [now_ms]).unwrap();
         tx.commit().unwrap();
-        assert_eq!(handle.join().unwrap(), 0, "concurrent wake & fork must be protected");
+        assert_eq!(
+            handle.join().unwrap(),
+            0,
+            "concurrent wake & fork must be protected"
+        );
 
         // Column-change-guarded upsert on identical row writes 0 B-tree changes.
         let idx_conn = Connection::open(&db_path).unwrap();
@@ -661,7 +755,10 @@ mod tests {
                 OR cards.dirty IS NOT excluded.dirty OR cards.creating IS NOT 0 OR cards.active_run IS NOT excluded.active_run OR cards.doc IS NOT excluded.doc",
             [],
         ).unwrap();
-        assert_eq!(changed, 0, "guarded upsert must skip unchanged row rewrites");
+        assert_eq!(
+            changed, 0,
+            "guarded upsert must skip unchanged row rewrites"
+        );
 
         let drain = store.drain_writes(SHUTDOWN_DRAIN_BUDGET);
         assert!(drain.completed_in_budget && drain.remaining_stale == 0);

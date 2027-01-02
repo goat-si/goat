@@ -375,4 +375,42 @@ mod tests {
         assert_eq!((t.base(), t.as_str()), (3, "bc"));
         assert!(!t.keep_tail(3));
     }
+
+    #[test]
+    fn cards_event_log_cursor_persists_across_reconnect_and_clears_on_reset() {
+        use crate::rpc::{RpcMultiplexer as Mux, StreamTopic};
+        let (mut m, id) = (Mux::with_defaults(), "0123456789abcdef");
+        let q = EventLogCursor::new(12, Some(id.into())).to_http_query_params();
+        assert_eq!(q, [("resumeFrom", "12".into()), ("eventLogId", id.into())]);
+        let a1 = m.attach_socket("e", "s1").unwrap().attachment_epoch;
+        let st = StreamTopic {
+            environment_id: "e".into(),
+            topic: "subscribe_cards".into(),
+            cursor: None,
+        };
+        let sub = m.subscribe("sc", "s1", a1, st, None).unwrap();
+        let cid = sub.subscription_id.unwrap();
+        let cu = format!(
+            r#"{{"type":"cards_caught_up","subId":"{cid}","cursor":{{"epoch":"e1","cardSeq":12}},"eventLogId":"{id}"}}"#
+        );
+        m.handle_ingress_frame("e", "s1", a1, &cu).unwrap();
+        m.on_socket_closed("e", "s1", a1, None).unwrap();
+        let re = |m: &mut Mux, s, a| {
+            let mut v = m.replay_subscriptions_for_environment("e", s, a).unwrap();
+            v.pop().unwrap()
+        };
+        let a2 = m.attach_socket("e", "s2").unwrap().attachment_epoch;
+        let f = re(&mut m, "s2", a2);
+        let v: serde_json::Value = serde_json::from_str(&f.payload_json).unwrap();
+        assert_eq!(v["eventLogId"], id);
+        assert_eq!(v["after"]["cardSeq"], 12);
+        let c2 = f.subscription_id.unwrap();
+        let rs = format!(r#"{{"type":"cards_reset","subId":"{c2}","reason":"epoch_changed"}}"#);
+        m.handle_ingress_frame("e", "s2", a2, &rs).unwrap();
+        m.on_socket_closed("e", "s2", a2, None).unwrap();
+        let a3 = m.attach_socket("e", "s3").unwrap().attachment_epoch;
+        let f2 = re(&mut m, "s3", a3);
+        let v2: serde_json::Value = serde_json::from_str(&f2.payload_json).unwrap();
+        assert!(v2["after"].is_null() && v2.get("eventLogId").is_none());
+    }
 }

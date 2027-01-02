@@ -359,25 +359,48 @@ mod tests {
             .append(
                 id,
                 vec![
-                    LogEvent::RunStarted(RunStarted { run_id: RunId::new(run), input_ids: Vec::new(), generation: 0, engine_ref: None }),
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: RunId::new(run),
+                        input_ids: Vec::new(),
+                        generation: 0,
+                        engine_ref: None,
+                    }),
                     LogEvent::ItemCompleted(Box::new(ItemCompleted {
                         run_id: RunId::new(run),
                         item: TurnItem {
-                            id: ItemId::new(item), thread_id: id.clone(), run_id: Some(RunId::new(run)),
-                            provider_thread_id: None, provider_turn_id: None, native_item_ref: None,
-                            parent_item_id: None, ordinal: 1, status: TurnItemStatus::Completed,
-                            title: None, started_at: None, completed_at: None,
+                            id: ItemId::new(item),
+                            thread_id: id.clone(),
+                            run_id: Some(RunId::new(run)),
+                            provider_thread_id: None,
+                            provider_turn_id: None,
+                            native_item_ref: None,
+                            parent_item_id: None,
+                            ordinal: 1,
+                            status: TurnItemStatus::Completed,
+                            title: None,
+                            started_at: None,
+                            completed_at: None,
                             updated_at: "2026-01-01T00:00:00Z".into(),
                             body: TurnItemBody::CommandExecution {
-                                input: "echo ok".into(), command_actions: None, output: Some(output.into()),
-                                output_omitted: None, output_indicates_failure: Some(false), exit_code: Some(0),
+                                input: "echo ok".into(),
+                                command_actions: None,
+                                output: Some(output.into()),
+                                output_omitted: None,
+                                output_indicates_failure: Some(false),
+                                exit_code: Some(0),
                             },
                         },
-                        blob: None, full_item: None, engine_locator: None,
+                        blob: None,
+                        full_item: None,
+                        engine_locator: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
-                        run_id: RunId::new(run), outcome: RunOutcome::Completed,
-                        reason: None, stopped_by: None, token_usage: None, model_unavailable: None,
+                        run_id: RunId::new(run),
+                        outcome: RunOutcome::Completed,
+                        reason: None,
+                        stopped_by: None,
+                        token_usage: None,
+                        model_unavailable: None,
                     }),
                 ],
             )
@@ -387,37 +410,68 @@ mod tests {
     #[test]
     fn event_log_lineage_retains_bounded_1000_run_ring_and_computes_exact_run_ends() {
         let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE cards (id TEXT PRIMARY KEY, card_seq INTEGER NOT NULL DEFAULT 0);").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cards (id TEXT PRIMARY KEY, card_seq INTEGER NOT NULL DEFAULT 0);",
+        )
+        .unwrap();
         let mut evicted_ids = Vec::new();
         let mut last = None;
         for i in 0..(MAX_EVENT_LOG_RUNS + 15) {
-            let l = EventLogLineage::open_and_record_boot(&mut conn, Some((i as u64) * 10)).unwrap();
-            if i < 15 { evicted_ids.push(l.current_event_log_id().to_owned()); }
+            let l =
+                EventLogLineage::open_and_record_boot(&mut conn, Some((i as u64) * 10)).unwrap();
+            if i < 15 {
+                evicted_ids.push(l.current_event_log_id().to_owned());
+            }
             last = Some(l);
         }
         let lineage = last.unwrap();
         assert_eq!(lineage.run_ends().len(), MAX_EVENT_LOG_RUNS);
-        for evicted in &evicted_ids { assert!(!lineage.holds_cursor(0, Some(evicted))); }
-        assert_eq!(lineage.run_ends().get(lineage.current_event_log_id()), Some(&u64::MAX));
+        for evicted in &evicted_ids {
+            assert!(!lineage.holds_cursor(0, Some(evicted)));
+        }
+        assert_eq!(
+            lineage.run_ends().get(lineage.current_event_log_id()),
+            Some(&u64::MAX)
+        );
         let (ends, _) = build_run_bounds(&[
-            EventLogRun { run_seq: 1, event_log_id: "0000000000000001".into(), started_after: 0, created_at: "2026-01-01T00:00:00Z".into() },
-            EventLogRun { run_seq: 2, event_log_id: "0000000000000002".into(), started_after: 42, created_at: "2026-01-02T00:00:00Z".into() },
+            EventLogRun {
+                run_seq: 1,
+                event_log_id: "0000000000000001".into(),
+                started_after: 0,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            },
+            EventLogRun {
+                run_seq: 2,
+                event_log_id: "0000000000000002".into(),
+                started_after: 42,
+                created_at: "2026-01-02T00:00:00Z".into(),
+            },
         ]);
         assert_eq!(ends.get("0000000000000001"), Some(&42));
         assert_eq!(ends.get("0000000000000002"), Some(&u64::MAX));
     }
 
     #[test]
-    fn backup_rollback_invalidates_ghost_turn_cursor_while_ordinary_restart_and_legacy_clients_resume() {
+    fn backup_rollback_invalidates_ghost_turn_cursor_while_ordinary_restart_and_legacy_clients_resume()
+     {
         let (live_dir, backup_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let opts = || StoreOptions { fsync: false, ..StoreOptions::default() };
+        let opts = || StoreOptions {
+            fsync: false,
+            ..StoreOptions::default()
+        };
         let tid = ThreadId::new("thr-backup-lineage");
 
         let (store1, _) = Store::open(live_dir.path(), opts()).unwrap();
         let boot1_id = store1.event_log_id();
         assert_eq!(boot1_id.len(), 16);
-        assert!(boot1_id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
-        store1.create_thread(Some(tid.clone()), test_common::created("Lineage", "/tmp")).unwrap();
+        assert!(
+            boot1_id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        store1
+            .create_thread(Some(tid.clone()), test_common::created("Lineage", "/tmp"))
+            .unwrap();
         finish_turn(&store1, &tid, "r1", "i1", "turn-1");
         let seq_boot1 = store1.card(&tid).unwrap().unwrap().applied_seq;
         store1.close().unwrap();
@@ -427,7 +481,10 @@ mod tests {
         assert_ne!(boot2_id, boot1_id);
         finish_turn(&store2, &tid, "r2", "i2", "turn-2");
         store2.flush().unwrap();
-        let (seq_backup, card_backup) = (store2.card(&tid).unwrap().unwrap().applied_seq, store2.card_head());
+        let (seq_backup, card_backup) = (
+            store2.card(&tid).unwrap().unwrap().applied_seq,
+            store2.card_head(),
+        );
         assert!(store2.holds_thread_cursor(&tid, seq_boot1, Some(&boot1_id)));
         store2.close().unwrap();
         copy_dir_recursive(live_dir.path(), backup_dir.path());
@@ -436,7 +493,10 @@ mod tests {
         let ghost_boot_id = store2b.event_log_id();
         finish_turn(&store2b, &tid, "r3-ghost", "i3-ghost", "ghost-turn");
         store2b.flush().unwrap();
-        let (ghost_seq, ghost_card_seq) = (store2b.card(&tid).unwrap().unwrap().applied_seq, store2b.card_head());
+        let (ghost_seq, ghost_card_seq) = (
+            store2b.card(&tid).unwrap().unwrap().applied_seq,
+            store2b.card_head(),
+        );
         assert!(ghost_seq > seq_backup);
         store2b.close().unwrap();
 
@@ -460,7 +520,12 @@ mod tests {
         assert!(!store3.holds_thread_cursor(&tid, ghost_seq, Some(&boot2_id)));
         assert!(store3.holds_thread_cursor(&tid, seq_backup, Some(&boot2_id)));
         let stale = CardCursor::local(store3.index_epoch(), card_backup + 1);
-        assert_eq!(store3.cards_after_with_event_log(Some(&stale), Some(&boot2_id)).reset, Some(ResetReason::EpochChanged));
+        assert_eq!(
+            store3
+                .cards_after_with_event_log(Some(&stale), Some(&boot2_id))
+                .reset,
+            Some(ResetReason::EpochChanged)
+        );
         assert!(store3.holds_thread_cursor(&tid, ghost_seq, None));
         assert!(store3.holds_cursor(card_backup, None));
 

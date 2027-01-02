@@ -373,7 +373,8 @@ fn inject_event_log_id_into_json_bytes(
         return bytes;
     }
     if trimmed.contains("\"eventLogId\"")
-        && let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
         && map.contains_key("eventLogId")
     {
         return bytes;
@@ -730,7 +731,9 @@ mod tests {
                     async move {
                         let mut resp = Response::builder()
                             .header(header::CONTENT_TYPE, "application/json")
-                            .body(Body::from(r#"{"cards":[{"id":"t-1"}],"snapshotSequence":7}"#))
+                            .body(Body::from(
+                                r#"{"cards":[{"id":"t-1"}],"snapshotSequence":7}"#,
+                            ))
                             .unwrap();
                         attach_event_log_id(&mut resp, boot);
                         resp.extensions_mut().insert(SnapshotLineageGuard(Arc::new(

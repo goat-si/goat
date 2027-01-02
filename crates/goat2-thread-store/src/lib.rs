@@ -57,7 +57,7 @@ pub use index::event_log_lineage::{
 };
 pub use index::step_retention::{
     PrunedStep, StagedStep, StepRetentionPolicy, StepRetentionReport, ThreadProtectionState,
-    prune_steps, prune_steps_batch,
+    prune_steps_batch,
 };
 pub use limit_auto_resume::{
     LIMIT_AUTO_RESUME_FILE, LimitAutoResumeError, LimitAutoResumeHold, LimitAutoResumeQueue,

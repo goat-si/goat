@@ -96,10 +96,11 @@ impl Store {
         Some(resolved)
     }
 
-    /// Prune old completed tool outputs and reasoning steps on idle threads while recursively
-    /// protecting active runs, side chats, pending transfers, fork ancestors, dirty cards,
-    /// failed steps, and recording references inside atomic `DELETE ... RETURNING` transactions.
-    /// Releases `self.shared` between batches and unlinks pruned loose tool-output blobs on disk.
+    /// Prune old completed tool-output and reasoning rows from `prunable_steps` on idle threads
+    /// while recursively protecting active runs, side chats, pending transfers, fork ancestors,
+    /// dirty cards, failed steps, and recording references inside atomic `DELETE ... RETURNING`
+    /// transactions. Releases `self.shared` between batches and never unlinks user-visible log or
+    /// blob files referenced by `goat.jsonl`.
     pub fn prune_old_steps(
         &self,
         policy: &index::step_retention::StepRetentionPolicy,
@@ -110,7 +111,12 @@ impl Store {
         if self.read_only.is_some() {
             return Ok(index::step_retention::StepRetentionReport::default());
         }
-        lock(&self.shared).index.backfill_lineage_state_if_needed()?;
+        if !lock(&self.shared)
+            .index
+            .backfill_lineage_state_if_needed()?
+        {
+            return Ok(index::step_retention::StepRetentionReport::default());
+        }
         let mut report = index::step_retention::StepRetentionReport::default();
         for _ in 0..max_batches {
             if stop() {
@@ -124,9 +130,8 @@ impl Store {
             report.batches_run = report.batches_run.saturating_add(1);
             let count = batch.len();
             for step in batch {
-                let reclaimed = self.remove_pruned_loose_blob(&step);
                 report.steps_pruned = report.steps_pruned.saturating_add(1);
-                report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(reclaimed);
+                report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(step.size_bytes);
                 report.pruned.push(step);
             }
             if count < policy.batch_limit.max(1) {
@@ -134,31 +139,5 @@ impl Store {
             }
         }
         Ok(report)
-    }
-
-    fn remove_pruned_loose_blob(&self, step: &index::step_retention::PrunedStep) -> u64 {
-        let Some(rel) = step.blob_path.as_deref() else {
-            return 0;
-        };
-        let name = rel.strip_prefix("blobs/").unwrap_or(rel);
-        if !blob::is_blob_name(name) {
-            return 0;
-        }
-        let path = self
-            .threads_dir()
-            .join(&step.thread_id)
-            .join(blob::BLOB_DIR)
-            .join(name);
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            return 0;
-        };
-        if !meta.file_type().is_file() {
-            return 0;
-        }
-        if fs::remove_file(&path).is_ok() {
-            meta.len()
-        } else {
-            0
-        }
     }
 }

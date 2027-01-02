@@ -98,7 +98,8 @@ impl ThreadStore for LaneAStore {
         max_batches: u32,
         stop: &dyn Fn() -> bool,
     ) -> StoreResult<StepRetentionReport> {
-        self.store.prune_old_steps(policy, now_ms, max_batches, stop)
+        self.store
+            .prune_old_steps(policy, now_ms, max_batches, stop)
     }
 
     fn drain_write_pipeline(&self, budget: std::time::Duration) -> DrainReport {

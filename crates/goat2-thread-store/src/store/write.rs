@@ -414,9 +414,7 @@ impl Store {
             if started.elapsed() >= cfg.max_duration {
                 break;
             }
-            let step = lock(&self.shared)
-                .index
-                .idle_reclaim_step(cfg.batch_pages);
+            let step = lock(&self.shared).index.idle_reclaim_step(cfg.batch_pages);
             if step.done {
                 completed = step.completed;
                 break;

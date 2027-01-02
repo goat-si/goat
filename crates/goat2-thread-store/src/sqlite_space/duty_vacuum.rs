@@ -97,25 +97,41 @@ pub fn duty_cycled_vacuum_step(
     batch_pages: u32,
 ) -> rusqlite::Result<DutyCycledStepOutcome> {
     if batch_pages == 0 {
-        return Ok(DutyCycledStepOutcome { completed: true, done: true, ..Default::default() });
+        return Ok(DutyCycledStepOutcome {
+            completed: true,
+            done: true,
+            ..Default::default()
+        });
     }
     let space = match read_free_space(conn) {
         Ok(space) => space,
         Err(err) if is_tolerated_cleanup_error(&err) => {
-            return Ok(DutyCycledStepOutcome { damaged_tolerated: true, done: true, ..Default::default() });
+            return Ok(DutyCycledStepOutcome {
+                damaged_tolerated: true,
+                done: true,
+                ..Default::default()
+            });
         }
         Err(err) => return Err(err),
     };
     let excess = excess_pages(&space);
     if excess == 0 {
-        return Ok(DutyCycledStepOutcome { completed: true, done: true, ..Default::default() });
+        return Ok(DutyCycledStepOutcome {
+            completed: true,
+            done: true,
+            ..Default::default()
+        });
     }
     let pages = excess.min(u64::from(batch_pages)) as u32;
     let batch_start = Instant::now();
     let freed = match incremental_vacuum(conn, pages) {
         Ok(freed) => freed,
         Err(err) if is_tolerated_cleanup_error(&err) => {
-            return Ok(DutyCycledStepOutcome { damaged_tolerated: true, done: true, ..Default::default() });
+            return Ok(DutyCycledStepOutcome {
+                damaged_tolerated: true,
+                done: true,
+                ..Default::default()
+            });
         }
         Err(err) => return Err(err),
     };
@@ -126,7 +142,13 @@ pub fn duty_cycled_vacuum_step(
     } else {
         (false, false)
     };
-    Ok(DutyCycledStepOutcome { pages_freed: freed, elapsed, damaged_tolerated: false, completed, done })
+    Ok(DutyCycledStepOutcome {
+        pages_freed: freed,
+        elapsed,
+        damaged_tolerated: false,
+        completed,
+        done,
+    })
 }
 
 /// Run `PRAGMA incremental_vacuum(pages)` in measured batches, resting `config.rest_multiplier`
@@ -164,7 +186,9 @@ pub fn duty_cycled_incremental_vacuum_with_sleeper(
         }
         if step.pages_freed > 0 || !step.done {
             report.batches_run = report.batches_run.saturating_add(1);
-            report.pages_freed = report.pages_freed.saturating_add(u64::from(step.pages_freed));
+            report.pages_freed = report
+                .pages_freed
+                .saturating_add(u64::from(step.pages_freed));
             report.busy_time = report.busy_time.saturating_add(step.elapsed);
         }
         if step.done {
@@ -197,7 +221,8 @@ mod tests {
     use crate::sqlite_space::sqlite_db_and_wal_bytes;
 
     #[test]
-    fn duty_cycled_vacuum_caps_lock_occupancy_at_25_percent_resolves_symlink_wal_and_tolerates_damage() {
+    fn duty_cycled_vacuum_caps_lock_occupancy_at_25_percent_resolves_symlink_wal_and_tolerates_damage()
+     {
         let dir = tempfile::tempdir().unwrap();
         let real_db = dir.path().join("real.sqlite");
         let mut conn = Connection::open(&real_db).unwrap();
@@ -209,7 +234,8 @@ mod tests {
         let blob = vec![0xABu8; 3600];
         let tx = conn.transaction().unwrap();
         for _ in 0..800 {
-            tx.execute("INSERT INTO payload (body) VALUES (?1)", [&blob]).unwrap();
+            tx.execute("INSERT INTO payload (body) VALUES (?1)", [&blob])
+                .unwrap();
         }
         tx.commit().unwrap();
         conn.execute("DELETE FROM payload", []).unwrap();
@@ -219,7 +245,10 @@ mod tests {
             let link_db = dir.path().join("symlink.sqlite");
             std::os::unix::fs::symlink(&real_db, &link_db).unwrap();
             let (db_bytes, wal_bytes) = sqlite_db_and_wal_bytes(&link_db).unwrap();
-            assert!(db_bytes > 0 && wal_bytes > 0, "symlink must resolve canonical -wal size");
+            assert!(
+                db_bytes > 0 && wal_bytes > 0,
+                "symlink must resolve canonical -wal size"
+            );
         }
 
         let mut sleeps = Vec::new();
@@ -234,7 +263,10 @@ mod tests {
             sleeps.push(d);
         })
         .unwrap();
-        assert!(report.batches_run >= 2 && report.pages_freed > 0, "{report:?}");
+        assert!(
+            report.batches_run >= 2 && report.pages_freed > 0,
+            "{report:?}"
+        );
         assert!(!sleeps.is_empty());
         assert_eq!(sleeps.iter().copied().sum::<Duration>(), report.rest_time);
         assert!(report.rest_time > Duration::ZERO);
