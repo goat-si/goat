@@ -48,6 +48,7 @@
   "agents.graph.legend": "サブエージェント（委任・ネイティブ）",
   "agents.graph.live": "ライブグラフ",
   "agents.graph.noSubs": "実行中のサブエージェントはいません",
+  "agents.graph.parentUnavailable": "親エージェントを確認できません",
   "agents.graph.root": "親スレッド",
   "agents.graph.stopDirect": "このスレッドのサブエージェントを停止",
   "agents.graph.subs": "サブエージェントのみ",

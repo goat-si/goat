@@ -371,6 +371,17 @@ impl FakeEngine {
         }
     }
 
+    /// Whether an idle stop of this thread's sessions would end what their commands left running
+    /// (default false).
+    pub fn set_ends_detached(&self, thread_id: &ThreadId, ends: bool) {
+        let mut shared = self.lock_shared();
+        if ends {
+            shared.ends_detached.insert(thread_id.clone());
+        } else {
+            shared.ends_detached.remove(thread_id);
+        }
+    }
+
     /// How often this thread's sessions answered is_resumable (one per host idle check).
     pub fn resumable_queries(&self, thread_id: &ThreadId) -> usize {
         let shared = self.lock_shared();
@@ -419,6 +430,11 @@ impl FakeEngine {
     /// How often sessions were asked for their own skills.
     pub fn native_skill_reads(&self) -> usize {
         self.lock_shared().native_skill_reads
+    }
+
+    /// The program a check starts first.
+    pub fn set_checked_program(&self, program: &std::path::Path) {
+        self.lock_shared().checked_program = Some(program.to_owned());
     }
 
     /// Make every probe take `delay`.

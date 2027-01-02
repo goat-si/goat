@@ -79,6 +79,9 @@ pub trait WatchBackend: Send {
 /// Makes the backend on the first watch, with the sink its events go to.
 pub type BackendFactory = Box<dyn Fn(Sink) -> io::Result<Box<dyn WatchBackend>> + Send + Sync>;
 
+use super::watch_poll::notify_err_to_io;
+pub use super::watch_poll::{DEGRADED_POLL_INTERVAL, PollBackend, is_watch_limit_error};
+
 /// The `notify` crate's recommended watcher for this platform.
 pub struct NotifyBackend(notify::RecommendedWatcher);
 
@@ -126,7 +129,7 @@ impl NotifyBackend {
                     sink(RawEvent::Overflow);
                 }
             })
-            .map_err(io::Error::other)?;
+            .map_err(notify_err_to_io)?;
             Ok(Box::new(NotifyBackend(watcher)) as Box<dyn WatchBackend>)
         })
     }
@@ -175,11 +178,11 @@ impl WatchBackend for NotifyBackend {
         }
         self.0
             .watch(dir, notify::RecursiveMode::NonRecursive)
-            .map_err(io::Error::other)
+            .map_err(notify_err_to_io)
     }
     fn unwatch(&mut self, dir: &Path) -> io::Result<()> {
         use notify::Watcher;
-        self.0.unwatch(dir).map_err(io::Error::other)
+        self.0.unwatch(dir).map_err(notify_err_to_io)
     }
 }
 
@@ -207,7 +210,11 @@ struct State {
 
 struct Backend {
     factory: BackendFactory,
+    poll_factory: BackendFactory,
     live: Option<Box<dyn WatchBackend>>,
+    /// True while the hub has degraded from native OS watches to bounded polling after an
+    /// `EMFILE`/`ENOSPC` watch-limit failure.
+    degraded_polling: bool,
     /// Folders the OS is watching now.
     actual: HashSet<PathBuf>,
     /// Their identity ([FolderId]) when registered, on Unix. An inotify watch follows the folder
@@ -310,17 +317,29 @@ fn dispatch(state: &Weak<Mutex<State>>, event: RawEvent) {
 
 impl WatchHub {
     pub fn new(factory: BackendFactory) -> Arc<Self> {
+        Self::new_with_fallback(factory, PollBackend::factory())
+    }
+
+    pub fn new_with_fallback(factory: BackendFactory, poll_factory: BackendFactory) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             state: Arc::new(Mutex::new(State::default())),
             backend: Mutex::new(Backend {
                 factory,
+                poll_factory,
                 live: None,
+                degraded_polling: false,
                 actual: HashSet::new(),
                 ids: HashMap::new(),
             }),
             next: AtomicU64::new(1),
         })
+    }
+
+    /// True while the hub is running on its degraded polling fallback after an `EMFILE`/`ENOSPC`
+    /// native watcher failure.
+    pub fn is_degraded_polling(&self) -> bool {
+        lock(&self.backend).degraded_polling
     }
 
     /// Registers lost folders again right away (on the re-arm worker, outside every lock), then
@@ -482,10 +501,32 @@ impl WatchHub {
                 if backend.live.is_none() {
                     let weak = Arc::downgrade(&self.state);
                     let sink: Sink = Arc::new(move |event| dispatch(&weak, event));
-                    match (backend.factory)(sink) {
+                    match (backend.factory)(sink.clone()) {
                         Ok(live) => {
                             backend.live = Some(live);
+                            backend.degraded_polling = false;
                             self.start_rearm_worker();
+                        }
+                        Err(e) if is_watch_limit_error(&e) => {
+                            tracing::warn!(
+                                error = %e,
+                                "files: OS watcher limit exhausted; degrading to bounded polling"
+                            );
+                            match (backend.poll_factory)(sink) {
+                                Ok(poll_live) => {
+                                    backend.live = Some(poll_live);
+                                    backend.degraded_polling = true;
+                                    self.start_rearm_worker();
+                                }
+                                Err(poll_err) => {
+                                    tracing::warn!(
+                                        error = %poll_err,
+                                        "files: degraded polling watcher failed to start"
+                                    );
+                                    failed.push(dir.clone());
+                                    continue;
+                                }
+                            }
                         }
                         Err(e) => {
                             tracing::warn!(error = %e, "files: cannot start the folder watcher");
@@ -500,6 +541,56 @@ impl WatchHub {
                         backend.actual.insert(dir.clone());
                         if let Some(id) = identity(dir) {
                             backend.ids.insert(dir.clone(), id);
+                        }
+                    }
+                    Some(Err(e)) if is_watch_limit_error(&e) && !backend.degraded_polling => {
+                        tracing::warn!(
+                            dir = %dir.display(),
+                            error = %e,
+                            "files: OS watch registration limit exhausted; degrading to bounded polling"
+                        );
+                        let weak = Arc::downgrade(&self.state);
+                        let sink: Sink = Arc::new(move |event| dispatch(&weak, event));
+                        match (backend.poll_factory)(sink) {
+                            Ok(mut poll_live) => {
+                                let existing: Vec<PathBuf> =
+                                    backend.actual.iter().cloned().collect();
+                                let mut migrated = HashSet::new();
+                                for prev in existing {
+                                    if poll_live.watch(&prev).is_ok() {
+                                        migrated.insert(prev);
+                                    } else {
+                                        backend.ids.remove(&prev);
+                                        lock(&self.state).lost.insert(prev.clone());
+                                        failed.push(prev);
+                                    }
+                                }
+                                let added_ok = poll_live.watch(dir).is_ok();
+                                backend.live = Some(poll_live);
+                                backend.degraded_polling = true;
+                                backend.actual = migrated;
+                                if added_ok {
+                                    backend.actual.insert(dir.clone());
+                                    if let Some(id) = identity(dir) {
+                                        backend.ids.insert(dir.clone(), id);
+                                    }
+                                } else {
+                                    if was_lost {
+                                        lock(&self.state).lost.insert(dir.clone());
+                                    }
+                                    failed.push(dir.clone());
+                                }
+                            }
+                            Err(poll_err) => {
+                                tracing::warn!(
+                                    error = %poll_err,
+                                    "files: degraded polling watcher failed to start"
+                                );
+                                if was_lost {
+                                    lock(&self.state).lost.insert(dir.clone());
+                                }
+                                failed.push(dir.clone());
+                            }
                         }
                     }
                     Some(Err(e)) => {
@@ -524,6 +615,7 @@ impl WatchHub {
         // wanted folder is missing the watcher and its re-arm worker stay to bring it back.
         if backend.actual.is_empty() && self.lost_wanted().is_empty() {
             backend.live = None;
+            backend.degraded_polling = false;
             lock(&self.state).rearm = None;
         }
         if changed

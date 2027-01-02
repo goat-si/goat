@@ -43,6 +43,11 @@ export function logDesktopStartup(input: {
       .then((m) => m.chromiumSandbox(log)?.start())
       .catch((error: unknown) => log(`linux sandbox: state unknown: ${String(error)}`));
   }
+  if (process.platform === "darwin") {
+    void import("./window/openSyllable.ts")
+      .then((m) => m.finishSyllableBeforeCommandKeys({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, log }))
+      .catch((error: unknown) => log(`command keys: not watched: ${String(error)}`));
+  }
   setDesktopAboutPanel(DISPLAY_NAME, versionLabel);
 }
 

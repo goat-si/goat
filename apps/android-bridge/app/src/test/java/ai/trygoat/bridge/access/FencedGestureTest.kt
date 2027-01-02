@@ -199,4 +199,21 @@ class FencedGestureTest {
         assertFalse(run.await())
         assertEquals(listOf("touch", "cancel", "saved", "told"), log)
     }
+
+    @Test
+    fun aMultiTouchGestureDispatchesBothStrokesAndCancelsTogetherOnPause() = runTest {
+        val second = Path().apply { moveTo(900f, 900f); lineTo(900f, 100f) }
+        val run = async(start = CoroutineStart.UNDISPATCHED) { touch.runMulti(path, second, 300, control.touchFence(0)) }
+        val gesture = sent.single().first
+        assertEquals(2, gesture.strokeCount)
+        sent.single().second!!.onCompleted(gesture)
+        assertTrue(run.await())
+        log.clear(); sent.clear()
+        val fence = control.touchFence(control.snapshot().generation)
+        val paused = async(start = CoroutineStart.UNDISPATCHED) { touch.runMulti(path, second, 3000, fence) }
+        control.pause(Origin.PERSON)
+        assertEquals(listOf("touch", "cancel"), log)
+        assertFalse(paused.await())
+        assertTrue(fence.isLost)
+    }
 }

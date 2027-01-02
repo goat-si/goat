@@ -22,7 +22,96 @@ use super::{
     ACTION_APPROVE, ACTION_APPROVE_SESSION, ACTION_DENY, ACTION_OPTION, BUTTON_TEXT_LIMIT,
     BUTTON_VALUE_LIMIT, MAX_BUTTONS, SECTION_TEXT_LIMIT,
 };
+use crate::slack::conversations::SlackPostedCard;
 use crate::slack_transport::SlackTransportError;
+
+/// Minimal non-sensitive status notice posted in a shared public or multi-user Slack channel
+/// when an execution/tool approval is routed to the authorized approver's DM.
+pub const SHARED_CHANNEL_APPROVAL_DM_NOTICE: &str = "Waiting for approver confirmation in DM.";
+
+/// Minimal non-sensitive fallback notice posted in a shared channel when no authorized Slack
+/// approver DM can be opened (fails closed without leaking command arguments, paths, or secrets).
+pub const SHARED_CHANNEL_APPROVAL_GOAT_NOTICE: &str =
+    "Approval required. Open GOAT to review and confirm.";
+
+/// A request card this host posted (until it is settled).
+#[derive(Debug, Clone)]
+pub struct Card {
+    pub channel_id: String,
+    pub ts: String,
+    pub text: String,
+    /// A question card's question (its buttons are this question's options).
+    pub question: Option<UserInputQuestion>,
+    /// Authorized Slack approver user ID when an execution approval card was routed to DM.
+    pub approver_user_id: Option<String>,
+    /// Originating shared channel holding the minimal "Waiting for approver confirmation in DM" notice.
+    pub notice_channel_id: Option<String>,
+    /// Message timestamp of the minimal shared-channel notice.
+    pub notice_ts: Option<String>,
+}
+
+impl From<SlackPostedCard> for Card {
+    fn from(card: SlackPostedCard) -> Self {
+        Self {
+            channel_id: card.channel_id,
+            ts: card.ts,
+            text: card.text,
+            question: card.question,
+            approver_user_id: card.approver_user_id,
+            notice_channel_id: card.notice_channel_id,
+            notice_ts: card.notice_ts,
+        }
+    }
+}
+
+impl From<&Card> for SlackPostedCard {
+    fn from(card: &Card) -> Self {
+        Self {
+            channel_id: card.channel_id.clone(),
+            ts: card.ts.clone(),
+            text: card.text.clone(),
+            question: card.question.clone(),
+            approver_user_id: card.approver_user_id.clone(),
+            notice_channel_id: card.notice_channel_id.clone(),
+            notice_ts: card.notice_ts.clone(),
+        }
+    }
+}
+
+/// True when `channel_id` is a shared public or multi-user Slack channel (not a 1:1 DM `D...`).
+pub fn is_shared_channel(channel_id: &str) -> bool {
+    !channel_id.is_empty() && !channel_id.starts_with('D')
+}
+
+/// True when an execution/tool approval triggered in `channel_id` must be delivered strictly to
+/// the authorized approver's DM instead of the shared channel.
+pub fn requires_approver_dm(request: &RequestOpened, channel_id: &str) -> bool {
+    request.kind == RequestKind::Approval && !is_goat_only(request) && is_shared_channel(channel_id)
+}
+
+/// Minimal non-sensitive status notice posted in the originating shared channel: zero raw command
+/// arguments, paths, secrets, or interactive buttons.
+pub fn shared_channel_approval_notice() -> (Value, String) {
+    let text = SHARED_CHANNEL_APPROVAL_DM_NOTICE.to_owned();
+    (json!([section(&text)]), text)
+}
+
+/// Minimal non-sensitive fallback notice posted when a shared-channel approval cannot open a DM
+/// with an authorized approver: fails closed with zero raw command details.
+pub fn shared_channel_approval_goat_notice() -> (Value, String) {
+    let text = SHARED_CHANNEL_APPROVAL_GOAT_NOTICE.to_owned();
+    (json!([section(&text)]), text)
+}
+
+/// Prefixes a DM-routed approval card with the originating shared channel reference so the
+/// approver knows which channel requested confirmation.
+pub fn with_origin_channel_header(text: &str, origin_channel_id: &str) -> String {
+    if let Some(rest) = text.strip_prefix("*Approval needed*\n") {
+        format!("*Approval needed* (from <#{origin_channel_id}>)\n{rest}")
+    } else {
+        format!("*Approval needed* (from <#{origin_channel_id}>)\n{text}")
+    }
+}
 
 /// A card that surely never reached Slack is tried again on its own while its request is open
 /// (and the bridge runs): 1 s doubling to at most a minute apart, or when Slack's retry-after says.
@@ -646,5 +735,41 @@ mod tests {
             &code_cell_req,
             Some(&session_allowed_item)
         ));
+    }
+
+    #[test]
+    fn shared_channel_approvals_require_approver_dm_and_emit_secret_free_notice() {
+        let make_req = |kind: &str, id: &str| -> RequestOpened {
+            serde_json::from_value(json!({
+                "requestId": id,
+                "runId": "run-1",
+                "itemId": null,
+                "kind": kind,
+                "summary": "rm -rf /srv/prod --token=secret_abc123",
+                "context": "/etc/secrets/key.pem",
+            }))
+            .unwrap()
+        };
+        let approval = make_req("approval", "req-exec-1");
+        assert!(requires_approver_dm(&approval, "C0123456789"));
+        assert!(requires_approver_dm(&approval, "G0123456789"));
+        assert!(!requires_approver_dm(&approval, "D0123456789"));
+        assert!(!requires_approver_dm(
+            &make_req("question", "req-q"),
+            "C0123456789"
+        ));
+        assert!(!requires_approver_dm(
+            &make_req("approval", "grant_control_9"),
+            "C0123456789"
+        ));
+
+        let (blocks, fallback) = shared_channel_approval_notice();
+        assert_eq!(fallback, SHARED_CHANNEL_APPROVAL_DM_NOTICE);
+        let rendered = blocks.to_string();
+        assert!(rendered.contains("Waiting for approver confirmation in DM"));
+        assert!(!rendered.contains("rm -rf"));
+        assert!(!rendered.contains("secret_abc123"));
+        assert!(!rendered.contains("/etc/secrets"));
+        assert!(!rendered.contains("actions"));
     }
 }

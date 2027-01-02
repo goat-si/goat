@@ -103,6 +103,7 @@ fn subscribe(ws: &mut Ws, sub: &str, after: Option<CardCursor>) {
             after,
             options: None,
             project_page: None,
+            event_log_id: None,
         },
     );
 }
@@ -175,6 +176,7 @@ fn boot_churn_resume_after_drop_and_overflow_and_reset_only_after_epoch() {
             include_inherited: None,
             fold_settled_turns: None,
             allow_replay_gap: None,
+            event_log_id: None,
         },
     );
     send(

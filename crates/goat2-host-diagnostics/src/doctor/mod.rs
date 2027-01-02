@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod data_dir;
 pub mod hook_footprint;
+pub mod hook_validation;
 pub mod prompt_audit;
 
 /// How a check ended, best to worst.

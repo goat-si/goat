@@ -37,11 +37,14 @@ goat2-host-service.workspace = true
 # The skills a session lists (goat2 doctor prompt-audit).
 goat2-host-skills.workspace = true
 goat2-host-store.workspace = true
+goat2-host-worktree.workspace = true
 goat2-thread-store.workspace = true
+goat2-usage.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

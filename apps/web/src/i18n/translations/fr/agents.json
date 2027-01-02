@@ -48,6 +48,7 @@
   "agents.graph.legend": "Sous-agent (délégué ou natif)",
   "agents.graph.live": "Graphe en direct",
   "agents.graph.noSubs": "Aucun sous-agent actif",
+  "agents.graph.parentUnavailable": "Agent parent indisponible",
   "agents.graph.root": "Coordinateur",
   "agents.graph.stopDirect": "Arrêter les sous-agents de ce fil",
   "agents.graph.subs": "Sous-agents seuls",

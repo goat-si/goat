@@ -12,10 +12,15 @@ use super::{
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
+    collections::{HashSet, VecDeque},
     future::{Future, Ready, ready},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
+
+/// Maximum cancelled JSON-RPC request IDs retained to prevent replaying cancelled in-flight
+/// tool calls after bridge session reconnect.
+const MAX_CANCELLED_IDS: usize = 4_096;
 
 #[derive(Default)]
 struct State {
@@ -25,6 +30,9 @@ struct State {
     init: Option<Value>,
     /// The client ends the session, so none is opened in its place.
     closed: bool,
+    /// Canonical JSON-encoded IDs of requests cancelled via `notifications/cancelled`.
+    cancelled_set: HashSet<String>,
+    cancelled_order: VecDeque<String>,
 }
 /// Authenticated session relay. v1 AcpMcpStdioBridge.ts:126-207.
 #[derive(Clone)]
@@ -48,6 +56,72 @@ impl HttpRelay {
     }
     fn tools(&self) -> MutexGuard<'_, ToolIndex> {
         self.tools.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// Record a `notifications/cancelled` request ID (preserving numeric vs string JSON typing)
+    /// so cancelled in-flight tool calls are NEVER replayed after bridge reconnect.
+    pub fn record_cancelled_request_id(&self, id: &Value) {
+        if id.is_null() {
+            return;
+        }
+        let key = id.to_string();
+        let mut state = self.state();
+        if state.cancelled_set.insert(key.clone()) {
+            state.cancelled_order.push_back(key);
+            while state.cancelled_order.len() > MAX_CANCELLED_IDS {
+                if let Some(oldest) = state.cancelled_order.pop_front() {
+                    state.cancelled_set.remove(&oldest);
+                }
+            }
+        }
+    }
+    /// True when `id` was previously recorded from `notifications/cancelled`.
+    pub fn is_request_cancelled(&self, id: &Value) -> bool {
+        !id.is_null() && self.state().cancelled_set.contains(&id.to_string())
+    }
+    fn record_cancelled_in_message(&self, message: &Value) {
+        for item in items(message) {
+            if item.get("id").is_none()
+                && item.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
+                && let Some(req_id) = item.pointer("/params/requestId")
+            {
+                self.record_cancelled_request_id(req_id);
+            }
+        }
+    }
+    /// Filter out any cancelled request IDs before replaying on a newly recovered session.
+    /// Returns `None` when every repeatable request in `message` was cancelled.
+    fn filter_replay_line(&self, message: &Value, line: &str) -> Option<String> {
+        let state = self.state();
+        if state.cancelled_set.is_empty() {
+            return Some(line.to_owned());
+        }
+        match message {
+            Value::Array(entries) => {
+                let kept: Vec<Value> = entries
+                    .iter()
+                    .filter(|entry| {
+                        entry
+                            .get("id")
+                            .filter(|id| !id.is_null())
+                            .is_none_or(|id| !state.cancelled_set.contains(&id.to_string()))
+                    })
+                    .cloned()
+                    .collect();
+                let filtered = Value::Array(kept);
+                session_recovery::may_repeat(&filtered).then(|| filtered.to_string())
+            }
+            single => {
+                if single
+                    .get("id")
+                    .filter(|id| !id.is_null())
+                    .is_some_and(|id| state.cancelled_set.contains(&id.to_string()))
+                {
+                    None
+                } else {
+                    Some(line.to_owned())
+                }
+            }
+        }
     }
     pub fn new(endpoint: impl Into<String>, authorization: impl Into<String>) -> Self {
         let timeouts = HttpTimeouts::from_env();
@@ -165,12 +239,14 @@ impl HttpRelay {
         Ok((response, session))
     }
     /// Opens a new session for the one the server ended, unless another call did, and sends line once more. None when
-    /// there is no new session: the first answer stands.
+    /// there is no new session or every request in `message` was cancelled: the first answer stands or cancellation wins.
     async fn repeat_in_new_session(
         &self,
+        message: &Value,
         line: &str,
         ended: &str,
     ) -> Option<Result<(reqwest::Response, Option<String>), BridgeError>> {
+        self.filter_replay_line(message, line)?;
         {
             let mut breaker = self.recovery.lock().await;
             if self.state().session.as_deref() == Some(ended) {
@@ -190,7 +266,10 @@ impl HttpRelay {
         if self.state().closed {
             return None;
         }
-        let again = self.post(line).await;
+        // Re-check after session recovery in case `notifications/cancelled` arrived while
+        // the recovery handshake was in flight.
+        let replay_line = self.filter_replay_line(message, line)?;
+        let again = self.post(&replay_line).await;
         if let Ok((response, _)) = &again {
             let mut breaker = self.recovery.lock().await;
             if response.status().as_u16() == 404 {
@@ -308,8 +387,60 @@ impl HttpRelay {
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
     {
-        let mut message: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+        let mut message: Value = serde_json::from_str(line).map_err(|err| {
+            BridgeError::new(
+                ErrorKind::Protocol,
+                format!("GOAT MCP bridge refused malformed JSON payload: {err}"),
+            )
+        })?;
         let mut open = requests_in(&message);
+        if let Err(err) = crate::tool_arg_repair::reject_duplicate_keys_in_json(line) {
+            if open.is_empty() {
+                return Err(BridgeError::new(ErrorKind::Protocol, err.to_string()));
+            }
+            for id in open {
+                emit(err.answer(id)).await?;
+            }
+            return Ok(());
+        }
+        self.record_cancelled_in_message(&message);
+        let has_tool_call = items(&message)
+            .iter()
+            .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
+        let mut modified = false;
+        let sanitize_result = {
+            let tools = self.tools();
+            if self.checks != Checks::Gateway {
+                let res = tools.sanitize_tool_call(&mut message);
+                let stripped = tools.strip_internal(&mut message);
+                res.map(|reports| (reports, stripped))
+            } else {
+                tools
+                    .sanitize_stringified_tool_calls(&mut message)
+                    .map(|reports| (reports, false))
+            }
+        };
+        match sanitize_result {
+            Ok((reports, stripped_internal)) => {
+                if stripped_internal || !reports.is_empty() {
+                    modified = true;
+                }
+                for report in &reports {
+                    for event in report.telemetry_events() {
+                        eprintln!("acp-mcp-bridge: {event}");
+                    }
+                }
+            }
+            Err(err) => {
+                if open.is_empty() {
+                    return Err(BridgeError::new(ErrorKind::Protocol, err.to_string()));
+                }
+                for id in open {
+                    emit(err.answer(id)).await?;
+                }
+                return Ok(());
+            }
+        }
         if let Some(refusal) = self.refusal(&message) {
             if open.is_empty() {
                 return Err(BridgeError::new(ErrorKind::Protocol, refusal.message()));
@@ -319,12 +450,10 @@ impl HttpRelay {
             }
             return Ok(());
         }
-        let (stripped, changes) = {
-            let tools = self.tools();
-            let stripped = self.checks != Checks::Gateway && tools.strip_internal(&mut message);
-            (stripped, tools.changes_something(&message))
-        };
-        let line = if stripped {
+        let changes = self.tools().changes_something(&message);
+        // Canonically re-serialize any modified or tools/call payload so upstream never sees raw
+        // uninspected bytes.
+        let line = if modified || has_tool_call {
             Cow::Owned(message.to_string())
         } else {
             Cow::Borrowed(line)
@@ -338,9 +467,23 @@ impl HttpRelay {
             // Everything was answered before the stream broke.
             Err(End::Source(_)) if expects_answers && open.is_empty() => return Ok(()),
             Err(End::Source(e)) => e,
+            // StreamableHTTP POST text/event-stream terminated without a resumption token ID
+            // before answering the request: fail immediately without retrying or resuming.
+            Ok(outcome) if !open.is_empty() && outcome.sse && !outcome.saw_sse_event_id => {
+                if changes {
+                    unknown_outcome(
+                        "StreamableHTTP text/event-stream terminated without a resumption token ID before answering the request",
+                    )
+                } else {
+                    BridgeError::new(
+                        ErrorKind::Transport,
+                        "StreamableHTTP text/event-stream terminated without a resumption token ID before answering the request.",
+                    )
+                }
+            }
             // The bridge does not take up an ended stream, so any request left open gets an error
             // instead of hanging the caller (unknown_outcome when the call may have changed state).
-            Ok(()) if !open.is_empty() => {
+            Ok(_) if !open.is_empty() => {
                 if changes {
                     unknown_outcome("The answer ended before the result")
                 } else {
@@ -350,7 +493,7 @@ impl HttpRelay {
                     )
                 }
             }
-            Ok(()) => return Ok(()),
+            Ok(_) => return Ok(()),
         };
         if !message.is_array() {
             return Err(failure);
@@ -381,7 +524,7 @@ impl HttpRelay {
         changes: bool,
         open: &mut Vec<Value>,
         emit: &mut F,
-    ) -> Result<(), End>
+    ) -> Result<ReadOutcome, End>
     where
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
@@ -400,9 +543,18 @@ impl HttpRelay {
         if response.status().as_u16() == 404
             && let Some(ended) = &session
             && session_recovery::may_repeat(message)
-            && let Some(again) = self.repeat_in_new_session(line, ended).await
         {
-            (response, session) = again.map_err(map_err)?;
+            if let Some(again) = self.repeat_in_new_session(message, line, ended).await {
+                // Drop any batch entries that were cancelled and filtered out of the replay so
+                // they are not falsely reported as `unknown_outcome`.
+                open.retain(|id| !self.is_request_cancelled(id));
+                (response, session) = again.map_err(map_err)?;
+            } else if open.iter().all(|id| self.is_request_cancelled(id)) && !open.is_empty() {
+                return Err(End::Source(BridgeError::new(
+                    ErrorKind::Protocol,
+                    "GOAT MCP request was cancelled and not replayed after session reconnect.",
+                )));
+            }
         }
         let method = message.get("method").and_then(Value::as_str);
         {
@@ -416,6 +568,8 @@ impl HttpRelay {
             if method == Some("initialize") && response.status().is_success() {
                 state.init = message.get("params").cloned();
                 state.closed = false;
+                state.cancelled_set.clear();
+                state.cancelled_order.clear();
             }
         }
         let status = response.status();
@@ -428,7 +582,7 @@ impl HttpRelay {
             return Err(End::Source(e));
         }
         if status.as_u16() == 202 || status.as_u16() == 204 {
-            return Ok(());
+            return Ok(ReadOutcome::default());
         }
         let first_page = message.pointer("/params/cursor").is_none_or(Value::is_null);
         let lists_tools = method == Some("tools/list");
@@ -464,7 +618,7 @@ impl HttpRelay {
         mut response: reqwest::Response,
         changes: bool,
         mut emit: F,
-    ) -> Result<(), End>
+    ) -> Result<ReadOutcome, End>
     where
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
@@ -479,6 +633,7 @@ impl HttpRelay {
             .unwrap_or("")
             .trim()
             .eq_ignore_ascii_case("text/event-stream");
+        let mut saw_sse_event_id = false;
         let mut bytes = Vec::new();
         let mut data = Vec::<String>::new();
         let mut event_size = 0usize;
@@ -523,6 +678,11 @@ impl HttpRelay {
                         }
                     } else if let Some(value) = line.strip_prefix("data:") {
                         data.push(value.trim_start().to_owned());
+                    } else if let Some(raw_id) = line.strip_prefix("id:") {
+                        let token = raw_id.strip_prefix(' ').unwrap_or(raw_id);
+                        if !token.is_empty() && !token.contains('\0') {
+                            saw_sse_event_id = true;
+                        }
                     }
                 } else {
                     bytes.push(byte);
@@ -541,6 +701,11 @@ impl HttpRelay {
                 let line = String::from_utf8_lossy(&bytes);
                 if let Some(value) = line.strip_prefix("data:") {
                     data.push(value.trim_start().to_owned());
+                } else if let Some(raw_id) = line.strip_prefix("id:") {
+                    let token = raw_id.strip_prefix(' ').unwrap_or(raw_id);
+                    if !token.is_empty() && !token.contains('\0') {
+                        saw_sse_event_id = true;
+                    }
                 }
             }
             if !data.is_empty() {
@@ -557,7 +722,10 @@ impl HttpRelay {
                 .map_err(|e| End::Source(BridgeError::new(ErrorKind::Transport, e.to_string())))?;
             emit(value).await.map_err(End::Consumer)?;
         }
-        Ok(())
+        Ok(ReadOutcome {
+            sse,
+            saw_sse_event_id,
+        })
     }
     fn observe(&self, value: &Value) {
         for entry in value
@@ -623,6 +791,13 @@ const GATEWAY_PATH: &str = "/mcp/gateway/";
 fn session_header(response: &reqwest::Response) -> Option<String> {
     let id = response.headers().get("mcp-session-id")?;
     id.to_str().ok().map(str::to_owned)
+}
+
+/// Framing summary returned by [`HttpRelay::read`].
+#[derive(Debug, Default, Clone, Copy)]
+struct ReadOutcome {
+    sse: bool,
+    saw_sse_event_id: bool,
 }
 
 /// Why an exchange ended early.
@@ -708,3 +883,7 @@ impl Drop for Closing<'_> {
 fn note_recovery(state: &str) {
     eprintln!("acp-mcp-bridge: {}", json!({"event": state, "status": 404}));
 }
+
+#[cfg(test)]
+#[path = "relay_tests.rs"]
+mod tests;

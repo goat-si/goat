@@ -47,7 +47,7 @@ pub(super) fn tab_call_action(method: TabMethod) -> Option<AgentCursorAction> {
 /// How clients know a tab by its cursor: they read any id they have no rule for as a desktop app. GOAT browser's ids have
 /// one, and `tab:` is the rule for the rest (packages/goat2-client/src/agentCursor.ts).
 fn cursor_target_id(tab_id: &str) -> String {
-    if tab_id.starts_with("chrome:") {
+    if tab_id.starts_with("chrome:") || tab_id.starts_with("aside:") {
         format!("tab:{tab_id}")
     } else {
         tab_id.to_owned()
@@ -502,6 +502,7 @@ mod cursor_meta_tests {
     #[test]
     fn a_tab_in_the_persons_chrome_is_named_as_a_tab_and_goat_browsers_keep_their_ids() {
         assert_eq!(cursor_target_id("chrome:work:7"), "tab:chrome:work:7");
+        assert_eq!(cursor_target_id("aside:22222222:7"), "tab:aside:22222222:7");
         let runtime_id = r#"["env","t1",null,"uuid"]"#;
         assert_eq!(cursor_target_id(runtime_id), runtime_id);
     }

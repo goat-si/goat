@@ -323,6 +323,32 @@ fn cooldowns_survive_a_restart_and_an_unreadable_file_is_kept_aside() {
     assert!(kept);
 }
 
+#[test]
+fn fresh_login_clears_blocked_and_rate_limit_cooldowns_immediately() {
+    let f = fixture();
+    f.limit("codex", "enforced_spend_limit_reached");
+    let before = f.providers.usage_epoch("codex");
+    assert!(clear_cooldowns_in(&mut f.providers.locked(), "codex"));
+    assert_eq!(f.providers.usage_epoch("codex"), before + 1);
+    assert_eq!(f.chosen().as_deref(), Some("codex"));
+
+    f.limit("work", "rateLimitExceeded retry after 2h");
+    let mut state = f.providers.locked();
+    state.probes.get_mut("work").unwrap().auth.status = ServerProviderAuthStatus::Unauthenticated;
+    let inst = state.instances[1].clone();
+    let fresh = signed_in("work@example.com").auth;
+    note_sign_in(&mut state, &inst, &fresh);
+    state.probes.get_mut("work").unwrap().auth = fresh;
+    let health = f.providers.health_in(
+        &state,
+        &HostSettings::default(),
+        &inst,
+        &state.probes["work"].auth,
+        None,
+    );
+    assert_eq!(health.status, S::Open);
+}
+
 fn text_json(text: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap()
 }

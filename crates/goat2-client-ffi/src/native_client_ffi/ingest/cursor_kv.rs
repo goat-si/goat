@@ -61,11 +61,7 @@ fn next_cursor_nonce(avoid: Option<u64>) -> u64 {
 }
 
 pub(super) fn system_now_i64() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_millis()).ok())
-        .unwrap_or(0)
+    crate::time_util::unix_now_ms_i64()
 }
 
 #[derive(Debug, Serialize, Deserialize)]

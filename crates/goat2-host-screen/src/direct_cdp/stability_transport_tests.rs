@@ -335,6 +335,8 @@ pub(super) fn attached_tab(ctx: Arc<Context>, session_id: &str) -> TabEntry {
         paint_state: Default::default(),
         changed: Arc::new(Notify::new()),
         load_fired: true,
+        external_nav_verified: true,
+        initial_requested_url: None,
     }
 }
 

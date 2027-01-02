@@ -90,10 +90,7 @@ async fn guest_headers(mut response: Response) -> Response {
 }
 
 async fn page() -> Response {
-    let nonce = rand::random::<[u8; 16]>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let nonce = goat2_host_kit::primitives::random_hex(16);
     let policy = format!(
         "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     );

@@ -8,6 +8,7 @@
 //! backslash-escape provenance so escaped dollars (`\$x\$`, `&amp; \$x\$`) are never misclassified
 //! as math while ordinary single-backslash LaTeX delimiters (`\(x\)`, `\[x\]`) are recognized.
 
+use goat2_client_core::utf16_len;
 use goat2_client_markdown::{RichText, RunKind, decode_html_entity};
 
 use super::types::{FfiMarkdownMathRange, FfiMarkdownSpan};
@@ -643,8 +644,4 @@ fn scan_text_slice(
         }
     }
     ops
-}
-
-fn utf16_len(s: &str) -> u64 {
-    s.encode_utf16().count() as u64
 }

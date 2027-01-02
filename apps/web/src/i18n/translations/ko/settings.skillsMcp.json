@@ -118,6 +118,8 @@
   "settings.skillsMcp.secretCountEnvOne": "환경 변수 시크릿 1개 저장됨",
   "settings.skillsMcp.secretCountHeaderMany": "헤더 시크릿 {count}개 저장됨",
   "settings.skillsMcp.secretCountHeaderOne": "헤더 시크릿 1개 저장됨",
+  "settings.skillsMcp.showPinnedInComposerDescription": "고정한 스킬 중 앞 3개를 입력창 하단에 칩으로 표시해요. 꺼도 / 메뉴 상단의 고정 목록은 유지돼요.",
+  "settings.skillsMcp.showPinnedInComposerTitle": "입력창에 고정한 스킬 표시",
   "settings.skillsMcp.skillsFolderPrefix": "SKILL.md가 들어 있는 스킬 폴더를 이 호스트의 스킬 폴더에 넣고 다시 스캔하세요. 메시지에서 호출:",
   "settings.skillsMcp.skillsFolderRescanHint": "폴더 경로를 보려면 다시 스캔하세요.",
   "settings.skillsMcp.skillsFolderTitle": "스킬 폴더"

@@ -112,7 +112,7 @@ for (const scheme of ["light", "dark"] as const) {
       const input = page.getByLabel("Message", { exact: true });
       await input.click();
       await page.keyboard.type("$");
-      const row = (name: string) => page.locator(`[data-composer-item-id="skill:global:${name}"], [data-composer-item-id$=":${name}"]`).first();
+      const row = (name: string) => page.locator(`[data-composer-trigger-row="skill:global:${name}"], [data-composer-trigger-row$=":${name}"]`).first();
       await expect(row("code-review")).toBeVisible();
       await row("code-review").hover();
       await row("code-review").locator("[data-skill-pin]").click();
@@ -127,8 +127,7 @@ for (const scheme of ["light", "dark"] as const) {
       const chip = page.locator('[data-pinned-skill="code-review"]');
       await chip.click();
       await expect(input.locator('[data-composer-skill-chip="true"]')).toHaveCount(1);
-      await chip.click();
-      await expect(input.locator('[data-composer-skill-chip="true"]')).toHaveCount(1);
+      await expect(chip).toHaveAttribute("aria-pressed", "true");
       await shot(page, "skill-pins-footer-" + scheme);
     });
 

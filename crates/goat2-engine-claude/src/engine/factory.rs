@@ -41,6 +41,9 @@ pub struct ClaudeEngineOptions {
         Arc<std::sync::RwLock<Option<Arc<dyn goat2_engine_api::InteractiveUiPolicy>>>>,
     /// Bounded default timeout for bridged `ui_request` prompts (clamped to `<= 120s`).
     pub ui_request_timeout: Duration,
+    /// Opt-in same-turn continuation using the `resumption-2026-10-08` beta header when a
+    /// streaming turn stops on `pause_turn`, server timeout, or `max_tokens`.
+    pub same_turn_resumption: bool,
     /// Test seam: called with the process generation and the raw line after a stdout line is
     /// received and before it is applied, so tests can hold a frame across a generation change.
     #[doc(hidden)]
@@ -76,6 +79,7 @@ impl Default for ClaudeEngineOptions {
             attachments_dir: None,
             interactive_ui_policy: Arc::new(std::sync::RwLock::new(None)),
             ui_request_timeout: ui_request::DEFAULT_UI_REQUEST_TIMEOUT,
+            same_turn_resumption: false,
             frame_hook: None,
             write_hook: None,
             auth_verify_base_url: None,
@@ -380,6 +384,11 @@ impl EngineFactory for ClaudeEngineFactory {
     /// and suppress `always_allow` caching for screen calls.
     fn screen_approval_identity(&self) -> bool {
         true
+    }
+
+    async fn checked_program(&self, target: &ProviderTarget) -> Option<std::path::PathBuf> {
+        let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        crate::probe::first_program(&launch)
     }
 
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {

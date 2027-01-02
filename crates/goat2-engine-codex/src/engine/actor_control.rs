@@ -740,6 +740,10 @@ impl Actor {
         settings: TurnSettings,
         reply: oneshot::Sender<Result<(), EngineError>>,
     ) {
+        if let Err(err) = runtime::validate_model_selection(&settings.model_selection) {
+            let _ = reply.send(Err(EngineError::NotAllowed(err.to_string())));
+            return;
+        }
         let next = ActiveTurnSettings::from_selection(&settings.model_selection);
         self.configured_settings = Some(next.clone());
         let old_mode = self.runtime_mode.clone();

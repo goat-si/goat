@@ -272,7 +272,7 @@ pub(crate) mod uds {
 
     #[cfg(unix)]
     async fn connect(node: &PenNode) -> std::io::Result<Sock> {
-        tokio::net::UnixStream::connect(node.socket_path()).await
+        goat2_engine_api::spawn_guard::unix_connect(node.socket_path()).await
     }
 
     /// Connects only to a socket file that admits this user alone (goat2-mesh refuses any other as PermissionDenied).

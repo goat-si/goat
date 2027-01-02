@@ -26,6 +26,9 @@ use super::git::{Git, GitOptions, complete};
 use super::handles::OpenHandles;
 use super::snapshot::{CaptureInput, Captured, SnapshotStore, verify};
 
+#[path = "removal_submodule.rs"]
+mod submodule;
+
 /// What a removal did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemovalOutcome {
@@ -207,21 +210,7 @@ async fn check_submodule_paths(git: &Git, worktree: &Path, paths: &[String]) -> 
         if !status.trim().is_empty() {
             return Err(format!("submodule {relative} has uncommitted changes"));
         }
-        let local_commits = read(
-            git,
-            &path,
-            &["rev-list", "--count", "HEAD", "--all", "--not", "--remotes"],
-        )
-        .await
-        .ok_or_else(|| format!("submodule {relative} commits could not be inspected"))?;
-        if local_commits
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .is_none_or(|count| count > 0)
-        {
-            return Err(format!("submodule {relative} has unpushed commits"));
-        }
+        submodule::check_unpushed_commits_and_tags(git, &path, relative).await?;
         let stash = read(
             git,
             &path,

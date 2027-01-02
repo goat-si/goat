@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio only a real scope shows what an idle stop ends and what it spares
 //! PERF-P1-07 on a real Linux machine: an agent child is adopted into a limited scope in the
 //! background, a session process joins it, and dropping the owning placement stops the scope,
 //! ending a process that still runs in it. A command that runs out of memory in its own scope dies
@@ -7,6 +8,10 @@
 #![cfg(target_os = "linux")]
 
 use goat2_engine_api::agent_memory_limit::{self, LimitState, MemoryLimit};
+use goat2_engine_api::{
+    EngineError, EngineInput, EngineSession, RequestAnswer, SteerResult, TurnSettings,
+    TurnStartResult,
+};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -127,6 +132,105 @@ async fn agent_scope_applies_joins_and_stops_with_its_owner() {
         .await
         .unwrap();
     assert!(after.confined >= status.confined + 2, "{after:?}");
+}
+
+/// The session of an agent, which names its process as every engine does.
+struct Session(u32);
+
+#[async_trait::async_trait]
+impl EngineSession for Session {
+    async fn start_turn(&self, _: Vec<EngineInput>, _: &TurnSettings) -> TurnStartResult {
+        unreachable!()
+    }
+    async fn steer(&self, _: &str, _: Vec<EngineInput>) -> SteerResult {
+        unreachable!()
+    }
+    async fn interrupt(&self, _: &str) -> Result<(), EngineError> {
+        unreachable!()
+    }
+    async fn answer_request(&self, _: &str, _: RequestAnswer) -> Result<(), EngineError> {
+        unreachable!()
+    }
+    async fn shutdown(&self) {}
+    fn process_group_id(&self) -> Option<i32> {
+        i32::try_from(self.0).ok()
+    }
+}
+
+/// goat-si/goat#8154: an agent is stopped because it is idle. What one of its commands left running on its own goes
+/// on, with a limit as before. What still descends from the agent ends with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_stop_spares_only_what_left_the_agents_tree() {
+    let status = tokio::task::spawn_blocking(agent_memory_limit::status)
+        .await
+        .unwrap();
+    require_scopes(&status);
+    if status.state != LimitState::Available {
+        return;
+    }
+    // The second command's shell has ended when the agent names what it left running.
+    let script = r#"read go
+setsid sleep 60 >/dev/null & child=$!
+left=$(setsid sh -c 'sleep 60 >/dev/null & echo $$ $!; exec >/dev/null; wait' &)
+echo $child $left
+wait"#;
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut agent =
+        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).expect("sh starts");
+    let id = agent.id();
+    let owner = agent_memory_limit::place(id, &MemoryLimit::Own);
+    let scope = owner.wait().await.expect("the agent's scope");
+    agent.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let stdout = agent.stdout.take().unwrap();
+    let line = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).map(|_| line)
+    });
+    let Ok(line) = tokio::time::timeout(Duration::from_secs(30), line).await else {
+        // Ends the shell, so its open output does not hold up the runtime.
+        drop(owner);
+        panic!("the agent's commands did not start in time");
+    };
+    let line = line.unwrap().unwrap();
+    let pids: Vec<u32> = (line.split_whitespace())
+        .map(|pid| pid.parse().unwrap())
+        .collect();
+    let [child, left, its_child] = pids[..] else {
+        panic!("{line:?}");
+    };
+    let path = cgroup(id);
+    for pid in [child, left, its_child] {
+        assert_eq!(cgroup(pid), path);
+    }
+
+    let kept = Session(id).keep_detached().await.unwrap();
+    let kept = kept.expect("a scope of its own");
+    assert_ne!(kept, scope);
+    let own = cgroup(left);
+    assert!(own.ends_with(kept.unit()), "{own}");
+    assert_eq!(
+        (cgroup(its_child), cgroup(child)),
+        (own.clone(), path.clone())
+    );
+    let limit = |path: &str| std::fs::read_to_string(format!("/sys/fs/cgroup{path}/memory.max"));
+    assert_eq!(limit(&own).unwrap(), limit(&path).unwrap());
+
+    let exists = |path: String| std::path::Path::new(&path).exists();
+    drop(owner);
+    assert!(eventually(|| agent.try_wait().unwrap().is_some()));
+    assert!(eventually(|| !exists(format!("/proc/{child}"))));
+    assert!(eventually(|| !exists(format!("/sys/fs/cgroup{path}"))));
+    assert!(exists(format!("/proc/{left}")) && exists(format!("/proc/{its_child}")));
+    // Nobody stops that scope. It goes when the last of them ends.
+    let kill = goat2_engine_api::spawn_guard::GroupSignal::Kill;
+    assert!(goat2_engine_api::spawn_guard::signal_group(left, kill));
+    assert!(eventually(|| !exists(format!("/sys/fs/cgroup{own}"))));
 }
 
 const RUNAWAY_TEST: &str = "a_runaway_command_is_killed_without_its_agent_or_siblings";

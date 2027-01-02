@@ -14,6 +14,8 @@ Newest at the bottom.
   load keep v1/Paper colours (online `#34C759`, heat orange/red, red alerts); "Needs you" stays `#0169CC` there too. App needs-you dots now use `#0169CC` (`apps/web/src/face/BotFaceV1.tsx`,
   `apps/web/src/paper/parts/`). Needs sign-in / Needs repair dots are `#D83A3A` (`ModelChip.tsx`,
   decision 2026-11-29).
+  **Superseded in part (2026-12-24, 2026-12-25):** unread is the blue dot, needs you and needs sign-in are the amber dot;
+  see those entries below.
 - **Execution.** The record is structured events: Codex app-server, Claude Agent SDK, ACP for the
   rest. Bots and threads render the same orchestration v2 view. A terminal is a per-pane lens and a
   hand-off ("open this session in the TUI" = `codex resume` / `claude --resume`), never a second
@@ -31,6 +33,7 @@ Newest at the bottom.
   gets a time budget and CI reports when a change exceeds it (number to be set).
 - **macOS top bar.** Keep the code value, 52px (`MACOS_WORKSPACE_TOPBAR_HEIGHT`). It does not look
   tall in the real app; Paper boards are what looked large, so Paper follows a capture of the app.
+  **Superseded (2026-11-28):** see "Top bar 40px" below.
 - **Mobile account button.** Top-left account button stays in the same place on every top-level
   tab (Bots, Threads, Inbox, Library). Inside a pushed screen (bot chat, thread, panes) that spot is
   Back.
@@ -67,6 +70,7 @@ Newest at the bottom.
   so host code uses Node 24 APIs only. Rust only for herdr-core and the computer-use helper; a host
   piece moves to Rust only if the stall recorder shows repeated >100 ms stalls from it that
   `worker_threads` does not fix.
+  **Superseded (2026-11-28):** see "Host is Rust from the start" below.
 - **Part 1 thread structure.** Decided 2026-11-28; see the PRD Part 1 chapter
   (PRD `part1`): per-thread folder with `goat.jsonl` as the
   only source, card index rebuilt from folders, one Codex process per thread, caps 4 runs / 2 starts
@@ -100,6 +104,7 @@ Newest at the bottom.
   chosen provider; clicking it shows sign-in in place (`Sign in` opens the P2 flow, `Open Providers`). The bot model
   field (P5) is a model field plus a separate effort field. Page colour: every "Needs sign-in" dot on the Providers
   boards is the same red as "Needs repair" (`#D83A3A`), no longer blue.
+  **Superseded (2026-11-30, 2026-12-25):** one panel, see "Composer model picker v2"; needs sign-in is the amber dot.
 - **Needs-you requests dock at the composer** (owner, 2026-11-29). Decisions, approvals, questions and sign-in/secret requests from bots and threads show directly above the composer until answered, expired or withdrawn, as GOAT v1 does (`ComposerPendingApprovalPanel`, `ComposerPendingApprovalActions`, `ComposerPendingUserInputPanel`, `ApprovalDockBanners`); the transcript keeps one quiet line. Three or more collapse to one row. Paper: bot home family + `2TLS-3`.
 - **One GOAT server per machine; stopping it ends only that machine's work** (owner, 2026-11-29; corrects the
   meaning of "quitting the app ends the work"). Work running on another machine's GOAT server never stops because
@@ -142,6 +147,8 @@ Newest at the bottom.
   Antigravity) and ACP registry agents (their own yolo / bypass / auto-approve mode, chosen from the modes the agent
   reports; if none exists, the closest one plus a visible note). A mode a person lowers stays on that thread.
   Unchanged cap: an unlinked person's ceiling (Part 8) stays `approval-required`.
+  **Superseded in part (2026-12-27):** Cursor and Gemini CLI support ended (#7610, `a59551ce55e`, 2026-12-28), so neither starts a run.
+  The `full-access` default is unchanged.
 - **Pen 2: GOAT 2's own copy of Pen** (owner, 2026-11-29). The GOAT v1 Pen node, relay and contract (Go) move into
   `pen/` on this branch and become GOAT 2 only: no compatibility with or migration from GOAT v1 meshes (the owner is the
   only Pen user). Separate identity dir (`~/.goat2/pen`), OS service name, relay hosts and protocol name, so it can run
@@ -149,10 +156,13 @@ Newest at the bottom.
   `watch.snapshot`). No separate `goat-si/pen` repo; GOAT 2 lanes still never touch `dev`. Login, billing, push, the
   public gateway and GOAT VM management live in a private `goat-si/goat-cloud`; GOAT VM uses one `VmProvider` shape,
   Boat first (GOAT-held key, lifting v1 `BoatClient`). Plan: PRD `part4/plan`.
+  **Superseded in part (2026-12-28):** Pen 2 is Rust (`crates/goat2-pen-*`); the Go node was removed (#7588, `ef29b6b0de2`).
+  `pen/` keeps the protocol, conformance vectors, installers and scripts.
 - **Assistant answers keep single line breaks** (owner, 2026-11-30): deliberate GOAT 2 difference from v1, which renders
   soft breaks as spaces except in "★ Insight" blocks (`packages/shared/src/markdownPipeline.ts:770`); GOAT 2 passes
   `lineBreaks` for every assistant answer, so "one item per line" output shows one item per line. Code blocks, tables and
   lists are unchanged.
+  **Superseded in part (2027-01-02):** the bot chat keeps them only in "★ Insight" blocks, see "Docs follow the code".
 - **Assistant answers keep single tildes literal** (owner, 2026-11-30): deliberate GOAT 2 difference from v1, whose
   assistant markdown uses remark-gfm defaults (`packages/shared/src/markdownPipeline.ts:273/:289`), so '1만~2만 줄' struck
   the text between two tildes. GOAT 2's assistant lists set `singleTilde: false` like v1's user list; `~~double~~` still
@@ -227,10 +237,13 @@ Newest at the bottom.
 ## 2026-12-06
 
 - **Root `DESIGN.md` is the canonical UI SSOT (supersedes `docs/DESIGN.md` Paper draft).** Phase 1 Desktop/Web standardizes on **Recessed Precision / Layered Neutral**: pure carbon Light (`#F5F5F5 -> #FAFAFA -> #FFFFFF`, code well `#F7F7F8`, bottom merge `#FAFAFA`) and OLED deep black Dark (`#0B0B0C -> #070708 -> #020203`, code well `#0A0A0B`, composer `#0E0E10` + `--composer-float`, bottom merge `#020203`), dual `14px` left-arc seams (`border-top` + `border-left` only) on both Sidebar and Main Well, unified `96px` 3-pane bottom merge fade with `z-index: 30` crisp bottom controls, intact `KEYCAP-DEPTH-01`, `14px` default interface font size (`>= 12px` floor), pure monochrome ink primaries (`FE-COLOR-RESTRAINT-01`), unified `1.75px` monochrome UI SVGs + `@goat2/provider-icons` + `@goat2/bot-face` (zero 2-letter uppercase monograms), and `NEW-CHAT-MODEL-01` last-used model pre-selection.
+  **Superseded in part (2026-12-17):** the surface colours and the `96px` merge fade; see the 2026-12-17 entry.
 - **Topbar layout freeze & bell removal.** The `40px` topbar keeps `[● ● ●][◧][<][>]` fixed beside macOS traffic lights, right-aligns `[GOAT logo SVG]` flush to the sidebar edge (removing `GOAT` text and the topbar notification bell), separates the `13px` Main Well breadcrumb without a vertical divider line (tracking sidebar width 1:1), and freezes the right 4-chip order (`[Side chat] [Thread details] [Terminal] [Right panel]`).
 - **Unified Settings IA (4 groups · 10 pages + `Fleet & Devices ↗`) & strict `720px` single-column layout.** Compresses 7 groups / 24 pages into 4 groups · 10 pages (`App`: `General`, `Appearance`, `Account`; `Agents`: `Providers`, `Bots & Channels`, `Skills & MCP`; `Workspace`: `Projects & Git`, `Memory & Storage`; `System`: `Computer Use`, `Security & System` + `Fleet & Devices ↗` jumping to the unified `Fleet` control center) with zero setting loss and permanent redirects for all legacy routes. Every Settings page renders in a `max-width: 720px` single-column vertical stack inside `<SettingsPageShell>` with `>` inner drill-down sub-settings (no horizontal 2-column splits inside Settings), universal `<- Back to [prev] (Esc)` return to `ui.returnContext`, and `?scopeMachine=` preservation across every cross-link.
 - **Live WYSIWYG Memory canvas.** `Memory & Storage` pairs a left folder-accordion file tree (`episodic / work / entities / playbooks / user / reference / routines` + root `MEMORY.md / USER.md / TAXONOMY.md`) with an open editorial TipTap 3 (`@tiptap/starter-kit`) Live WYSIWYG canvas (`Overview` + single `Edit`/`Done` pill), removing developer `B/I/</>/H2` formatting toolbars and `WYSIWYG | Markdown` mode toggles.
 - **Zero-lag hover, rendering stability & Phase 2 Mobile deferral.** List/rail/toolbar hover is 100% pure CSS `:hover` (`0ms` enter / `90ms` leave; zero `onMouseMove` React state) with a `55ms` intent delay on the sidebar seam (split dividers and pane rails answer at `0ms` since 2026-12-24, [DESIGN.md](../DESIGN.md) §8.2). Live streaming enforces `RENDER-STABILITY-01/02` (stable markdown block keys across stream completion, no `opacity: 0` code-block replay, `min-h-[28px]` Thinking slot, 2-frame pin-to-end + `300ms` load-older guard on bot send). `apps/mobile` is intentionally untouched in Phase 1 and adopts the same tokens/IA in Phase 2 with `GOAT Dev iPhone` before/after simulator captures.
+  **Superseded in part (2026-12-23):** the React Native app was removed (#7118, `0f120b43f23`); the phone apps are native,
+  `apps/mobile-ios` and `apps/mobile-android`.
 ## 2026-12-07
 
 - **Pen connections on this network are off until the person turns them on** (owner, 2026-12-07, lane R; plan
@@ -257,21 +270,23 @@ Newest at the bottom.
 ## 2026-12-09
 
 - **Remote live access is allowed by default; a person opts out per surface** (owner, 2026-12-09; devlog
-  [2026-12-09-live-access-opt-out-s1-s2-s10](design/devlog/2026-12-09-live-access-opt-out-s1-s2-s10.md)).
+  [2026-12-09-live-access-opt-out-s1-s2-s10](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-09-live-access-opt-out-s1-s2-s10.md)).
   `HostSettings.remoteLiveAccess` sets devices, desktop and browser to `off`, `view` or `control` each, default
   `control` for trusted full peers and paired phones. It is a person's setting: agents never change it (a person on
   another machine with settings trust may). The owner host enforces it on every remote live path and advertises
   `live_access/1` once it does; lowering a surface ends remote previews, takeovers and queued or in-flight input there
   at once. Lockscreen and secure-screen withholding, sensitive-app blocking, emergency stop and peer trust are unchanged.
+  **Superseded in part (2026-12-29, 2026-12-31):** agents may change it, as the entries of those dates say.
 - **Computer use stays on by default, servers included; only a person turns it on** (owner, 2026-12-09, #4146).
   Agents may turn `computerUseEnabled` off through the agent surface but never on (`setting_person_only_enable`), on
   this machine or another. OS grants, per-app admission, auditing, privacy and stop controls are unchanged. The owner
   cannot tell an agent's settings write relayed by another GOAT 2 host from a person's, so an older sending host is not
   held to this.
+  **Superseded in part (2026-12-29, 2026-12-31):** agents may turn it on, as the entries of those dates say.
 
 ## 2026-12-17
 
-- **Recessed Precision Phase 01–02 token canon supersedes the 2026-12-06 OLED deep-black & 96px merge-fade baseline** (owner, 2026-12-17; [DESIGN.md](../DESIGN.md), [Phase 01 devlog](design/devlog/2026-12-17-recessed-precision-phase01-canon-and-baseline.md), [Phase 02 devlog](design/devlog/2026-12-17-recessed-precision-phase02-tokens-and-palettes.md)).
+- **Recessed Precision Phase 01–02 token canon supersedes the 2026-12-06 OLED deep-black & 96px merge-fade baseline** (owner, 2026-12-17; [DESIGN.md](../DESIGN.md), [Phase 01 devlog](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-17-recessed-precision-phase01-canon-and-baseline.md), [Phase 02 devlog](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-17-recessed-precision-phase02-tokens-and-palettes.md)).
   Desktop/Web standardizes on Recessed Precision neutral surfaces: Light Shell `#F1F2F4` -> Sidebar `#F6F6F8` -> Canvas `#FBFCFD` (Code Well `#F5F6F8`, Surface `#EFF1F5`, Composer `#FDFDFE`, 100% Opaque Overlay `#FFFFFF`, Ink `#15171B`/`#363E49`/`#555E6B`) and Dark Shell `#0B0B0D` -> Sidebar `#101013` -> Canvas `#16171A` (Recessed Code Well `#101114`, Surface `#24262C`, Composer `#2B2E35`, 100% Opaque Overlay `#363940`, Ink `#F1F2F5`/`#BCC2CF`/`#9BA3B3`), flush-dock `0px` margin with left-only `14px` seams and zero `96px` bottom merge-fade overlay, optical `0.5px` retina hairline tokens (`@media (resolution >= 1.5x)`), Korean sans fallbacks without bold-only `@font-face` hijacking, and zero `<feTurbulence>` paper grain. Web/desktop palettes live in `@goat2/client/theme-palettes` (the separate web copy was removed on 2026-12-27, once both were equal). `DEFAULT_INTERFACE_FONT_SIZE` stays `16` until Phases 16–17 clear sub-`12px` `rem`-scaled utilities under `INV-07`.
 
 ## 2026-12-24
@@ -290,18 +305,19 @@ Newest at the bottom.
 ## 2026-12-29
 
 - **An agent may propose turning computer use on and changing remote live access; a person's signed approval applies it**
-  (owner, 2026-12-29; devlog [2026-12-29-ucp-p1-human-approval-lease](design/devlog/2026-12-29-ucp-p1-human-approval-lease.md)).
+  (owner, 2026-12-29; devlog [2026-12-29-ucp-p1-human-approval-lease](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-29-ucp-p1-human-approval-lease.md)).
   This amends both 2026-12-09 entries, which kept agents away from these settings. On an agent's proposal,
   `computerUseEnabled` turns on and `HostSettings.remoteLiveAccess` changes only under a `human_approval/1` approval of class
   R2 (turning computer use off stays open to agents): the
   target machine signs the offer, the person answers with one click in GOAT, and the target verifies both. A request whose
   origin is unknown counts as an agent's. `control.run` is that path. Everywhere else the refusals of 2026-12-09
   (`setting_person_only_enable` among them) stay in force.
+  **Superseded in part (2026-12-31):** in full access `control.*` and `environment.settings_update` run directly; see below.
 - **Biometric hardware key-store binding (`biometry_current_set`) is permanently retired** (owner, 2026-12-29).
   Face ID / Touch ID biometric key-store binding is NOT required for phone remote approvals (R2–R4). Explicit in-app
   confirmation on the unlocked paired device (`UvMethod::InAppConfirmation`) is sufficient user presence.
 - **One click in GOAT approves a change to GOAT** (owner, 2026-12-29; devlog
-  [2026-12-29-ucp-p1-live-approval-wireup](design/devlog/2026-12-29-ucp-p1-live-approval-wireup.md)). `in_app_confirmation`
+  [2026-12-29-ucp-p1-live-approval-wireup](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-29-ucp-p1-live-approval-wireup.md)). `in_app_confirmation`
   is the user presence of `human_approval/1`: a click in the app of the machine itself, or on a paired phone its owner
   trusts. Face ID, fingerprints and a system password are never asked for. Typed words, a messenger's buttons and other
   machines do not answer such a card.
@@ -329,7 +345,7 @@ Newest at the bottom.
   a new invite once in the tool answer. Receipts, logs, errors and status never keep it. The rule for agents is in
   [AGENTS.md](../AGENTS.md#control-authority-and-approvals-owner-2026-12-31).
 - **Face ID / Touch ID biometric prompts and `biometry_current_set` hardware binding are permanently retired**
-  (owner, 2026-12-29; devlog [2026-12-29-ucp-r4-guided-pairing-popup](design/devlog/2026-12-29-ucp-r4-guided-pairing-popup.md)).
+  (owner, 2026-12-29; devlog [2026-12-29-ucp-r4-guided-pairing-popup](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-29-ucp-r4-guided-pairing-popup.md)).
   For `human_approval/1` (including R4 single-use VM/device pairing popups), an explicit 1-click in-app confirmation by the
   human on desktop or a paired phone (`UvMethod::InAppConfirmation`, wire value `"in_app_confirmation"`, displaying exact
   target machine name, node/key fingerprint or 6-digit SAS code, and action summary) counts as valid user presence. No Face
@@ -351,3 +367,14 @@ Newest at the bottom.
   - The run that makes an invite or a client token gets it once, in the answer of `control.run`. GOAT writes it to no
     receipt.
   - A secret for another machine still travels sealed or not at all, so a step that carries one takes no host.
+
+## 2027-01-02
+
+- **Docs follow the code where the two disagreed** (owner, 2027-01-02).
+  - **Pen 2 limits:** `pen/protocol/CONTRACT.md` takes the values of the shipped node and relay, for example 512 active
+    sessions per node and 1024 sockets per source on the relay.
+  - **Single line breaks:** the thread view keeps them in every assistant answer. Answers in the bot chat and the worker
+    panel (`apps/web/src/BotMarkdown.tsx`) keep them only in a "★ Insight" block, as GOAT 1 does. See
+    docs/parity/answer-line-breaks.md.
+  - **GOAT Apps:** installing an app turns on its access for the owner's agents and bots together, as one switch. Network
+    and access from outside GOAT stay off until the person turns them on (`GoatAppPermissions::granted_at_install`).

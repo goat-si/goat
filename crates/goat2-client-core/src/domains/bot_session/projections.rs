@@ -8,6 +8,7 @@ use crate::domains::bot_session::types::{
     BotChatTabRecord, BotChatTabsProjection, BotProfileRecord, BotRoutineProjection,
     BotSessionDomainError, RoutineRunOrigin, RoutineRunRecord, RoutineRunTone, RoutineScheduleKind,
 };
+use crate::text_util::non_empty_json_string as non_empty_str;
 
 /// Strips host-scoped (`env::thread`) and remote (`remote:<node>:<thread>`) prefixes to return
 /// the raw thread identifier.
@@ -269,13 +270,6 @@ pub fn run_status_presentation(
         _ => ("Outcome unavailable", RoutineRunTone::Outline),
     };
     (normalized, label, tone)
-}
-
-fn non_empty_str(val: Option<&Value>) -> Option<String> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 fn decode_run_origin(raw: Option<&str>) -> Option<RoutineRunOrigin> {

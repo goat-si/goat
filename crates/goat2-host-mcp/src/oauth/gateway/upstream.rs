@@ -100,6 +100,7 @@ impl<'a> Upstream<'a> {
             }
         };
         let server = server_label(&self.grant.server);
+        let req_url = req.url().clone();
         let response = if self.is_sse_stream_open() {
             let deadline = self.broker.sse_connect_deadline();
             match tokio::time::timeout(deadline, client.execute(req)).await {
@@ -116,6 +117,7 @@ impl<'a> Upstream<'a> {
             client.execute(req).await
         };
         response.map_err(|error| {
+            let _ = goat2_host_kit::outbound::observe_reqwest_error(&req_url, &error, None);
             if let Some(lost) = self.lost.filter(|_| may_have_arrived(&error)) {
                 return lost.response();
             }
@@ -131,6 +133,21 @@ impl<'a> Upstream<'a> {
     /// could raise before it leaves the host surfaces here, before any receipt is spent.
     pub(super) async fn prepare(&self, authorization: Option<&str>) -> Result<Prepared, Response> {
         let server = server_label(&self.grant.server);
+        if self.grant.has_forbidden_header
+            || self
+                .grant
+                .headers
+                .keys()
+                .any(|name| goat2_contracts::is_forbidden_mcp_http_header(name))
+        {
+            return Err(refusal(
+                StatusCode::FORBIDDEN,
+                "mcp_gateway_forbidden_header",
+                format!(
+                    "The MCP server '{server}' configures a forbidden HTTP header and cannot be contacted."
+                ),
+            ));
+        }
         let has_placeholder =
             goat2_contracts::contains_unresolved_secret_placeholder(&self.grant.upstream_url)
                 || self
@@ -159,6 +176,17 @@ impl<'a> Upstream<'a> {
                 .prepare_declarative(connector, token, self.method, self.body)
                 .await
                 .map(Prepared::Declarative);
+        }
+        if !self.body.is_empty() {
+            let surface = format!("mcp:{}", self.grant.server);
+            let canonical = goat2_host_secrets::canonical_jsonrpc_egress_payload(self.body);
+            goat2_host_secrets::scan_outbound_egress_with_receipt_key(
+                &surface,
+                &self.grant.thread_id,
+                self.body,
+                &canonical,
+            )
+            .map_err(|hold| refusal(StatusCode::FORBIDDEN, hold.code, hold.confirmation_prompt))?;
         }
         let unsafe_upstream = || {
             refusal(

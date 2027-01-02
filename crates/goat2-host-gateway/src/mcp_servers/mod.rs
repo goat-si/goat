@@ -33,8 +33,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use goat2_contracts::{
     EngineDriver, McpSecretInput, McpSecretSlot, McpSecretSource, McpServerConfig, McpServerInput,
     RESERVED_MCP_SERVER_NAME_ERROR, SECRET_REDACTED, has_control_or_outer_whitespace,
-    is_loopback_hostname, is_valid_env_key, is_valid_header_name, url_has_raw_userinfo_at,
-    validate_mcp_server_name,
+    is_forbidden_mcp_http_header, is_loopback_hostname, is_valid_env_key, is_valid_header_name,
+    url_has_raw_userinfo_at, validate_mcp_server_name,
 };
 use goat2_engine_api::ResolvedExternalMcpServer;
 use goat2_host_kit::primitives::{now_ms_i64, sha256_hex};
@@ -350,6 +350,11 @@ pub fn validate_server_input(name: &str, input: &McpServerInput) -> Result<(), S
                 if !is_valid_header_name(key) {
                     return Err(redact::redact_diagnostic(&format!(
                         "Invalid HTTP header name '{key}'. Use 1 to 64 letters, numbers, or hyphens."
+                    )));
+                }
+                if is_forbidden_mcp_http_header(key) {
+                    return Err(redact::redact_diagnostic(&format!(
+                        "HTTP header '{key}' is forbidden for MCP servers (framing, hop-by-hop, proxy, and MCP protocol headers are managed by GOAT)."
                     )));
                 }
                 if let McpSecretInput::Value { value } = value

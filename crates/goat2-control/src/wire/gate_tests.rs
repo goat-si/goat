@@ -958,3 +958,25 @@ async fn a_silent_voter_backs_off_exponentially_past_leaderless_ms_and_resets_on
     rig.transport.retry_now(PEER);
     assert!(rig.dials_next(1).await, "retry_now must reset voter wait");
 }
+
+#[tokio::test(start_paused = true)]
+async fn unchanged_role_set_peers_preserves_backoff_and_raft_config_bounds_log() {
+    let cfg = ControlTimings::direct().config();
+    assert_eq!(
+        cfg.snapshot_policy,
+        openraft::SnapshotPolicy::LogsSinceLast(500)
+    );
+    assert_eq!(
+        (cfg.max_in_snapshot_log_to_keep, cfg.purge_batch_size),
+        (128, 128)
+    );
+    let rig = rig();
+    rig.transport.set_peers(&voter());
+    let _ = rig.silence(1, Duration::from_secs(20)).await;
+    assert!(!rig.dials_next(1).await);
+    rig.transport.set_peers(&voter());
+    assert!(
+        !rig.dials_next(1).await,
+        "unchanged role must preserve backoff"
+    );
+}

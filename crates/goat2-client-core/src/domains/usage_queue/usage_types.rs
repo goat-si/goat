@@ -279,14 +279,10 @@ pub struct UsageLimitAccount {
     pub zero_spend_cap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at_epoch_ms: Option<i64>,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::text_util::default_true")]
     pub aggregated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent_hex: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl UsageLimitAccount {
@@ -305,9 +301,9 @@ impl UsageLimitAccount {
 pub struct UsageEnvironmentSummary {
     pub environment_id: String,
     pub label: String,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::text_util::default_true")]
     pub enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::text_util::default_true")]
     pub connected: bool,
     #[serde(default)]
     pub hub_enabled: bool,

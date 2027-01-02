@@ -2,6 +2,18 @@
 <resources>
     <string name="b30_account_change">切换账号</string>
     <string name="b30_picker_favorites">收藏</string>
+    <string name="b30_cap_image">图像</string>
+    <string name="b30_cap_video">视频</string>
+    <string name="b30_cap_audio">音频</string>
+    <string name="b30_cap_pdf">PDF</string>
+    <string name="b30_cap_reasoning">推理</string>
+    <string name="b30_cap_fast">快速</string>
+    <string name="b30_cap_web">联网</string>
+    <string name="b30_cap_multi">多智能体</string>
+    <string name="b30_cap_max_output">输出 %1$s</string>
+    <string name="b30_cap_retiring">即将停用</string>
+    <string name="b30_cap_retiring_upgrade">即将停用 · %1$s</string>
+    <string name="b30_cap_upgrade">可升级 · %1$s</string>
     <string name="b30_picker_default">默认</string>
     <string name="b30_picker_legacy">旧版</string>
     <string name="b30_picker_hidden">已隐藏</string>

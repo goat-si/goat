@@ -65,6 +65,7 @@ pub(crate) async fn execute_with_client_and_writer<W: Write>(
         include_inherited: Some(false),
         fold_settled_turns: Some(false),
         allow_replay_gap: None,
+        event_log_id: None,
     };
 
     if let Err(err) = client.send_frame(&subscribe).await {

@@ -180,6 +180,24 @@ pub(crate) fn handle_request(agent: Arc<Agent>, id: Value, method: String, param
             }
             agent.respond(&id, json!({}));
         }
+        "_x.ai/interject" if !flag("GOAT_ACP_NO_INTERJECT") => {
+            if let Some(reason) = env("GOAT_ACP_REJECT_INTERJECT") {
+                agent.respond(&id, json!({"accepted": false, "reason": reason}));
+            } else {
+                let session = params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("mock-session-1");
+                if let Some(text) = params
+                    .pointer("/prompt/0/text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    agent.text_chunk(session, &format!("interjected: {text}"));
+                }
+                agent.respond(&id, json!({"accepted": true}));
+            }
+        }
         "session/prompt" => prompt::prompt(agent, id, params),
         _ => agent.error(&id, -32601, &format!("Method not found: {method}")),
     }
@@ -292,8 +310,9 @@ fn handle_session_new(agent: &Agent, id: &Value) {
         agent.error(id, -32000, "Authentication required");
         return;
     }
+    let session_id = env("GOAT_ACP_SESSION_ID").unwrap_or_else(|| "mock-session-1".into());
     let mut result = json!({
-        "sessionId": "mock-session-1",
+        "sessionId": session_id,
         "modes": agent.modes(),
         "configOptions": if flag("GOAT_ACP_LATE_MODELS") { json!([]) } else { agent.model_options() }
     });

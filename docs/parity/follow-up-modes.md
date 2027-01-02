@@ -115,16 +115,16 @@ The queue control displays the error from a refused `Steer` or `Send now` action
 
 ## GOAT 2 mapping
 
-**OBSERVED** v1 rules are cited above; **INFERRED** scenario projections below are planned expectations, not executed GOAT 2 evidence. Part 1 targets 15 log events: 14 contract variants plus owner-approved `input.changed` (lane C pending). Decision: `goat2-design/prd-src/decisions.md:69-73`, `goat2/crates/goat2-contracts/src/log.rs:1-260`.
+**OBSERVED** v1 rules are cited above; **INFERRED** scenario projections below are planned expectations, not executed GOAT 2 evidence. Part 1 targeted 15 log events: 14 contract variants plus owner-approved `input.changed`, which is in the contract now with later additions (`goat2/crates/goat2-contracts/src/log.rs:68-122`). Decision: `goat2-design/prd-src/decisions.md:69-73`.
 
 | v1 rule | v1 observable | Part 1 status (same / deliberate difference / deferred / pending) | GOAT 2 evidence (log event or command/MCP reply) | coverage (scenario name or "source-only") |
 |---|---|---|---|---|
 | R1–R6 | admission, queue and steer selection | same | `input.accepted`, `run.started`, `input.delivered` | codex_live_steer, queued_followups_in_order |
 | R7, R10, R21 | admission or promotion refused, nothing sent | same | command/MCP error reply; an already queued input remains where applicable | stop_wins_waiting_send |
-| R8, R18–R20 | ordering, replacement and wake routing | pending | `input.accepted`, `input.changed`, `run.started`, `child.reported` | queued_followups_in_order, delegated_wake_declined |
+| R8, R18–R20 | ordering, replacement and wake routing | child-wake priority and coalescing implemented ([queue policy](queue.md#goat-2-queue-policy-implemented)); the rest pending | `input.accepted`, `input.changed`, `run.started`, `child.reported` | queued_followups_in_order, delegated_wake_declined |
 | R9, R15–R16 | steer and terminal observation | same | `input.delivered`, `run.finished` | codex_live_steer, interrupt_ack_before_terminal |
 | R11–R13 | tagged decline queues same id; missed ordinary steer starts same id immediately | same | same-ID redispatch; GOAT 2 enqueue observation pending | provider_decline_followup; source-only |
-| R11 Codex RPC error | wrapped error is not re-queued | pending | command/error or subsequent log outcome pending replay | source-only |
+| R11 Codex RPC error | wrapped error is not re-queued | deliberate difference: the steer is declined and the same input is queued as a follow-up | `input.delivered` declined, then a run with the same input | steer_rpc_error_codex (pending on GOAT 2, unit-tested) |
 | R14 | channel definite-rejection retry | pending | command reply and subsequent admission | source-only |
 | R17 | Stop holds queue, stops wait-mode children; async children continue | same | command reply, `run.finished`, `child.reported` | source-only |
 

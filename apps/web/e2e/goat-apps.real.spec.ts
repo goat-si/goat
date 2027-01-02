@@ -96,7 +96,7 @@ test.describe("places", () => {
     await page.locator('[data-open-dock="goat-novel"]').click();
     await ready(await frameOf(page, NOVEL), NOVEL);
     const dock = page.locator('[data-goat-app-slot="right_dock"]');
-    await page.locator('[data-right-panel-tab] button, [data-right-panel-tabbar] [aria-label*="GOAT Novel"]').last().click();
+    await page.locator("[data-right-panel-tab]", { hasText: "GOAT Novel" }).locator("button").last().click();
     for (const title of threads) {
       await page.getByText(title, { exact: true }).first().click();
       await expect(dock).toHaveCount(0);
@@ -314,34 +314,61 @@ test.describe("keeping work", () => {
   });
 });
 
+/** How long the apps are left open. Less than 61 only tries this case itself and proves nothing about the hour. */
+const LEFT_MINUTES = Number(process.env.GOAT2_E2E_HOUR_MINUTES ?? 62);
+
+// The host ends a session an hour after the window last waited for news, and a window waits all the time. So both apps have to
+// stay the same page for the whole time, and work on without a new session.
 test("an app that was left open for more than an hour still saves and answers its agent @hour", async ({ page, rig }) => {
+  const started = Date.now();
+  const say = (stage: string) => { console.log("HOUR " + new Date().toTimeString().slice(0, 8) + " +" + Math.round((Date.now() - started) / 1000) + "s " + stage); };
   await install(rig, CANVAS, NOVEL);
+  say("1 of 7: both apps are installed");
   await goat(page, rig);
+  // The second window of the same browser knows already how the person came in, so it asks nothing. It shows the thread of an
+  // agent with the app of that agent, which therefore stays.
+  const { threadId } = await rig.agent([{ path: "goat_apps.manage", args: { action: "open", args: { appId: CANVAS.id }, clientRequestId: "open" } }], { title: "Agent" });
   const behind = await page.context().newPage();
-  await goat(behind, rig);
-  const canvas = await openTab(behind, CANVAS);
+  await behind.addInitScript((config) => { if (window === window.top) Object.assign(window, { goat2Host: config }); }, rig.windowConfig);
+  await behind.goto(rig.webUrl);
+  await behind.getByRole("button", { name: "Threads" }).first().click();
+  await show(behind, "Agent");
+  const canvas = await ready(await frameOf(behind, CANVAS), CANVAS);
   await canvasSaved(canvas);
   await retype(canvas, /^Choose Team$/, "Before the hour");
+  await canvasSaved(canvas);
   const novel = await openTab(page, NOVEL);
   await page.bringToFront();
   await startWriting(novel);
   await writer(novel).fill("한 시간 전의 원고");
   await novelSaved(novel);
-  const refused = [canvas, novel].map((frame) => frame.page().waitForResponse((answer) => answer.url().includes("/api/artifacts/storage/") && answer.status() === 403, { timeout: 70 * 60_000 }));
-  await Promise.all(refused);
-  const edit = [{ path: "app.goat_canvas.find_layers", args: { query: "Before the hour" } }];
-  const [seen] = (await rig.agent(edit)).answers;
+  say("2 of 7: both apps are open and have saved their work");
+  const both = [["Canvas", canvas], ["Novel", novel]] as const;
+  for (const [, frame] of both) await frame.evaluate(() => { document.documentElement.dataset.left = "here"; });
+  let sessions = 0;
+  for (const window of [behind, page]) window.on("request", (request) => { if (request.url().endsWith("/api/apps/rpc/open")) sessions += 1; });
+  for (let minute = 0; minute < LEFT_MINUTES; minute++) {
+    if (minute % 5 === 0) say("3 of 7: waiting, " + minute + " of " + LEFT_MINUTES + " minutes, new sessions so far: " + sessions);
+    await page.waitForTimeout(60_000);
+    for (const [name, frame] of both) expect(frame.isDetached(), name + " lost its page after " + (minute + 1) + " minutes").toBe(false);
+  }
+  for (const [name, frame] of both) expect(await frame.evaluate(() => document.documentElement.dataset.left), name + " is still the same page").toBe("here");
+  say("4 of 7: the time is over, both are the same page, new sessions: " + sessions);
+  const [seen] = await rig.tell(threadId, [{ path: "app.goat_canvas.find_layers", args: { query: "Before the hour" } }]);
   expect(seen!.text, said(seen)).toContain("Before the hour");
+  say("5 of 7: Canvas answered its agent");
   await writer(novel).fill("한 시간 뒤의 원고");
   await behind.bringToFront();
   await retype(canvas, /^Before the hour$/, "After the hour");
   await canvasSaved(canvas);
   await novelSaved(novel);
+  say("6 of 7: both apps say that they saved");
   await Promise.all([page.reload(), behind.reload()]);
   const [again, book] = [await openTab(behind, CANVAS), await openTab(page, NOVEL)];
   await expect(again.locator("[data-layer-id]", { hasText: /^After the hour$/ })).toBeVisible();
   await startWriting(book);
   await expect(writer(book)).toHaveValue("한 시간 뒤의 원고");
+  say("7 of 7: after a reload both show what was written after the time");
 });
 
 test.describe("agents", () => {
@@ -464,6 +491,7 @@ test.describe("an app's life", () => {
       if (!await page.locator('[data-sha-editor="goat-canvas"]').isVisible()) await page.locator('[data-open-update-sha="goat-canvas"]').click();
       await page.locator('[data-sha-editor="goat-canvas"] input').fill(sha);
       await page.locator('[data-sha-editor="goat-canvas"] button').click();
+      await question(page).filter({ hasText: /loads the app again|has to load again/ }).getByRole("button").last().click();
       if (sha === NO_SUCH_COMMIT) await expect(page.getByRole("alert").first()).toBeVisible();
       await expect(card(page, CANVAS)).toContainText(shown.slice(0, 10));
     }
@@ -544,7 +572,8 @@ test.describe("rights", () => {
     await expect(changedNote).toBeVisible();
     await shot(page, "changed-elsewhere");
     // What the person changes themselves without a question leaves it there too.
-    await page.locator(".goat-app-surface-actions button").first().click();
+    await page.locator("[data-goat-app-overflow-trigger]").first().click();
+    await page.locator('[data-goat-app-menu-action="permissions"]').click();
     await page.locator("[data-permission-toggle=owner]").waitFor();
     await drawn(page);
     await page.locator("[data-permission-toggle=owner]").click();
@@ -691,15 +720,30 @@ test("the desktop app installs, draws and keeps both apps, also over a restart o
     await novelSaved(novel);
     await shot(page, "desktop-novel");
     // Typed at the moment the host dies: the desktop gives the new host a new token and draws the window again.
-    await Promise.all([writer(novel).fill("저장되기 전에 쓴 문장"), rig.killDesktopHost()]);
+    rig.killDesktopHost();
+    await writer(novel).fill("저장되기 전에 쓴 문장");
+    // Without a sign-in it is drawn once more when the new host has said so, 2 s later while Pen starts, and that closes the apps again.
+    await (await page.waitForResponse((answer) => answer.url().endsWith("/api/account/status") && answer.ok())).finished();
     await expect.poll(() => novel.isDetached()).toBe(true);
+    await drawn(page);
+    // Its tab is back where the person was, and says what was lost.
+    const lost = page.locator('[data-goat-app-surface="goat-novel"] [data-goat-app-ended="yes"]');
+    await expect(lost).toContainText("was not stored yet");
+    await ready(await frameOf(page, NOVEL), NOVEL);
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await shot(page, "desktop-lost-text-" + colorScheme);
+    }
+    await lost.getByRole("button").click();
+    await expect(lost).toHaveCount(0);
     novel = await openTab(page, NOVEL);
     await startWriting(novel);
     info.annotations.push({ type: "text typed while the host died", description: await writer(novel).inputValue() });
     await expect(writer(novel)).toHaveValue(/데스크톱에서 쓴 원고|저장되기 전에 쓴 문장/);
     const again = await openTab(page, CANVAS);
     await expect(again.locator("[data-layer-id]", { hasText: /^On the desktop$/ })).toBeVisible();
-    await page.locator('[data-open-dock="x"], [data-goat-app-slot="tab"] button[aria-label="Right dock"], [data-goat-app-slot="tab"] button[aria-label="오른쪽 독"]').first().click();
+    await page.locator("[data-goat-app-overflow-trigger]").first().click();
+    await page.locator('[data-goat-app-menu-action="open-in-dock"]').click();
     await ready(await frameOf(page, CANVAS), CANVAS);
     await shot(page, "desktop-dock");
     expect(errors).toEqual([]);

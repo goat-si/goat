@@ -482,3 +482,57 @@ fn the_command_line_takes_a_folder() {
     assert!(help.contains("doctor prompt-audit [--cwd <path>]"));
     assert!(help.contains("doctor hook-footprint [--cwd <path>]"));
 }
+
+#[test]
+fn doctor_hook_footprint_reports_malformed_and_non_executable_hooks_deterministically() {
+    let machine = Machine::new();
+    let non_exec = machine.write("work/scripts/guard.sh", "#!/bin/sh\nexit 0\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let missing = machine.path("work/missing-hook");
+    let config = json!({"hooks": {"PreTolUse": [{"matcher": "[broken", "hooks": [
+        {"type": "command", "command": format!("{} --api-key hunter2", missing.display()), "timeout": 0},
+        {"type": "command", "command": non_exec.display().to_string(), "timeout": 7200}
+    ]}]}});
+    machine.write("work/.claude/settings.json", config.to_string());
+    let (json, text) = printed(DoctorAudit::Hooks, &hook(&machine.places("work"), &[]));
+    assert_eq!(json["health"], "warn");
+    let checks = json["checks"].as_array().unwrap();
+    let has = |id: &str| checks.iter().any(|c| c["id"] == id);
+    for id in [
+        "hooks.claude.unknownEvent",
+        "hooks.claude.invalidMatcher",
+        "hooks.claude.missingBinary",
+        "hooks.claude.invalidTimeout",
+    ] {
+        assert!(has(id), "{id}: {checks:?}");
+    }
+    #[cfg(unix)]
+    assert!(has("hooks.claude.nonExecutableBinary"), "{checks:?}");
+    assert!(text.contains("PreToolUse") && !text.contains("hunter2"));
+    assert!(!json.to_string().contains("hunter2"));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_hook_footprint_rejects_fifo_config_without_blocking() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+    let machine = Machine::new();
+    let claude_dir = machine.path("work/.claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let c_fifo = CString::new(claude_dir.join("settings.json").as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_fifo` is a valid NUL-terminated path for `mkfifo`.
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    let places = machine.places("work");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(hook(&places, &[]));
+    });
+    let audit = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    let sources = &audit.hooks.as_ref().unwrap().sources;
+    assert!(sources.iter().any(|s| s.problem.is_some()));
+}

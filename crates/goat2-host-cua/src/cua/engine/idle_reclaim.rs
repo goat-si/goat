@@ -99,7 +99,7 @@ impl CuaAppEngine {
             return;
         }
         let inner = self.inner.clone();
-        let activity = self.activity_handle();
+        let activity = self.activity_handle().clone();
         let calls = self.idle_reclaim.clone();
         let desk = self.desk.clone();
         let hub = self.live_frames_hub.clone();
@@ -108,7 +108,7 @@ impl CuaAppEngine {
         let active_kill = self.active_kill.clone();
         let dirty = self.capture_cancel_dirty.clone();
         let fenced = self.unconfirmed_stop_fenced.clone();
-        let stop_handle = self.stop_handle();
+        let stop_handle = self.stop_handle().clone();
         *task = Some(runtime.spawn(async move {
             let mut tracker = IdleReclaimTracker::default();
             let mut last_generation = calls.signal.generation();

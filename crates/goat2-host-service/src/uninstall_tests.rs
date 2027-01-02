@@ -481,7 +481,12 @@ fn a_purge_takes_the_folders_a_host_makes_on_first_use() {
             "settings/.client.json.7.0123456789ab4def8123456789abcdef.tmp",
             "settings/theme-backgrounds/a.png",
         ],
-        &["apps/apps.sqlite-wal", "apps/kv/a", "apps/run/a"],
+        &[
+            "apps/apps.sqlite-wal",
+            "apps/assets/a",
+            "apps/kv/a",
+            "apps/run/a",
+        ],
         &[
             "project-servers.sqlite-wal",
             "usage-ledger-cursor.sqlite3-journal",

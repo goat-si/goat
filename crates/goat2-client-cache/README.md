@@ -56,26 +56,25 @@ every connection; report (`QuiesceReport`). Overlaps:
 
 ## Native hook contract
 
-The facade owns the generation: one `u64` per process, passed to every call below. It is **not**
-`GoatBackgroundQuiesceModule`'s private `generation` (that one counts background *and* foreground transitions and
-never leaves the module). All three calls block: call them on a background queue, never on the main thread.
+The facade owns the generation: one `u64` per process, passed to every call below. It is **not** one of
+`GoatSuspensionDriver`'s private generations (those fence its grace task and quiesce marks and never leave the driver).
+All three calls block: call them on a background queue, never on the main thread.
 
 Since P12-15 this contract is implemented: `ConversationCache` in `crates/goat2-client-ffi/src/cache.rs` owns the
 generation and maps the five lifecycle calls below onto `pause_writes`, `quiesce_and_close` and `resume_writes`
-(opening the cache lazily and never in the background). On iOS `NativeSuspension`
-(`native/ios/Packages/GoatMobileKit/Sources/GoatPlatformCore/NativeSuspension.swift`) runs them on its own serial queue, fed by
-`GoatBackgroundGraceSubscriber` and `GoatBackgroundQuiesceModule`, and holds a background task from
-didEnterBackground until every participant has no open connection. On Android its twin
+(opening the cache lazily and never in the background). On iOS `SerialSuspensionCoordinator` runs them on its own serial
+queue, fed by `GoatSuspensionDriver` (both in `apps/mobile-ios/Sources/App/`), and holds a background task from
+didEnterBackground until every participant has no open connection. On Android its twin `NativeSuspension`
 (`native/android/libs/goat-platform-core/src/main/java/si/goat/mobile/platform/NativeSuspension.kt`) follows `ProcessLifecycleOwner` (ON_PAUSE, ON_STOP,
 ON_START, ON_RESUME). The table is the contract the facade implements:
 
-| iOS event | today's hook | call |
+| iOS event | `GoatSuspensionDriver` hook | call |
 |---|---|---|
-| `applicationWillResignActive` | `GoatBackgroundGraceSubscriber` (main queue; starts a 5 s background task) | `pause_writes(g)`, dispatched off the main queue |
-| `didEnterBackgroundNotification` | `GoatBackgroundQuiesceModule.registerObservers` | inside `beginBackgroundTask`: `quiesce_and_close(g, budget_ms)` on a background queue, then `endBackgroundTask` |
-| background task expiration handler | `GoatBackgroundGraceSubscriber.endTask` | `quiesce_and_close(g, 0)` (returns after the close: one interrupt round plus at most one 50 ms busy wait, or a connection open already in progress) |
-| `willEnterForegroundNotification` (the app was in the background) | `GoatBackgroundQuiesceModule` | `g += 1`; `resume_writes(g)` |
-| `applicationDidBecomeActive` after a resign that never reached the background | `GoatBackgroundGraceSubscriber` | `g += 1`; `resume_writes(g)` |
+| `applicationWillResignActive` | `handleWillResignActive` (also starts a 5 s background task) | `pause_writes(g)`, dispatched off the main queue |
+| `didEnterBackgroundNotification` | `handleDidEnterBackground` | inside `beginBackgroundTask`: `quiesce_and_close(g, budget_ms)` on a background queue, then `endBackgroundTask` |
+| background task expiration handler | `handleGraceExpiration` | `quiesce_and_close(g, 0)` (returns after the close: one interrupt round plus at most one 50 ms busy wait, or a connection open already in progress) |
+| `willEnterForegroundNotification` (the app was in the background) | `handleWillEnterForeground` | `g += 1`; `resume_writes(g)` |
+| `applicationDidBecomeActive` after a resign that never reached the background | `handleDidBecomeActive` | `g += 1`; `resume_writes(g)` |
 
 Bump `g` **once per return to the foreground**: `willEnterForeground` when the app went to the background, otherwise
 `didBecomeActive`. A second bump on the same return would turn the first foreground work (already stamped with the

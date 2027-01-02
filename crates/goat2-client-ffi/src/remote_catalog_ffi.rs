@@ -12,7 +12,7 @@ use std::sync::Arc;
 use goat2_client_core::indexes::{ResolvedCardMetadata, js_trim};
 use goat2_client_core::ingest::{
     CardModelOption, HydratedThreadMetadata, ReadPageHydrationError, clean_display_name,
-    hydrate_thread_metadata_from_read_page, merge_hydrated_thread_metadata,
+    hydrate_thread_metadata_from_read_page, merge_hydrated_thread_metadata_owned,
     parse_card_metadata_json, reconcile_hydrated_into_index, synthesize_shell_card_record,
 };
 use goat2_client_core::supervisor::catalog::{
@@ -718,7 +718,7 @@ pub fn remote_catalog_merge_hydrated_metadata(
 ) -> FfiHydratedThreadMetadata {
     let cur: HydratedThreadMetadata = current.into();
     let inc: HydratedThreadMetadata = incoming.into();
-    merge_hydrated_thread_metadata(&cur, &inc).into()
+    merge_hydrated_thread_metadata_owned(cur, inc).into()
 }
 
 /// Synthesizes a canonical [`FfiShellCardRecord`] from a [`FfiHydratedThreadMetadata`] snapshot.

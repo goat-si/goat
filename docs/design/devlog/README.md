@@ -15,6 +15,9 @@ One file per topic, named `YYYY-MM-DD-<topic>.md` with the date the topic was op
 lowercase, hyphenated topic (for example `2026-12-07-device-physical-ios-android-preview.md`).
 Later work on the same topic updates that entry with dated notes; it does not start a new file.
 
+Most entries older than #7924 (2026-12-30) were retired there. Read one with
+`git show 1ad71be510c:docs/design/devlog/<file>`.
+
 ## What an entry may contain
 
 - Repository-relative paths and links only, with `path:line` pinned to a named commit.

@@ -5,18 +5,25 @@ import { browserTabCardId } from "./previewCardIdentity.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 import { UNNAMED_BROWSER_TARGET } from "./shownCardTarget.ts";
 
+function extensionTabEngine(tabId: string): "chrome" | "aside" | null {
+  if (tabId.startsWith("chrome:")) return "chrome";
+  if (tabId.startsWith("aside:")) return "aside";
+  return null;
+}
+
 /** A tab of the person's own browser, driven through the GOAT extension. No window hosts a session for it, so the host's
  * cursor is the only live sign of it: a running call names no tab, and a finished one may not either. */
 export function extensionTabId(targetId: string): string | null {
   const tabId = extractBrowserTabIdFromCursorTargetId(targetId) ?? targetId.trim();
-  return tabId.startsWith("chrome:") ? tabId : null;
+  return extensionTabEngine(tabId) !== null ? tabId : null;
 }
 
 export const isTabCursor = (targetId: string): boolean => isBrowserTabCursorTargetId(targetId) || extensionTabId(targetId) !== null;
 
 /** GOAT can bring its own browser tab or an app to the person, not a tab of another browser. */
 export const canTakeOver = (card: PreviewCard): boolean =>
-  card.status !== "stopped" && (card.kind === "desktop" || (card.kind === "browser" && !card.tabId?.startsWith("chrome:")));
+  card.status !== "stopped" &&
+  (card.kind === "desktop" || (card.kind === "browser" && !(card.tabId && extensionTabEngine(card.tabId) !== null)));
 
 export const extensionTabsOf = (cursors: readonly Cursor[], threadId: string, runId: string): readonly Cursor[] =>
   cursors.filter((cursor) => cursor.threadId === threadId && cursor.runId === runId && extensionTabId(cursor.targetId) !== null);
@@ -26,12 +33,17 @@ export function noteExtensionSites(sites: Map<string, string>, targets: readonly
   for (const { tabId, label } of targets) if (tabId && label && extensionTabId(tabId) !== null) sites.set(tabId, label);
 }
 
-/** The tab a finished call drove. Every tab of the extension, Aside's too, reports the engine "chrome", and a call may leave
- * the tab out: it drove the only tab the run knew by then. Null when that tab is closed or could be one of several, whose own
- * cards stand for the call. */
+/** The tab a finished call drove. Extension tabs carry a `chrome:` or `aside:` prefix matching their engine, and a call may
+ * leave the tab out: it drove the only tab the run knew by then for that engine. Null when that tab is closed or could be one
+ * of several, whose own cards stand for the call. */
 export function withExtensionTab(target: ScreenTargetLabel, tabs: readonly Cursor[], seq: number, engine: string | undefined): ScreenTargetLabel | null {
-  if (target.kind !== "tab" || target.tabId || (engine !== undefined && engine !== "chrome")) return target;
-  const known = tabs.filter((tab) => (tab.since ?? 0) < seq);
+  if (target.kind !== "tab" || target.tabId || (engine !== undefined && engine !== "chrome" && engine !== "aside")) return target;
+  const known = tabs.filter((tab) => {
+    if ((tab.since ?? 0) >= seq) return false;
+    if (engine === undefined) return true;
+    const id = extensionTabId(tab.targetId);
+    return id !== null && extensionTabEngine(id) === engine;
+  });
   const [only] = known;
   if (!only) return target;
   const tabId = known.length === 1 && only.phase !== "hidden" ? extensionTabId(only.targetId) : null;

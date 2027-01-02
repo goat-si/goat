@@ -319,10 +319,29 @@ impl Host {
             .unwrap_or_else(crate::control_plane::ControlPlaneHandle::disabled)
     }
 
+    /// Pause all new agent run admissions globally without stopping active turns.
+    pub fn pause_agents(&self, reason: Option<String>) -> bool {
+        self.inner.sched.pause_agents(reason)
+    }
+
+    /// Resume globally paused agent admissions without clearing per-thread holds.
+    pub fn resume_agents(&self) -> bool {
+        self.inner.sched.resume_agents()
+    }
+
+    /// Whether global agent pause is currently active.
+    pub fn agents_paused(&self) -> bool {
+        self.inner.sched.agents_paused()
+    }
+
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
         // Phase 0: instant synchronous fences so nothing new starts while subsystems tear down.
+        let _ = goat2_host_kit::question_lifecycle::QuestionClockFreeze::shared(
+            &self.inner.opts.data_dir,
+        )
+        .record_shutdown(crate::thread_actions::now_ms());
         goat2_fleet::availability::stop(&self.inner.opts.data_dir);
         crate::channels::slack_runtime::fence_bridge_starts(self);
         self.inner.providers.stop_auto_refresh();

@@ -1,6 +1,7 @@
 //! Host-wide CUA activity tracking, human-input pause routing and lock-free emergency stop handle.
 
 use super::*;
+use std::ops::Deref;
 
 pub(super) fn pause_all_cursors_with(
     phases_lock: &std::sync::RwLock<Option<ScreenCursorPhases>>,
@@ -40,13 +41,11 @@ pub(super) fn hide_active_overlay_with_reason(
     }
 }
 
-#[derive(Clone)]
-pub(super) struct ActivityHandle {
+pub(super) struct ActivityState {
     pub(super) in_flight_calls: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) in_flight_threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
-    pub(super) session_expiries: Arc<std::sync::Mutex<HashMap<ThreadId, tokio::time::Instant>>>,
-    pub(super) lease_expiries:
-        Arc<std::sync::Mutex<HashMap<ThreadId, (tokio::time::Instant, i64)>>>,
+    pub(super) session_expiries: std::sync::Mutex<HashMap<ThreadId, tokio::time::Instant>>,
+    pub(super) lease_expiries: std::sync::Mutex<HashMap<ThreadId, (tokio::time::Instant, i64)>>,
     pub(super) active_until: Arc<std::sync::atomic::AtomicI64>,
     pub(super) pause: Arc<std::sync::Mutex<ScreenPause>>,
     pub(super) session_locked: Arc<std::sync::atomic::AtomicBool>,
@@ -56,12 +55,27 @@ pub(super) struct ActivityHandle {
     pub(super) escape_tap_available: Arc<std::sync::atomic::AtomicBool>,
     pub(super) desk: Arc<dyn ApprovalDesk>,
     pub(super) activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
-    pub(super) expiry_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    pub(super) expiry_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(super) live_frames_signal: Arc<crate::cua::live_frames::LiveStateSignal>,
     pub(super) foreground: foreground_mark::ForegroundSlot,
 }
 
+#[derive(Clone)]
+pub(super) struct ActivityHandle(Arc<ActivityState>);
+
+impl Deref for ActivityHandle {
+    type Target = ActivityState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 impl ActivityHandle {
+    pub(super) fn new(state: ActivityState) -> Self {
+        Self(Arc::new(state))
+    }
+
     pub(super) fn idle_window() -> Duration {
         Duration::from_millis(APP_LEASE_IDLE_MS.max(0) as u64)
     }
@@ -365,14 +379,10 @@ pub(super) fn record_monitored_human_input(
     noted
 }
 
-#[derive(Clone)]
-pub(super) struct EngineStopHandle {
-    pub(super) desk: Arc<dyn ApprovalDesk>,
+pub(super) struct EngineStopState {
     pub(super) inner: Arc<tokio::sync::Mutex<Inner>>,
     pub(super) ready: Arc<std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>>,
     pub(super) ready_invalidation: Arc<std::sync::Mutex<ReadinessInvalidation>>,
-    pub(super) pause: Arc<std::sync::Mutex<ScreenPause>>,
-    pub(super) in_flight_threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
     pub(super) pending_approval_count: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) embedded_callbacks: Arc<std::sync::Mutex<Option<DriverCallbacks>>>,
     pub(super) active_kill: Arc<std::sync::Mutex<Option<DriverKillHandle>>>,
@@ -384,12 +394,125 @@ pub(super) struct EngineStopHandle {
         Arc<std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>>,
     pub(super) overlay_bridge: Arc<std::sync::Mutex<NativeOverlayBridge>>,
     pub(super) activity: ActivityHandle,
-    pub(super) live_frames_signal: Arc<crate::cua::live_frames::LiveStateSignal>,
     pub(super) live_control_state: Arc<crate::cua::live_control::DesktopLiveControlState>,
-    pub(super) self_ui_leases: Arc<crate::cua::self_ui_lease::SelfUiLeaseBoundary>,
+    pub(super) self_ui_leases:
+        std::sync::RwLock<Arc<crate::cua::self_ui_lease::SelfUiLeaseBoundary>>,
+    pub(super) window_yield: Arc<super::window_yield::WindowYield>,
+}
+
+#[derive(Clone)]
+pub(super) struct EngineStopHandle(Arc<EngineStopState>);
+
+impl Deref for EngineStopHandle {
+    type Target = EngineStopState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl EngineStopHandle {
+    pub(super) fn new(state: EngineStopState) -> Self {
+        Self(Arc::new(state))
+    }
+
+    pub(super) fn is_stop_trigger_active(&self) -> bool {
+        let in_flight = self
+            .activity
+            .in_flight_calls
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0;
+        let (has_session, within_lease) = self.activity.has_live_session_or_lease();
+        let has_pending_approval = self
+            .pending_approval_count
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0;
+        in_flight || within_lease || has_session || has_pending_approval
+    }
+
+    pub(super) fn execute_emergency_stop(&self, reason: &str, abort_recordings: bool) {
+        let (_now, normalized, newly_stopped, inflight_threads) =
+            self.trigger_emergency_stop_now(reason);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let cleanup = self.clone();
+            rt.spawn(async move {
+                if abort_recordings {
+                    crate::cua::helper::HelperServiceManager::global()
+                        .abort_all_recordings(&normalized)
+                        .await;
+                }
+                let halted = {
+                    let mut locked = cleanup.inner.lock().await;
+                    if abort_recordings {
+                        let _ = locked.active_recordings.take_active();
+                        locked.snapshot_deltas.clear();
+                        locked.ephemeral_frames.purge_all();
+                    }
+                    cleanup
+                        .finish_cleanup_locked(&mut locked, inflight_threads)
+                        .await
+                };
+                if newly_stopped {
+                    cleanup
+                        .record_emergency_stop_for(&halted, &normalized)
+                        .await;
+                }
+            });
+        }
+    }
+
+    pub(super) fn handle_human_input(
+        &self,
+        at: i64,
+        kind: Option<crate::cua::input_log::InputKind>,
+    ) {
+        let has_live_lease = self.live_control_state.has_any_lease();
+        if !ORDINARY_INPUT_PAUSES && !has_live_lease {
+            return;
+        }
+        let now = now_ms();
+        let in_flight = self
+            .activity
+            .in_flight_calls
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0;
+        let (_, within_lease) = self.activity.has_live_session_or_lease();
+        if !within_lease && !in_flight && !has_live_lease {
+            return;
+        }
+        let noted = {
+            let mut pause = self
+                .activity
+                .pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let judged = pause.human_input(now, &[(at, kind)]);
+            if judged == crate::cua::leases::HumanInput::Paused {
+                self.window_yield
+                    .note_human(super::window_yield::human_kind(kind));
+                true
+            } else {
+                false
+            }
+        };
+        if noted {
+            // Privacy Rule 4: local desktop human input ALWAYS wins over remote live view.
+            self.live_control_state.revoke_remote();
+            pause_all_cursors_with(
+                &self.cursor_phases,
+                &self.active_cursor_targets,
+                CursorHideReason::HumanInput,
+            );
+            let mut bridge = self
+                .overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            bridge.clear_active_for_suppression();
+            hide_active_overlay_with_reason(&self.active_kill, "human_input");
+            self.activity.live_frames_signal.bump();
+        }
+    }
+
     pub(super) fn mark_unconfirmed_stop_locked(&self, inner: &mut Inner) {
         invalidate_readiness_state(&self.ready, &self.ready_invalidation);
         *self
@@ -422,7 +545,11 @@ impl EngineStopHandle {
         inner.foreground_window_leases.clear();
         let now = now_ms();
         {
-            let mut pause = self.pause.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pause = self
+                .activity
+                .pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             for thread in &released {
                 pause.owner_ended(thread.as_str(), now);
             }
@@ -436,7 +563,7 @@ impl EngineStopHandle {
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
         }
-        self.live_frames_signal.bump();
+        self.activity.live_frames_signal.bump();
     }
 
     pub(super) fn publish_state(&self, state: goat2_contracts::ComputerUseControlState) {
@@ -464,13 +591,21 @@ impl EngineStopHandle {
             reason.trim().to_owned()
         };
         let newly_stopped = {
-            let mut pause = self.pause.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pause = self
+                .activity
+                .pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let was_stopped = pause.is_emergency_stopped();
             pause.emergency_stop(now, normalized.clone());
             !was_stopped
         };
-        self.self_ui_leases.revoke_all();
+        self.self_ui_leases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .revoke_all();
         let inflight_threads: Vec<ThreadId> = self
+            .activity
             .in_flight_threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -502,7 +637,7 @@ impl EngineStopHandle {
             stopped_at: Some(now.max(0) as u64),
         });
         self.live_control_state.revoke_all();
-        self.live_frames_signal.bump();
+        self.activity.live_frames_signal.bump();
         (now, normalized, newly_stopped, inflight_threads)
     }
 
@@ -552,7 +687,7 @@ impl EngineStopHandle {
                 &self.active_cursor_targets,
                 CursorHideReason::Ended,
             );
-            self.live_frames_signal.bump();
+            self.activity.live_frames_signal.bump();
         }
         self.activity.clear_all();
         halted.into_iter().collect()
@@ -560,7 +695,10 @@ impl EngineStopHandle {
 
     pub(super) async fn record_emergency_stop_for(&self, halted: &[ThreadId], reason: &str) {
         for thread in halted {
-            self.desk.record_emergency_stop(thread, reason).await;
+            self.activity
+                .desk
+                .record_emergency_stop(thread, reason)
+                .await;
         }
     }
 }

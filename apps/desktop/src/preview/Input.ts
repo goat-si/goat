@@ -1,4 +1,5 @@
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
+import { withAppShortcuts } from "./appShortcuts.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
@@ -13,11 +14,26 @@ import { isPreviewEditingShortcut } from "./previewEditingShortcut.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { isPreviewHardReloadShortcut } from "./previewHardReload.ts";
 import { isPreviewRefreshShortcut } from "./previewRefresh.ts";
+import {
+  COBROWSING_DECAY_ACTION_MS,
+  COBROWSING_DECAY_HOLD_MS,
+  COBROWSING_DECAY_SCROLL_COPY_MS,
+  COBROWSING_DECAY_TYPING_MS,
+} from "./automation/AutomationHandBack.ts";
+import {
+  createInputCobrowsingTracker,
+  keyDownHumanPayload,
+  mouseDownHumanPayload,
+  yieldTabControlState,
+  type TabControlHook,
+} from "./inputCobrowsing.ts";
 import type { TabStore } from "./TabLife.ts";
 import { forwardPreviewCommand } from "./workspaceFocus.ts";
 
-export const HUMAN_INPUT_IDLE_MS = 750;
-export const HUMAN_TYPING_IDLE_MS = 3_000;
+export const HUMAN_INPUT_IDLE_MS = COBROWSING_DECAY_ACTION_MS;
+export const HUMAN_TYPING_IDLE_MS = COBROWSING_DECAY_TYPING_MS;
+export const HUMAN_SCROLL_COPY_IDLE_MS = COBROWSING_DECAY_SCROLL_COPY_MS;
+export const HUMAN_HOLD_IDLE_MS = COBROWSING_DECAY_HOLD_MS;
 /** Short post-release grace for agent inputs without a matchable echo (keyUp, insertText, pointer move). */
 export const AGENT_INPUT_RELEASE_GRACE_MS = 150;
 /** Outlasts release grace because guest echoes can arrive after main-process stalls (e.g. page capture). */
@@ -217,6 +233,7 @@ export const createGuestInput = (deps: {
   readonly onRecordingInput?: (tabId: string, wc: Electron.WebContents, input: unknown) => void;
   readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents } | undefined;
   readonly wakeForAgentInput?: (tabId: string, wc: Electron.WebContents) => Promise<void>;
+  readonly hasOpenUserDialog?: (tabId: string) => boolean;
   readonly keyboardShield?: AgentKeyboardShield;
   readonly wallNow?: () => number;
 }) => {
@@ -230,9 +247,7 @@ export const createGuestInput = (deps: {
   const agentPointerDepthByTab = new Map<string, number>();
   const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind; readonly startedAt: number }>();
   const agentEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
-  const incidentalHumanTabs = new Set<string>();
-  const typingEpisodeTabs = new Set<string>();
-  const explicitHumanTakeoverTabs = new Set<string>();
+  const cobrowsing = createInputCobrowsingTracker({ actionMs: HUMAN_INPUT_IDLE_MS, typingMs: HUMAN_TYPING_IDLE_MS, scrollCopyMs: HUMAN_SCROLL_COPY_IDLE_MS, holdMs: HUMAN_HOLD_IDLE_MS }, deps.hasOpenUserDialog);
   const popupHumanTabs = new Set<string>();
   const popupControllerListeners = new Set<(tabId: string, controller: "human" | "none") => void>();
   const emitPopupController = (tabId: string, controller: "human" | "none"): void => {
@@ -243,14 +258,7 @@ export const createGuestInput = (deps: {
       }
     }
   };
-  const tabControlHooks = new Map<
-    string,
-    {
-      readonly publish: (controller: "human" | "none", force?: boolean) => void;
-      readonly cancelTimer: () => void;
-      readonly isTimerActive: () => boolean;
-    }
-  >();
+  const tabControlHooks = new Map<string, TabControlHook>();
 
   // Map guest wall-clock `sentAt` onto `port.now()` so late main-process handling doesn't misclassify agent echoes as human.
   const seenAt = (raw: unknown): number => {
@@ -490,7 +498,7 @@ export const createGuestInput = (deps: {
           emitPopupController(tabId, "human");
         } else {
           if (!popupHumanTabs.has(tabId)) return;
-          if (!force && (humanInputDeadline > now || explicitHumanTakeoverTabs.has(tabId))) return;
+          if (!force && (humanInputDeadline > now || cobrowsing.isExplicit(tabId))) return;
           popupHumanTabs.delete(tabId);
           emitPopupController(tabId, "none");
         }
@@ -501,7 +509,7 @@ export const createGuestInput = (deps: {
         (controller === "human"
           ? !listening || port.fromId(wc.id) !== wc
           : current.controller !== "human" ||
-            (!force && (humanInputDeadline > now || explicitHumanTakeoverTabs.has(tabId))))
+            (!force && (humanInputDeadline > now || cobrowsing.isExplicit(tabId))))
       )
         return;
       if (current.controller === controller) return;
@@ -516,41 +524,27 @@ export const createGuestInput = (deps: {
     };
     const waitForIdle = (delayMs: number) => {
       humanInputTimer = port.setTimeout(() => {
-        if (explicitHumanTakeoverTabs.has(tabId)) {
-          humanInputTimer = undefined;
-          return;
-        }
-        const remaining = humanInputDeadline - port.now();
-        if (remaining > 0) {
-          waitForIdle(remaining);
+        const tick = cobrowsing.evaluateIdleTick(tabId, port.now(), humanInputDeadline);
+        if (tick.action === "stop") { humanInputTimer = undefined; return; }
+        if (tick.action === "wait") {
+          if (tick.deadlineMs !== undefined) humanInputDeadline = tick.deadlineMs;
+          waitForIdle(tick.delayMs);
           return;
         }
         humanInputTimer = undefined;
-        // Publish "none" before clearing incidentalHumanTabs so AutomationPorts can verify
-        // whether this ordinary human episode may auto-return with a fresh observe().
         publishHumanController("none");
-        incidentalHumanTabs.delete(tabId);
-        typingEpisodeTabs.delete(tabId);
+        cobrowsing.clearEpisode(tabId);
       }, delayMs);
     };
     const handleHumanInput = (raw?: unknown): void => {
       if (!listening) return;
-      const payloadKind =
-        typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>)["kind"] : undefined;
-      if (payloadKind === "pointer") keyboardShield?.personPressed(tabId);
-      if (explicitHumanTakeoverTabs.has(tabId)) {
-        incidentalHumanTabs.delete(tabId);
-        typingEpisodeTabs.delete(tabId);
-        publishHumanController("human");
-        return;
-      }
-      const isTypingOrComposition = payloadKind === "key" || payloadKind === "composition";
-      if (isTypingOrComposition) typingEpisodeTabs.add(tabId);
-      incidentalHumanTabs.add(tabId);
-      const idleMs = typingEpisodeTabs.has(tabId) ? HUMAN_TYPING_IDLE_MS : HUMAN_INPUT_IDLE_MS;
-      humanInputDeadline = port.now() + idleMs;
-      if (humanInputTimer === undefined) waitForIdle(idleMs);
-      publishHumanController("human");
+      const decision = cobrowsing.evaluatePayload(tabId, raw, port.now(), humanInputDeadline, () => keyboardShield?.personPressed(tabId));
+      if (decision.action === "ignore") return;
+      if (decision.action === "explicit_human") { publishHumanController("human"); return; }
+      if (decision.action === "release_hold") cancelTimer();
+      humanInputDeadline = decision.deadlineMs;
+      if (humanInputTimer === undefined) waitForIdle(decision.delayMs);
+      if (decision.action === "incidental_human") publishHumanController("human");
     };
     tabControlHooks.set(tabId, {
       publish: publishHumanController,
@@ -569,7 +563,7 @@ export const createGuestInput = (deps: {
     };
     const onBlur = (): void => {
       if (!wc.isDestroyed()) applyIgnoreMenuShortcuts(wc, true);
-      if (!explicitHumanTakeoverTabs.has(tabId)) keyboardShield?.pageBlurred(tabId);
+      if (!cobrowsing.isExplicit(tabId)) keyboardShield?.pageBlurred(tabId);
     };
     // Chromium navigates the outermost WebContents (the host app) on thumb buttons, even from guest iframes.
     const pointerGuard = createBackgroundPointerGuard({ platform: hostPlatform, inBackground: () => port.windowInBackground?.(wc) === true });
@@ -580,9 +574,9 @@ export const createGuestInput = (deps: {
         return;
       }
       if (mouse.type === "mouseDown" && keyboardShield?.isHeldByAgent(tabId) && !mayPressForOthers(tabId)) {
-        // Taken here, before the guest reports the press: an agent step in between would otherwise undo it, and a press in an
-        // embedded frame is never reported.
-        handleHumanInput({ kind: "pointer" });
+        handleHumanInput(mouseDownHumanPayload(mouse));
+      } else if (mouse.type === "mouseUp" && !agent) {
+        handleHumanInput({ kind: "pointerup" });
       }
       if (agent) return;
       // Managed popups intentionally load without guestPreload; capture human pointer/wheel events in main.
@@ -618,8 +612,9 @@ export const createGuestInput = (deps: {
       } catch {
       }
     };
-    const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
-      // Only local keyboard events hit before-input-event (agent CDP/widget input bypasses it).
+    // A popup has no window of GOAT that could get a forwarded shortcut.
+    const beforeInput = withAppShortcuts(port, (input) => !isAgentInjectingInput(tabId) && holdsKeyboardFocus(wc) && !(wc.hostWebContents && forwardedCommandOf(input)), (event, input) => {
+      // In a tab the keys of an agent do not come here. In a popup those of the debugger do.
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
         const host = wc.hostWebContents;
@@ -630,7 +625,8 @@ export const createGuestInput = (deps: {
       if (isAgentInjectingInput(tabId)) return;
       // Guest preload does not run in subframes, so count local typing in held tabs here.
       if (input.type === "keyDown" && keyboardShield?.isHeldByAgent(tabId)) {
-        handleHumanInput({ kind: isImeComposingInput(input) ? "composition" : "key" });
+        const payload = keyDownHumanPayload(input, isImeComposingInput(input));
+        if (payload) handleHumanInput(payload);
       }
       // Managed popups load without guestPreload; capture human keydowns in main.
       if (!store.get().get(tabId) && input.type === "keyDown") {
@@ -641,8 +637,7 @@ export const createGuestInput = (deps: {
           handleHumanInput(rawKey);
         }
       }
-      const imeComposing = isImeComposingInput(input);
-      if (!input.meta && !input.control && imeComposing) return;
+      if (!input.meta && !input.control && isImeComposingInput(input)) return;
       syncMenuShortcuts(wc, input);
       const host = wc.hostWebContents;
       const forwarded =
@@ -666,7 +661,7 @@ export const createGuestInput = (deps: {
         }
         return;
       }
-      if ((!imeComposing || input.meta || input.control) && isPreviewRefreshShortcut(input, hostPlatform)) {
+      if (isPreviewRefreshShortcut(input, hostPlatform)) {
         event.preventDefault();
         try {
           attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => wc.reload());
@@ -674,7 +669,7 @@ export const createGuestInput = (deps: {
         }
         return;
       }
-    };
+    });
     const unhandledShortcut = (event: Electron.IpcMainEvent, input: unknown) => {
       const host = wc.hostWebContents;
       if (event.senderFrame !== wc.mainFrame || !host || host.isDestroyed() || !holdsKeyboardFocus(wc))
@@ -704,9 +699,7 @@ export const createGuestInput = (deps: {
       keyboardShield?.forget(tabId);
       agentGraceByTab.delete(tabId);
       agentEchoesByTab.delete(tabId);
-      incidentalHumanTabs.delete(tabId);
-      typingEpisodeTabs.delete(tabId);
-      explicitHumanTakeoverTabs.delete(tabId);
+      cobrowsing.clearTab(tabId);
       tabControlHooks.delete(tabId);
       try {
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
@@ -730,11 +723,13 @@ export const createGuestInput = (deps: {
     withRemotePointerInput,
     withAgentInputInjection,
     isAgentInjectingInput,
-    isIncidentalHumanInput: (tabId: string): boolean =>
-      incidentalHumanTabs.has(tabId) && !explicitHumanTakeoverTabs.has(tabId),
-    isExplicitHumanTakeover: (tabId: string): boolean => explicitHumanTakeoverTabs.has(tabId),
+    isIncidentalHumanInput: cobrowsing.isIncidental,
+    isHumanEpisodeScrollOnly: cobrowsing.isScrollOnly,
+    isExplicitHumanTakeover: cobrowsing.isExplicit,
     isHumanControlling: (tabId: string): boolean =>
-      explicitHumanTakeoverTabs.has(tabId) || incidentalHumanTabs.has(tabId) || popupHumanTabs.has(tabId),
+      cobrowsing.isExplicit(tabId) || cobrowsing.isIncidental(tabId) || popupHumanTabs.has(tabId),
+    yieldTab: (tabId: string): void =>
+      yieldTabControlState(tabId, cobrowsing, store, tabControlHooks.get(tabId), keyboardShield),
     subscribePopupController: (listener: (tabId: string, controller: "human" | "none") => void): (() => void) => {
       popupControllerListeners.add(listener);
       return () => {
@@ -743,10 +738,8 @@ export const createGuestInput = (deps: {
     },
     setExplicitHumanTakeover: (tabId: string, active: boolean): void => {
       const hook = tabControlHooks.get(tabId);
+      cobrowsing.setExplicit(tabId, active);
       if (active) {
-        explicitHumanTakeoverTabs.add(tabId);
-        incidentalHumanTabs.delete(tabId);
-        typingEpisodeTabs.delete(tabId);
         hook?.cancelTimer();
         if (hook) {
           hook.publish("human", true);
@@ -760,7 +753,6 @@ export const createGuestInput = (deps: {
         }
         keyboardShield?.sync(tabId);
       } else {
-        explicitHumanTakeoverTabs.delete(tabId);
         if (hook) {
           if (!hook.isTimerActive()) hook.publish("none", true);
         } else {

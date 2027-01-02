@@ -325,6 +325,7 @@ impl Session {
             include_inherited: None,
             fold_settled_turns: None,
             allow_replay_gap: None,
+            event_log_id: None,
         })
     }
     /// Read frames until pred holds or the deadline passes.

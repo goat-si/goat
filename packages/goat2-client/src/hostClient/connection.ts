@@ -312,7 +312,13 @@ export abstract class HostClientConnection extends HostClientForge {
     } else if (after === null) {
       this.cardsWaitTimer = this.platform.timers.setTimeout(() => this.sendWaitingCards(), CARDS_STATUS_WAIT_MS);
     } else {
-      this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true });
+      this.send({
+        type: "subscribe_cards",
+        subId: cardsSubId,
+        after,
+        includeRemote: true,
+        ...(state.cardEventLogId ? { eventLogId: state.cardEventLogId } : {}),
+      });
     }
     const resubscribed = reviseThreadViews(threads, (t) => (this.watched.has(t.threadId) && t.subId ? this.subscribeThreadView(t) : t));
     if (resubscribed) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });

@@ -298,6 +298,40 @@ impl PhoneDriver for AndroidBridgeDriver {
                     )
                     .await
             }
+            DriverCommand::Pinch {
+                center_x,
+                center_y,
+                scale,
+                span_pt,
+                duration_ms,
+            } => {
+                session
+                    .pinch(
+                        (center_x, center_y),
+                        scale,
+                        span_pt,
+                        Duration::from_millis(duration_ms),
+                        epoch,
+                    )
+                    .await
+            }
+            DriverCommand::Rotate {
+                center_x,
+                center_y,
+                angle_radians,
+                radius_pt,
+                duration_ms,
+            } => {
+                session
+                    .rotate(
+                        (center_x, center_y),
+                        angle_radians,
+                        radius_pt,
+                        Duration::from_millis(duration_ms),
+                        epoch,
+                    )
+                    .await
+            }
             DriverCommand::FillText { target, text } => {
                 session
                     .type_text(Some(screen_ref(&target)), BridgeText::new(text), epoch)

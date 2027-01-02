@@ -13,6 +13,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 import { BotChatTabs } from "./BotChatTabs.tsx";
+import { rememberBotChat, rememberedBotChat } from "./botChatTabs.ts";
 import { setBotTabColor } from "./botChatTabColors.ts";
 
 vi.mock("gt-react", async (original) => ({ ...await original<typeof import("gt-react")>(), useGT: () => (value: string) => value }));
@@ -21,10 +22,12 @@ const NOW = new Date("2026-12-24T12:00:00Z");
 let root: Root, box: HTMLDivElement, client: HostClient, host: FakeHost;
 const closed = (count: number) => Array.from({ length: count }, (_, i) => ({ threadId: "closed-" + i, closedAt: new Date(NOW.getTime() - i * 3_600_000).toISOString() }));
 
-async function mount(chatTabs: NonNullable<BotProfile["chatTabs"]>, titles: Record<string, string> = {}) {
+async function mount(chatTabs: NonNullable<BotProfile["chatTabs"]>, titles: Record<string, string | null> = {}) {
   const world = demoWorld();
   const session = world.threads["t-reviewer"]!;
-  for (const { threadId } of chatTabs) world.threads[threadId] = { card: { ...session.card, id: threadId, title: titles[threadId] ?? threadId }, lines: [] };
+  for (const { threadId } of chatTabs) {
+    if (titles[threadId] !== null) world.threads[threadId] = { card: { ...session.card, id: threadId, title: titles[threadId] ?? threadId }, lines: [] };
+  }
   const profile = { ...world.bots.find((b) => b.botId === "reviewer")!, chatTabs };
   world.bots[world.bots.findIndex((b) => b.botId === "reviewer")] = profile;
   host = new FakeHost(world);
@@ -34,11 +37,12 @@ async function mount(chatTabs: NonNullable<BotProfile["chatTabs"]>, titles: Reco
   const value = { client, now: () => NOW, desktop: false, build: null };
   await act(async () => { root.render(<HostProvider value={value}><BotChatTabs bot={profile} activeThreadId={profile.sessionThreadId} /></HostProvider>); });
   await waitFor(() => Object.keys(client.getSnapshot().state.cards).length > 0, "the host's cards");
+  await act(async () => {});
   return profile;
 }
 
-beforeEach(() => { setUpDom(); setWebLocaleForTest("en"); });
-afterEach(async () => { await act(async () => root.unmount()); client.close(); host.close(); tearDown(); setWebLocaleForTest(null); setBotTabColor("chat-a", null); });
+beforeEach(() => { setUpDom(); setWebLocaleForTest("en"); rememberBotChat("reviewer", null); });
+afterEach(async () => { await act(async () => root.unmount()); client.close(); host.close(); tearDown(); setWebLocaleForTest(null); setBotTabColor("chat-a", null); rememberBotChat("reviewer", null); });
 
 const press = async (el: Element | null | undefined) => { if (!el) throw new Error("missing element"); await act(async () => { (el as HTMLElement).click(); }); };
 const tab = (id: string) => box.querySelector<HTMLElement>('[data-bot-chat-tab="' + id + '"]')!;
@@ -47,36 +51,83 @@ const openMenu = async (id: string) => {
   return waitFor(() => document.querySelector("[data-bot-tab-menu]"), "the tab menu");
 };
 
-describe("open limit and closed chats", () => {
-  it("sends nothing at 32 open chats and says why", async () => {
-    await mount([...Array.from({ length: 32 }, (_, i) => ({ threadId: "open-" + i })), ...closed(2)]);
+describe("open limit and past chats", () => {
+  it("sends nothing at 32 open chats, says why, and still allows switching open chats from the picker", async () => {
+    await mount([...Array.from({ length: 32 }, (_, i) => ({ threadId: "open-" + i })), ...closed(2)], { "open-7": "Active design" });
     const send = vi.spyOn(client, "command");
     await press(box.querySelector("[data-bot-chat-new]"));
     expect(box.querySelector('[role="alert"]')?.textContent).toBe("32 chats are open. Close one to open another.");
     await press(box.querySelector("[data-bot-chat-reopen]"));
     expect(send).not.toHaveBeenCalled();
+
+    // Open-limit note shows in the picker, and 1-click switch to an open chat works immediately.
+    await press(box.querySelector("[data-bot-chat-closed]"));
+    const picker = await waitFor(() => document.querySelector("[data-closed-chats]"), "the all chats picker");
+    expect(picker.querySelector("[data-open-limit-note]")?.textContent).toBe("32 chats are open. Close one to open another.");
+    await press(picker.querySelector('[data-open-chat="open-7"]'));
+    expect(rememberedBotChat("reviewer")).toBe("open-7");
+    expect(send).not.toHaveBeenCalled();
   });
 
-  it("reopens the last closed chat as before, and lists closed chats only from the second on", async () => {
-    await mount(closed(1));
+  it("hides the picker for a solo session chat, shows it once any open or closed chat exists, and keeps Reopen", async () => {
+    await mount([]);
     expect(box.querySelector("[data-bot-chat-closed]")).toBeNull();
+    expect(box.querySelector("[data-bot-chat-reopen]")).toBeNull();
+    await act(async () => root.unmount());
+    client.close();
+    host.close();
+
+    await mount(closed(1), { "closed-0": "Older thread" });
+    expect(box.querySelector("[data-bot-chat-closed]")).not.toBeNull();
     const send = vi.spyOn(client, "command");
     await press(box.querySelector("[data-bot-chat-reopen]"));
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "bot_chat_tab", action: { op: "reopen" } }));
   });
 
-  it("finds an old closed chat by its title and reopens that one", async () => {
-    await mount(closed(40), { "closed-31": "Quarterly budget" });
+  it("lists both open and closed chats with status badges, filters live, and switches or reopens in 1 click", async () => {
+    await mount(
+      [{ threadId: "open-1" }, ...closed(40)],
+      { "open-1": "Release 2.4", "closed-31": "Quarterly budget" },
+    );
     await press(box.querySelector("[data-bot-chat-closed]"));
-    const search = await waitFor(() => document.querySelector<HTMLInputElement>("[data-closed-chats] input"), "the closed chats list");
-    const rows = () => [...document.querySelectorAll<HTMLElement>("[data-closed-chat]")];
-    expect(rows()).toHaveLength(40);
-    await act(async () => setInputValue(search, "budget"));
-    expect(rows().map((row) => row.dataset.closedChat)).toEqual(["closed-31"]);
+    const search = await waitFor(() => document.querySelector<HTMLInputElement>("[data-closed-chats] input"), "the all chats picker");
+    const openRows = () => [...document.querySelectorAll<HTMLElement>("[data-open-chat]")];
+    const closedRows = () => [...document.querySelectorAll<HTMLElement>("[data-closed-chat]")];
+    expect(openRows().map((row) => row.dataset.openChat)).toEqual(["t-reviewer", "open-1"]);
+    expect(closedRows()).toHaveLength(40);
+    expect(openRows()[0]?.querySelector('[data-chat-status="open"]')?.textContent).toBe("Open");
+    expect(closedRows()[0]?.querySelector('[data-chat-status="closed"]')?.textContent).toBe("Closed");
+
+    // 1-click switch on an open chat
+    await press(openRows()[1]);
+    expect(rememberedBotChat("reviewer")).toBe("open-1");
+    await waitFor(() => !document.querySelector("[data-closed-chats]"), "the picker to close after open switch");
+
+    // Reopen picker, search, clear, then filter for a specific older closed chat and reopen via Enter
+    await press(box.querySelector("[data-bot-chat-closed]"));
+    const search2 = await waitFor(() => document.querySelector<HTMLInputElement>("[data-closed-chats] input"), "the picker reopened");
+    await act(async () => setInputValue(search2, "nomatch-xyz"));
+    expect(document.querySelector("[data-closed-chats] [role=status]")?.textContent).toBe("No matching chat.");
+    await press(document.querySelector('[data-closed-chats] button[aria-label="Clear search"]'));
+    expect(search2.value).toBe("");
+    expect(closedRows()).toHaveLength(40);
+
+    await act(async () => setInputValue(search2, "budget"));
+    expect(openRows()).toHaveLength(0);
+    expect(closedRows().map((row) => row.dataset.closedChat)).toEqual(["closed-31"]);
     const send = vi.spyOn(client, "command");
-    await act(async () => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await act(async () => { search2.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "bot_chat_tab", action: { op: "reopen", threadId: "closed-31" } }));
     await waitFor(() => !document.querySelector("[data-closed-chats]"), "the list to close");
+  });
+
+  it("allows opening a new chat when 40 closed chats exist or a 32nd open entry is stale/deleted", async () => {
+    const staleOpen = [...Array.from({ length: 31 }, (_, i) => ({ threadId: "open-" + i })), { threadId: "deleted-open" }, ...closed(40)];
+    await mount(staleOpen, { "deleted-open": null });
+    const send = vi.spyOn(client, "command");
+    await press(box.querySelector("[data-bot-chat-new]"));
+    expect(box.querySelector('[role="alert"]')?.textContent ?? null).toBeNull();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "bot_chat_tab", action: { op: "open" } }));
   });
 });
 

@@ -714,6 +714,34 @@ pub fn is_valid_header_name(name: &str) -> bool {
         .is_match(name)
 }
 
+/// Canonical forbidden HTTP header names (lowercase) and prefixes (`Proxy-*`) for external
+/// HTTP MCP server configurations: framing, hop-by-hop, proxy, and gateway-managed MCP headers.
+pub const FORBIDDEN_MCP_HTTP_HEADERS: [&str; 10] = [
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+    "mcp-session-id",
+    "mcp-protocol-version",
+];
+pub const FORBIDDEN_MCP_HTTP_HEADER_PREFIXES: [&str; 1] = ["proxy-"];
+
+pub fn is_forbidden_mcp_http_header(name: &str) -> bool {
+    let trimmed = name.trim();
+    FORBIDDEN_MCP_HTTP_HEADERS
+        .iter()
+        .any(|f| trimmed.eq_ignore_ascii_case(f))
+        || FORBIDDEN_MCP_HTTP_HEADER_PREFIXES.iter().any(|p| {
+            trimmed
+                .get(..p.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(p))
+        })
+}
+
 /// Matches v1 `McpServerUrl` authority-userinfo guard (`^[a-z][a-z0-9+.-]*://[^/?#]*@` after
 /// trimming, stripping ASCII tab/CR/LF, and normalizing `\` to `/`).
 pub fn url_has_raw_userinfo_at(raw: &str) -> bool {
@@ -789,6 +817,15 @@ mod tests {
         assert!(!is_valid_header_name("Bad_Header"));
         assert!(!is_valid_header_name("Bad Header"));
         assert!(!is_valid_header_name(""));
+
+        for f in "Host HOST content-length Transfer-Encoding tRaNsFeR-EnCoDiNg Connection Keep-Alive TE Trailer Upgrade Proxy-Authorization proxy-connection Mcp-Session-Id MCP-PROTOCOL-VERSION"
+            .split(' ')
+        {
+            assert!(is_forbidden_mcp_http_header(f), "{f}");
+        }
+        for ok in "Authorization X-Api-Key X-Tenant User-Agent X-Proxy-For Proxy".split(' ') {
+            assert!(!is_forbidden_mcp_http_header(ok), "{ok}");
+        }
     }
 
     #[test]

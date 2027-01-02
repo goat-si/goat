@@ -1,6 +1,6 @@
 # GitHub API spend: GOAT against T3 Code (RL-C1)
 
-> Retired: since Forge Track B Step 6B (2026-12-11) the Node forge helper (`apps/forge-helper`) and the `packages/v1/source-control-*` packages this page refers to are gone; every forge provider runs natively in `crates/goat2-host-forge/src/forge/native/`. Their paths below resolve at `82fda87602`.
+> Retired: since Forge Track B Step 6B (2026-12-11) the Node forge helper (`apps/forge-helper`) and the `packages/v1/source-control-*` packages this page refers to are gone; every forge provider runs natively in `crates/goat2-host-forge/src/forge/native/`. Their paths below resolve at `82fda87602`. The figures predate RL-C2 (#4592) and RL-C4 (#4594), which landed on 2026-12-08 and 2026-12-09.
 
 Owner goal: for the same workload GOAT must spend fewer GitHub API points than T3 Code. This page
 models where GOAT's points go today and estimates T3 Code's spend for the same hour. The spend meter

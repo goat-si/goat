@@ -451,7 +451,7 @@ impl ForgeHost {
             operation: ForgeOperation::PullRequestSummary,
         };
         let read = if fresh {
-            service.invalidate(&request);
+            service.evict_cache(&request);
             match service.read_fresh_scoped(request, context, source).await {
                 Ok(ForgeRead::Summary(summary)) => Ok(summary),
                 Ok(_) => {

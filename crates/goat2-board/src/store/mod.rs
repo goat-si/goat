@@ -80,6 +80,22 @@ pub trait BoardStore: Send + Sync {
         caller: &AuthenticatedPrincipal,
         input: &BoardReadInput,
     ) -> BoardResult<BoardReadResult>;
+    fn read_mail_batch(
+        &self,
+        caller: &AuthenticatedPrincipal,
+        input: &BoardReadInput,
+    ) -> BoardResult<crate::mail_batch::BoardMailBatchResult> {
+        let result = self.read(caller, input)?;
+        let after = input
+            .after_seq
+            .unwrap_or_else(|| result.events.first().map_or(0, |e| e.seq.saturating_sub(1)));
+        crate::mail_batch::pack_mail_batch(
+            result,
+            None,
+            after,
+            crate::mail_batch::MAIL_BATCH_MAX_UTF8_BYTES,
+        )
+    }
     fn post(
         &self,
         caller: &AuthenticatedPrincipal,

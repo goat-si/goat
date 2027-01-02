@@ -26,7 +26,7 @@ pub(super) struct Fetched {
 
 impl Fetched {
     /// Refused here when it could not run once it is installed.
-    fn new(
+    pub fn new(
         vault: &AppVault,
         source: GoatAppOrigin,
         app: Unpacked,
@@ -61,7 +61,7 @@ impl Fetched {
         if bundle_id.is_none_or(|shown| shown == self.bundle_id) {
             return Ok(());
         }
-        let message = "The folder has changed since it was previewed. Preview it again.";
+        let message = "The code has changed since it was previewed. Preview it again.";
         Err(refusal(ErrorCode::Conflict, "bundle_changed", message))
     }
 
@@ -71,7 +71,7 @@ impl Fetched {
     }
 
     /// What a person reads before they install it.
-    fn preview(&self) -> Value {
+    pub fn preview(&self) -> Value {
         let files = &self.app.files;
         let bytes: usize = files.iter().map(|file| file.bytes.len()).sum();
         let manifest = &self.app.manifest;
@@ -85,6 +85,15 @@ impl Fetched {
             "skippedFiles": self.app.skipped,
         })
     }
+}
+
+/// The changes of this machine would lie over the new files, and what runs would not be what was previewed.
+pub(super) fn refuse_remix(app: &AppRecord) -> Result<(), Box<SurfaceError>> {
+    if app.modified.is_empty() {
+        return Ok(());
+    }
+    let message = "This app has changes made on this machine. Reset them with remix_local first.";
+    Err(refusal(ErrorCode::Conflict, "remix_active", message))
 }
 
 /// An app keeps its files as they are, so they hold no turn ID.
@@ -170,11 +179,7 @@ impl AppsHub {
             let installed = match hub.store.get(&app.manifest.id) {
                 Ok(old) if new.is_installed_as(&old) => Ok(old),
                 Ok(old) if old.source.is_same_place(source) => {
-                    // They would lie over the new files, and what runs would not be what was previewed.
-                    if !old.modified.is_empty() {
-                        let message = "This app has changes made on this machine. Reset them with remix_local first.";
-                        return Err(refusal(ErrorCode::Conflict, "remix_active", message));
-                    }
+                    refuse_remix(&old)?;
                     hub.store.update(text, source, files)
                 }
                 _ => hub.store.install(text, source, files),
@@ -186,7 +191,7 @@ impl AppsHub {
 
     /// One change of an installed app. The windows and the program of the app as it was end with it, and
     /// none opens before it is done. A change that is refused, or that changes nothing, ends nothing.
-    async fn change(
+    pub(super) async fn change(
         self: &Arc<Self>,
         app_id: &str,
         agreed: Option<&Agreed>,
@@ -222,12 +227,17 @@ impl AppsHub {
         let UpdateSha { app_id, commit_sha } = request;
         let id = app_id.clone();
         let get = move |hub: &Self| hub.store.get(&id).map_err(store_refusal);
-        let GoatAppOrigin::GitHub(old) = self.blocking(get).await?.source else {
+        let installed = self.blocking(get).await?;
+        let Some((owner, repo)) = installed.source.repository() else {
             return Err(invalid(
                 "this app comes from a folder. install_local takes its next version",
             ));
         };
-        let source = GoatAppSource { commit_sha, ..old };
+        let source = GoatAppSource {
+            owner: owner.into(),
+            repo: repo.into(),
+            commit_sha,
+        };
         source.validate().map_err(invalid)?;
         let Fetched { source, app, .. } = self.fetch(source).await?;
         if app.manifest.id != app_id {
@@ -319,9 +329,15 @@ impl AppsHub {
         self.end(&app_id).await;
         let id = app_id.clone();
         let removal = self.blocking(move |hub| hub.store.uninstall(&id).map_err(store_refusal));
-        let revision = removal.await?;
+        let (revision, all_gone) = removal.await?;
         self.tell_changed(&app_id);
-        Ok(json!({ "appId": app_id, "revision": revision }))
+        let mut answer = json!({ "appId": app_id, "revision": revision });
+        if !all_gone {
+            answer["note"] = json!(
+                "The app is removed, but GOAT could not delete everything of it. It tries again when it starts next."
+            );
+        }
+        Ok(answer)
     }
 
     pub(super) async fn publish_prepare(
@@ -391,7 +407,7 @@ impl AppsHub {
     }
 }
 
-fn shown(app: AppRecord) -> Value {
+pub(super) fn shown(app: AppRecord) -> Value {
     json!({ "app": app.info() })
 }
 

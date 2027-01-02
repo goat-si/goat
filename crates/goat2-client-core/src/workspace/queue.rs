@@ -478,9 +478,6 @@ fn split_front_text_delta(
 }
 
 fn split_point(text: &str, room: u64) -> Option<usize> {
-    let mut cut = (room as usize).min(text.len());
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
+    let cut = text.floor_char_boundary((room as usize).min(text.len()));
     (cut > 0 && cut < text.len()).then_some(cut)
 }

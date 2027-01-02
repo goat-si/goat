@@ -7,7 +7,7 @@ import type { DebuggerManagerCallbacks } from "../debuggerPolicy.ts";
 import { DownloadGuardManager, type DownloadChangedListener, type FilenameListener } from "../downloads.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import type { ClockAdapter } from "../nativePort.ts";
-import type { CdpEventFrame, DownloadEventFrame } from "../protocol.ts";
+import type { CdpEventFrame, DownloadEventFrame, HumanResumeFrame } from "../protocol.ts";
 import type { PanelFallbackChromeApi } from "../uiPanelFallback.ts";
 import { UrlGuard } from "../urlGuard.ts";
 import type { VaultPermissionGate } from "../vaultPermissionGate.ts";
@@ -175,6 +175,9 @@ export function makeDebuggerHarness(options: {
   readonly windowType?: "popup";
   /** Runs the scripts of the control bar and the watchers through sendCommandImpl. */
   readonly isWatched?: boolean;
+  readonly selfOriginProbeResult?: unknown;
+  readonly selfOriginProbeError?: boolean;
+  readonly selfOriginProbePassThrough?: boolean;
   readonly sendCommandImpl?: (target: ChromeDebuggee, method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
 } = {}) {
   const clock = new FakeClock();
@@ -183,6 +186,7 @@ export function makeDebuggerHarness(options: {
   const sent: Array<{ target: ChromeDebuggee; method: string; params?: Record<string, unknown> }> = [];
   const events: string[] = [];
   const frames: CdpEventFrame[] = [];
+  const resumes: HumanResumeFrame[] = [];
   const whenAttachedChanged: Array<[canceled: number[], isReattaching: boolean]> = [];
   const attachSpy = vi.fn(async () => {
     if (options.attachImpl) await options.attachImpl();
@@ -196,6 +200,10 @@ export function makeDebuggerHarness(options: {
     detach: detachSpy,
     sendCommand: vi.fn(async (target, method, params) => {
       sent.push({ target, method, ...(params !== undefined ? { params } : {}) });
+      if (method === "Runtime.evaluate" && typeof params?.["expression"] === "string" && params["expression"].includes("__goat2SelfOriginDomProbe") && !options.selfOriginProbePassThrough) {
+        if (options.selfOriginProbeError === true) throw new Error("self-origin probe unavailable");
+        return { result: { value: options.selfOriginProbeResult ?? { isGoatControlUi: false, marker: null, frameUrls: [], locationHref: null } } };
+      }
       if (options.sendCommandImpl) return options.sendCommandImpl(target, method, params);
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
@@ -225,13 +233,14 @@ export function makeDebuggerHarness(options: {
     clock,
   );
   dbg = new DebuggerManager(
-    api,
+    humanYield.releasingInputOnDetach(api),
     urlGuard,
     humanYield,
     {
       emitCdpEvent: (frame) => { events.push(frame.method); frames.push(frame); },
       emitCdpDetach: () => {},
       emitHumanYield: () => {},
+      emitHumanResume: (frame) => resumes.push(frame),
       emitTabRemoved: () => {},
       onAttachedTabsChanged: () => whenAttachedChanged.push([dbg.getUserCanceledTabIds(), dbg.isReattaching()]),
       ...(options.onCdpNetworkInspect ? { onCdpNetworkInspect: options.onCdpNetworkInspect } : {}),
@@ -240,7 +249,7 @@ export function makeDebuggerHarness(options: {
     options.vaultGate,
   );
 
-  return { dbg, clock, tabs, sent, events, frames, whenAttachedChanged, attachSpy, detachSpy, mitigateSpy, restoreSpy, humanYield, urlGuard };
+  return { dbg, clock, tabs, sent, events, frames, resumes, whenAttachedChanged, attachSpy, detachSpy, mitigateSpy, restoreSpy, humanYield, urlGuard };
 }
 
 /** A download guard with the listeners Chrome would call. download() reports one from its start to the question where it goes. */

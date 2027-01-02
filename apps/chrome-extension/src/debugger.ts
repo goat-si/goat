@@ -41,12 +41,8 @@ import {
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { WatchedFrame } from "./takeoverGuards.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
-import {
-  BridgeOperationError,
-  toErrorMessage,
-  type CallTerms,
-  type DetachReason,
-} from "./protocol.ts";
+import { DevtoolsRecoveryTracker } from "./devtoolsRecovery.ts";
+import { BridgeOperationError, toErrorMessage, type CallTerms, type DetachReason } from "./protocol.ts";
 import { TabCommandQueue, answerDialog } from "./tabCommandQueue.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import type { VaultPermissionGate } from "./vaultPermissionGate.ts";
@@ -87,6 +83,7 @@ export class DebuggerManager {
     { readonly promise: Promise<boolean>; readonly resolve: (ok: boolean) => void }
   >();
   private readonly recentLosses = new Map<number, readonly number[]>();
+  private readonly devtoolsRecovery: DevtoolsRecoveryTracker;
   private nextDialogSeq = 1;
 
   constructor(
@@ -104,6 +101,7 @@ export class DebuggerManager {
     this.clock = clock;
     this.queue = new TabCommandQueue(clock);
     this.vaultGate = vaultGate;
+    this.devtoolsRecovery = new DevtoolsRecoveryTracker(() => this.sessionContext());
   }
 
   getTabState(tabId: number): TabDebuggerState {
@@ -185,10 +183,12 @@ export class DebuggerManager {
 
   resetTabControlStateAfterHandBack(tabId: number): void {
     this.grantUserReconsent(tabId);
+    if (this.tabStates.get(tabId) === "devtools_open") this.devtoolsRecovery.rearmAfterHandBack(tabId);
   }
 
   clearTab(tabId: number): void {
     this.purgePerTabMaps(tabId);
+    this.devtoolsRecovery.forget(tabId);
     const canceledChanged = this.userCanceledTabs.delete(tabId);
     const withheldChanged = this.withheldTabs.delete(tabId);
     this.withheldUrlByTab.delete(tabId);
@@ -203,24 +203,25 @@ export class DebuggerManager {
     }
   }
 
-  async handleTabUrlChanged(
-    tabId: number,
-    tab: chrome.tabs.Tab,
-    mimeType?: string,
-  ): Promise<void> {
-    // Always enforce vault origin-drift revocation on ANY tab navigation (driven or not).
+  async probeDevtoolsClosed(tabId?: number): Promise<readonly number[]> {
+    return this.devtoolsRecovery.probeOpenTabs(tabId);
+  }
+
+  async handleTabUrlChanged(tabId: number, tab: chrome.tabs.Tab, mimeType?: string): Promise<void> {
     this.revokeVaultForTabExceptUrl(tabId, tab.pendingUrl ?? tab.url);
-    if (this.api.isDrivenTab?.(tabId) !== true) {
-      return;
-    }
-    await this.queue.run(tabId, () =>
-      handleTabUrlChangedLocked(this.commandContext(), tabId, tab, mimeType),
-    );
+    if (this.api.isDrivenTab?.(tabId) !== true) return;
+    await this.queue.run(tabId, async () => {
+      const recoveredGen = await this.devtoolsRecovery.tryRecoverLocked(tabId);
+      if (recoveredGen !== null) this.devtoolsRecovery.emitRecovered(tabId, recoveredGen);
+      await handleTabUrlChangedLocked(this.commandContext(), tabId, tab, mimeType);
+    });
   }
 
   async attachTab(tabId: number): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
     this.humanYield.frames.turnGoesOn(tabId);
-    return this.queue.run(tabId, () => attachTabLockedHelper(this.commandContext(), tabId));
+    return this.queue.run(tabId, () =>
+      this.devtoolsRecovery.runWithRecoveryLocked(tabId, () => attachTabLockedHelper(this.commandContext(), tabId)),
+    );
   }
 
   async detachTab(tabId: number): Promise<void> {
@@ -295,15 +296,8 @@ export class DebuggerManager {
       return answerDialog(this.commandContext(), tabId, params, sessionId);
     }
     return this.queue.run(tabId, (assertWanted) =>
-      executeSendCommandLocked(
-        this.commandContext(),
-        tabId,
-        method,
-        params,
-        sessionId,
-        effectiveBudgetMs,
-        terms,
-        assertWanted,
+      this.devtoolsRecovery.runWithRecoveryLocked(tabId, () =>
+        executeSendCommandLocked(this.commandContext(), tabId, method, params, sessionId, effectiveBudgetMs, terms, assertWanted),
       ),
       effectiveBudgetMs,
     );
@@ -463,7 +457,7 @@ export class DebuggerManager {
       withheldUrlByTab: this.withheldUrlByTab,
       reattachWaiters: this.reattachWaiters,
       getTabState: (id) => this.getTabState(id),
-      setTabState: (id, state) => this.tabStates.set(id, state),
+      setTabState: (id, state) => this.setTabState(id, state),
       getSurfaceGeneration: (id) => this.getSurfaceGeneration(id),
       attachAndRearmDomains: (id) => this.attachAndRearmDomains(id),
       resetIdleTimer: (runtime) => this.resetIdleTimer(runtime),
@@ -503,11 +497,16 @@ export class DebuggerManager {
       purgePerTabMaps: (id) => this.purgePerTabMaps(id),
       attachAndRearmDomains: (id) => this.attachAndRearmDomains(id),
       resetIdleTimer: (runtime) => this.resetIdleTimer(runtime),
-      setTabState: (id, state) => this.tabStates.set(id, state),
+      setTabState: (id, state) => this.setTabState(id, state),
       notifyAttachedChanged: () => this.notifyAttachedChanged(),
       enqueueTabOp: (id, op) => this.queue.run(id, op),
       sleepMs: (ms) => this.sleepMs(ms),
     };
+  }
+
+  private setTabState(tabId: number, state: TabDebuggerState): void {
+    this.tabStates.set(tabId, state);
+    this.devtoolsRecovery.onStateChanged(tabId, state);
   }
 
   private bumpSurfaceGeneration(

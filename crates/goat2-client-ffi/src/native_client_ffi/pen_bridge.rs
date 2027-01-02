@@ -12,7 +12,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use goat2_client_core::rpc::MAX_RPC_FRAME_BYTES;
 
@@ -186,11 +185,7 @@ impl InternalPenSocketBridge {
     }
 
     fn system_now_ms() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|d| u64::try_from(d.as_millis()).ok())
-            .unwrap_or(0)
+        crate::time_util::unix_now_ms_u64()
     }
 
     /// Wall-clock timestamp monotonically clamped via `fetch_max` + `last_observed_now_ms` so

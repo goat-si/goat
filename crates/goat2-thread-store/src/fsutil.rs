@@ -34,6 +34,14 @@ pub fn random_hex(n: usize) -> String {
     s[..n.min(s.len())].to_owned()
 }
 
+/// Cryptographically random 64-bit lowercase hex identifier (16 hex chars) sourced from the
+/// OS CSPRNG backing `Uuid::new_v4()` (using 8 unmasked random bytes).
+pub fn random_u64_hex() -> String {
+    let b = *uuid::Uuid::new_v4().as_bytes();
+    let value = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[9], b[10]]);
+    format!("{value:016x}")
+}
+
 /// Thread ids are folder names: 1-128 of `A-Z a-z 0-9 . _ -`, not starting with a dot (dot names are
 /// reserved for the store's own entries such as `.trash-*`).
 pub fn validate_thread_id(id: &str) -> Result<()> {

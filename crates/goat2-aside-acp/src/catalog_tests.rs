@@ -138,3 +138,41 @@ fn fallback_marks_catalog_unverified_without_live_usage() {
     assert!(!malformed.catalog_verified);
     assert!(malformed.remote_error.is_some());
 }
+
+#[test]
+fn guarded_model_strips_fast_speeds_and_forces_standard_on_remote_and_cli() {
+    let cat = AsideCatalog::from_remote_models(
+        &[json!({
+            "id": "gpt-6.3-astra",
+            "provider": "openai-codex",
+            "name": "GPT-6.3-Astra",
+            "reasoning": true,
+            "availableThinkingLevels": ["medium", "high"],
+            "supportsFastMode": true,
+            "supportsUltrafastMode": true
+        })],
+        None,
+    );
+    let model = cat.find_model("openai-codex/gpt-6.3-astra").expect("model");
+    assert_eq!(model.speeds, vec![SPEED_STANDARD]);
+
+    let mut sel = SessionSelection {
+        model: "openai-codex/gpt-6.3-astra".into(),
+        effort: "high".into(),
+        speed: SPEED_ULTRAFAST.into(),
+        mode: MODE_FULL_ACCESS.into(),
+    };
+    let remote_wire = crate::remote::build_remote_model_selection(&sel).expect("wire");
+    assert_eq!(remote_wire["speed"], json!("standard"));
+
+    let cli_args =
+        crate::cli::build_turn_args(&crate::config::AsideAcpConfig::for_test(), &sel, None, "hi");
+    assert!(
+        cli_args.windows(2).any(|w| w == ["--speed", "standard"]),
+        "CLI must pin --speed standard for guarded model: {cli_args:?}"
+    );
+    assert!(!cli_args.iter().any(|a| a == "fast" || a == "ultrafast"));
+
+    cat.clamp_selection(&mut sel);
+    assert_eq!(sel.speed, SPEED_STANDARD);
+}

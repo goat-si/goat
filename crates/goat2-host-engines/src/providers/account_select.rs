@@ -44,31 +44,45 @@ pub(super) fn load(data_dir: &Path) -> CooldownBook {
     CooldownBook::default()
 }
 
+/// Clears all blocked and expired cooldowns for `instance_id` immediately on a fresh login,
+/// advancing its usage epoch so stale in-flight signals from older sessions are dropped.
+pub(super) fn clear_cooldowns_in(state: &mut State, instance_id: &str) -> bool {
+    *state
+        .usage_epochs
+        .entry(instance_id.to_owned())
+        .or_default() += 1;
+    state.health.clear_cooldowns_on_login(instance_id)
+}
+
 /// A check found who the instance is signed in as, before its row is replaced. An account that was signed out
-/// at the last check starts over, and cooldowns of another account than this one end.
+/// at the last check starts over (clearing blocked/expired cooldowns and advancing `usage_epochs`),
+/// and cooldowns of another account than this one end. Returns whether `usage_epochs` was advanced.
 pub(super) fn note_sign_in(
     state: &mut State,
     instance: &ProviderInstance,
     auth: &ServerProviderAuth,
-) {
+) -> bool {
     let id = instance.instance_id.as_str();
     sign_in_check::forget_if_contradicted(state, id, auth);
     sign_in_check::note_check(state, id, auth);
     if auth.status != ServerProviderAuthStatus::Authenticated {
-        return;
+        return false;
     }
     state.health.set_kind(id, Some(kind_now(auth)));
+    let mut advanced_epoch = false;
     if state
         .probes
         .get(id)
         .is_some_and(|last| last.auth.status == ServerProviderAuthStatus::Unauthenticated)
     {
-        state.health.signed_in_again(id);
+        clear_cooldowns_in(state, id);
+        advanced_epoch = true;
     }
     let email = auth.email.as_deref();
     if let Some(account) = goat2_contracts::usage_account_identity(&instance.driver, email, None) {
         state.health.note_account(id, &account.key);
     }
+    advanced_epoch
 }
 
 fn kind_now(auth: &ServerProviderAuth) -> AccountKind {

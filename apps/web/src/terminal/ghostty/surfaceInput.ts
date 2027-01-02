@@ -1,4 +1,15 @@
-import { isTerminalCopyShortcut, isTerminalPasteShortcut } from "./surfaceShortcuts";
+import {
+  applyTerminalCopyEvent,
+  clearPrimedTerminalCopyInput,
+  isTerminalAltGraphText,
+  isTerminalCompositionCommitInput,
+  isTerminalCompositionKey,
+  isTerminalCopyShortcut,
+  isTerminalPasteShortcut,
+  PASTE_CHUNK_BYTES,
+  primeTerminalCopyInput,
+  terminalPasteChunkEnd,
+} from "./surfaceShortcuts";
 import { resolveEventKeys } from "@goat2/client/runtime/shared/keybindings";
 import { isMacPlatform } from "../../lib/utils";
 import { withTerminalInputOrder } from "../../state/terminalInputOrder";
@@ -12,63 +23,16 @@ import {
   type TerminalPredictiveEcho,
 } from "@goat2/client";
 import { hangulControl } from "./hangulKeys";
+import {
+  installTerminalDropHandlers,
+  TerminalInputBatcher,
+} from "../terminalInputBatcher";
 
-const PASTE_CHUNK_BYTES = 128 * 1024;
-const pasteChunkEncoder = new TextEncoder();
-let pasteChunkBuffer: Uint8Array | null = null;
 const PASTE_START_LENGTH = "\x1b[200~".length;
 const PASTE_END_LENGTH = "\x1b[201~".length;
 /** v1 wrote input synchronously, so a failure surfaced as an uncaught error from the event. */
 function reportInputFailure(sent: Promise<void> | void): void {
   void sent?.catch((error: unknown) => reportError(error));
-}
-/** Primes native and Electron menu copy from the focused textarea; canvas has no DOM selection. */
-export function primeTerminalCopyInput(
-  input: Pick<HTMLTextAreaElement, "value" | "select">,
-  selection: string,
-): void {
-  input.value = selection;
-  if (selection.length === 0) return;
-  input.select();
-}
-
-export function clearPrimedTerminalCopyInput(
-  input: Pick<HTMLTextAreaElement, "value">,
-  primedSelection: string,
-): void {
-  // Only clear the parked copy; other text may be an active CJK composition.
-  if (primedSelection.length === 0 || input.value !== primedSelection) return;
-  input.value = "";
-}
-
-export function applyTerminalCopyEvent(
-  selection: string,
-  clipboardData: { setData: (type: string, data: string) => void } | null | undefined,
-): { preventDefault: boolean; claimWriteFallback: boolean } {
-  if (selection.length === 0 || !clipboardData) {
-    return { preventDefault: false, claimWriteFallback: false };
-  }
-  clipboardData.setData("text/plain", selection);
-  return { preventDefault: true, claimWriteFallback: true };
-}
-
-function isTerminalCompositionCommitInput(event: Pick<InputEvent, "inputType">): boolean {
-  return (
-    event.inputType === "" ||
-    event.inputType === "insertCompositionText" ||
-    event.inputType === "insertFromComposition"
-  );
-}
-
-export function isTerminalCompositionKey(
-  event: Pick<KeyboardEvent, "isComposing" | "key" | "keyCode">,
-  composing: boolean,
-): boolean {
-  return event.isComposing || composing || event.key === "Process" || event.keyCode === 229;
-}
-
-function isTerminalAltGraphText(event: Pick<KeyboardEvent, "getModifierState" | "key">): boolean {
-  return event.getModifierState("AltGraph") && [...event.key].length === 1;
 }
 
 /** Text input, clipboard ordering, IME and echo on the persistent textarea. */
@@ -76,6 +40,7 @@ export abstract class SurfaceInput {
   abstract readonly input: HTMLTextAreaElement;
   abstract readonly prediction: HTMLDivElement | null;
   abstract readonly preedit: HTMLDivElement;
+  protected abstract readonly mount: HTMLElement;
   protected abstract readonly core: GhosttyTerminalCore;
   protected abstract readonly options: GhosttyTerminalSurfaceOptions;
   protected abstract readonly predictor: TerminalPredictiveEcho | null;
@@ -116,6 +81,8 @@ export abstract class SurfaceInput {
   private clearSelectionAfterCopy = false;
   private primedCopySelection = "";
   private predictionTimer: number | null = null;
+  private inputBatcher: TerminalInputBatcher | null = null;
+  private removeDropHandlers: (() => void) | null = null;
 
   focus(): void {
     if (this.disposed || !this.visible) return;
@@ -135,22 +102,10 @@ export abstract class SurfaceInput {
     return this.sendPaste(text, true);
   }
 
-  /** UTF-16 code units from start whose UTF-8 encoding fits one paste chunk, keeping surrogate pairs whole. */
-  private static pasteChunkEnd(text: string, start: number): number {
-    pasteChunkBuffer ??= new Uint8Array(PASTE_CHUNK_BYTES);
-    const { read } = pasteChunkEncoder.encodeInto(
-      text.slice(start, start + PASTE_CHUNK_BYTES),
-      pasteChunkBuffer,
-    );
-    let end = start + Math.max(read, 1);
-    const last = text.charCodeAt(end - 1);
-    if (end < text.length && end - start > 1 && last >= 0xd800 && last <= 0xdbff) end--;
-    return end;
-  }
-
   /** Every paste comes through here: a hazardous one waits for the person's answer. */
   private sendPaste(text: string, skipEmpty = false): Promise<void> | void {
     if (this.inputBlocked) return;
+    this.flushInputBatch();
     if (this.options.confirmPaste) {
       const report = classifyTerminalPaste(text, this.core.isBracketedPaste());
       if (report.hazardous) return this.confirmAndSendPaste(text, report, skipEmpty);
@@ -182,7 +137,7 @@ export abstract class SurfaceInput {
   private sendConfirmedPaste(text: string, skipEmpty: boolean): Promise<void> | void {
     // A paste can hold Enter and reach a prompt that does not echo: it ends the predicted echo's line of trust.
     this.resetPrediction();
-    if (text.length <= PASTE_CHUNK_BYTES && SurfaceInput.pasteChunkEnd(text, 0) === text.length) {
+    if (text.length <= PASTE_CHUNK_BYTES && terminalPasteChunkEnd(text, 0) === text.length) {
       const encoded = this.core.encodePaste(text);
       if (!skipEmpty || encoded.length > 0)
         return this.orderInput(() => this.options.onData(encoded));
@@ -198,7 +153,7 @@ export abstract class SurfaceInput {
         await this.yieldPasteChunk();
         if (this.disposed) return;
 
-        const end = SurfaceInput.pasteChunkEnd(text, start);
+        const end = terminalPasteChunkEnd(text, start);
         const encoded = this.core.encodePaste(text.slice(start, end), bracketed);
         // Keep libghostty's byte transformations and the single outer bracket pair.
         chunks.push(
@@ -238,14 +193,25 @@ export abstract class SurfaceInput {
   private readonly orderInput = (send: () => void | Promise<void>): Promise<void> | void =>
     this.pendingInput === null ? send() : this.queueInput(send);
 
+  private batcher(): TerminalInputBatcher {
+    return (this.inputBatcher ??= new TerminalInputBatcher((chunk) => this.writeInputNow(chunk), {
+      batchMs: this.options.inputBatchMs ?? 0,
+    }));
+  }
+
+  protected flushInputBatch(): void {
+    this.inputBatcher?.flush();
+  }
+
   protected sendInput(data: string): void {
     // Anything but a typed key (a composition commit, a focus, mouse or wheel report) ends the predicted echo's line of
     // trust (Perf-R6c): the next key waits for its own echo again.
+    this.flushInputBatch();
     this.resetPrediction();
-    this.writeInput(data);
+    this.writeInputNow(data);
   }
 
-  private writeInput(data: string): void {
+  private writeInputNow(data: string): void {
     if (this.inputBlocked) return;
     reportInputFailure(this.orderInput(() => this.options.onData(data)));
   }
@@ -256,7 +222,8 @@ export abstract class SurfaceInput {
       this.predictor.noteInput(data, Date.now());
       this.renderPrediction();
     }
-    this.writeInput(data);
+    if (this.inputBlocked) return;
+    this.batcher().push(data);
   }
 
   protected resetPrediction(): void {
@@ -315,7 +282,10 @@ export abstract class SurfaceInput {
   setInputBlocked(blocked: boolean): void {
     if (this.inputBlocked === blocked) return;
     this.inputBlocked = blocked;
-    if (blocked) this.predictor?.reset();
+    if (blocked) {
+      this.inputBatcher?.clear();
+      this.predictor?.reset();
+    }
     this.renderPrediction();
     this.forceFullRender = true;
     this.requestRender();
@@ -327,6 +297,7 @@ export abstract class SurfaceInput {
   sendEncodedInput(data: string, requireBracketedPaste = false): boolean {
     if (this.disposed || this.inputBlocked || data.length === 0) return false;
     if (requireBracketedPaste && !this.core.isBracketedPaste()) return false;
+    this.flushInputBatch();
     this.resetPrediction();
     reportInputFailure(
       this.orderInput(() => {
@@ -372,10 +343,16 @@ export abstract class SurfaceInput {
   private readonly onKeyDown = (event: KeyboardEvent) => {
     // A consumed repeat still owes the original encoded press a release.
     if (!event.repeat) this.encodedKeyCodes.delete(event.code);
-    // The drawer writes some shortcuts itself from beforeKey; they keep their place behind a pending paste.
+    // The drawer writes some shortcuts itself from beforeKey; they keep their place behind pending input.
     if (
       isTerminalAltGraphText(event) ||
-      !withTerminalInputOrder(this.orderInput, () => this.options.beforeKey(event))
+      !withTerminalInputOrder(
+        (send) => {
+          this.flushInputBatch();
+          return this.orderInput(send);
+        },
+        () => this.options.beforeKey(event),
+      )
     ) {
       return;
     }
@@ -573,6 +550,7 @@ export abstract class SurfaceInput {
   };
 
   private readonly onBlur = () => {
+    this.flushInputBatch();
     this.setFocused(false);
     this.pasteShortcutGesture = null;
     // An IME may never send compositionend when focus leaves mid-syllable; a composition
@@ -760,9 +738,20 @@ export abstract class SurfaceInput {
     this.input.addEventListener("compositionstart", this.onCompositionStart);
     this.input.addEventListener("compositionupdate", this.onCompositionUpdate);
     this.input.addEventListener("compositionend", this.onCompositionEnd);
+    this.removeDropHandlers = installTerminalDropHandlers(this.mount, {
+      isDisposed: () => this.disposed,
+      isInputBlocked: () => this.inputBlocked,
+      onDropText: (stripped) => {
+        this.focus();
+        if (stripped.length > 0) reportInputFailure(this.sendPaste(stripped, true));
+      },
+    });
   }
 
   protected removeInputEvents(): void {
+    this.inputBatcher?.clear();
+    this.removeDropHandlers?.();
+    this.removeDropHandlers = null;
     this.input.removeEventListener("keydown", this.onKeyDown);
     this.input.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("keyup", this.onWindowKeyUp, { capture: true });

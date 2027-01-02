@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use goat2_contracts::{
     EngineDriver, HostSettings, McpSecretSlot, McpServerConfig, RESERVED_MCP_SERVER_NAME,
-    SecretReference, has_control_or_outer_whitespace, is_reserved_mcp_server_name,
-    is_valid_env_key, is_valid_header_name, is_valid_mcp_server_name,
+    SecretReference, has_control_or_outer_whitespace, is_forbidden_mcp_http_header,
+    is_reserved_mcp_server_name, is_valid_env_key, is_valid_header_name, is_valid_mcp_server_name,
 };
 use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
 use goat2_host_secrets::approval_values::ApprovalValues;
@@ -344,6 +344,7 @@ impl McpServerStore {
                 McpServerConfig::Http { url, headers, .. } => {
                     if validate_mcp_server_url(url).is_err()
                         || !headers.keys().all(|k| is_valid_header_name(k))
+                        || headers.keys().any(|k| is_forbidden_mcp_http_header(k))
                         || has_duplicate_http_header_names(headers.keys())
                     {
                         skipped.push(SkippedExternalMcpServer {

@@ -40,13 +40,21 @@ pub(super) fn on_lifecycle(
             ("Page.frameStartedLoading", _) => {
                 entry.nav_phase = "loading";
                 entry.load_fired = false;
+                entry.external_nav_verified = false;
                 entry.paint_state.mark_unpainted();
             }
             ("Page.frameStoppedLoading", _)
             | ("Page.loadEventFired", _)
             | ("Page.lifecycleEvent", Some("load")) => {
-                entry.nav_phase = "loaded";
-                entry.load_fired = true;
+                if super::super::tab::is_error_url(&entry.url) || entry.nav_phase == "failed" {
+                    entry.nav_phase = "failed";
+                    entry.load_fired = true;
+                    entry.external_nav_verified = true;
+                } else if !entry.awaiting_initial_commit() {
+                    entry.nav_phase = "loaded";
+                    entry.load_fired = true;
+                    entry.external_nav_verified = true;
+                }
             }
             (
                 "Page.lifecycleEvent",

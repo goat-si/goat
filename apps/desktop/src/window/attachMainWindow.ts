@@ -27,7 +27,7 @@ export function displayBounds(log: (line: string) => void): Electron.Rectangle[]
 }
 
 export function createHiddenWindowTracker() {
-  const hidden = new WeakMap<BrowserWindow, boolean>();
+  const hidden = new WeakMap<BrowserWindow, boolean>(), away = new WeakSet<BrowserWindow>();
   let nextHidden = false;
   return {
     createHidden: (create: () => BrowserWindow): BrowserWindow => {
@@ -48,6 +48,9 @@ export function createHiddenWindowTracker() {
       win.once("show", () => hidden.delete(win));
     },
     isHidden: (win: BrowserWindow): boolean => hidden.has(win),
+    /** A closed window that waits for its apps. A link brings it back, and its bounds are still saved. */
+    noteAway: (win: BrowserWindow): void => { away.add(win); },
+    isToReveal: (win: BrowserWindow): boolean => hidden.has(win) || away.has(win),
     clear: (win: BrowserWindow): void => {
       hidden.delete(win);
     },
@@ -59,13 +62,18 @@ export function createHiddenWindowTracker() {
   };
 }
 
-export function attachMainWindowLifecycleLogs(
+export function attachMainWindowLifecycle(
   win: BrowserWindow,
   deps: {
     readonly stayHidden: boolean;
     readonly liveWindowCount: () => number;
     readonly log: (line: string) => void;
     readonly onClosed: () => void;
+    readonly closeWhenStored: Subsystems["closeWhenStored"];
+    readonly hasWaited: () => boolean;
+    /** The person closed the window. It is gone for them, and ends a moment later. */
+    readonly onAway: () => void;
+    readonly onShown: () => void;
   },
 ): void {
   const winId = win.id;
@@ -74,7 +82,10 @@ export function attachMainWindowLifecycleLogs(
     deps.log(`main window ${event}: id=${winId} contentsId=${contentsId} hidden=${deps.stayHidden} liveWindows=${deps.liveWindowCount()}`);
   logWin("created");
   win.webContents.once("destroyed", () => logWin("webContents destroyed"));
+  deps.closeWhenStored(win, deps);
+  win.on("show", deps.onShown);
   win.once("closed", () => {
+    deps.onAway();
     deps.onClosed();
     logWin("closed");
   });

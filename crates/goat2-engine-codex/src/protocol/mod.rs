@@ -189,6 +189,14 @@ pub mod methods {
     pub const ACCOUNT_READ: &str = "account/read";
     pub const ACCOUNT_LOGIN_START: &str = "account/login/start";
     pub const ACCOUNT_LOGOUT: &str = "account/logout";
+    pub const ACCOUNT_GATEWAY_OAUTH_LOGIN: &str = "account/gatewayOAuth/login";
+    pub const ACCOUNT_GATEWAY_OAUTH_READ: &str = "account/gatewayOAuth/read";
+    pub const ACCOUNT_GATEWAY_OAUTH_CANCEL: &str = "account/gatewayOAuth/cancel";
+    pub const ACCOUNT_GATEWAY_OAUTH_CHANGED: &str = "account/gatewayOAuth/changed";
+    pub const MODEL_LIST: &str = "model/list";
+    pub const MODEL_LIST_CHANGED: &str = "model/list/changed";
+    pub const MODEL_PROVIDER_AUTH_RECOVERY_STARTED: &str = "modelProvider/authRecoveryStarted";
+    pub const MODEL_PROVIDER_AUTH_RECOVERY_COMPLETED: &str = "modelProvider/authRecoveryCompleted";
 
     pub const ERROR: &str = "error";
     pub const THREAD_STARTED: &str = "thread/started";

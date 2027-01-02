@@ -232,6 +232,12 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   or storage, and its data is wiped when it closes. The desktop confirms the profile before the page loads and closes
   the tab otherwise; an unknown profile is refused. The headless browser supports incognito tabs the same way and
   refuses a named profile as `unsupported_op`.
+- `await tab.screenshot({ target: "#chart" })` shows one element. The target is a selector or `{ role, name }`, and every locator has
+  `screenshot()` too, such as `tab.getByTestId("total").screenshot()`. It scrolls the element into view when it is not. `cutOff: true` says
+  that only a part of it is shown, because it is larger than the window or the list it scrolls in. `moving: true` says that it did not stand
+  still, so the picture can miss it. For an element number, or an element in a frame, pass the `box` of its mark from
+  `tab.annotatedScreenshot()` as `crop`, unless the page is zoomed with two fingers. It runs a read-only script in the page, so the rule for a secret fill above holds: on
+  such a page take `tab.screenshot()`, with `crop` if needed.
 - `await tab.annotatedScreenshot()` returns the screenshot with numbered boxes: mark `n` is element `[n]` of that
   observation, so `tab.click(n)` acts on it.
 - `await tab.pdf({ paper: "a4" })` saves a PDF (at most 4 MiB, no header or footer) on the host and answers its `path`.

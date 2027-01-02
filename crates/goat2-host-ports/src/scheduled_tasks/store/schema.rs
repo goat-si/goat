@@ -42,7 +42,14 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     webhook_routing_json TEXT,
     expires_at_ms INTEGER,
     creator_project_id TEXT,
-    starts_at_ms INTEGER
+    starts_at_ms INTEGER,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    auto_disabled_at_ms INTEGER,
+    last_failure_notice_at_ms INTEGER,
+    overrun_policy TEXT,
+    coalesced_pending_at_ms INTEGER,
+    skipped_overrun_count INTEGER NOT NULL DEFAULT 0,
+    last_overrun_skip_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_project
@@ -211,6 +218,21 @@ pub(super) fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> 
     }
     if !names.iter().any(|n| n == "starts_at_ms") {
         conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN starts_at_ms INTEGER;")?;
+    }
+    for (column, ty) in [
+        ("consecutive_failures", "INTEGER NOT NULL DEFAULT 0"),
+        ("auto_disabled_at_ms", "INTEGER"),
+        ("last_failure_notice_at_ms", "INTEGER"),
+        ("overrun_policy", "TEXT"),
+        ("coalesced_pending_at_ms", "INTEGER"),
+        ("skipped_overrun_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_overrun_skip_json", "TEXT"),
+    ] {
+        if !names.iter().any(|n| n == column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE scheduled_tasks ADD COLUMN {column} {ty};"
+            ))?;
+        }
     }
     // The stored request of a webhook delivery (inspection, capture and replay). Rows written
     // before these columns read them as NULL: no stored request.

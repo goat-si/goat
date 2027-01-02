@@ -230,6 +230,7 @@ impl Store {
                 first_error = Some(e);
             }
             shared.forget(id);
+            shared.lineage_cache.invalidate(id);
             let seq = shared.next_card_seq;
             shared.next_card_seq += 1;
             shared.last_deletion_seq = seq;

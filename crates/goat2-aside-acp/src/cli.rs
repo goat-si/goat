@@ -203,15 +203,20 @@ pub fn build_turn_args(
         args.push("--effort".to_owned());
         args.push(selection.effort.clone());
     }
-    match selection.speed.as_str() {
-        SPEED_FAST | SPEED_ULTRAFAST => {
-            args.push("--speed".to_owned());
-            args.push(selection.speed.clone());
-        }
-        SPEED_STANDARD | "default" | "" => {}
-        other => {
-            args.push("--speed".to_owned());
-            args.push(other.to_owned());
+    if goat2_engine_api::service_tier_policy::is_priority_tier_disallowed_model(&selection.model) {
+        args.push("--speed".to_owned());
+        args.push(SPEED_STANDARD.to_owned());
+    } else {
+        match selection.speed.as_str() {
+            SPEED_FAST | SPEED_ULTRAFAST => {
+                args.push("--speed".to_owned());
+                args.push(selection.speed.clone());
+            }
+            SPEED_STANDARD | "default" | "" => {}
+            other => {
+                args.push("--speed".to_owned());
+                args.push(other.to_owned());
+            }
         }
     }
 

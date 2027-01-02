@@ -48,6 +48,7 @@
   "agents.graph.legend": "Субагент (делегированный или встроенный)",
   "agents.graph.live": "Граф активности",
   "agents.graph.noSubs": "Нет активных субагентов",
+  "agents.graph.parentUnavailable": "Родительский агент недоступен",
   "agents.graph.root": "Координатор",
   "agents.graph.stopDirect": "Остановить субагентов этой ветки",
   "agents.graph.subs": "Только субагенты",

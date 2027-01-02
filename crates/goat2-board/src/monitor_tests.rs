@@ -554,3 +554,70 @@ fn tracker_persists_alerts_sent_and_dormant_cap_across_restarts() {
     let tracker = BoardStallTracker::open(root, cfg);
     assert_eq!(tracker.state_for(&board), (0, false));
 }
+
+#[test]
+fn awake_stall_monitor_resets_timer_on_sleep_jump_while_keeping_true_last_activity() {
+    let cfg = StallMonitorConfig {
+        grace_ms: 30_000,
+        alert_interval_ms: 120_000,
+        max_alerts_per_signature: 3,
+        dormant_after_ms: 300_000,
+    };
+    let mut tracker = BoardStallTracker::new(cfg);
+    let board = BoardId::new("brd_thr_awake");
+    let snap = StallSnapshot {
+        board_id: board.clone(),
+        high_water: 1,
+        tombstoned: false,
+        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
+        members: vec![
+            member("bmb_owner", "thr_owner", true, 0, None),
+            member("bmb_w1", "thr_w1", false, 1, Some(1)),
+        ],
+        recent_events: vec![ev(1, "bmb_w1", BoardEventKind::Done, &[], false, None)],
+        plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
+    };
+    // Initial stall detected at wall=1_000_000, awake=0.
+    assert!(matches!(
+        tracker.evaluate_awake(&snap, 1_000_000, 0),
+        StallDecision::Pending { alerts_sent: 0, .. }
+    ));
+    assert_eq!(tracker.last_activity_ms_for(&board), Some(1_000_000));
+
+    // 20s awake later: still pending under 30s grace.
+    assert!(matches!(
+        tracker.evaluate_awake(&snap, 1_020_000, 20_000),
+        StallDecision::Pending { alerts_sent: 0, .. }
+    ));
+
+    // System sleeps for 10 minutes (>60s wakeup jump): wall jumps +600s, awake +1s.
+    // Must reset stall grace timer (NOT go dormant or emit wake) and keep true last_activity_ms.
+    assert!(matches!(
+        tracker.evaluate_awake(&snap, 1_621_000, 21_000),
+        StallDecision::Pending { alerts_sent: 0, .. }
+    ));
+    assert_eq!(tracker.last_activity_ms_for(&board), Some(1_000_000));
+
+    // 25s awake after wakeup: still within fresh 30s grace.
+    assert!(matches!(
+        tracker.evaluate_awake(&snap, 1_646_000, 46_000),
+        StallDecision::Pending { alerts_sent: 0, .. }
+    ));
+    // 31s awake after wakeup: grace elapsed in awake time -> emits wake!
+    assert!(matches!(
+        tracker.evaluate_awake(&snap, 1_652_000, 52_000),
+        StallDecision::EmitWake { alerts_sent: 1, .. }
+    ));
+    assert_eq!(tracker.last_activity_ms_for(&board), Some(1_000_000));
+
+    // A new post while no member is actively working must advance true last_activity_ms and reset
+    // the awake anchor so dormancy/stall starts fresh from the new post.
+    let mut snap2 = snap.clone();
+    snap2.high_water = 2;
+    assert!(matches!(
+        tracker.evaluate_awake(&snap2, 1_700_000, 100_000),
+        StallDecision::Pending { alerts_sent: 0, .. }
+    ));
+    assert_eq!(tracker.last_activity_ms_for(&board), Some(1_700_000));
+}

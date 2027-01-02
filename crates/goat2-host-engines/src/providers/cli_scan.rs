@@ -21,6 +21,8 @@ pub struct Copy {
     pub on_path: bool,
     /// None when it did not start or say its version.
     pub version: Option<String>,
+    /// Not started, because macOS asks a person about it first.
+    pub held: bool,
 }
 
 /// One provider's CLI.
@@ -62,9 +64,11 @@ fn copies(recipe: &Recipe, dirs: &[PathBuf], path: Option<&OsStr>) -> Vec<Copy> 
     install_recipes::installed_files(recipe, dirs)
         .filter(|file| seen.insert(std::fs::canonicalize(file).unwrap_or_else(|_| file.clone())))
         .filter_map(|file| {
-            let version = match binary_identity::answer_of(recipe.driver, &file, VERSION_WITHIN) {
+            let answer = binary_identity::answer_of(recipe.driver, &file, VERSION_WITHIN);
+            let held = answer == Answer::Held;
+            let version = match answer {
                 Answer::Version(version) => Some(version),
-                Answer::Silent => None,
+                Answer::Held | Answer::Silent => None,
                 // It is listed under the provider it belongs to.
                 Answer::Other => return None,
             };
@@ -72,6 +76,7 @@ fn copies(recipe: &Recipe, dirs: &[PathBuf], path: Option<&OsStr>) -> Vec<Copy> 
             Some(Copy {
                 on_path: goat2_engine_api::cli_dirs::is_on_path(folder, path),
                 version,
+                held,
                 path: file,
             })
         })

@@ -135,7 +135,13 @@ pub(super) fn read_existing(root: &Path, rel: &[String]) -> Result<Current, FsEr
     if is_link_like(&link_meta) || !link_meta.is_file() {
         return Err(FsError::NotRegular);
     }
-    let file = open_nofollow(&path)?;
+    let file = open_nofollow(&path).map_err(|err| {
+        if err.kind() == io::ErrorKind::InvalidInput {
+            FsError::NotRegular
+        } else {
+            err.into()
+        }
+    })?;
     let meta = file.metadata()?;
     if is_link_like(&meta) || !meta.is_file() {
         return Err(FsError::NotRegular);
@@ -157,30 +163,8 @@ fn read_capped(file: File, meta: &Metadata) -> Result<Vec<u8>, FsError> {
     Ok(bytes)
 }
 
-#[cfg(unix)]
 fn open_nofollow(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    // O_NONBLOCK: a FIFO swapped in after the lstat cannot hang the gate.
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-}
-
-#[cfg(windows)]
-fn open_nofollow(path: &Path) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    // Opens a reparse point itself; the handle's attributes then show it and the read is refused.
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn open_nofollow(path: &Path) -> io::Result<File> {
-    File::open(path)
+    goat2_host_kit::regular_file::open_regular_nofollow(path)
 }
 
 /// SHA-256 of a regular file for a drift report, or `None` when it is not one.

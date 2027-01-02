@@ -69,7 +69,7 @@ impl ProviderCatalogCache {
     /// Load from `<dataDir>/provider-catalog-cache.json`, ignoring missing, oversized, or corrupt files.
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(CACHE_FILE);
-        let entries = std::fs::metadata(&path)
+        let mut entries = std::fs::metadata(&path)
             .ok()
             .filter(|meta| meta.len() <= MAX_CACHE_FILE_BYTES)
             .and_then(|_| std::fs::read(&path).ok())
@@ -77,6 +77,11 @@ impl ProviderCatalogCache {
             .filter(|disk| disk.version == CACHE_VERSION)
             .map(|disk| disk.entries)
             .unwrap_or_default();
+        for cached in entries.values_mut() {
+            for model in &mut cached.models {
+                goat2_engine_api::service_tier_policy::filter_provider_model_auto(model, false);
+            }
+        }
         Self { path, entries }
     }
 
@@ -94,12 +99,16 @@ impl ProviderCatalogCache {
         if probe.models.is_empty() {
             return None;
         }
+        let mut models = probe.models.clone();
+        for model in &mut models {
+            goat2_engine_api::service_tier_policy::filter_provider_model_auto(model, false);
+        }
         let next = CachedProviderCatalog {
             binary_fingerprint: binary_fingerprint(probe),
             account_digest: account_digest(probe),
             fetched_at: probe.checked_at.clone(),
             fetched_at_ms: now_ms,
-            models: probe.models.clone(),
+            models,
         };
         if self.entries.get(instance_id) == Some(&next) {
             return None;
@@ -275,5 +284,58 @@ mod tests {
         let _ = single_cache.record_probe("pi", &single, 5_000);
         let pi_entry = single_cache.get("pi").unwrap();
         assert_eq!(pi_entry.ttl_ms(), PROVISIONAL_TTL_MS);
+    }
+
+    #[test]
+    fn disk_cache_filters_disallowed_service_tiers_for_guarded_model_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = serde_json::json!({
+            "version": 1,
+            "entries": { "codex": {
+                "fetchedAt": "2026-12-11T00:00:00Z", "fetchedAtMs": 1000,
+                "models": [{
+                    "slug": "gpt-6.3-astra", "name": "GPT-6.3-Astra", "isCustom": false,
+                    "capabilities": {
+                        "supportsFastMode": true,
+                        "optionDescriptors": [
+                            {"type": "select", "id": "serviceTier", "label": "Service Tier", "currentValue": "priority",
+                             "options": [{"id": "default", "label": "Standard"}, {"id": "priority", "label": "Priority", "isDefault": true}, {"id": "fast", "label": "Fast"}]},
+                            {"type": "boolean", "id": "fastMode", "label": "Fast", "currentValue": true}
+                        ]
+                    }
+                }]
+            }}
+        });
+        std::fs::write(
+            dir.path().join(CACHE_FILE),
+            serde_json::to_vec(&disk).unwrap(),
+        )
+        .unwrap();
+        let reloaded = ProviderCatalogCache::open(dir.path());
+        let caps = reloaded.get("codex").unwrap().models[0]
+            .capabilities
+            .as_ref()
+            .unwrap();
+        assert_eq!(caps.supports_fast_mode, None);
+        let descs = caps.option_descriptors.as_deref().unwrap();
+        assert_eq!(descs.len(), 1);
+        match &descs[0] {
+            goat2_contracts::ProviderOptionDescriptor::Select {
+                id,
+                options,
+                current_value,
+                ..
+            } => {
+                assert_eq!(
+                    (id.as_str(), current_value.as_deref(), options.len()),
+                    ("serviceTier", Some("default"), 1)
+                );
+                assert_eq!(
+                    (options[0].id.as_str(), options[0].is_default),
+                    ("default", Some(true))
+                );
+            }
+            other => panic!("unexpected descriptor: {other:?}"),
+        }
     }
 }

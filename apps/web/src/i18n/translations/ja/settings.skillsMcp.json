@@ -118,6 +118,8 @@
   "settings.skillsMcp.secretCountEnvOne": "環境変数のシークレットを 1 件保存済み",
   "settings.skillsMcp.secretCountHeaderMany": "ヘッダーのシークレットを {count} 件保存済み",
   "settings.skillsMcp.secretCountHeaderOne": "ヘッダーのシークレットを 1 件保存済み",
+  "settings.skillsMcp.showPinnedInComposerDescription": "ピン留めしたスキルの先頭 3 件を入力欄下部にチップ表示します。オフでも / メニュー上部のピン留め一覧は残ります。",
+  "settings.skillsMcp.showPinnedInComposerTitle": "ピン留めしたスキルを入力欄に表示",
   "settings.skillsMcp.skillsFolderPrefix": "SKILL.md を含むスキルフォルダーをこのホストのスキルフォルダーに置き、再スキャンしてください。メッセージで呼び出すには、次のように入力します：",
   "settings.skillsMcp.skillsFolderRescanHint": "再スキャンしてフォルダーのパスを表示します。",
   "settings.skillsMcp.skillsFolderTitle": "スキルフォルダー"

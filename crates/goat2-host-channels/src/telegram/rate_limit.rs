@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tokio::sync::watch;
 
@@ -218,7 +218,7 @@ impl TelegramRateLimiter {
             if let Some(reason) = rx.borrow().clone() {
                 return Err(TelegramRateLimitError::Shutdown(reason));
             }
-            let now_ms = current_unix_ms();
+            let now_ms = goat2_host_kit::primitives::now_ms();
             match self.try_acquire(chat_id, is_group, now_ms) {
                 Ok(()) => return Ok(()),
                 Err(wait_ms) => {
@@ -303,10 +303,4 @@ fn compute_wait_ms(
     }
 
     wait
-}
-
-fn current_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64)
 }

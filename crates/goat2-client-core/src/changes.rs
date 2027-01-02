@@ -376,10 +376,7 @@ fn coalesce(slot: &mut Pending, next: Change) -> Option<Change> {
 /// The byte where the first `room` bytes of `text` end (at least one character), or `None` when
 /// all of it fits.
 fn split_point(text: &str, room: u64) -> Option<usize> {
-    let mut cut = (room as usize).min(text.len());
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
+    let mut cut = text.floor_char_boundary((room as usize).min(text.len()));
     if cut == 0 {
         cut = text.chars().next().map_or(0, char::len_utf8);
     }

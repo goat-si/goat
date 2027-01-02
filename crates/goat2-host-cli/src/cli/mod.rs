@@ -180,6 +180,15 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         return domains::thread_cleanup_cmd::execute_output(&data_dir, cleanup, parsed.json).await;
     }
 
+    if let args::CliCommand::ThreadTeleport(teleport) = &parsed.command {
+        return domains::teleport_cmd::execute_teleport_output(&data_dir, teleport, parsed.json)
+            .await;
+    }
+
+    if let args::CliCommand::ThreadMove(mv) = &parsed.command {
+        return domains::teleport_cmd::execute_move_output(&data_dir, mv, parsed.json).await;
+    }
+
     if let args::CliCommand::Board(board_cmd) = &parsed.command {
         return domains::board_cmd::execute_output(&data_dir, board_cmd, parsed.json).await;
     }
@@ -196,6 +205,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         args::CliCommand::SlotRun(slot_args) => slot::execute(&data_dir, slot_args).await,
         args::CliCommand::Storage(storage_cmd) => {
             domains::storage_cmd::execute(&data_dir, storage_cmd).await
+        }
+        args::CliCommand::Stats(stats_cmd) => {
+            domains::stats_cmd::execute(&data_dir, stats_cmd).await
         }
         args::CliCommand::ServiceInstall { .. }
         | args::CliCommand::ServiceUninstall { .. }

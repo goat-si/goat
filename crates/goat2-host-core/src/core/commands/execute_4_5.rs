@@ -233,6 +233,13 @@ pub(super) async fn execute_4(
             if let Some(device_id) = phone {
                 phone::after_person_resolved(host, &thread_id, device_id, &answered).await;
             }
+            screen.engine_router().on_handoff_resolved(
+                &thread_id,
+                &request_id,
+                request,
+                &answered,
+                screen.browser_preview_frames(),
+            );
             Ok(CommandValue {
                 request_id: Some(request_id),
                 ..thread_value(&thread_id)

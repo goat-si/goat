@@ -516,8 +516,52 @@ fn raise_open_file_limit() -> (u64, u64) {
     (u64::MAX, u64::MAX)
 }
 
+/// Env flag set by `PenSupervisor` so a host-managed `goat2-pen-rust` shuts down cleanly when
+/// its parent host exits or crashes (stdin pipe EOF on macOS/Linux, plus `PR_SET_PDEATHSIG` on Linux).
+const EXIT_ON_STDIN_EOF_ENV: &str = "GOAT2_PEN_EXIT_ON_STDIN_EOF";
+
+fn exit_on_stdin_eof_enabled() -> bool {
+    std::env::var_os(EXIT_ON_STDIN_EOF_ENV).is_some_and(|v| v == "1")
+}
+
+#[cfg(target_os = "linux")]
+fn arm_parent_death_signal() {
+    // SAFETY: prctl(PR_SET_PDEATHSIG, SIGTERM) takes integer args only and asks the kernel to
+    // deliver SIGTERM if the spawning parent thread/process dies.
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn arm_parent_death_signal() {}
+
+/// Resolves once `reader` hits EOF (or read error), without polling or waking when idle.
+async fn wait_reader_eof<R: std::io::Read + Send + 'static>(mut reader: R) {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let _ = std::thread::Builder::new()
+        .name("pen-parent-eof".into())
+        .spawn(move || {
+            let mut buf = [0u8; 64];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(());
+        });
+    let _ = rx.await;
+}
+
 fn run_foreground(opts: Options, node: NodeOptions) -> i32 {
     let _ = raise_open_file_limit();
+    let watch_stdin_eof = exit_on_stdin_eof_enabled();
+    if watch_stdin_eof {
+        arm_parent_death_signal();
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -537,15 +581,22 @@ fn run_foreground(opts: Options, node: NodeOptions) -> i32 {
     if let Err(e) = lanes.install(&mut daemon) {
         return fail(e);
     }
-    match rt.block_on(daemon.run(stop_signals())) {
+    match rt.block_on(daemon.run(stop_signals(watch_stdin_eof))) {
         Ok(_) => 0,
         Err(DaemonError::Config(e)) => fail(e),
         Err(e) => fail(e),
     }
 }
 
-/// SIGINT or SIGTERM (Ctrl-C on Windows); a platform without them never resolves.
-async fn stop_signals() {
+/// SIGINT or SIGTERM (Ctrl-C on Windows), plus optional stdin EOF when supervised by `goat2-host`.
+async fn stop_signals(watch_stdin_eof: bool) {
+    let stdin_eof = async {
+        if watch_stdin_eof {
+            wait_reader_eof(std::io::stdin()).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -561,12 +612,14 @@ async fn stop_signals() {
         tokio::select! {
             r = tokio::signal::ctrl_c() => if r.is_err() { std::future::pending::<()>().await },
             () = terminated => {}
+            () = stdin_eof => {}
         }
     }
     #[cfg(not(unix))]
     {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => if r.is_err() { std::future::pending::<()>().await },
+            () = stdin_eof => {}
         }
     }
 }
@@ -684,5 +737,21 @@ mod tests {
         let (b2, a2) = raise_open_file_limit();
         assert_eq!(b2, after);
         assert_eq!(a2, after);
+    }
+
+    #[tokio::test]
+    async fn parent_death_pipe_eof_resolves_wait_reader_eof_promptly() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let wait = tokio::spawn(wait_reader_eof(reader));
+        tokio::task::yield_now().await;
+        assert!(
+            !wait.is_finished(),
+            "must wait while parent write end is open"
+        );
+        drop(writer);
+        tokio::time::timeout(std::time::Duration::from_secs(2), wait)
+            .await
+            .expect("closing parent pipe write end must trigger EOF promptly")
+            .unwrap();
     }
 }

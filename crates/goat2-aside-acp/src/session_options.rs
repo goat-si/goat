@@ -48,6 +48,15 @@ pub(crate) async fn handle_set_config_option(
                 sess.set_effort(value_str);
             }
             "serviceTier" | "speed" if !value_str.is_empty() => {
+                if let Err(err) = goat2_engine_api::service_tier_policy::validate_aside_speed(
+                    &sess.selection.model,
+                    Some(value_str),
+                ) {
+                    if let Some(req_id) = id {
+                        ctx.send_error(req_id, &AsideError::invalid_selection(err.to_string()));
+                    }
+                    return;
+                }
                 sess.selection.speed = value_str.to_owned();
             }
             "mode" | "permission_mode"

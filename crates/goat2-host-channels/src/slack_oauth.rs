@@ -530,7 +530,7 @@ pub use enqueue_planned_slack_replies as enqueue;
 
 #[allow(clippy::too_many_arguments)] // -- preserves explicit Slack outbox enqueue context without bundling unrelated host types
 pub fn enqueue_planned_slack_replies(
-    mgr: &SlackChannelManager,
+    mgr: &std::sync::Arc<SlackChannelManager>,
     convs: &SlackConversationStore,
     holder: &str,
     sc: &SlackConversation,
@@ -544,7 +544,69 @@ pub fn enqueue_planned_slack_replies(
     let lines: Vec<ReplyLine> = replies.iter().map(|(_, l)| l.clone()).collect();
     let (queue, consumed) = unshown(&streamed, &lines);
     for (index, text) in queue {
+        let target = format!("{}:{}", sc.thread_id, replies[index].0);
         let k = format!("notify:{}:{}", sc.thread_id, replies[index].0);
+        if let Err(hold) = crate::unified_runtime::check_channel_egress(
+            "slack",
+            &sc.connection_id,
+            &target,
+            &lines[index].text,
+        ) {
+            let (mgr_r, cid_r, holder_r, addr_r) = (
+                mgr.clone(),
+                sc.connection_id.clone(),
+                holder.to_owned(),
+                sc.reply_address.clone(),
+            );
+            goat2_host_secrets::attach_egress_hold_replay(
+                &hold.hold_id,
+                Box::new(move || {
+                    let now = crate::util::now_ms();
+                    let active_seq = mgr_r
+                        .leases()
+                        .state(&cid_r, now)
+                        .ok()
+                        .flatten()
+                        .filter(|l| {
+                            l.active && l.holder_machine_id.as_deref() == Some(holder_r.as_str())
+                        })
+                        .map(|l| l.lease_seq)
+                        .unwrap_or(seq);
+                    goat2_host_secrets::grant_approved_egress_once(
+                        "slack",
+                        &format!("{cid_r}/{k}"),
+                        text.as_bytes(),
+                    );
+                    for (idx, chunk) in crate::slack_native::format::chunk_slack_message(
+                        &text,
+                        crate::slack_native::format::DEFAULT_SLACK_CHUNK_CHARS,
+                    )
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let ck = match idx {
+                            0 => k.clone(),
+                            i => format!("{k}#{i}"),
+                        };
+                        goat2_host_secrets::grant_approved_egress_once(
+                            "slack",
+                            &format!("{cid_r}/{ck}"),
+                            chunk.as_bytes(),
+                        );
+                    }
+                    if let Err(err) =
+                        mgr_r.enqueue_reply(&cid_r, &holder_r, active_seq, k, addr_r, text, now)
+                    {
+                        tracing::warn!(
+                            connection_id = %cid_r,
+                            error = %err,
+                            "approved Slack egress replay could not enqueue reply"
+                        );
+                    }
+                }),
+            );
+            continue;
+        }
         let a = sc.reply_address.clone();
         mgr.enqueue_reply(&sc.connection_id, holder, seq, k, a, text, now_ms)?;
     }
@@ -708,5 +770,68 @@ mod tests {
         assert_eq!(sel(None, &three), "slack-default");
         assert_eq!(sel(None, &["slack-z", "slack-a"]), "slack-a");
         assert_eq!(sel(None, &[]), "slack-default");
+    }
+
+    #[test]
+    fn approved_self_hosted_slack_hold_replays_survives_retryable_and_delivers_once() {
+        use crate::slack::SlackDeliveryResult::{Delivered, RetryableError};
+        use goat2_contracts::{ReplyAddress, SlackOutboxStatus, ThreadId};
+        use goat2_host_secrets::{EgressHoldStatus, decide_egress_hold, list_pending_egress_holds};
+        let (dir, now) = (tempfile::tempdir().unwrap(), crate::util::now_ms());
+        let p = dir.path();
+        let lb = std::sync::Arc::new(crate::slack::lease::InMemoryControlLeaseBackend::new());
+        let mgr = std::sync::Arc::new(SlackChannelManager::open_at(p, p.join("s"), lb).unwrap());
+        let convs = SlackConversationStore::open(p.join("state.sqlite")).unwrap();
+        let _ = mgr
+            .upsert_oauth_connection("s1", "T1", Some("U"), None, now)
+            .unwrap();
+        let seq = mgr.leases().acquire("s1", "h1", now).unwrap().lease_seq;
+        let a = ReplyAddress {
+            channel_id: "D1".into(),
+            thread_ts: None,
+            team_id: Some("T1".into()),
+            reply_broadcast: false,
+        };
+        let sc = new_slack_conv("s1", "T1:D1", &ThreadId::new("thr_e2e"), a, now);
+        convs.insert_or_get(&sc).unwrap();
+        let sec = format!("deploy token ghp_{}", "Q1w2E3r4T5".repeat(4));
+        let line = ReplyLine {
+            text: sec.clone(),
+            is_result: true,
+            run_id: None,
+        };
+        enqueue(&mgr, &convs, "h1", &sc, seq, &[(7, line)], 7, now).unwrap();
+        let due = mgr.outbox().claim_due("s1", seq, now, 10).unwrap();
+        assert!(due.is_empty());
+        let hs = list_pending_egress_holds();
+        let h = hs
+            .iter()
+            .rev()
+            .find(|h| h.target == "s1/thr_e2e:7")
+            .unwrap();
+        assert_eq!(
+            decide_egress_hold(&h.hold_id, true),
+            Some(EgressHoldStatus::ApprovedOnce)
+        );
+        let (mut n, t1) = (0usize, crate::util::now_ms());
+        let r1 = mgr.flush_outbox("s1", "h1", seq, t1 + 10, 10, |_| {
+            n += 1;
+            RetryableError {
+                message: "429".into(),
+                retry_after_ms: Some(10),
+            }
+        });
+        let r2 = mgr.flush_outbox("s1", "h1", seq, t1 + 5_000, 10, |e| {
+            n += 1;
+            assert_eq!(e.text, sec);
+            Delivered {
+                slack_message_ts: "1700.1".into(),
+            }
+        });
+        let (s1, s2) = (r1.unwrap()[0].status, r2.unwrap()[0].status);
+        assert_eq!(
+            (n, s1, s2),
+            (2, SlackOutboxStatus::Pending, SlackOutboxStatus::Delivered)
+        );
     }
 }

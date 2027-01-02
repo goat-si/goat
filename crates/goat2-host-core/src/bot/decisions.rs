@@ -65,13 +65,22 @@ fn project(
             });
         }
     };
+    let now_ms = goat2_engine_api::time::now_ms();
+    let hold_for_coord = super::routing::coordinator_waits_on_human(host, &card.id);
     let mut open: Vec<RequestOpened> = fold
         .open_requests
         .into_iter()
         .filter(|r| resend || r.kind != RequestKind::Resend)
-        // An agent's ask past its expiresAt is no longer open, even before the expiry timer
-        // closes it (v1 DecisionInbox runs expire() first on every read).
-        .filter(|r| !(super::asks::is_agent_ask(r) && super::asks::expired(r)))
+        .filter(|r| {
+            !(super::asks::is_agent_ask(r)
+                && !hold_for_coord
+                && super::asks::expired_with_clock_freeze(
+                    &card.id,
+                    r,
+                    &host.options().data_dir,
+                    now_ms,
+                ))
+        })
         .collect();
     if open.is_empty() {
         return Ok(Vec::new());

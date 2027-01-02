@@ -159,7 +159,8 @@ impl SupervisorConfig {
             health_probe_interval: Duration::from_secs(5),
             health_probe_timeout: Duration::from_secs(2),
             unhealthy_threshold: 2,
-            graceful_stop_timeout: Duration::from_secs(5),
+            // Leaves ~2 s headroom inside host's 5.5 s PEN_STOP_BUDGET for SIGKILL + reap.
+            graceful_stop_timeout: Duration::from_millis(3500),
             external_service_managed: false,
             bundled_version: None,
             report: None,
@@ -335,15 +336,21 @@ impl PenSupervisor {
     /// Requests graceful shutdown and waits until the child is terminated and reaped.
     pub async fn stop(mut self) {
         let _ = self.shutdown_tx.send(true);
-        if let Some(task) = self.task.take() {
+        // Keep the JoinHandle in `self.task` across `.await` so dropping/cancelling `stop()`
+        // (e.g. host PEN_STOP_BUDGET timeout) still triggers `Drop::drop` -> `task.abort()`.
+        if let Some(task) = self.task.as_mut() {
             let _ = task.await;
         }
+        self.task = None;
     }
 }
 
 impl Drop for PenSupervisor {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
     }
 }
 

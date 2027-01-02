@@ -8,7 +8,10 @@ mod sidebar;
 mod window;
 
 pub use bridge::*;
-pub use rules::{goat_app_mime, goat_app_path_ok, split_app_tool};
+pub use rules::{
+    goat_app_mime, goat_app_path_ok, goat_app_release_asset_ok, goat_app_release_tag_ok,
+    split_app_tool,
+};
 pub use sidebar::*;
 pub use window::GoatAppWindowEvent;
 
@@ -272,13 +275,7 @@ pub struct GoatAppSource {
 impl GoatAppSource {
     /// `https://github.com/<owner>/<repo>` at one commit.
     pub fn from_url(repo_url: &str, commit_sha: &str) -> Result<Self, GoatAppInvalid> {
-        let repo = repo_url.trim().trim_end_matches('/');
-        let named = (repo.strip_suffix(".git").unwrap_or(repo))
-            .strip_prefix("https://github.com/")
-            .and_then(|name| name.split_once('/'));
-        let Some((owner, repo)) = named else {
-            return invalid("repoUrl must be https://github.com/<owner>/<repo>");
-        };
+        let (owner, repo) = repository_of_url(repo_url)?;
         let source = Self {
             owner: owner.into(),
             repo: repo.into(),
@@ -290,26 +287,71 @@ impl GoatAppSource {
 
     /// `owner/repo` as GitHub compares it, without regard to case.
     pub fn canonical_repo(&self) -> String {
-        format!("{}/{}", self.owner, self.repo).to_ascii_lowercase()
+        canonical_repo(&self.owner, &self.repo)
     }
 
     /// A branch, a tag or a short SHA can point somewhere else tomorrow, so only a full one is taken.
     pub fn validate(&self) -> Result<(), GoatAppInvalid> {
-        let name = |s: &str, max: usize| {
-            !s.is_empty()
-                && s.len() <= max
-                && !s.starts_with('.')
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        };
-        if !name(&self.owner, 39) || !name(&self.repo, 100) {
-            return invalid("owner and repo must name a GitHub repository");
+        rules::repository(&self.owner, &self.repo)?;
+        rules::commit_sha(&self.commit_sha)
+    }
+}
+
+/// The owner and the name in `https://github.com/<owner>/<repo>`.
+pub fn repository_of_url(repo_url: &str) -> Result<(&str, &str), GoatAppInvalid> {
+    let repo = repo_url.trim().trim_end_matches('/');
+    let named = (repo.strip_suffix(".git").unwrap_or(repo))
+        .strip_prefix("https://github.com/")
+        .and_then(|name| name.split_once('/'));
+    let Some((owner, repo)) = named else {
+        return invalid("repoUrl must be https://github.com/<owner>/<repo>");
+    };
+    rules::repository(owner, repo)?;
+    Ok((owner, repo))
+}
+
+fn canonical_repo(owner: &str, repo: &str) -> String {
+    format!("{owner}/{repo}").to_ascii_lowercase()
+}
+
+/// The one file of a GitHub release an app's code comes from. An author can move a tag and replace a file, so the
+/// SHA-256 is what pins the code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoatAppReleaseSource {
+    pub owner: String,
+    pub repo: String,
+    pub tag: String,
+    pub asset_name: String,
+    pub asset_sha256: String,
+    /// The branch the author named as the target of the release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The commit the author named as the target of the release. Nothing proves that the file was built from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+}
+
+impl GoatAppReleaseSource {
+    pub fn canonical_repo(&self) -> String {
+        canonical_repo(&self.owner, &self.repo)
+    }
+
+    pub fn validate(&self) -> Result<(), GoatAppInvalid> {
+        rules::repository(&self.owner, &self.repo)?;
+        if !goat_app_release_tag_ok(&self.tag) {
+            return invalid("tag must be a version such as v1.2.3 or 1.2.3-beta.1");
         }
-        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
-        if self.commit_sha.len() != 40 || !self.commit_sha.bytes().all(hex) {
-            return invalid("commitSha must be the full 40-character lowercase commit SHA");
+        if !goat_app_release_asset_ok(&self.asset_name) {
+            return invalid("assetName must be the plain name of a .zip file");
         }
-        Ok(())
+        if !rules::is_lower_hex(&self.asset_sha256, 64) {
+            return invalid("assetSha256 must be 64 lowercase hexadecimal digits");
+        }
+        if let Some(target) = &self.target {
+            rules::plain("target", target, 255)?;
+        }
+        self.commit_sha.as_deref().map_or(Ok(()), rules::commit_sha)
     }
 }
 
@@ -317,6 +359,8 @@ impl GoatAppSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GoatAppOrigin {
+    /// Before [Self::GitHub], which would read a release with a commit as that commit.
+    GitHubRelease(GoatAppReleaseSource),
     GitHub(GoatAppSource),
     /// A folder on this machine, by its absolute path.
     Folder {
@@ -330,42 +374,69 @@ impl From<GoatAppSource> for GoatAppOrigin {
     }
 }
 
+impl From<GoatAppReleaseSource> for GoatAppOrigin {
+    fn from(source: GoatAppReleaseSource) -> Self {
+        Self::GitHubRelease(source)
+    }
+}
+
 impl GoatAppOrigin {
-    /// Whether both are the same repository or folder, in whatever version.
+    /// The owner and the name of the GitHub repository. A folder has none.
+    pub fn repository(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::GitHubRelease(source) => Some((&source.owner, &source.repo)),
+            Self::GitHub(source) => Some((&source.owner, &source.repo)),
+            Self::Folder { .. } => None,
+        }
+    }
+
+    /// Whether both are the same repository or folder, in whatever version. A commit and a release of one repository are
+    /// the same place.
     pub fn is_same_place(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::GitHub(one), Self::GitHub(two)) => one.canonical_repo() == two.canonical_repo(),
             (Self::Folder { path: one }, Self::Folder { path: two }) => one == two,
-            _ => false,
+            _ => match (self.repository(), other.repository()) {
+                (Some((owner, repo)), Some((other_owner, other_repo))) => {
+                    canonical_repo(owner, repo) == canonical_repo(other_owner, other_repo)
+                }
+                _ => false,
+            },
         }
     }
 
     /// The place for a caller who need not know the folders of this machine.
     pub fn name(&self) -> String {
-        match self {
-            Self::GitHub(source) => source.canonical_repo(),
-            Self::Folder { .. } => "a folder on this machine".into(),
-        }
+        self.repository().map_or_else(
+            || "a folder on this machine".into(),
+            |(owner, repo)| canonical_repo(owner, repo),
+        )
     }
 
     pub fn info(&self) -> GoatAppSourceInfo {
+        let mut info = GoatAppSourceInfo::default();
+        if let Some((owner, repo)) = self.repository() {
+            info.source_repo = Some(canonical_repo(owner, repo));
+            info.repo_url = Some(format!("https://github.com/{owner}/{repo}"));
+        }
         match self {
+            Self::GitHubRelease(source) => GoatAppSourceInfo {
+                kind: "github_release",
+                release_tag: Some(source.tag.clone()),
+                asset_name: Some(source.asset_name.clone()),
+                asset_sha256: Some(source.asset_sha256.clone()),
+                target: source.target.clone(),
+                commit_sha: source.commit_sha.clone(),
+                ..info
+            },
             Self::GitHub(source) => GoatAppSourceInfo {
                 kind: "github",
-                source_repo: Some(source.canonical_repo()),
-                repo_url: Some(format!(
-                    "https://github.com/{}/{}",
-                    source.owner, source.repo
-                )),
                 commit_sha: Some(source.commit_sha.clone()),
-                path: None,
+                ..info
             },
             Self::Folder { path } => GoatAppSourceInfo {
                 kind: "local_dir",
-                source_repo: None,
-                repo_url: None,
-                commit_sha: None,
                 path: Some(path.clone()),
+                ..info
             },
         }
     }
@@ -403,10 +474,10 @@ pub struct GoatAppInfo {
     pub updated_at_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GoatAppSourceInfo {
-    /// `github` or `local_dir`.
+    /// `github`, `github_release` or `local_dir`.
     pub kind: &'static str,
     /// `owner/repo` in lower case. It, not the slug, says whose app this is.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -415,6 +486,14 @@ pub struct GoatAppSourceInfo {
     pub repo_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }

@@ -267,8 +267,7 @@ impl Fixture {
         let mut entries = vec![("chrome-linux64/chrome", "#!/bin/sh\nexit 0\n")];
         entries.extend(names.iter().map(|name| (name.as_str(), "x")));
         let zip = zip_of(&entries);
-        let digest = Sha256::digest(&zip);
-        let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let digest = goat2_host_kit::primitives::sha256_hex(&zip);
         let release = Release {
             platform: chromium::shell_platform("linux", "x86_64").unwrap(),
             bytes: zip.len() as u64,

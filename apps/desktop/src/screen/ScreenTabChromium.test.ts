@@ -149,7 +149,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
           return { kind: "refused", reason: "unavailable" } as AutomationRefusal;
         }
       },
-      end() {},
+      hold: async () => undefined, end() {},
     };
     port = {
       ...actions,

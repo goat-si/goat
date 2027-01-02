@@ -386,33 +386,38 @@ fn require_md_slug<'a>(file: &'a str, raw: &str) -> Result<&'a str, MemoryError>
     Ok(stem)
 }
 
-pub(crate) fn is_windows_reserved_stem(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or("");
-    matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+/// Returns `true` when `meta` is a symlink on any OS or an NTFS reparse point (junction/mount
+/// point) on Windows.
+pub fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn is_windows_reserved_stem(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let mut chars = upper.chars();
+    let prefix: String = chars.by_ref().take(3).collect();
+    let rest: Vec<char> = chars.collect();
+    (prefix == "COM" || prefix == "LPT")
+        && rest.len() == 1
+        && (rest[0].is_ascii_digit() || matches!(rest[0], '¹' | '²' | '³'))
 }
 
 pub fn validate_slug(slug: &str, raw: &str) -> Result<(), MemoryError> {
@@ -530,7 +535,7 @@ pub fn check_path_collision(root: &Path, logical_path: &str) -> Result<(), Memor
         }
         match fs::symlink_metadata(&cur_dir) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
+                if is_symlink_or_reparse_point(&meta) {
                     return Err(MemoryError::SymlinkRefused {
                         path: cur_dir.display().to_string(),
                     });
@@ -597,11 +602,17 @@ pub fn sanitize_slug(input: &str) -> String {
             out.push('-');
         }
     }
-    let trimmed = out.trim_start_matches('.').to_owned();
+    let mut trimmed = out.trim_matches('.').to_owned();
+    if trimmed.len() > 128 {
+        trimmed.truncate(128);
+        while trimmed.ends_with('.') {
+            trimmed.pop();
+        }
+    }
     if trimmed.is_empty() {
         "default".to_owned()
-    } else if trimmed.len() > 128 {
-        trimmed[..128].to_owned()
+    } else if is_windows_reserved_stem(&trimmed) {
+        format!("_{trimmed}")
     } else {
         trimmed
     }
@@ -662,7 +673,7 @@ fn label_slug_hash_fallback(nfc: &str) -> String {
 /// Returns the resolved `PathBuf` (`root.join(rel)`).
 pub fn resolve_no_symlinks(root: &Path, rel: &Path) -> Result<PathBuf, MemoryError> {
     if let Ok(meta) = fs::symlink_metadata(root)
-        && meta.file_type().is_symlink()
+        && is_symlink_or_reparse_point(&meta)
     {
         return Err(MemoryError::SymlinkRefused {
             path: root.display().to_string(),
@@ -676,7 +687,7 @@ pub fn resolve_no_symlinks(root: &Path, rel: &Path) -> Result<PathBuf, MemoryErr
                 cur.push(part);
                 match fs::symlink_metadata(&cur) {
                     Ok(meta) => {
-                        if meta.file_type().is_symlink() {
+                        if is_symlink_or_reparse_point(&meta) {
                             return Err(MemoryError::SymlinkRefused {
                                 path: cur.display().to_string(),
                             });
@@ -959,5 +970,10 @@ mod tests {
         );
         let cut = sanitize_label_slug(&edge);
         assert_eq!(cut, "a".repeat(LABEL_SLUG_MAX_BYTES - 1));
+        for raw in ["foo.", "CON", "nul.txt", &format!("{}.z", "a".repeat(127))] {
+            let s = sanitize_slug(raw);
+            validate_slug(&s, &s)
+                .unwrap_or_else(|e| panic!("sanitize_slug({raw:?}) -> {s:?}: {e}"));
+        }
     }
 }

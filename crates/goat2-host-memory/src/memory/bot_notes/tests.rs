@@ -44,6 +44,9 @@ fn list_write_concurrency_size_secret_and_bot_id_validation() {
         "bot with space",
         "bot\0id",
         "bot\nid",
+        "bot.",
+        "CON",
+        "nul.bot",
         &"a".repeat(MAX_BOT_ID_LEN + 1),
     ] {
         assert!(

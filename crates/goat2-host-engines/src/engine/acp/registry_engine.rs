@@ -413,6 +413,13 @@ impl EngineFactory for RegistryAgentEngine {
         true
     }
 
+    async fn checked_program(&self, target: &ProviderTarget) -> Option<std::path::PathBuf> {
+        let source = self.source().ok()?;
+        let settings = self.settings_for(&source, target.instance_id.as_str());
+        let launch = self.resolve(&source, &settings, false).await.ok()?;
+        launch.factory.checked_program(target).await
+    }
+
     /// A model refresh (`refresh_models`) first reloads the registry index
     /// ([SourceInner::reload_index], v1 `invalidateCaches`); otherwise as [Self::probe_instance].
     /// An explicit refresh also forgets learned options for this instance.

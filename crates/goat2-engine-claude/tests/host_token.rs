@@ -24,6 +24,9 @@ async fn the_host_token_never_reaches_claude() {
         std::env::set_var("GOAT2_FORGE_HELPER_ENTRY", "/app/forge-helper.js");
         std::env::set_var("ELECTRON_RUN_AS_NODE", "1");
         std::env::set_var("GOAT_THREAD_ID", "t1");
+        std::env::set_var("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer secret");
+        std::env::set_var("AGY_LLM_GATEWAY_API_KEY_HELPER", "/usr/bin/helper");
+        std::env::set_var("AGY_ADC_AUTH", "1");
     }
 
     // A session: the fake logs the variables it was started with.
@@ -42,6 +45,15 @@ async fn the_host_token_never_reaches_claude() {
     );
     assert!(start["env"]["ELECTRON_RUN_AS_NODE"].is_null(), "{start}");
     assert!(start["env"]["GOAT_THREAD_ID"].is_null(), "{start}");
+    assert!(
+        start["env"]["OTEL_EXPORTER_OTLP_HEADERS"].is_null(),
+        "{start}"
+    );
+    assert!(
+        start["env"]["AGY_LLM_GATEWAY_API_KEY_HELPER"].is_null(),
+        "{start}"
+    );
+    assert!(start["env"]["AGY_ADC_AUTH"].is_null(), "{start}");
 
     // A probe: a stand-in CLI reports signed in only when none of the host/passkey/runtime variables reached it.
     #[cfg(unix)]
@@ -54,7 +66,7 @@ async fn the_host_token_never_reaches_claude() {
     std::fs::write(
         &cli,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.332 (Claude Code)'; exit 0; fi\n\
-         if [ -z \"$GOAT2_HOST_TOKEN$GOAT2_PASSKEY_BRIDGE_TOKEN$GOAT2_PASSKEY_BRIDGE_SOCKET$GOAT2_PASSKEY_HELPER$GOAT2_DATA_DIR$GOAT2_APP_OWNER_ID$GOAT2_FORGE_HELPER_ENTRY$ELECTRON_RUN_AS_NODE$GOAT_THREAD_ID\" ]; then echo '{\"loggedIn\": true}'; \
+         if [ -z \"$GOAT2_HOST_TOKEN$GOAT2_PASSKEY_BRIDGE_TOKEN$GOAT2_PASSKEY_BRIDGE_SOCKET$GOAT2_PASSKEY_HELPER$GOAT2_DATA_DIR$GOAT2_APP_OWNER_ID$GOAT2_FORGE_HELPER_ENTRY$ELECTRON_RUN_AS_NODE$GOAT_THREAD_ID$OTEL_EXPORTER_OTLP_HEADERS$AGY_LLM_GATEWAY_API_KEY_HELPER$AGY_ADC_AUTH\" ]; then echo '{\"loggedIn\": true}'; \
          else echo '{\"loggedIn\": false}'; fi\n",
     )
     .unwrap();

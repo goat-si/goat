@@ -182,16 +182,12 @@ pub struct NotificationPreferencesState {
     pub away_after_secs: i32,
     #[serde(default = "default_held_escalation_secs")]
     pub held_escalation_secs: i32,
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::text_util::default_true")]
     pub mute_exempt_needs_you: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goat_bot_alerts: Option<String>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_away_after_secs() -> i32 {

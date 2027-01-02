@@ -250,6 +250,27 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
     await expect(opening()).rejects.toMatchObject({ code: "disconnected", nothingSent: true });
   });
 
+  it("keeps committed url separate from pendingUrl and reports live status via getTabSummary", async () => {
+    const h = createLifecycleHarness();
+    Object.assign(h.api, {
+      createTab: async (props: chrome.tabs.CreateProperties) => {
+        const tab: chrome.tabs.Tab = {
+          id: 777, windowId: 1, url: "", ...(props.url !== undefined ? { pendingUrl: props.url } : {}),
+          status: "loading", title: "", active: false, pinned: false, incognito: false, discarded: false, groupId: -1,
+        };
+        h.tabs.set(777, tab);
+        return tab;
+      },
+    });
+    const opened = await h.manager.openTab("thread-slow", "https://slow.example/page");
+    expect([opened.url, opened.pendingUrl, opened.status]).toEqual(["about:blank", "https://slow.example/page", "loading"]);
+    expect(await h.manager.getTabSummary(777)).toMatchObject({ url: "about:blank", pendingUrl: "https://slow.example/page", status: "loading" });
+    const { pendingUrl: _drop, ...prev } = h.tabs.get(777)!;
+    h.tabs.set(777, { ...prev, url: "chrome-error://chromewebdata/", status: "complete" });
+    expect(await h.manager.getTabSummary(777)).toMatchObject({ url: "chrome-error://chromewebdata/", status: "complete" });
+    await expect(h.manager.getTabSummary(9999)).rejects.toMatchObject({ code: "user_owned_tab" });
+  });
+
   it("never groups pinned tabs", async () => {
     const h = createLifecycleHarness();
     const origCreate = h.api.createTab;
@@ -452,15 +473,15 @@ describe("urlGuard: dual-side fail-closed URL, SSRF, CWS, UNC, blocked-hosts, an
     guard.setBlockedHosts(["bank.example.com", "*.corp.internal", "strict.example:443", "[::1]:8080"]);
 
     expect(guard.checkUrl("https://example.com/path").allowed).toBe(true);
-    // Loopback/private hosts fail closed by default unless explicitly user-allowlisted.
-    expect(guard.checkUrl("http://localhost:3000/")).toMatchObject({
+    // User-reachable local/VPN sites work seamlessly unless blocked by policy or GOAT self-origin.
+    expect(guard.checkUrl("http://localhost:3000/").allowed).toBe(true);
+    expect(guard.checkUrl("http://localhost:4000/").allowed).toBe(true);
+    expect(guard.checkUrl("http://localhost:3873/")).toMatchObject({
       allowed: false,
       code: "blocked_host",
       nothingSent: true,
     });
-    guard.setAllowlistedPrivateHosts(["localhost:3000"]);
-    expect(guard.checkUrl("http://localhost:3000/").allowed).toBe(true);
-    expect(guard.checkUrl("http://localhost:4000/")).toMatchObject({
+    expect(guard.checkUrl("https://app.trygoat.ai/")).toMatchObject({
       allowed: false,
       code: "blocked_host",
       nothingSent: true,

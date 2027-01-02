@@ -813,28 +813,29 @@ impl McpSurface {
                 }
                 SurfaceResult::ok(value)
             }
-            Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => {
-                refusal::denied("runtime_mode_escalation_denied", r.message)
-            }
-            Err(r) if r.code == crate::api::Reason::InteractionModeEscalationDenied => {
-                refusal::denied("interaction_mode_escalation_denied", r.message)
-            }
-            Err(r)
-                if matches!(
-                    r.code,
+            Err(r) => {
+                let mut res = match r.code {
+                    crate::api::Reason::RuntimeModeEscalationDenied => {
+                        refusal::denied("runtime_mode_escalation_denied", r.message)
+                    }
+                    crate::api::Reason::InteractionModeEscalationDenied => {
+                        refusal::denied("interaction_mode_escalation_denied", r.message)
+                    }
                     crate::api::Reason::CrossContextCapabilityDenied
-                        | crate::api::Reason::ReadOnlyWorkerParentOnly
-                        | crate::api::Reason::CapabilityDenied
-                ) =>
-            {
-                SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    r.code.as_str(),
-                    r.message,
-                    false,
-                )
+                    | crate::api::Reason::ReadOnlyWorkerParentOnly
+                    | crate::api::Reason::CapabilityDenied => SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        r.code.as_str(),
+                        r.message,
+                        false,
+                    ),
+                    _ => thread_send_refusal(r),
+                };
+                let exec_gen = crate::tool_batch::global_registry()
+                    .current_generation(self.options().host_generation, &child.id);
+                crate::tool_batch::stamp_rejection_details(&mut res, exec_gen);
+                res
             }
-            Err(r) => thread_send_refusal(r),
         }
     }
 }

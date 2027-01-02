@@ -225,6 +225,14 @@ pub fn parse_model_selection(
     {
         return Err(invalid_value_error(key));
     }
+    if let Err(err) = goat2_engine_api::service_tier_policy::validate_model_selection(&selection) {
+        return Err(Box::new(SurfaceError::new(
+            ErrorCode::InvalidRequest,
+            err.code,
+            err.to_string(),
+            false,
+        )));
+    }
     Ok(selection)
 }
 
