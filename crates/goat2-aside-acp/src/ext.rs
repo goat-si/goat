@@ -236,7 +236,12 @@ pub async fn revoke_folder_grant(
     };
     tokio::time::timeout(REMOTE_REVOKE_TIMEOUT, async {
         let host_id = match checked_host_override {
-            Some(explicit) => explicit,
+            Some(explicit) => {
+                if checked_agent_override.is_none() {
+                    let _ = remote.list_hosts().await;
+                }
+                explicit
+            }
             None => remote.discover_host_id().await?,
         };
         let agent_id = match checked_agent_override {
@@ -325,7 +330,12 @@ pub async fn revoke_app_grant(
     };
     tokio::time::timeout(REMOTE_REVOKE_TIMEOUT, async {
         let host_id = match checked_host_override {
-            Some(explicit) => explicit,
+            Some(explicit) => {
+                if checked_agent_override.is_none() {
+                    let _ = remote.list_hosts().await;
+                }
+                explicit
+            }
             None => remote.discover_host_id().await?,
         };
         let agent_id = match checked_agent_override {
@@ -397,6 +407,101 @@ impl RemoteGrantsSnapshot {
     }
 }
 
+async fn collect_remote_grants(
+    cfg: &AsideAcpConfig,
+    client: &RemoteControlClient,
+    total_budget: Duration,
+    per_call_cap: Duration,
+) -> RemoteGrantsSnapshot {
+    let deadline = tokio::time::Instant::now() + total_budget;
+    let work = async {
+        let remote_hosts = match client.list_hosts().await {
+            Ok(hosts) => hosts,
+            Err(err) => {
+                return RemoteGrantsSnapshot::failed(
+                    None,
+                    sanitize_for_cfg(cfg, &err.to_string()),
+                    Vec::new(),
+                );
+            }
+        };
+        let host_id = match client.resolve_host_id_from(&remote_hosts) {
+            Ok(host_id) => host_id,
+            Err(err) => {
+                return RemoteGrantsSnapshot::failed(
+                    None,
+                    sanitize_for_cfg(cfg, &err.to_string()),
+                    remote_hosts,
+                );
+            }
+        };
+        let agent_id = match client.resolve_active_agent_id(&host_id).await {
+            Ok(agent_id) => agent_id,
+            Err(err) => {
+                return RemoteGrantsSnapshot::failed(
+                    Some(host_id),
+                    sanitize_for_cfg(cfg, &err.to_string()),
+                    remote_hosts,
+                );
+            }
+        };
+        // Bound each grants call below the remaining outer budget so one hanging RPC
+        // never triggers the outer timeout and discards already-resolved host or sibling grants.
+        let remaining = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .saturating_sub(Duration::from_millis(250));
+        let call_timeout = per_call_cap.min(remaining);
+        let (folder_res, app_res) = tokio::join!(
+            tokio::time::timeout(
+                call_timeout,
+                client.list_folder_grants_for_agent(&host_id, &agent_id),
+            ),
+            tokio::time::timeout(
+                call_timeout,
+                client.list_app_grants_for_agent(&host_id, &agent_id),
+            ),
+        );
+        let (folder_grants, folder_grants_omitted, grants_error) = match folder_res {
+            Ok(Ok((grants, omitted))) => (grants, omitted, None),
+            Ok(Err(err)) => (Vec::new(), 0, Some(sanitize_for_cfg(cfg, &err.to_string()))),
+            Err(_) => (
+                Vec::new(),
+                0,
+                Some("Aside Remote Control did not answer in time.".to_owned()),
+            ),
+        };
+        let (app_grants, app_grants_omitted, app_grants_error) = match app_res {
+            Ok(Ok((grants, omitted))) => (grants, omitted, None),
+            Ok(Err(err)) => (Vec::new(), 0, Some(sanitize_for_cfg(cfg, &err.to_string()))),
+            Err(_) => (
+                Vec::new(),
+                0,
+                Some("Aside Remote Control did not answer in time.".to_owned()),
+            ),
+        };
+        RemoteGrantsSnapshot {
+            host_id: Some(host_id),
+            agent_id: Some(agent_id),
+            folder_grants,
+            folder_grants_omitted,
+            grants_error,
+            app_grants,
+            app_grants_omitted,
+            app_grants_error,
+            remote_hosts,
+        }
+    };
+    tokio::time::timeout_at(deadline, work)
+        .await
+        .unwrap_or_else(|_| {
+            RemoteGrantsSnapshot::failed(
+                None,
+                "Aside Remote Control did not answer in time.".to_owned(),
+                Vec::new(),
+            )
+        })
+}
+
 /// Collect non-secret config diagnostics, read-only CLI discovery (accounts, hosts, profiles),
 /// and Remote Control folder/app grants concurrently with bounded timeouts and graceful degradation.
 pub async fn collect_diagnostics(cfg: &AsideAcpConfig) -> AsideDiagnosticsReport {
@@ -407,86 +512,13 @@ pub async fn collect_diagnostics(cfg: &AsideAcpConfig) -> AsideDiagnosticsReport
         let Some(ref client) = remote else {
             return RemoteGrantsSnapshot::empty();
         };
-        let work = async {
-            let remote_hosts = match client.list_hosts().await {
-                Ok(hosts) => hosts,
-                Err(err) => {
-                    return RemoteGrantsSnapshot::failed(
-                        None,
-                        sanitize_for_cfg(cfg, &err.to_string()),
-                        Vec::new(),
-                    );
-                }
-            };
-            let host_id = match client.resolve_host_id_from(&remote_hosts) {
-                Ok(host_id) => host_id,
-                Err(err) => {
-                    return RemoteGrantsSnapshot::failed(
-                        None,
-                        sanitize_for_cfg(cfg, &err.to_string()),
-                        remote_hosts,
-                    );
-                }
-            };
-            let agent_id = match client.resolve_active_agent_id(&host_id).await {
-                Ok(agent_id) => agent_id,
-                Err(err) => {
-                    return RemoteGrantsSnapshot::failed(
-                        Some(host_id),
-                        sanitize_for_cfg(cfg, &err.to_string()),
-                        remote_hosts,
-                    );
-                }
-            };
-            let (folder_res, app_res) = tokio::join!(
-                tokio::time::timeout(
-                    REMOTE_GRANTS_CALL_TIMEOUT,
-                    client.list_folder_grants_for_agent(&host_id, &agent_id),
-                ),
-                tokio::time::timeout(
-                    REMOTE_GRANTS_CALL_TIMEOUT,
-                    client.list_app_grants_for_agent(&host_id, &agent_id),
-                ),
-            );
-            let (folder_grants, folder_grants_omitted, grants_error) = match folder_res {
-                Ok(Ok((grants, omitted))) => (grants, omitted, None),
-                Ok(Err(err)) => (Vec::new(), 0, Some(sanitize_for_cfg(cfg, &err.to_string()))),
-                Err(_) => (
-                    Vec::new(),
-                    0,
-                    Some("Aside Remote Control did not answer in time.".to_owned()),
-                ),
-            };
-            let (app_grants, app_grants_omitted, app_grants_error) = match app_res {
-                Ok(Ok((grants, omitted))) => (grants, omitted, None),
-                Ok(Err(err)) => (Vec::new(), 0, Some(sanitize_for_cfg(cfg, &err.to_string()))),
-                Err(_) => (
-                    Vec::new(),
-                    0,
-                    Some("Aside Remote Control did not answer in time.".to_owned()),
-                ),
-            };
-            RemoteGrantsSnapshot {
-                host_id: Some(host_id),
-                agent_id: Some(agent_id),
-                folder_grants,
-                folder_grants_omitted,
-                grants_error,
-                app_grants,
-                app_grants_omitted,
-                app_grants_error,
-                remote_hosts,
-            }
-        };
-        tokio::time::timeout(REMOTE_DIAGNOSTICS_BUDGET, work)
-            .await
-            .unwrap_or_else(|_| {
-                RemoteGrantsSnapshot::failed(
-                    None,
-                    "Aside Remote Control did not answer in time.".to_owned(),
-                    Vec::new(),
-                )
-            })
+        collect_remote_grants(
+            cfg,
+            client,
+            REMOTE_DIAGNOSTICS_BUDGET,
+            REMOTE_GRANTS_CALL_TIMEOUT,
+        )
+        .await
     };
 
     let (accounts_res, hosts_res, profiles_res, remote_res) = tokio::join!(
@@ -568,7 +600,7 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn hanging_app_grants_call_does_not_discard_working_folder_grants() {
         const AGENT_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
         let app = Router::new()
@@ -611,15 +643,22 @@ mod tests {
             api_url: format!("http://{addr}"),
             ..AsideAcpConfig::for_test()
         };
+        let client = RemoteControlClient::from_config(&cfg).expect("client");
 
-        let report = collect_diagnostics(&cfg).await;
-        assert!(report.grants_available);
-        assert_eq!(report.remote_host_id.as_deref(), Some("host-1"));
-        assert_eq!(report.remote_agent_id.as_deref(), Some(AGENT_UUID));
-        assert_eq!(report.folder_grants.len(), 1);
-        assert_eq!(report.folder_grants[0].path, "/Users/dev/work");
-        assert!(report.app_grants.is_empty());
-        assert!(report.app_grants_error.is_some());
+        let snap = collect_remote_grants(
+            &cfg,
+            &client,
+            Duration::from_secs(5),
+            Duration::from_millis(150),
+        )
+        .await;
+        assert_eq!(snap.host_id.as_deref(), Some("host-1"));
+        assert_eq!(snap.agent_id.as_deref(), Some(AGENT_UUID));
+        assert!(snap.grants_error.is_none());
+        assert_eq!(snap.folder_grants.len(), 1);
+        assert_eq!(snap.folder_grants[0].path, "/Users/dev/work");
+        assert!(snap.app_grants.is_empty());
+        assert!(snap.app_grants_error.is_some());
         server.abort();
     }
 }

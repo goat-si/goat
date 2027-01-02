@@ -316,13 +316,22 @@ fn parse_active_agent_id(raw: &Value) -> Result<String, AsideError> {
     if let Some(s) = raw.as_str() {
         return validate_agent_id(s).map_err(|_| no_active_agent_error());
     }
+    let items = raw
+        .as_array()
+        .or_else(|| raw.get("agents").and_then(Value::as_array))
+        .or_else(|| raw.get("items").and_then(Value::as_array));
+    let flag_matches = |entry: &Value, keys: &[&str], expected: bool| {
+        entry.as_object().is_some_and(|obj| {
+            keys.iter()
+                .any(|key| obj.get(*key).and_then(Value::as_bool) == Some(expected))
+        })
+    };
+    let is_inactive =
+        |entry: &Value| flag_matches(entry, &["active", "isActive", "selected"], false);
+
+    // 1. Explicit active top-level keys take highest precedence.
     if let Some(obj) = raw.as_object() {
-        for key in [
-            "activeAgentId",
-            "currentAgentId",
-            "defaultAgentId",
-            "agentId",
-        ] {
+        for key in ["activeAgentId", "currentAgentId"] {
             if let Some(val) = obj.get(key).filter(|v| !v.is_null()) {
                 return val
                     .as_str()
@@ -331,42 +340,61 @@ fn parse_active_agent_id(raw: &Value) -> Result<String, AsideError> {
             }
         }
     }
-    let items = raw
-        .as_array()
-        .or_else(|| raw.get("agents").and_then(Value::as_array))
-        .or_else(|| raw.get("items").and_then(Value::as_array));
+
+    // 2. Entry explicitly flagged active overrides any default marker.
+    if let Some(items) = items {
+        let active_entries: Vec<&Value> = items
+            .iter()
+            .filter(|e| flag_matches(e, &["active", "isActive", "selected"], true))
+            .collect();
+        if !active_entries.is_empty() {
+            if active_entries.len() > 1 {
+                return Err(no_active_agent_error());
+            }
+            return extract_entry_agent_id(active_entries[0]);
+        }
+    }
+
+    // 3. Top-level default/generic agent id (rejected if the listed entry is explicitly inactive).
+    if let Some(obj) = raw.as_object() {
+        for key in ["defaultAgentId", "agentId"] {
+            if let Some(val) = obj.get(key).filter(|v| !v.is_null()) {
+                let id = val
+                    .as_str()
+                    .ok_or_else(no_active_agent_error)
+                    .and_then(|s| validate_agent_id(s).map_err(|_| no_active_agent_error()))?;
+                let marked_inactive = items.is_some_and(|list| {
+                    list.iter().any(|entry| {
+                        extract_entry_agent_id(entry).ok().as_deref() == Some(id.as_str())
+                            && is_inactive(entry)
+                    })
+                });
+                if marked_inactive {
+                    return Err(no_active_agent_error());
+                }
+                return Ok(id);
+            }
+        }
+    }
+
     let Some(items) = items else {
         return Err(no_active_agent_error());
     };
-    let flag_matches = |entry: &Value, keys: &[&str], expected: bool| {
-        entry.as_object().is_some_and(|obj| {
-            keys.iter()
-                .any(|key| obj.get(*key).and_then(Value::as_bool) == Some(expected))
-        })
-    };
-    let active_entries: Vec<&Value> = items
-        .iter()
-        .filter(|e| flag_matches(e, &["active", "isActive", "selected"], true))
-        .collect();
-    if !active_entries.is_empty() {
-        if active_entries.len() > 1 {
-            return Err(no_active_agent_error());
-        }
-        return extract_entry_agent_id(active_entries[0]);
-    }
+
+    // 4. Entry flagged default, rejected if ambiguous or explicitly marked inactive.
     let default_entries: Vec<&Value> = items
         .iter()
         .filter(|e| flag_matches(e, &["isDefault", "default"], true))
         .collect();
     if !default_entries.is_empty() {
-        if default_entries.len() > 1 {
+        if default_entries.len() > 1 || is_inactive(default_entries[0]) {
             return Err(no_active_agent_error());
         }
         return extract_entry_agent_id(default_entries[0]);
     }
-    // Fail closed if multiple agents exist without an active/default marker, or if the sole
-    // agent is explicitly marked inactive.
-    if items.len() == 1 && !flag_matches(&items[0], &["active", "isActive", "selected"], false) {
+
+    // 5. Sole unflagged entry, rejected if multiple agents exist or it is marked inactive.
+    if items.len() == 1 && !is_inactive(&items[0]) {
         return extract_entry_agent_id(&items[0]);
     }
     Err(no_active_agent_error())
@@ -633,11 +661,30 @@ mod tests {
             uuid_b
         );
         assert_eq!(
+            parse_active_agent_id(&json!({
+                "defaultAgentId": uuid_a,
+                "agents": [{ "id": uuid_a }, { "id": uuid_b, "isActive": true }]
+            }))
+            .expect("active entry beats top-level defaultAgentId"),
+            uuid_b
+        );
+        assert_eq!(
             parse_active_agent_id(&json!([{ "id": uuid_a }])).expect("sole unflagged"),
             uuid_a
         );
         assert!(parse_active_agent_id(&json!([])).is_err());
         assert!(parse_active_agent_id(&json!([{ "id": uuid_a, "isActive": false }])).is_err());
+        assert!(
+            parse_active_agent_id(&json!([{ "id": uuid_a, "isActive": false, "isDefault": true }]))
+                .is_err()
+        );
+        assert!(
+            parse_active_agent_id(&json!({
+                "defaultAgentId": uuid_a,
+                "agents": [{ "id": uuid_a, "isActive": false }]
+            }))
+            .is_err()
+        );
         assert!(parse_active_agent_id(&json!([{ "id": uuid_a }, { "id": uuid_b }])).is_err());
         assert!(
             parse_active_agent_id(&json!([

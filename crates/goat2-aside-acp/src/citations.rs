@@ -818,7 +818,7 @@ fn is_pua_body_char(ch: char) -> bool {
     ch == PUA_SEP
         || is_zero_width(ch)
         || ch.is_ascii_alphanumeric()
-        || matches!(ch, '_' | '-' | ':' | '.' | ',' | ' ' | '\t')
+        || matches!(ch, '_' | '-' | ':' | '.' | ',')
 }
 
 fn strip_zero_width(s: &str) -> String {
