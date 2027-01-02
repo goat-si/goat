@@ -280,6 +280,21 @@ impl LiveControlTable {
         self.drain_pending_releases_locked(hub, key).await;
     }
 
+    pub(crate) fn has_lease(&self, thread_id: &ThreadId, tab_id: &str) -> bool {
+        let bare = crate::screen::supervisor::clean_tab_id(Some(tab_id))
+            .unwrap_or_else(|| tab_id.to_owned());
+        self.leases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .any(|(tid, tb)| {
+                tid == thread_id.as_str()
+                    && (tb == tab_id
+                        || crate::screen::supervisor::clean_tab_id(Some(tb.as_str())).as_deref()
+                            == Some(bare.as_str()))
+            })
+    }
+
     pub(super) fn schedule_decay_check(
         &self,
         hub: &Arc<BrowserLiveFramesHub>,
@@ -293,6 +308,8 @@ impl LiveControlTable {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        hub.cobrowsing()
+            .set_probed_decay_owned(&thread_id, &tab_id, true);
         let delay_ms = expected_deadline
             .saturating_sub(hub.cobrowsing().now_ms())
             .max(50);
@@ -322,40 +339,57 @@ impl LiveControlTable {
                         query: None,
                         compact: Some(true),
                     };
-                    if let TabSend::Answered(ScreenTabOutcome::Ok {
-                        value: Some(val), ..
-                    }) = hub
+                    match hub
                         .port()
                         .send_live_frame(&thread_id, probe, Instant::now() + Duration::from_secs(2))
                         .await
                     {
-                        let dialog_open =
-                            val.as_value().get("dialog").is_some_and(|v| !v.is_null());
-                        if dialog_open {
-                            let out = hub.cobrowsing().record_human_input(
-                                &thread_id,
-                                &tab_id,
-                                crate::screen::cobrowsing::HumanInputEvent::UserDialogOpened,
-                            );
-                            if let Some(until) = out.decay_until_ms {
-                                hub.control_schedule_decay(
-                                    key_clone, thread_id, tab_id, out.turn, until,
+                        TabSend::Answered(ScreenTabOutcome::Ok {
+                            value: Some(val), ..
+                        }) => {
+                            let dialog_open =
+                                val.as_value().get("dialog").is_some_and(|v| !v.is_null());
+                            if dialog_open {
+                                let out = hub.cobrowsing().record_human_input(
+                                    &thread_id,
+                                    &tab_id,
+                                    crate::screen::cobrowsing::HumanInputEvent::UserDialogOpened,
                                 );
-                            }
-                            return;
-                        } else if snap_before.user_dialog_open {
-                            let out = hub.cobrowsing().record_human_input(
-                                &thread_id,
-                                &tab_id,
-                                crate::screen::cobrowsing::HumanInputEvent::UserDialogClosed,
-                            );
-                            if let Some(until) = out.decay_until_ms {
-                                hub.control_schedule_decay(
-                                    key_clone, thread_id, tab_id, out.turn, until,
+                                if let Some(until) = out.decay_until_ms {
+                                    hub.control_schedule_decay(
+                                        key_clone, thread_id, tab_id, out.turn, until,
+                                    );
+                                }
+                                return;
+                            } else if snap_before.user_dialog_open {
+                                let out = hub.cobrowsing().record_human_input(
+                                    &thread_id,
+                                    &tab_id,
+                                    crate::screen::cobrowsing::HumanInputEvent::UserDialogClosed,
                                 );
+                                if let Some(until) = out.decay_until_ms {
+                                    hub.control_schedule_decay(
+                                        key_clone, thread_id, tab_id, out.turn, until,
+                                    );
+                                }
+                                return;
                             }
+                        }
+                        _ if snap_before.user_dialog_open => {
+                            let next_until = hub
+                                .cobrowsing()
+                                .now_ms()
+                                .saturating_add(crate::screen::cobrowsing::DECAY_HOLD_MS);
+                            hub.control_schedule_decay(
+                                key_clone,
+                                thread_id,
+                                tab_id,
+                                snap_before.turn,
+                                next_until,
+                            );
                             return;
                         }
+                        _ => {}
                     }
                 }
             }

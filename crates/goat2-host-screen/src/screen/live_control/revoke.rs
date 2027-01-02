@@ -346,6 +346,10 @@ impl LiveControlTable {
             let Some(tab_ref) = hub
                 .port()
                 .resolve_live_tab(thread_id, Some(local_tab.as_str()))
+                .or_else(|| {
+                    hub.port()
+                        .resolve_closable_tab(thread_id, local_tab.as_str())
+                })
             else {
                 continue;
             };

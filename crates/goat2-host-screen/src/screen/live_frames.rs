@@ -595,7 +595,11 @@ impl BrowserLiveFramesHub {
                     .rsplit_once(':')
                     .map_or(owner.tab_ref.thread_id.as_str(), |(_, tid)| tid),
             );
-            if is_local_human && !self.is_human_takeover(&thread_id, owner.tab_ref.tab_id.as_str())
+            if is_local_human
+                && !self.is_human_takeover(&thread_id, owner.tab_ref.tab_id.as_str())
+                && !self
+                    .control
+                    .has_lease(&thread_id, owner.tab_ref.tab_id.as_str())
             {
                 self.cobrowsing.record_human_input(
                     &thread_id,

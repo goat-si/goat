@@ -445,13 +445,19 @@ async fn async_read_wait_25s_signals_agent_waiting_and_chat_send_yields_immediat
     assert!(!hub.snapshot(&thread, tab).agent_waiting);
     assert!(hub.snapshot(&thread, tab).in_use);
 
-    // raw_snapshot does NOT tick decay, allowing a dialog probe at exact expiry before try_expire_decay.
+    // probed_decay_owned prevents concurrent check_agent_call/snapshot from bypassing dialog probe.
     let probe_tab = "tab-probe";
     let click_out = hub.record_human_input(&thread, probe_tab, HumanInputEvent::Click);
+    hub.set_probed_decay_owned(&thread, probe_tab, true);
     hub.advance_for_test(DECAY_ACTION_MS);
     assert!(
-        hub.raw_snapshot(&thread, probe_tab).in_use,
-        "raw_snapshot must stay in_use at deadline so dialog probe runs first"
+        hub.raw_snapshot(&thread, probe_tab).in_use && hub.snapshot(&thread, probe_tab).in_use,
+        "probed decay tab must not expire before the post-probe try_expire_decay runs"
+    );
+    assert_eq!(
+        hub.check_agent_call(&thread, probe_tab, AgentCallClass::Mutating, false)
+            .0,
+        AgentGateDecision::ControlPaused
     );
     let dlg_out = hub.record_human_input(&thread, probe_tab, HumanInputEvent::UserDialogOpened);
     assert!(dlg_out.in_use && hub.raw_snapshot(&thread, probe_tab).user_dialog_open);
@@ -465,15 +471,19 @@ async fn async_read_wait_25s_signals_agent_waiting_and_chat_send_yields_immediat
         DecayExpiryOutcome::Reschedule { .. }
     ));
 
-    // LocalDesktopOwned never decays on host; chat send returns ONLY actually-held local tabs.
-    let local_tab = "tab-local";
-    hub.record_human_input(&thread, local_tab, HumanInputEvent::LocalDesktopOwned);
+    // LocalDesktopOwned never decays on host, clears on desktop Agent hand-back (yield_if_not_locked),
+    // and preserves full runtime tab id for chat-send local release.
+    let runtime_local = "[\"env\",\"thr-1\",null,\"tab-local\"]";
+    hub.record_human_input(&thread, runtime_local, HumanInputEvent::LocalDesktopOwned);
     hub.advance_for_test(DECAY_HOLD_MS * 10);
-    assert!(hub.snapshot(&thread, local_tab).in_use);
-    assert!(hub.snapshot(&thread, local_tab).local_desktop_owned);
+    assert!(hub.snapshot(&thread, runtime_local).in_use);
+    assert!(hub.yield_tab_if_not_locked(&thread, runtime_local));
+    assert!(!hub.snapshot(&thread, runtime_local).in_use);
+
+    hub.record_human_input(&thread, runtime_local, HumanInputEvent::LocalDesktopOwned);
     let (yielded_count, local_tabs) = hub.yield_on_user_chat_send_with_local_tabs(&thread);
     assert!(yielded_count >= 2);
-    assert_eq!(local_tabs, vec![local_tab.to_owned()]);
+    assert_eq!(local_tabs, vec![runtime_local.to_owned()]);
     // Subsequent chat send on untouched thread returns 0 local tabs (never touches headless tabs).
     assert_eq!(
         hub.yield_on_user_chat_send_with_local_tabs(&thread),
