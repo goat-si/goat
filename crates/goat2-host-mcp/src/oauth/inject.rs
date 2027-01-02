@@ -344,7 +344,7 @@ mod secret_ref_caller_tests {
 
         fn project_mcp_overrides(&self, tid: &str) -> BTreeMap<String, ProjectMcpServerEntry> {
             (tid == "thr_tombstone")
-                .then(|| ("bound-tool".into(), ProjectMcpServerEntry::Disabled))
+                .then(|| ("sched-srv".into(), ProjectMcpServerEntry::Disabled))
                 .into_iter()
                 .collect()
         }
