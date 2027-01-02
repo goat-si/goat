@@ -5,7 +5,8 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use goat2_contracts::{
-    ApprovalOrigin, BotConnectorBindings, HostSettings, ProjectMcpServerEntry, ThreadCard, ThreadId,
+    ApprovalOrigin, BotConnectorBindings, HostSettings, ModelSelection, ProjectMcpServerEntry,
+    ThreadCard, ThreadId,
 };
 use goat2_host_mcp::oauth::{McpOAuthScope, TransferDenial};
 use goat2_host_ports::connectors::{
@@ -119,9 +120,10 @@ impl McpOAuthScope for HostOAuthScope {
     }
 
     fn project_mcp_overrides(&self, id: &str) -> BTreeMap<String, ProjectMcpServerEntry> {
-        self.resolve(id).map_or_else(Default::default, |(_, c, _)| {
-            crate::mcp_servers::load_project_mcp_disabled_tombstones(Path::new(&c.engine.cwd))
-        })
+        self.resolve(id)
+            .and_then(|(_, c, _)| crate::worktree::wiring::thread_cwd_candidate(&c))
+            .map(|d| crate::mcp_servers::load_project_mcp_disabled_tombstones(Path::new(&d)))
+            .unwrap_or_default()
     }
 }
 
@@ -129,12 +131,10 @@ pub(super) fn install(host: &Host) {
     let i = &host.inner;
     if let Some(svc) = i.mcp.connectors() {
         let w = host.downgrade();
-        let cb = Arc::new(
-            move |t: &str, s: &str, m: &goat2_contracts::ModelSelection| {
-                w.upgrade()
-                    .is_some_and(|h| h.may_review_call(&t.into(), s, m))
-            },
-        );
+        let cb = Arc::new(move |t: &str, s: &str, m: &ModelSelection| {
+            w.upgrade()
+                .is_some_and(|h| h.may_review_call(&t.into(), s, m))
+        });
         connector_auto_review::install(svc, &i.providers, &i.settings, &i.opts.data_dir, cb);
     }
     if let Some(broker) = i.mcp.oauth() {
