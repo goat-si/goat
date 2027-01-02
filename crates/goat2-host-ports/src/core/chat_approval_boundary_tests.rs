@@ -220,12 +220,12 @@ fn excluded_apps_and_changed_keys_always_need_a_tap() {
         app: "com.1password.1password".into(),
     });
     assert!(needs_tap(&cua));
-    // Any card naming an app computer use and phone use exclude, without the app field.
-    assert!(needs_tap(&with_context(
-        engine_approval("req_ex", Some("run_1"), "Open the app?"),
-        "The agent wants to open com.1password.1password to read a login.",
-    )));
-    for bundle in [
+    // Any card naming an app computer use and phone use exclude (or treat as sensitive on any OS),
+    // without the app field.
+    for app in [
+        "com.1password.1password",
+        "1password.exe",
+        "bitwarden.exe",
         "com.apple.scripteditor2",
         "com.apple.ScriptEditor2",
         "com.apple.automator",
@@ -236,10 +236,10 @@ fn excluded_apps_and_changed_keys_always_need_a_tap() {
     ] {
         assert!(
             needs_tap(&with_context(
-                engine_approval("req_runner", Some("run_1"), "Open automation app?"),
-                &format!("Control {bundle}")
+                engine_approval("req_ex", Some("run_1"), "Open the app?"),
+                &format!("The agent wants to open {app} to read a login."),
             )),
-            "{bundle}"
+            "{app}"
         );
     }
     assert_eq!(
