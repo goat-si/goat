@@ -163,14 +163,21 @@ impl PenLinks {
         )
     }
 
-    /// Returning-client delta listing remote sessions and terminals stopped after `since_seq`.
+    /// Incarnation epoch of this host's stopped-while-away log.
+    pub fn stopped_away_epoch(&self) -> u64 {
+        self.session_proxies.stopped_epoch()
+    }
+
+    /// Returning-client delta listing remote sessions and terminals stopped after
+    /// `(since_epoch, since_seq)`, replaying all retained entries when the epoch changed.
     pub fn stopped_away_delta_since(
         &self,
+        since_epoch: Option<u64>,
         since_seq: u64,
         host_filter: Option<&str>,
     ) -> StoppedAwayDelta {
         self.session_proxies
-            .stopped_away_delta(since_seq, host_filter)
+            .stopped_away_delta_for_epoch(since_epoch, since_seq, host_filter)
     }
 }
 
@@ -337,12 +344,23 @@ mod tests {
         };
         assert_eq!(pen.ingest_stopped_away_delta("dev-repair", &incoming), 2);
         assert_eq!(pen.stopped_away_cursor("dev-repair"), 2);
-        let delta = pen.stopped_away_delta_since(cursor, Some("dev-repair"));
+        let delta = pen.stopped_away_delta_since(
+            Some(pen.stopped_away_epoch()),
+            cursor,
+            Some("dev-repair"),
+        );
         assert_eq!(delta.stopped.len(), 2);
         assert_eq!(delta.stopped[0].kind, StoppedResourceKind::Session);
         assert_eq!(delta.stopped[0].resource_id, "sess-away");
         assert_eq!(delta.stopped[1].kind, StoppedResourceKind::Terminal);
         assert_eq!(delta.stopped[1].resource_id, "term-away");
+        let stale_epoch_replay = pen.stopped_away_delta_since(
+            Some(pen.stopped_away_epoch().saturating_sub(1)),
+            2,
+            Some("dev-repair"),
+        );
+        assert!(stale_epoch_replay.truncated);
+        assert_eq!(stale_epoch_replay.stopped.len(), 3);
         pen.stop();
     }
 }

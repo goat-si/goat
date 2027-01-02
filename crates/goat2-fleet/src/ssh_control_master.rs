@@ -157,18 +157,18 @@ pub fn parse_ssh_g_config(stdout: &str) -> ResolvedSshTarget {
     cfg
 }
 
-fn check_opt_field<T: PartialEq + std::fmt::Display>(
+fn check_field<T: std::fmt::Display>(
     label: &str,
     expected: Option<&T>,
     actual: Option<&T>,
-    eq: impl FnOnce(&T, &T) -> bool,
+    eq: fn(&T, &T) -> bool,
 ) -> Result<(), SshControlError> {
     let Some(want) = expected else {
         return Ok(());
     };
     let Some(got) = actual else {
         return Err(SshControlError::EndpointMismatch(format!(
-            "missing {label} (expected {want})"
+            "missing {label}"
         )));
     };
     if !eq(want, got) {
@@ -185,29 +185,29 @@ pub fn validate_master_binding(
     expected: &ResolvedSshTarget,
     actual: &ResolvedSshTarget,
 ) -> Result<(), SshControlError> {
-    check_opt_field(
+    check_field(
         "hostname",
         expected.hostname.as_ref(),
         actual.hostname.as_ref(),
         |a, b| a.eq_ignore_ascii_case(b),
     )?;
-    check_opt_field(
+    check_field(
         "user",
         expected.user.as_ref(),
         actual.user.as_ref(),
-        |a, b| a == b,
+        PartialEq::eq,
     )?;
-    check_opt_field(
+    check_field(
         "port",
         expected.port.as_ref(),
         actual.port.as_ref(),
-        |a, b| a == b,
+        PartialEq::eq,
     )?;
-    check_opt_field(
+    check_field(
         "controlpath",
         expected.control_path.as_ref(),
         actual.control_path.as_ref(),
-        |a, b| a == b,
+        PartialEq::eq,
     )
 }
 
@@ -593,7 +593,7 @@ fn acquire_advisory_file_lock(
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 
         let parent = control_path
             .parent()
@@ -607,19 +607,18 @@ fn acquire_advisory_file_lock(
                 .recursive(true)
                 .mode(0o700)
                 .create(parent)?;
-        } else {
-            let meta = fs::symlink_metadata(parent)?;
-            if !meta.is_dir() {
-                return Err(SshControlError::InvalidControlPath);
-            }
-            // SAFETY: `geteuid` has no preconditions and cannot fail.
-            let uid = unsafe { libc::geteuid() };
-            if meta.uid() != uid || (meta.mode() & 0o002) != 0 {
-                return Err(SshControlError::InsecureControlDir);
-            }
-            if (meta.mode() & 0o077) != 0 {
-                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-            }
+        }
+        let meta = fs::symlink_metadata(parent)?;
+        if meta.file_type().is_symlink() {
+            return Err(SshControlError::SymlinkRefused);
+        }
+        if !meta.is_dir() {
+            return Err(SshControlError::InvalidControlPath);
+        }
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        let uid = unsafe { libc::geteuid() };
+        if meta.uid() != uid || (meta.mode() & 0o077) != 0 {
+            return Err(SshControlError::InsecureControlDir);
         }
         let mut lock_os = control_path.as_os_str().to_os_string();
         lock_os.push(".open.lock");
@@ -793,7 +792,7 @@ mod tests {
     #[test]
     fn concurrent_opens_for_same_control_path_serialize_to_single_master_open() {
         let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("cm-host-a.sock");
+        let sock = dir.path().join("cm").join("cm-host-a.sock");
         let coordinator = ControlMasterCoordinator::new();
         let alive = AtomicBool::new(false);
         let opens = AtomicUsize::new(0);
@@ -844,7 +843,8 @@ mod tests {
     #[test]
     fn distinct_control_paths_open_in_parallel_without_blocking_each_other() {
         let dir = tempfile::tempdir().unwrap();
-        let socks = [dir.path().join("cm-a.sock"), dir.path().join("cm-b.sock")];
+        let cm = dir.path().join("cm");
+        let socks = [cm.join("cm-a.sock"), cm.join("cm-b.sock")];
         let coordinator = ControlMasterCoordinator::new();
         let both_inside = Barrier::new(2);
         std::thread::scope(|s| {
@@ -879,40 +879,27 @@ mod tests {
         let bad =
             parse_ssh_g_config("hostname 10.0.0.6\nuser goat\nport 22\ncontrolpath /tmp/cm\n");
         assert!(validate_master_binding(&want, &want).is_ok());
-        assert!(matches!(
-            validate_master_binding(&want, &bad),
-            Err(SshControlError::EndpointMismatch(_))
-        ));
-        assert!(matches!(
-            validate_master_binding(&want, &ResolvedSshTarget::default()),
-            Err(SshControlError::EndpointMismatch(_))
-        ));
+        for other in [bad, ResolvedSshTarget::default()] {
+            assert!(matches!(
+                validate_master_binding(&want, &other),
+                Err(SshControlError::EndpointMismatch(_))
+            ));
+        }
     }
 
     #[test]
     fn ssh_config_connect_timeout_follows_first_match_wins_with_includes_and_negation() {
         let home = tempfile::tempdir().unwrap();
         let ssh_dir = home.path().join(".ssh");
-        let conf_d = ssh_dir.join("config.d");
-        fs::create_dir_all(&conf_d).unwrap();
+        fs::create_dir_all(ssh_dir.join("config.d")).unwrap();
         fs::write(
-            conf_d.join("01-prod.conf"),
+            ssh_dir.join("config.d/01-prod.conf"),
             "Host prod-* !prod-bastion\n  ConnectTimeout=25\n",
         )
         .unwrap();
         fs::write(
             ssh_dir.join("config"),
-            concat!(
-                "Include config.d/*.conf\n",
-                "Host slow-box\n",
-                "  ConnectTimeout 45\n",
-                "Host prod-bastion\n",
-                "  ConnectTimeout 7\n",
-                "Match exec \"true\"\n",
-                "  ConnectTimeout 99\n",
-                "Host *\n",
-                "  ConnectTimeout 18\n",
-            ),
+            "Include config.d/*.conf\nHost slow-box\n  ConnectTimeout 45\nHost prod-bastion\n  ConnectTimeout 7\nMatch exec \"true\"\n  ConnectTimeout 99\nHost *\n  ConnectTimeout 18\n",
         )
         .unwrap();
 
@@ -939,6 +926,9 @@ mod tests {
 
     #[test]
     fn master_args_embed_resolved_connect_timeout_and_refuse_unsafe_targets() {
+        #[cfg(windows)]
+        let sock = Path::new(r"C:\cm-1234.sock");
+        #[cfg(not(windows))]
         let sock = Path::new("/tmp/cm-1234.sock");
         let args =
             control_master_open_args(sock, "goat@fleet-1.example", 25, Some("120s")).unwrap();
@@ -980,6 +970,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlink_control_path_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("cm-link.sock");
         std::os::unix::fs::symlink("/etc/passwd", &sock).unwrap();
@@ -988,5 +979,16 @@ mod tests {
             coordinator.ensure_master(&sock, |_| false, |_| Ok(())),
             Err(SshControlError::SymlinkRefused)
         ));
+        let shared = dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(
+            coordinator.ensure_master(&shared.join("cm.sock"), |_| false, |_| Ok(())),
+            Err(SshControlError::InsecureControlDir)
+        ));
+        assert_eq!(
+            fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
     }
 }
