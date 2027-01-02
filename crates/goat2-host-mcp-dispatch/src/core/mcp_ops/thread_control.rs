@@ -152,8 +152,16 @@ impl McpSurface {
             Err(e) => return *e,
         };
         // Never queued behind a start in flight (Host::stop_thread).
+        let host_gen = self.options().host_generation;
         match self.stop_thread(&card.id, false).await {
-            Ok(run) => SurfaceResult::ok(json!({ "threadId": card.id, "stoppedRunId": run })),
+            Ok(run) => {
+                let _ = crate::tool_batch::global_registry().interrupt_active_for_thread(
+                    host_gen,
+                    &card.id,
+                    "thread_stop",
+                );
+                SurfaceResult::ok(json!({ "threadId": card.id, "stoppedRunId": run }))
+            }
             Err(r) => internal(r.message),
         }
     }

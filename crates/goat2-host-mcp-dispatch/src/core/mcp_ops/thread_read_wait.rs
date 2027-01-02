@@ -348,6 +348,10 @@ impl McpSurface {
             return crate::mcp::remote_dispatch::stop_cascade_here(self, id, args.reason).await;
         }
         let id = args.thread_id.clone();
+        let batch_reason = args
+            .reason
+            .clone()
+            .unwrap_or_else(|| "thread_interrupt".to_owned());
         let input = crate::api::InterruptArgs {
             thread_id: args.thread_id,
             run_id: args.run_id,
@@ -374,19 +378,31 @@ impl McpSurface {
         } else {
             self.interrupt_thread(input, false).await
         };
+        let host_gen = self.options().host_generation;
         match interrupt_result {
             // v1's result shape (entries/thread.ts thread.interrupt): stopCascade and
             // childrenStopped are echoed so v1 callers reading them keep working.
-            Ok(outcome) => SurfaceResult::ok(json!({
-                "threadId": id,
-                "runId": outcome.run_id,
-                "status": outcome.status,
-                "stopCascade": outcome.stop_cascade,
-                "childrenStopped": outcome.children_stopped,
-            })),
+            Ok(outcome) => {
+                let _ = crate::tool_batch::global_registry().interrupt_active_for_thread(
+                    host_gen,
+                    &id,
+                    batch_reason,
+                );
+                SurfaceResult::ok(json!({
+                    "threadId": id,
+                    "runId": outcome.run_id,
+                    "status": outcome.status,
+                    "stopCascade": outcome.stop_cascade,
+                    "childrenStopped": outcome.children_stopped,
+                }))
+            }
             Err(r) => {
                 let e = crate::api::command_error(r.code, r.message);
-                SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+                let mut res = SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
+                let exec_gen =
+                    crate::tool_batch::global_registry().current_generation(host_gen, &id);
+                crate::tool_batch::stamp_rejection_details(&mut res, exec_gen);
+                res
             }
         }
     }

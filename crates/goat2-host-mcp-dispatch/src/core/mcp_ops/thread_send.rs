@@ -834,7 +834,13 @@ impl McpSurface {
                     false,
                 )
             }
-            Err(r) => thread_send_refusal(r),
+            Err(r) => {
+                let mut res = thread_send_refusal(r);
+                let exec_gen = crate::tool_batch::global_registry()
+                    .current_generation(self.options().host_generation, &child.id);
+                crate::tool_batch::stamp_rejection_details(&mut res, exec_gen);
+                res
+            }
         }
     }
 }
