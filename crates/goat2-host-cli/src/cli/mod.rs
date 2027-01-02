@@ -197,6 +197,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         args::CliCommand::Storage(storage_cmd) => {
             domains::storage_cmd::execute(&data_dir, storage_cmd).await
         }
+        args::CliCommand::Stats(stats_cmd) => {
+            domains::stats_cmd::execute(&data_dir, stats_cmd).await
+        }
         args::CliCommand::ServiceInstall { .. }
         | args::CliCommand::ServiceUninstall { .. }
         | args::CliCommand::ServiceStatus { .. } => {
