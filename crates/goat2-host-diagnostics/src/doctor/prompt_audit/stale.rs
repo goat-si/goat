@@ -409,8 +409,8 @@ fn is_single_stale_rule_line(trimmed: &str, missing: &[String]) -> bool {
     ) {
         return false;
     }
-    // Reject shell/clause chaining even inside inline code spans (e.g. `scripts/old.sh; cargo test`).
-    if body.contains(';') || body.contains("&&") || body.contains("||") || body.contains(" | ") {
+    // Reject shell/clause chaining even inside inline code spans (e.g. `;`, `&`, `|`).
+    if body.contains([';', '&', '|']) {
         return false;
     }
     let masked = mask_inline_code(body);
@@ -745,6 +745,8 @@ mod tests {
             "CLAUDE.md",
             "- Run scripts/old.sh and run tests.\n\
              - Run `scripts/old.sh; cargo test`.\n\
+             - Run `scripts/old.cmd & cargo test`.\n\
+             - Run `scripts/old.sh |cargo test`.\n\
              - Never create docs/obsolete.md.\n\
              - Run scripts/Build.sh before release.\n\
              - Run scripts/build.sh before release.\n\
