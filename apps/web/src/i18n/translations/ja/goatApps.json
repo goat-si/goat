@@ -56,7 +56,7 @@
   "goatApps.import.noPageHint": "このコミットにはビルド済みのアプリがありません。多くのプロジェクトはリリースでのみ公開しています。",
   "goatApps.import.noTools": "なし",
   "goatApps.import.preview": "プレビュー",
-  "goatApps.import.previewRequired": "インストール前に固定コミットのマニフェストをプレビューしてください。",
+  "goatApps.import.previewRequired": "プレビュー後にアプリが変わりました。インストールする前にもう一度プレビューしてください。",
   "goatApps.import.previewing": "プレビュー中...",
   "goatApps.import.release": "GitHub リリース",
   "goatApps.import.releaseDigest": "ファイルの SHA-256",

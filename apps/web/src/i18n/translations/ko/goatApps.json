@@ -56,7 +56,7 @@
   "goatApps.import.noPageHint": "이 커밋에는 빌드된 앱이 없습니다. 많은 프로젝트가 빌드된 앱을 릴리스에만 올립니다.",
   "goatApps.import.noTools": "없음",
   "goatApps.import.preview": "미리보기",
-  "goatApps.import.previewRequired": "설치하기 전에 고정된 커밋의 매니페스트를 미리 보세요.",
+  "goatApps.import.previewRequired": "미리 본 뒤에 앱이 바뀌었습니다. 설치하기 전에 다시 미리 보세요.",
   "goatApps.import.previewing": "미리 보는 중...",
   "goatApps.import.release": "GitHub 릴리스",
   "goatApps.import.releaseDigest": "파일의 SHA-256",

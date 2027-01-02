@@ -285,6 +285,21 @@ fn tag_in(location: &str, owner: &str, repo: &str) -> Option<String> {
     (is_same && goat_app_release_tag_ok(tag)).then(|| tag.to_owned())
 }
 
+/// What the account of this machine was told instead of a release.
+fn no_latest(error: ForgeError) -> NoLatest {
+    match error {
+        ForgeError::RateLimited { retry_at } => NoLatest {
+            refusal: account_limited(),
+            retry_at_ms: retry_at,
+        },
+        ForgeError::Unauthenticated | ForgeError::Forbidden | ForgeError::NotFound => {
+            release_not_found().into()
+        }
+        ForgeError::PayloadTooLarge => too_large(SUMS, MAX_SUMS_BYTES).into(),
+        _ => unreachable().into(),
+    }
+}
+
 /// None: GitHub does not show everybody a release with a SHA256SUMS there.
 async fn public_latest(owner: &str, repo: &str) -> Result<Option<LatestRelease>, NoLatest> {
     let path = [owner, repo, "releases", "latest", "download", SUMS];
@@ -320,31 +335,18 @@ impl AppSource for GitHub {
         }
         let repository = format!("{owner}/{repo}");
         let listed = self.0.github_release_latest(&repository).await;
-        let listed = listed.map_err(|error| match error {
-            ForgeError::RateLimited { retry_at } => NoLatest {
-                refusal: account_limited(),
-                retry_at_ms: retry_at,
-            },
-            ForgeError::Unauthenticated | ForgeError::Forbidden | ForgeError::NotFound => {
-                release_not_found().into()
-            }
-            _ => unreachable().into(),
-        })?;
+        let listed = listed.map_err(no_latest)?;
         if listed.draft || listed.prerelease {
             return Err(release_not_found().into());
         }
-        let release = AppRelease {
-            owner: owner.into(),
-            repo: repo.into(),
-            listed,
-            is_private: true,
-        };
-        let mut assets = release.listed.assets.iter();
+        let mut assets = listed.assets.iter();
         let sums = match assets.find(|asset| asset.name == SUMS) {
-            Some(sums) => Some(self.release_asset(&release, sums, MAX_SUMS_BYTES).await?),
+            Some(sums) => {
+                let read = (self.0).github_release_asset(&repository, sums.id, MAX_SUMS_BYTES);
+                Some(read.await.map_err(no_latest)?)
+            }
             None => None,
         };
-        let listed = release.listed;
         let is_commit = |target: &String| is_lower_hex(target, 40);
         Ok(LatestRelease {
             tag: listed.tag_name,

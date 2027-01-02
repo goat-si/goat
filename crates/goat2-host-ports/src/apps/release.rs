@@ -188,6 +188,11 @@ fn update_diff(old: &AppRecord, new: &Fetched) -> Value {
     diff
 }
 
+pub(super) fn other_diff() -> Box<SurfaceError> {
+    let message = "The app has changed since it was previewed. Preview it again.";
+    conflict("app_changed", message)
+}
+
 /// Refused when an update would change something else by now than somebody was shown.
 pub(super) fn refuse_other_diff(
     old: &AppRecord,
@@ -197,8 +202,7 @@ pub(super) fn refuse_other_diff(
     if shown.is_none_or(|shown| update_diff(old, new)["id"] == shown) {
         return Ok(());
     }
-    let message = "The app has changed since the update was previewed. Preview it again.";
-    Err(conflict("app_changed", message))
+    Err(other_diff())
 }
 
 impl AppsHub {

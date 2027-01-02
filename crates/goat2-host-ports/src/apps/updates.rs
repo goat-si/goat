@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use futures_util::{StreamExt as _, stream};
-use goat2_contracts::goat_app::GoatAppOrigin;
+use goat2_contracts::goat_app::{GoatAppOrigin, goat_app_release_tag_ok};
 use goat2_host_kit::primitives::now_ms;
 use goat2_host_store::apps::AppRecord;
 use serde::Deserialize;
@@ -22,6 +22,8 @@ use crate::api::{ErrorCode, SurfaceError};
 const KEPT_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long everybody gets the same answer, the person who asks again too.
 const COOLDOWN: Duration = Duration::from_secs(30);
+/// The longest pause that GitHub can ask for.
+const MOST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// Repositories that are asked about at once.
 const AT_ONCE: usize = 4;
 const CUSTOM: &str = "skipped_custom_pin";
@@ -126,7 +128,8 @@ fn compared(
         GoatAppOrigin::GitHubRelease(source) => &source.tag,
         _ => &app.manifest.version,
     };
-    let (Some(old), Some(new)) = (version(installed), version(&latest.tag)) else {
+    let new = version(&latest.tag).filter(|_| goat_app_release_tag_ok(&latest.tag));
+    let (Some(old), Some(new)) = (version(installed), new) else {
         return Err("version_unknown".into());
     };
     let is_newer = new.cmp_precedence(&old).is_gt();
@@ -155,7 +158,7 @@ impl AppsHub {
         let answer = Answer {
             at,
             at_ms,
-            not_before: wait.map(|wait| at + wait.min(KEPT_FOR)),
+            not_before: wait.map(|wait| at + wait.min(MOST_WAIT)),
             found: found.map_err(|error| error.refusal),
         };
         last.insert(answer).clone()

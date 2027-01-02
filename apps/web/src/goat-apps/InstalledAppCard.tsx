@@ -128,7 +128,8 @@ export function InstalledAppCard(props: InstalledAppCardProps) {
           <button type="button" className="goat-app-btn-quiet" data-choose-release={app.manifest.id} onClick={props.onChooseRelease}>
             <span>{t("goatApps.actions.chooseRelease")}</span>
           </button>
-        ) : app.source.commitSha && <button
+        ) : null}
+        {app.source.commitSha && <button
           type="button"
           className="goat-app-btn-quiet"
           data-open-update-sha={app.manifest.id}

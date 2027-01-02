@@ -356,7 +356,7 @@ function useImportSource(props: ImportProps) {
     setInstalling(false);
     if (!res) return;
     if (!res.ok) {
-      if (res.code === "bundle_changed") {
+      if (res.code === "bundle_changed" || res.code === "app_changed") {
         clearPreview();
         setError(t("goatApps.import.previewRequired"));
       } else setError(res.message);
@@ -387,13 +387,17 @@ async function takePreview(preview: Preview, acceptSidecarConsent: boolean) {
   const { id } = preview.manifest;
   const diff = "updateDiff" in preview ? preview.updateDiff : undefined;
   const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === id);
+  // It was removed since the preview. Nobody agreed to install it anew.
+  if (diff && !app) return { ok: false, code: "app_changed", message: "" } as const;
   const take = async () => {
-    if (!diff || !app || !("assetSha256" in preview)) {
+    if (!diff || !("assetSha256" in preview)) {
       return goatAppsStore.install({ ...preview, acceptSidecarConsent, ...(diff && { updateDiffId: diff.id }) }, undefined, diff !== undefined);
     }
     const updated = await goatAppsStore.updateRelease(id, preview);
     return updated.ok && acceptSidecarConsent ? goatAppsStore.approveSidecarConsent(id, preview.bundleId, true) : updated;
   };
-  // The same code again changes no open page.
-  return diff && app && app.bundleId !== preview.bundleId ? updateFromPreview(app, diff, take) : take();
+  // Only the very same version again changes no open page. The same code from another release does.
+  const isSame = app?.bundleId === preview.bundleId && (!("assetSha256" in preview) ||
+    (app?.source.releaseTag === preview.tag && app.source.assetName === preview.assetName && app.source.assetSha256 === preview.assetSha256));
+  return diff && app && !isSame ? updateFromPreview(app, diff, take) : take();
 }

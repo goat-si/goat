@@ -455,11 +455,14 @@ async fn a_folder_says_what_its_next_version_reaches_and_runs() {
     let preview = async || r.rpc("preview_local", json!({"path": path})).await.unwrap();
     let first = preview().await;
     assert_eq!(first.get("updateDiff"), None);
+    assert_eq!(first["isNew"], true);
     let install = json!({"path": path, "bundleId": first["bundleId"]});
     r.rpc("install_local", install).await.unwrap();
     let consent = json!({"appId": "sheets", "sidecarConsent": true, "bundleId": first["bundleId"]});
     r.rpc("set_permissions", consent).await.unwrap();
-    let same = preview().await["updateDiff"].take();
+    let mut same = preview().await;
+    assert_eq!(same.get("isNew"), None);
+    let same = same["updateDiff"].take();
     assert_eq!(
         (&same["sidecarChanged"], &same["pausedGrants"]),
         (&json!(false), &json!([]))
@@ -482,8 +485,21 @@ async fn a_folder_says_what_its_next_version_reaches_and_runs() {
     let refused = r.rpc("install_local", install.clone()).await;
     assert_eq!(refused, Err("app_changed".into()));
     install["updateDiffId"] = diff["id"].clone();
-    let installed = r.rpc("install_local", install).await.unwrap();
+    let installed = r.rpc("install_local", install.clone()).await.unwrap();
     assert_eq!(installed["app"]["bundleId"], next["bundleId"]);
+
+    // Another window removes the app, or installs another version of it, after the preview.
+    let gone = json!({"appId": "sheets"});
+    r.rpc("uninstall", gone).await.unwrap();
+    let refused = r.rpc("install_local", install).await;
+    assert_eq!(refused, Err("app_changed".into()));
+    let new = json!({"path": path, "bundleId": next["bundleId"], "isNew": true});
+    r.rpc("install_local", new).await.unwrap();
+    folder(&at, &wider, "v3");
+    let third = preview().await["bundleId"].take();
+    let new = json!({"path": path, "bundleId": third, "isNew": true});
+    let refused = r.rpc("install_local", new).await;
+    assert_eq!(refused, Err("app_changed".into()));
 }
 
 fn program() -> Value {

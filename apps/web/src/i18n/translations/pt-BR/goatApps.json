@@ -56,7 +56,7 @@
   "goatApps.import.noPageHint": "Este commit não contém o app compilado. Muitos projetos só o publicam com suas versões.",
   "goatApps.import.noTools": "Nenhuma",
   "goatApps.import.preview": "Visualizar",
-  "goatApps.import.previewRequired": "Visualize o manifesto do commit fixado antes de instalar.",
+  "goatApps.import.previewRequired": "O app mudou depois da prévia. Veja a prévia de novo antes de instalar.",
   "goatApps.import.previewing": "Visualizando...",
   "goatApps.import.release": "Versão do GitHub",
   "goatApps.import.releaseDigest": "SHA-256 do arquivo",

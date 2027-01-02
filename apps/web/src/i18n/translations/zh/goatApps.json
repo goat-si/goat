@@ -56,7 +56,7 @@
   "goatApps.import.noPageHint": "此提交不包含构建好的应用。许多项目只在发布版本中提供。",
   "goatApps.import.noTools": "无",
   "goatApps.import.preview": "预览",
-  "goatApps.import.previewRequired": "安装前请先预览固定提交的清单。",
+  "goatApps.import.previewRequired": "预览后应用发生了变化。请重新预览后再安装。",
   "goatApps.import.previewing": "预览中...",
   "goatApps.import.release": "GitHub 发布版本",
   "goatApps.import.releaseDigest": "文件的 SHA-256",

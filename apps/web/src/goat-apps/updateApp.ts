@@ -14,7 +14,7 @@ import { askForUpdateConsent } from "./updateConsent.ts";
 type Updated = AppsApiResult<InstalledGoatApp> | null;
 
 /** A change that loads the open pages of an app again, once they stored what was done in them last. */
-async function changesPages({ manifest: { id, name } }: InstalledGoatApp, change: () => Promise<Updated>): Promise<Updated> {
+async function changesPages({ manifest: { id, name } }: InstalledGoatApp, isSameHost: () => boolean, change: () => Promise<Updated>): Promise<Updated> {
   const unsaved = unsavedInputOfApp(id);
   const agrees = (question: "goatApps.update.unsaved" | "goatApps.update.notStored" | "goatApps.permissions.confirmReload") =>
     confirmWithDialogFallback(webT(question, { name }), { initialFocus: "cancel" });
@@ -22,25 +22,27 @@ async function changesPages({ manifest: { id, name } }: InstalledGoatApp, change
   return storesBeforeChange(id, async (isAllStored) => {
     // The host refused the last change, or the app needs too long for it. It can be an agent's, in another thread than the one that was asked about.
     if (!isAllStored && !await agrees("goatApps.update.notStored")) return null;
-    return change();
+    return isSameHost() ? change() : null;
   });
 }
 
-/** One update of an app at a time, whoever in this window began it. */
-async function alone(appId: string, update: () => Promise<Updated>): Promise<Updated> {
+/** One update of an app at a time, whoever in this window began it. What a person agreed to is for the host it was asked about. */
+async function alone(appId: string, update: (isSameHost: () => boolean) => Promise<Updated>): Promise<Updated> {
   if (useUpdateChecks.getState().updating.has(appId)) return null;
+  const { generation } = goatAppsStore;
+  const isSameHost = () => generation === goatAppsStore.generation;
   marksUpdating(appId, true);
   try {
-    return await update();
+    return await update(isSameHost);
   } finally {
-    marksUpdating(appId, false);
+    if (isSameHost()) marksUpdating(appId, false);
   }
 }
 
 /** Asks about what the previewed version changes, and then takes it. */
-async function takes(app: InstalledGoatApp, diff: AppUpdateDiff, change: () => Promise<Updated>): Promise<Updated> {
+async function takes(app: InstalledGoatApp, diff: AppUpdateDiff, isSameHost: () => boolean, change: () => Promise<Updated>): Promise<Updated> {
   if (needsConsent(diff) && !await askForUpdateConsent({ name: app.manifest.name, diff })) return null;
-  return changesPages(app, change);
+  return changesPages(app, isSameHost, change);
 }
 
 /** The release exactly as it was offered. Its author may have replaced the file since. */
@@ -57,19 +59,19 @@ async function offeredRelease(appId: string, repoUrl: string, { tag, assetName, 
 /** Takes an app to another version, which loads its open pages again. */
 export function updateApp(app: InstalledGoatApp, to: AppUpdateTarget): Promise<Updated> {
   const { id } = app.manifest;
-  return alone(id, async () => {
-    if (to.kind === "commit_sha") return changesPages(app, () => goatAppsStore.updateSha(id, to.commitSha, true));
+  return alone(id, async (isSameHost) => {
+    if (to.kind === "commit_sha") return changesPages(app, isSameHost, () => goatAppsStore.updateSha(id, to.commitSha, true));
     const preview = await offeredRelease(id, app.source.repoUrl ?? "", to);
     if (!preview.ok) return preview;
     const { value } = preview;
     if (!value.updateDiff) return goatAppsStore.refused({ ok: false, code: "release_changed", message: webT("goatApps.update.releaseChanged") });
-    return takes(app, value.updateDiff, () => goatAppsStore.updateRelease(id, value));
+    return takes(app, value.updateDiff, isSameHost, () => goatAppsStore.updateRelease(id, value));
   });
 }
 
 /** Takes an installed app to the version that the person just previewed in the import dialog. */
 export function updateFromPreview(app: InstalledGoatApp, diff: AppUpdateDiff, change: () => Promise<Updated>): Promise<Updated> {
-  return alone(app.manifest.id, () => takes(app, diff, change));
+  return alone(app.manifest.id, (isSameHost) => takes(app, diff, isSameHost, change));
 }
 
 export async function installFromCatalog({ id, repoUrl, pinnedSha, release }: CatalogEntry): Promise<AppsApiResult<InstalledGoatApp>> {

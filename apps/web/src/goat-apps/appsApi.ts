@@ -23,6 +23,8 @@ export interface LocalImportPreview {
   readonly bundleId: string;
   readonly bundleBytes?: number | undefined;
   readonly updateDiff?: AppUpdateDiff | undefined;
+  /** It is not installed from there. An older host does not say so, and refuses to hear it. */
+  readonly isNew?: boolean | undefined;
 }
 
 export interface AppsHttpTransport {
@@ -214,7 +216,7 @@ export async function previewLocalApp(
       const preview = previewDetails(json);
       if (!preview?.details.bundleId) return undefined;
       if (preview.candidate.path !== undefined && preview.candidate.path !== path) return undefined;
-      return { ...preview.details, path, bundleId: preview.details.bundleId };
+      return { ...preview.details, path, bundleId: preview.details.bundleId, ...(preview.candidate.isNew === true && { isNew: true }) };
     },
     options,
   );
@@ -248,32 +250,33 @@ export async function installGitHubApp(
 }
 
 export async function installLocalApp(
-  input: { readonly path: string; readonly bundleId?: string | undefined; readonly updateDiffId?: string | undefined },
+  input: { readonly path: string; readonly bundleId?: string | undefined; readonly updateDiffId?: string | undefined; readonly isNew?: boolean | undefined },
   transport?: AppsHttpTransport | null,
 ): Promise<AppsApiResult<InstalledGoatApp>> {
   const path = input.path.trim();
   if (!isLocalFolder(path)) return invalidLocalPath;
-  const { bundleId, updateDiffId } = input;
+  const { bundleId, updateDiffId, isNew } = input;
   if (!bundleId?.trim()) return { ok: false, code: "preview_required", message: "Preview the local app before installing." };
-  return callAppsRpc(
+  return requestChange(
     "install_local",
-    { path, bundleId, ...(updateDiffId && { updateDiffId }) },
+    { path, bundleId, ...(updateDiffId && { updateDiffId }), ...(isNew && { isNew }) },
     (json) => {
       const app = json.app as InstalledGoatApp | undefined;
       return app?.manifest?.id && app.permissions && app.source?.kind === "local_dir" &&
         app.bundleId === bundleId ? app : undefined;
     },
-    { transport },
+    transport,
   );
 }
 
 /** Longer than the host itself waits for GitHub: with the account of this machine 10 seconds for each call of gh, 92 for the address and 120 for the archive. */
 const UPDATE_MS = 300_000;
 
-/** Nobody can work in the open pages until an update is over, so a host that hangs must not hold it for good. */
-export async function requestUpdate(method: "update_sha" | "update_release", body: { readonly appId: string } & Record<string, unknown>, transport?: AppsHttpTransport | null): Promise<AppsApiResult<InstalledGoatApp>> {
+/** Nobody can work in the open pages until a change of their app is over, so a host that hangs must not hold it for good. */
+export async function requestChange(method: "update_sha" | "update_release" | "install_local" | "set_permissions", body: Record<string, unknown>,
+  pick: (json: Record<string, unknown>) => InstalledGoatApp | undefined, transport?: AppsHttpTransport | null): Promise<AppsApiResult<InstalledGoatApp>> {
   const limit = new AbortController(), timer = setTimeout(() => limit.abort(), UPDATE_MS);
-  const res = await callAppsRpc(method, body, json => readApp(json, body.appId), { transport, signal: limit.signal });
+  const res = await callAppsRpc(method, body, pick, { transport, signal: limit.signal });
   clearTimeout(timer);
   return res.ok || !limit.signal.aborted ? res : { ok: false, code: "no_answer", message: "GOAT host did not answer in time. The update may still finish." };
 }
@@ -283,7 +286,8 @@ export async function updateAppSha(
   transport?: AppsHttpTransport | null,
 ): Promise<AppsApiResult<InstalledGoatApp>> {
   if (!isValidCommitSha(input.commitSha)) return invalidSha;
-  return requestUpdate("update_sha", { appId: input.appId, commitSha: input.commitSha.trim().toLowerCase() }, transport);
+  const body = { appId: input.appId, commitSha: input.commitSha.trim().toLowerCase() };
+  return requestChange("update_sha", body, json => readApp(json, input.appId), transport);
 }
 
 export function uninstallGoatApp(appId: string, transport?: AppsHttpTransport | null) {
@@ -305,7 +309,7 @@ export async function setAppPermissions(
   if (update.permissions !== undefined) body.permissions = update.permissions;
   if (typeof update.sidecarConsent === "boolean") body.sidecarConsent = update.sidecarConsent;
   if (typeof update.bundleId === "string" && update.bundleId.length > 0) body.bundleId = update.bundleId;
-  return callAppsRpc("set_permissions", body, json => readApp(json, appId), { transport });
+  return requestChange("set_permissions", body, json => readApp(json, appId), transport);
 }
 
 export async function remixLocalApp(

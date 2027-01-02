@@ -5,8 +5,9 @@ import { goatAppsStore } from "./GoatAppsStore.ts";
 import { checkAppUpdates, type AppUpdateCheck } from "./releaseApi.ts";
 import type { CatalogEntry, GoatAppRelease, InstalledGoatApp } from "./types.ts";
 
-/** The host keeps an answer as long. A window that stays open asks again after it. */
+/** The host keeps an answer as long. A window that stays open asks again after it, and sooner when there was none. */
 const ASKS_AGAIN_MS = 6 * 60 * 60_000;
+const ASKS_SOONER_MS = 5 * 60_000;
 
 export type AppUpdateTarget =
   | { readonly kind: "commit_sha"; readonly commitSha: string }
@@ -56,10 +57,19 @@ function catalogUpdate({ manifest, source, remix }: InstalledGoatApp): AppUpdate
   return entry.release ? { kind: "release", ...entry.release } : { kind: "commit_sha", commitSha: entry.pinnedSha };
 }
 
+/** Whether the stable version in one tag is later than the one in the other. */
+function isLater(tag: string, than: string): boolean {
+  const numbers = (of: string) => of.replace(/^v/, "").split("-", 1).flatMap((version) => version.split(".").map(Number));
+  const before = numbers(than), at = numbers(tag).findIndex((number, index) => number !== before[index]);
+  return at >= 0 && (numbers(tag)[at] ?? 0) > (before[at] ?? 0);
+}
+
 export function offeredUpdate(app: InstalledGoatApp, checks: UpdateChecksState): AppUpdateTarget | null {
-  const check = updateCheckOf(app, checks);
-  if (check?.state === "available" && check.release) return { kind: "release", ...check.release };
-  const own = catalogUpdate(app);
+  const check = updateCheckOf(app, checks), own = catalogUpdate(app);
+  if (check?.state === "available" && check.release) {
+    // GOAT knows the file of its own entry. Only a later release goes before it.
+    return own?.kind === "release" && !isLater(check.release.tag, own.tag) ? own : { kind: "release", ...check.release };
+  }
   // Without an answer the catalog is right. A commit of the catalog can also be newer than the last release.
   return !check || check.state === "unknown" || (check.state === "current" && own?.kind === "commit_sha") ? own : null;
 }
@@ -83,14 +93,14 @@ export function marksUpdating(appId: string, on: boolean): void {
 }
 
 /** Without `appIds`: every app that can have one. `force`: the person asked. */
-export async function checkForUpdates({ appIds, force }: { readonly appIds?: readonly string[] | undefined; readonly force: boolean }): Promise<void> {
+export async function checkForUpdates({ appIds, force }: { readonly appIds?: readonly string[] | undefined; readonly force: boolean }): Promise<readonly Result[]> {
   const { generation } = goatAppsStore;
   const asked = goatAppsStore.getSnapshot().installed.filter((app) => isCheckable(app) && (appIds?.includes(app.manifest.id) ?? true));
   const ids = asked.map((app) => app.manifest.id);
-  if (ids.length === 0) return;
+  if (ids.length === 0) return [];
   if (force) useUpdateChecks.setState(({ checking }) => ({ checking: changed(checking, ids, true), outcome: null }));
   const res = await checkAppUpdates({ appIds: ids, force });
-  if (generation !== goatAppsStore.generation) return;
+  if (generation !== goatAppsStore.generation) return [];
   const sources = new Map(asked.map((app) => [app.manifest.id, sourceKey(app)]));
   const news = (res.ok ? res.value.updates : []).flatMap((update) => {
     const of = sources.get(update.appId);
@@ -101,10 +111,11 @@ export async function checkForUpdates({ appIds, force }: { readonly appIds?: rea
     ...(force && { checking: changed(checking, ids, false) }),
     outcome: force ? (res.ok ? "found" : "failed") : outcome,
   }));
+  return news.map(([, result]) => result);
 }
 
-/** What was asked for without a word to the person, in this session with the host. */
-let quiet = { generation: -1, at: 0, sources: new Set<string>() };
+/** Until when each version needs no other look, in this session with the host. */
+let quiet = { generation: -1, until: new Map<string, number>() };
 let isQueued = false;
 
 /** Asks once about each installed version, and again after hours, while somebody looks at the apps. */
@@ -116,11 +127,14 @@ export function ensureUpdatesChecked(): void {
     const { loaded, installed } = goatAppsStore.getSnapshot();
     if (!loaded) return;
     const { generation } = goatAppsStore;
-    if (quiet.generation !== generation || Date.now() - quiet.at > ASKS_AGAIN_MS) quiet = { generation, at: Date.now(), sources: new Set() };
-    const unseen = installed.filter((app) => isCheckable(app) && !quiet.sources.has(sourceKey(app)));
-    if (unseen.length === 0) return;
-    for (const app of unseen) quiet.sources.add(sourceKey(app));
-    void checkForUpdates({ appIds: unseen.map((app) => app.manifest.id), force: false });
+    if (quiet.generation !== generation) quiet = { generation, until: new Map() };
+    const now = Date.now(), { until } = quiet;
+    const due = installed.filter((app) => isCheckable(app) && (until.get(sourceKey(app)) ?? 0) <= now);
+    if (due.length === 0) return;
+    for (const app of due) until.set(sourceKey(app), now + ASKS_SOONER_MS);
+    void checkForUpdates({ appIds: due.map((app) => app.manifest.id), force: false }).then((checks) => {
+      for (const { of, state, error } of checks) if (state !== "unknown" || error === "release_not_found") until.set(of, now + ASKS_AGAIN_MS);
+    });
   });
 }
 

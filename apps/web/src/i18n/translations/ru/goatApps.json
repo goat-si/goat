@@ -56,7 +56,7 @@
   "goatApps.import.noPageHint": "В этом коммите нет собранного приложения. Многие проекты публикуют его только в релизах.",
   "goatApps.import.noTools": "Нет",
   "goatApps.import.preview": "Предпросмотр",
-  "goatApps.import.previewRequired": "Сначала откройте предпросмотр манифеста закреплённого коммита.",
+  "goatApps.import.previewRequired": "Приложение изменилось после просмотра. Просмотрите его ещё раз перед установкой.",
   "goatApps.import.previewing": "Загрузка предпросмотра...",
   "goatApps.import.release": "Релиз GitHub",
   "goatApps.import.releaseDigest": "SHA-256 файла",

@@ -1,7 +1,7 @@
 // discipline-allow: test-bloat-ratio one suite walks the store, the cards, the dialogs and the import together, whose code is in files of other names
 // @vitest-environment jsdom
 import { act, createElement, Fragment } from "react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestDom } from "../test/virtualListLayout.ts";
 import { setAppsHttpTransportForTest } from "./appsApi.ts";
 import { AppsCatalog } from "./AppsCatalog.tsx";
@@ -10,7 +10,18 @@ import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { ReleaseUpdateDialog } from "./ReleaseUpdateDialog.tsx";
-import { ensureUpdatesChecked, useUpdateChecks } from "./updateChecks.ts";
+import { ensureUpdatesChecked, marksUpdating, useUpdateChecks } from "./updateChecks.ts";
+
+/** Runs while the open pages store what was done in them last. */
+const whileStoring = vi.hoisted(() => vi.fn());
+vi.mock("./appPages.ts", async (original) => {
+  const real = await original<typeof import("./appPages.ts")>();
+  const storesBeforeChange: typeof real.storesBeforeChange = (...args) => {
+    whileStoring();
+    return real.storesBeforeChange(...args);
+  };
+  return { ...real, storesBeforeChange };
+});
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const { cleanup, render } = createTestDom();
@@ -35,6 +46,7 @@ const callsOf = (method: string) => calls.filter(([each]) => each === method).ma
 
 beforeEach(async () => {
   calls = [];
+  whileStoring.mockReset();
   answers = {
     list: { apps: [installed], revision: 1 },
     check_updates: { checkedAtMs: 5, updates: [{ appId: "notes", state: "available", release: next }] },
@@ -166,4 +178,43 @@ it("imports the latest release without a tag, updates the app that is there, and
   await press("Update", dialog()!);
   expect(callsOf("update_release")).toHaveLength(1);
   expect(isClosed).toBe(true);
+});
+
+it("changes nothing on a host that the person was not asked about", async () => {
+  const page = await show();
+  await press("Update", page);
+  whileStoring.mockImplementation(() => {
+    goatAppsStore.reset();
+    marksUpdating("notes", true);
+  });
+  await press("Update", dialog()!);
+  expect(whileStoring).toHaveBeenCalledTimes(1);
+  expect(callsOf("update_release")).toEqual([]);
+  expect(useUpdateChecks.getState().updating.has("notes")).toBe(true);
+});
+
+it("lets open pages store their state before the same code comes from another release", async () => {
+  const same = { ...diff, addedTools: [], addedNetworkOrigins: [], revokesOwnerAgents: false, pausedGrants: [] };
+  answers.preview_release = { preview: { ...preview, bundleId: "one", updateDiff: same } };
+  answers.update_release = { app: { ...updated, bundleId: "one" } };
+  render(createElement(GitHubImportModal, { initialRepoUrl: repoUrl, initialMode: "release", onClose: () => {} }));
+  await settled();
+  await press("Preview");
+  act(() => document.querySelector<HTMLButtonElement>("[data-confirm-import]")!.click());
+  await settled();
+  expect(whileStoring).toHaveBeenCalledTimes(1);
+  expect(callsOf("update_release")).toHaveLength(1);
+});
+
+it("offers the catalog's release until GitHub has a later one", async () => {
+  const [canvas] = OFFICIAL_APPS_CATALOG, { id } = canvas;
+  const source = { kind: "github", repoUrl: canvas.repoUrl, commitSha: canvas.formerShas[0] };
+  answers.list = { apps: [{ ...installed, manifest: canvas.manifest, source }], revision: 2 };
+  answers.check_updates = { checkedAtMs: 5, updates: [{ appId: id, state: "available", release: { ...next, tag: "v0.1.9" } }] };
+  await goatAppsStore.refresh();
+  const page = await show();
+  expect(page.textContent).toContain("Version 0.2.0 is available.");
+  answers.check_updates = { checkedAtMs: 6, updates: [{ appId: id, state: "available", release: { ...next, tag: "v0.10.0" } }] };
+  await press("Check for updates", page);
+  expect(page.textContent).toContain("Version 0.10.0 is available.");
 });

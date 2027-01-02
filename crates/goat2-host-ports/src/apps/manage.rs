@@ -11,7 +11,7 @@ use goat2_host_store::apps::{
 };
 use serde_json::{Value, json};
 
-use super::release::refuse_other_diff;
+use super::release::{other_diff, refuse_other_diff};
 use super::requests::*;
 use super::secrets::AppVault;
 use super::{Agreed, AppsHub, invalid, refusal, store_refusal};
@@ -156,6 +156,9 @@ impl AppsHub {
         let mut preview = self.blocking(move |hub| hub.preview_of(&new)).await?;
         // As it was sent, not where a link leads: the window compares it.
         preview["path"] = json!(request.path);
+        if preview.get("updateDiff").is_none() {
+            preview["isNew"] = json!(true);
+        }
         Ok(preview)
     }
 
@@ -182,6 +185,7 @@ impl AppsHub {
             path,
             bundle_id,
             update_diff_id,
+            is_new,
         } = request;
         let new = self.read_folder(path).await?;
         new.is_shown(bundle_id.as_deref())?;
@@ -191,11 +195,13 @@ impl AppsHub {
             let (text, files) = (&app.manifest_text, &app.files);
             let installed = match hub.store.get(&app.manifest.id) {
                 Ok(old) if new.is_installed_as(&old) => Ok(old),
-                Ok(old) if old.source.is_same_place(source) => {
+                Ok(old) if old.source.is_same_place(source) && !is_new => {
                     refuse_remix(&old)?;
                     refuse_other_diff(&old, &new, update_diff_id.as_deref())?;
                     hub.store.update(text, source, files)
                 }
+                Ok(old) if old.source.is_same_place(source) => return Err(other_diff()),
+                _ if update_diff_id.is_some() => return Err(other_diff()),
                 _ => hub.store.install(text, source, files),
             };
             installed.map_err(store_refusal)

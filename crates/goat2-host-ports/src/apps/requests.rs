@@ -155,6 +155,9 @@ pub(super) struct FolderRef {
     /// The `updateDiff.id` that somebody was shown, when the folder is installed already.
     #[serde(default)]
     pub update_diff_id: Option<String>,
+    /// Somebody was shown an app that is not installed.
+    #[serde(default)]
+    pub is_new: bool,
 }
 
 #[derive(Deserialize)]

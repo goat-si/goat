@@ -56,7 +56,7 @@
   "goatApps.import.noPageHint": "This commit does not contain the built app. Many projects publish it only with their releases.",
   "goatApps.import.noTools": "None",
   "goatApps.import.preview": "Preview",
-  "goatApps.import.previewRequired": "Preview the pinned commit manifest before installing.",
+  "goatApps.import.previewRequired": "The app changed after its preview. Preview it again before you install it.",
   "goatApps.import.previewing": "Previewing...",
   "goatApps.import.release": "GitHub release",
   "goatApps.import.releaseDigest": "SHA-256 of the file",

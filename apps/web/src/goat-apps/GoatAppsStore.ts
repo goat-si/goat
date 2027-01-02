@@ -283,7 +283,7 @@ class GoatAppsStore {
 
   async install(
     input: (({ repoUrl: string } & ({ commitSha: string; bundleId?: string | undefined } | (GoatAppRelease & { bundleId: string }))) |
-      { path: string; bundleId?: string | undefined; updateDiffId?: string | undefined }) & { acceptSidecarConsent?: boolean | undefined },
+      { path: string; bundleId?: string | undefined; updateDiffId?: string | undefined; isNew?: boolean | undefined }) & { acceptSidecarConsent?: boolean | undefined },
     transport = resolveAppsHttpTransport(),
     agreed = false,
   ): Promise<InstalledResult> {

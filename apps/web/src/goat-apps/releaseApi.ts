@@ -1,6 +1,6 @@
 // The requests of a window about the releases of apps on GitHub.
 import {
-  callAppsRpc, githubRepoUrl, invalidRepoUrl, previewDetails, readApp, requestUpdate, type AppsApiResult, type AppsHttpTransport,
+  callAppsRpc, githubRepoUrl, invalidRepoUrl, previewDetails, readApp, requestChange, type AppsApiResult, type AppsHttpTransport,
   type LocalImportPreview,
 } from "./appsApi.ts";
 import type { GoatAppRelease, InstalledGoatApp } from "./types.ts";
@@ -16,7 +16,7 @@ export interface AppUpdateCheck {
   readonly error?: string | undefined;
 }
 
-export interface ReleasePreview extends Omit<LocalImportPreview, "path">, GoatAppRelease {
+export interface ReleasePreview extends Omit<LocalImportPreview, "path" | "isNew">, GoatAppRelease {
   readonly repoUrl: string;
 }
 
@@ -73,5 +73,6 @@ export function installReleaseApp(input: GoatAppRelease & { readonly repoUrl: st
 /** Takes the previewed release, also an older one when the preview said so. */
 export function updateReleaseApp(appId: string, preview: ReleasePreview, transport?: AppsHttpTransport | null): Promise<AppsApiResult<InstalledGoatApp>> {
   const { updateDiff: diff } = preview;
-  return requestUpdate("update_release", { appId, ...shown(preview), ...(diff && { updateDiffId: diff.id }), ...(diff?.isDowngrade && { allowDowngrade: true }) }, transport);
+  const body = { appId, ...shown(preview), ...(diff && { updateDiffId: diff.id }), ...(diff?.isDowngrade && { allowDowngrade: true }) };
+  return requestChange("update_release", body, json => readApp(json, appId), transport);
 }
