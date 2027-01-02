@@ -747,6 +747,13 @@ impl PenLinks {
             #[cfg(test)]
             probe_sweeps: AtomicU64::new(0),
         });
+        if let Some(ch) = this.channel {
+            crate::pen_snapshot::register_relay_wake(
+                ch,
+                &this.self_id,
+                Arc::downgrade(&this.direct_upgrade_wake),
+            );
+        }
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let interval = config
                 .idle_evict_after

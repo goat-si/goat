@@ -414,6 +414,7 @@ impl PenLinks {
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner())
                                 .seen_offline(node);
+                            self.clear_no_direct_path_cache(node);
                         }
                         if key_changed {
                             existing.member_gen = self.next_gen();

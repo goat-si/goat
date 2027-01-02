@@ -245,14 +245,17 @@ pub fn plan_probe_race(candidates: &[DialCandidate], policy: ProbeRacePolicy) ->
     };
 
     let mut probes = Vec::with_capacity(ranked.len());
+    let best_direct_tier = ranked.iter().find(|c| c.tier.is_direct()).map(|c| c.tier);
     let mut direct_seen = 0usize;
     let mut relay_seen = 0usize;
     for candidate in ranked {
         if candidate.tier.is_direct() {
             let wave = direct_seen / max_parallel;
+            let tier_step = usize::from(best_direct_tier != Some(candidate.tier));
+            let stagger_step = wave.max(tier_step);
             let delay = policy
                 .direct_wave_stagger
-                .saturating_mul(u32::try_from(wave).unwrap_or(u32::MAX));
+                .saturating_mul(u32::try_from(stagger_step).unwrap_or(u32::MAX));
             direct_seen += 1;
             probes.push(ScheduledProbe {
                 candidate,
@@ -377,6 +380,152 @@ where
         }
     }
     (winner, diagnostics)
+}
+
+/// Outcome of racing a real direct open future against an optional staggered fallback future.
+pub struct DirectFallbackRaceOutcome<C> {
+    pub winner: Option<C>,
+    pub direct_won: bool,
+    pub direct_diagnostics: DirectFailureDiagnostics,
+}
+
+/// Races a real direct-path open future against an optional lazily-constructed fallback open
+/// future (e.g. primary relay), granting direct `policy.direct_head_start` (bounded by `timeout`)
+/// before starting fallback in parallel. If direct fails fast, fallback starts immediately; as
+/// soon as either future succeeds, the losing future is dropped/cancelled immediately.
+pub async fn race_direct_and_fallback<C, DirectFut, FallbackFut, MakeFallback>(
+    policy: ProbeRacePolicy,
+    timeout: Duration,
+    direct_fut: DirectFut,
+    make_fallback: Option<MakeFallback>,
+) -> DirectFallbackRaceOutcome<C>
+where
+    DirectFut: Future<Output = Result<C, DirectFailureReason>>,
+    FallbackFut: Future<Output = Option<C>>,
+    MakeFallback: FnOnce() -> FallbackFut,
+{
+    let mut diagnostics = DirectFailureDiagnostics::default();
+    let started = tokio::time::Instant::now();
+    let direct_deadline = started + timeout;
+    let direct = direct_fut;
+    tokio::pin!(direct);
+
+    let Some(make_fallback) = make_fallback else {
+        match tokio::time::timeout_at(direct_deadline, direct).await {
+            Ok(Ok(conn)) => {
+                diagnostics.record_success();
+                return DirectFallbackRaceOutcome {
+                    winner: Some(conn),
+                    direct_won: true,
+                    direct_diagnostics: diagnostics,
+                };
+            }
+            Ok(Err(reason)) => diagnostics.record_failure(reason),
+            Err(_) => diagnostics.record_failure(DirectFailureReason::Timeout),
+        }
+        return DirectFallbackRaceOutcome {
+            winner: None,
+            direct_won: false,
+            direct_diagnostics: diagnostics,
+        };
+    };
+
+    let head_start = policy.direct_head_start.min(timeout);
+    let head_start_deadline = started + head_start;
+    let mut direct_done = false;
+    tokio::select! {
+        res = &mut direct => {
+            direct_done = true;
+            match res {
+                Ok(conn) => {
+                    diagnostics.record_success();
+                    return DirectFallbackRaceOutcome {
+                        winner: Some(conn),
+                        direct_won: true,
+                        direct_diagnostics: diagnostics,
+                    };
+                }
+                Err(reason) => diagnostics.record_failure(reason),
+            }
+        }
+        () = tokio::time::sleep_until(head_start_deadline) => {}
+    }
+
+    let fallback = make_fallback();
+    tokio::pin!(fallback);
+    let fallback_deadline = tokio::time::Instant::now() + timeout;
+
+    if direct_done {
+        let winner = tokio::time::timeout_at(fallback_deadline, fallback)
+            .await
+            .ok()
+            .flatten();
+        return DirectFallbackRaceOutcome {
+            winner,
+            direct_won: false,
+            direct_diagnostics: diagnostics,
+        };
+    }
+
+    let mut fallback_done = false;
+    loop {
+        tokio::select! {
+            res = &mut direct, if !direct_done => {
+                direct_done = true;
+                match res {
+                    Ok(conn) => {
+                        diagnostics.record_success();
+                        return DirectFallbackRaceOutcome {
+                            winner: Some(conn),
+                            direct_won: true,
+                            direct_diagnostics: diagnostics,
+                        };
+                    }
+                    Err(reason) => {
+                        diagnostics.record_failure(reason);
+                        if fallback_done {
+                            break;
+                        }
+                    }
+                }
+            }
+            () = tokio::time::sleep_until(direct_deadline), if !direct_done => {
+                direct_done = true;
+                diagnostics.record_failure(DirectFailureReason::Timeout);
+                if fallback_done {
+                    break;
+                }
+            }
+            res = &mut fallback, if !fallback_done => {
+                fallback_done = true;
+                if let Some(conn) = res {
+                    if !direct_done {
+                        diagnostics.record_failure(DirectFailureReason::Timeout);
+                    }
+                    return DirectFallbackRaceOutcome {
+                        winner: Some(conn),
+                        direct_won: false,
+                        direct_diagnostics: diagnostics,
+                    };
+                }
+                if direct_done {
+                    break;
+                }
+            }
+            () = tokio::time::sleep_until(fallback_deadline), if !fallback_done => {
+                fallback_done = true;
+                if direct_done {
+                    break;
+                }
+            }
+        }
+    }
+
+    DirectFallbackRaceOutcome {
+        winner: None,
+        direct_won: false,
+        direct_diagnostics: diagnostics,
+    }
 }
 
 /// Low-cardinality structured reason explaining why a direct P2P attempt failed or fell back to

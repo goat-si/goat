@@ -13,8 +13,7 @@ use super::{
 };
 use crate::cards::ReplayReason;
 use crate::pen::{
-    CandidateTier, DialCandidate, DirectFailureDiagnostics, DirectFailureReason, ProbeRacePolicy,
-    plan_probe_race,
+    DirectFailureDiagnostics, DirectFailureReason, ProbeRacePolicy, race_direct_and_fallback,
 };
 use crate::remote::Feed;
 
@@ -31,70 +30,58 @@ fn upgrade_wait(consecutive_failures: u32) -> Duration {
     base + UPGRADE_JITTER.mul_f64(rand::rng().random::<f64>())
 }
 
-/// Outcome of one upgrade attempt raced via [`execute_probe_race`].
+/// Outcome of one upgrade attempt raced via [`race_direct_and_fallback`].
 struct UpgradeOutcome<C> {
     candidate: Option<C>,
     direct_won: bool,
+    direct_skipped: bool,
     direct_diagnostics: DirectFailureDiagnostics,
 }
 
-/// Races direct-only upgrade candidates ahead of an optional primary-relay candidate using
-/// [`plan_probe_race`] and [`execute_probe_race`], cancelling the losing branch as soon as a
-/// winner arrives.
+/// Races a real direct-only open future against an optional staggered primary-relay open future
+/// using [`race_direct_and_fallback`], cancelling the losing branch immediately when either wins.
+/// When `no_direct_path` is negatively cached, skips the direct probe cleanly without inflating
+/// direct-attempt/failure diagnostics.
 async fn race_upgrade<S: CardSource>(
     source: &S,
     after: (Epoch, u64),
     relay: Option<String>,
 ) -> UpgradeOutcome<S::Conn> {
-    let mut candidates = vec![DialCandidate {
-        endpoint: "direct".to_owned(),
-        tier: CandidateTier::DirectLanV4,
-        ewma_rtt_ms: None,
-        recent_failures: 0,
-    }];
     let primary_relay = relay.filter(|r| source.should_attempt_primary_relay(r));
-    if let Some(ref relay_url) = primary_relay {
-        candidates.push(DialCandidate::relay(relay_url.clone()));
+    if source.direct_upgrade_cached_absent() {
+        let primary = match primary_relay {
+            Some(relay_url) => {
+                tokio::time::timeout(UPGRADE_TIMEOUT, source.open_primary_relay(after, relay_url))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        return UpgradeOutcome {
+            candidate: primary,
+            direct_won: false,
+            direct_skipped: true,
+            direct_diagnostics: DirectFailureDiagnostics::default(),
+        };
     }
-    let plan = plan_probe_race(
-        &candidates,
-        ProbeRacePolicy {
-            max_parallel_direct: 1,
-            direct_head_start: UPGRADE_TIMEOUT,
-            direct_wave_stagger: Duration::ZERO,
-        },
-    );
-    let direct_budget = plan
-        .probes
-        .iter()
-        .find(|p| !p.candidate.tier.is_direct())
-        .map_or(UPGRADE_TIMEOUT, |p| p.delay);
-    let mut direct_diagnostics = DirectFailureDiagnostics::default();
-    match tokio::time::timeout(direct_budget, source.open_direct_diagnosed(after.clone())).await {
-        Ok(Ok(conn)) => {
-            direct_diagnostics.record_success();
-            return UpgradeOutcome {
-                candidate: Some(conn),
-                direct_won: true,
-                direct_diagnostics,
-            };
-        }
-        Ok(Err(reason)) => direct_diagnostics.record_failure(reason),
-        Err(_) => direct_diagnostics.record_failure(DirectFailureReason::Timeout),
-    }
-    let primary = match primary_relay {
-        Some(relay_url) => {
-            tokio::time::timeout(UPGRADE_TIMEOUT, source.open_primary_relay(after, relay_url))
-                .await
-                .ok()
-                .flatten()
-        }
-        None => None,
-    };
+
+    let make_fallback = primary_relay.map(|relay_url| {
+        let fallback_after = after.clone();
+        move || source.open_primary_relay(fallback_after, relay_url)
+    });
+    let raced = race_direct_and_fallback(
+        ProbeRacePolicy::default(),
+        UPGRADE_TIMEOUT,
+        source.open_direct_diagnosed(after),
+        make_fallback,
+    )
+    .await;
     UpgradeOutcome {
-        candidate: primary,
-        direct_won: false,
-        direct_diagnostics,
+        candidate: raced.winner,
+        direct_won: raced.direct_won,
+        direct_skipped: false,
+        direct_diagnostics: raced.direct_diagnostics,
     }
 }
 
@@ -229,7 +216,9 @@ pub(super) async fn pump<S: CardSource>(
                         .last_failure
                         .unwrap_or(DirectFailureReason::DialFailed))
                 };
-                source.on_direct_upgrade_outcome(reported_direct);
+                if !outcome.direct_skipped {
+                    source.on_direct_upgrade_outcome(reported_direct);
+                }
                 upgrade_failures = if upgraded { 0 } else { upgrade_failures.saturating_add(1) };
                 try_at = tokio::time::Instant::now() + upgrade_wait(upgrade_failures);
                 continue;

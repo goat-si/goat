@@ -150,6 +150,12 @@ pub trait CardSource: Send + Sync + 'static {
         true
     }
 
+    /// Whether a direct-path probe should currently be skipped because `no_direct_path` is
+    /// negatively cached (skips without inflating direct-attempt/failure diagnostic counters).
+    fn direct_upgrade_cached_absent(&self) -> bool {
+        false
+    }
+
     /// Unified callback invoked once per direct-upgrade attempt outcome (`Ok(())` after a direct
     /// candidate commits, or the exact [`DirectFailureReason`] including `Timeout` and
     /// `CommitRejected`) so host diagnostics stay strictly synchronized with [`LinkStats`].

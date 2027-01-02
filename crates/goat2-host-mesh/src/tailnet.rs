@@ -401,7 +401,7 @@ pub async fn list_with_fleet(
                     let plan = plan_probe_race(
                         &dial_candidates,
                         ProbeRacePolicy {
-                            max_parallel_direct: 1,
+                            max_parallel_direct: 2,
                             direct_head_start: Duration::ZERO,
                             direct_wave_stagger: Duration::from_millis(150),
                         },

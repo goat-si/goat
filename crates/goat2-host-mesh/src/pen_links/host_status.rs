@@ -269,6 +269,7 @@ impl PenLinks {
             if !self.is_valid_rpc_incarnation_locked(pen_node_id, device_id, member_gen) {
                 return RecordStatusOutcome::InvalidIncarnation;
             }
+            let tailscale_ip_updated;
             {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(m) = held.get_mut(pen_node_id) else {
@@ -301,6 +302,11 @@ impl PenLinks {
                 } else {
                     0
                 };
+                tailscale_ip_updated = status.tailscale_ipv4.is_some()
+                    && m.last_status
+                        .as_ref()
+                        .and_then(|prev| prev.tailscale_ipv4.as_deref())
+                        != status.tailscale_ipv4.as_deref();
                 m.last_status_hash = hash;
                 m.last_status = Some(status.clone());
                 m.last_status_at = Some(std::time::Instant::now());
@@ -311,6 +317,10 @@ impl PenLinks {
                     m.last_activity_at = std::time::Instant::now();
                     m.last_activity_seq = seq;
                 }
+            }
+            if tailscale_ip_updated {
+                self.clear_no_direct_path_cache(pen_node_id);
+                self.direct_upgrade_wake.notify_waiters();
             }
             let reported_relay_url = status
                 .relay_telemetry

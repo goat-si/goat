@@ -48,6 +48,7 @@ impl PenLinks {
                 health.record_uplink_lost(url, now_ms);
             }
         }
+        self.publish_relay_health();
         // A first read without the lock only skips the lock when nothing runs on a lost relay.
         if self.links_on_relays(&lost).is_empty() {
             return Vec::new();
@@ -114,13 +115,20 @@ impl PenLinks {
             self.reconcile_links_locked();
         }
         if !retired.is_empty() {
+            let next_relay = self.best_remaining_relay(&lost);
             {
                 let now_ms = self.relay_now_ms();
                 let mut health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
                 for url in &lost_urls {
-                    health.record_failover(url, None, FailoverReason::UplinkLost, now_ms);
+                    health.record_failover(
+                        url,
+                        next_relay.as_deref(),
+                        FailoverReason::UplinkLost,
+                        now_ms,
+                    );
                 }
             }
+            self.publish_relay_health();
             tracing::info!(target: "goat2_host_mesh::pen_links",
                 members = retired.len(),
                 "relay lost its uplink: links through it dial again"

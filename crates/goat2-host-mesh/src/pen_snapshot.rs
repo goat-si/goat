@@ -1,17 +1,18 @@
 //! What the host's Pen service reads from a snapshot (moved out of goat2-host's pen_service, PART_HOT): the phone
 //! invites' node info, the relays that lost their uplink, and which deliveries wait while the member list is stale.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock, Weak};
+use std::time::Instant;
 
 use goat2_mesh::pen::{PenChannel, PenNode, ServiceFrom, Snapshot, SnapshotRelay};
-use goat2_mesh::relay_health::{RelayCandidate, RelayRole, RelaySelector};
+use goat2_mesh::relay_health::{RelayCandidate, RelayRole, RelaySelector, canonical_relay_key};
 use goat2_pen_proto::relay_roles::RelayRoles;
 use goat2_pen_proto::wire::{ChannelTag, compiled_relay_roles};
 
-/// Latest observed snapshot relay states keyed by `(channel, self_node_id)` so `phones_relays`
-/// and `PenLinks` consume live snapshot uplink health without breaking `NodeInfo` literals or
-/// `goat2-host`'s existing `node_info` / `lost_relays` signatures.
+/// Latest observed snapshot relay states, live health scores, and recovery wakeups keyed by
+/// `(channel, self_node_id)` so `phones_relays` and `PenLinks` consume live snapshot uplink and
+/// EWMA/circuit-breaker health without breaking `NodeInfo` literals or `goat2-host`'s signatures.
 const MAX_OBSERVED_NODES: usize = 32;
 
 fn channel_key(channel: PenChannel) -> u8 {
@@ -21,14 +22,25 @@ fn channel_key(channel: PenChannel) -> u8 {
     }
 }
 
-type ObservedRelayMap = HashMap<(u8, String), Vec<SnapshotRelay>>;
+#[derive(Default)]
+struct ObservedNodeState {
+    relays: Vec<SnapshotRelay>,
+    selector: Option<(RelaySelector, Instant)>,
+    wake: Option<Weak<tokio::sync::Notify>>,
+}
+
+type ObservedRelayMap = HashMap<(u8, String), ObservedNodeState>;
 
 fn observed_relays() -> &'static Mutex<ObservedRelayMap> {
     static CACHE: OnceLock<Mutex<ObservedRelayMap>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) fn record_snapshot_relays(channel: PenChannel, self_id: &str, relays: &[SnapshotRelay]) {
+pub(crate) fn register_relay_wake(
+    channel: PenChannel,
+    self_id: &str,
+    wake: Weak<tokio::sync::Notify>,
+) {
     if self_id.is_empty() {
         return;
     }
@@ -37,7 +49,75 @@ pub(crate) fn record_snapshot_relays(channel: PenChannel, self_id: &str, relays:
     if map.len() >= MAX_OBSERVED_NODES && !map.contains_key(&key) {
         map.clear();
     }
-    map.insert(key, relays.to_vec());
+    map.entry(key).or_default().wake = Some(wake);
+}
+
+pub(crate) fn record_relay_health(
+    channel: PenChannel,
+    self_id: &str,
+    selector: RelaySelector,
+    epoch: Instant,
+) {
+    if self_id.is_empty() {
+        return;
+    }
+    let mut map = observed_relays().lock().unwrap_or_else(|p| p.into_inner());
+    let key = (channel_key(channel), self_id.to_owned());
+    if map.len() >= MAX_OBSERVED_NODES && !map.contains_key(&key) {
+        map.clear();
+    }
+    map.entry(key).or_default().selector = Some((selector, epoch));
+}
+
+pub(crate) fn observed_relay_health_for(
+    channel: Option<PenChannel>,
+    self_id: &str,
+) -> Option<(RelaySelector, u64)> {
+    let map = observed_relays().lock().unwrap_or_else(|p| p.into_inner());
+    let state = if let Some(ch) = channel {
+        map.get(&(channel_key(ch), self_id.to_owned()))
+    } else {
+        map.iter()
+            .find(|((_, id), _)| id == self_id)
+            .map(|(_, state)| state)
+    }?;
+    let (selector, epoch) = state.selector.as_ref()?;
+    let now_ms = u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Some((selector.clone(), now_ms))
+}
+
+pub(crate) fn record_snapshot_relays(channel: PenChannel, self_id: &str, relays: &[SnapshotRelay]) {
+    if self_id.is_empty() {
+        return;
+    }
+    let wake_to_notify = {
+        let mut map = observed_relays().lock().unwrap_or_else(|p| p.into_inner());
+        let key = (channel_key(channel), self_id.to_owned());
+        if map.len() >= MAX_OBSERVED_NODES && !map.contains_key(&key) {
+            map.clear();
+        }
+        let entry = map.entry(key).or_default();
+        let had_previous = !entry.relays.is_empty();
+        let prev_up: HashSet<String> = entry
+            .relays
+            .iter()
+            .filter(|r| r.uplink == "up")
+            .map(|r| canonical_relay_key(&r.url))
+            .collect();
+        let recovered = had_previous
+            && relays
+                .iter()
+                .any(|r| r.uplink == "up" && !prev_up.contains(&canonical_relay_key(&r.url)));
+        entry.relays = relays.to_vec();
+        if recovered {
+            entry.wake.as_ref().and_then(Weak::upgrade)
+        } else {
+            None
+        }
+    };
+    if let Some(wake) = wake_to_notify {
+        wake.notify_waiters();
+    }
 }
 
 pub(crate) fn snapshot_relays_for(
@@ -45,12 +125,14 @@ pub(crate) fn snapshot_relays_for(
     self_id: &str,
 ) -> Option<Vec<SnapshotRelay>> {
     let map = observed_relays().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(ch) = channel {
-        return map.get(&(channel_key(ch), self_id.to_owned())).cloned();
-    }
-    map.iter()
-        .find(|((_, id), _)| id == self_id)
-        .map(|(_, relays)| relays.clone())
+    let state = if let Some(ch) = channel {
+        map.get(&(channel_key(ch), self_id.to_owned()))
+    } else {
+        map.iter()
+            .find(|((_, id), _)| id == self_id)
+            .map(|(_, state)| state)
+    }?;
+    (!state.relays.is_empty()).then(|| state.relays.clone())
 }
 
 pub(crate) fn channel_roles(channel: PenChannel) -> RelayRoles {
@@ -109,10 +191,13 @@ pub fn node_info_ranked(
 }
 
 /// What the phone invites need from a snapshot: this node's id and Noise key and its relays,
-/// ranked via [`rank_snapshot_relays`] so healthy `up` primaries come first, then healthy `up`
-/// standbys ahead of down primaries, so an invite always offers reachable relays.
+/// ranked via [`rank_snapshot_relays`] using live [`RelaySelector`] health (when available) so
+/// healthy `up` primaries come first, then healthy `up` standbys ahead of down or open-circuit
+/// primaries, so an invite always offers reachable relays.
 pub fn node_info(node: &PenNode, snapshot: &Snapshot) -> Option<crate::phones::NodeInfo> {
-    node_info_ranked(node, snapshot, &RelaySelector::default(), 0)
+    let (selector, now_ms) = observed_relay_health_for(Some(node.channel), &snapshot.self_id)
+        .unwrap_or_else(|| (RelaySelector::default(), 0));
+    node_info_ranked(node, snapshot, &selector, now_ms)
 }
 
 /// While the member list is stale (its watch is being opened again), a member's new stream is refused: a node removed

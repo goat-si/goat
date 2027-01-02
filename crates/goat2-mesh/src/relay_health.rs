@@ -313,24 +313,24 @@ impl RelaySelector {
     }
 
     /// Record a successful dial/round-trip over `url` with observed latency in milliseconds.
+    /// Non-finite or negative RTT samples are ignored for EWMA updates so bad measurements never
+    /// poison a relay's latency score with `0.0`.
     pub fn record_success(&mut self, url: &str, rtt_ms: f64, now_ms: u64) {
         if url.trim().is_empty() {
             return;
         }
         let alpha = self.config.ewma_alpha;
-        let sample = if rtt_ms.is_finite() && rtt_ms >= 0.0 {
-            rtt_ms
-        } else {
-            0.0
-        };
+        let valid_sample = (rtt_ms.is_finite() && rtt_ms >= 0.0).then_some(rtt_ms);
         let mut recovered = false;
         {
             let entry = self.entry_mut(url, now_ms);
-            entry.ewma_latency_ms = Some(match entry.ewma_latency_ms {
-                Some(prev) => alpha * sample + (1.0 - alpha) * prev,
-                None => sample,
-            });
-            entry.samples = entry.samples.saturating_add(1);
+            if let Some(sample) = valid_sample {
+                entry.ewma_latency_ms = Some(match entry.ewma_latency_ms {
+                    Some(prev) => alpha * sample + (1.0 - alpha) * prev,
+                    None => sample,
+                });
+                entry.samples = entry.samples.saturating_add(1);
+            }
             entry.consecutive_failures = 0;
             entry.trip_streak = 0;
             if entry.open_until_ms.take().is_some() {
@@ -567,6 +567,36 @@ impl RelaySelector {
             return Some((best.url.clone(), FailoverReason::HighLatency));
         }
         None
+    }
+
+    /// Whether a link currently on `current_relay` is eligible to run a primary-relay probe.
+    ///
+    /// Separated from [`Self::should_failover`]: in multi-primary configs (the channel default),
+    /// a previously circuit-broken primary entering `HalfOpen` while another primary is healthy
+    /// still ranks below the healthy primary until a verification probe closes its circuit.
+    /// Permitting the probe lets half-open primaries verify and recover without prematurely
+    /// forcing a failover switch.
+    pub fn should_probe_primary(
+        &self,
+        current_relay: &str,
+        candidates: &[RelayCandidate],
+        now_ms: u64,
+    ) -> bool {
+        if self
+            .should_failover(current_relay, candidates, now_ms)
+            .is_some()
+        {
+            return true;
+        }
+        let cur_key = canonical_relay_key(current_relay);
+        candidates.iter().any(|c| {
+            let key = canonical_relay_key(&c.url);
+            if key.is_empty() || key == cur_key || c.role != RelayRole::Primary {
+                return false;
+            }
+            let (circuit, _, uplink) = self.effective_state(c, now_ms);
+            uplink.is_up() && matches!(circuit, CircuitState::HalfOpen)
+        })
     }
 
     /// Snapshot all tracked relay endpoints and failover counters.
@@ -843,5 +873,23 @@ mod tests {
             sel.circuit_state("https://r1.example", 3_000),
             CircuitState::HalfOpen
         );
+        // Even while healthy Primary r2 ranks first (should_failover == None), HalfOpen Primary
+        // r1 remains probe-eligible so verification closes its circuit.
+        let both_primary = vec![
+            cand("https://r1.example", RelayRole::Primary, RelayUplink::Up),
+            cand("https://r2.example", RelayRole::Primary, RelayUplink::Up),
+        ];
+        assert_eq!(
+            sel.should_failover("https://r2.example", &both_primary, 3_000),
+            None
+        );
+        assert!(sel.should_probe_primary("https://r2.example", &both_primary, 3_000));
+
+        // Invalid RTT samples must not overwrite EWMA with 0.0.
+        sel.record_success("https://r2.example", 42.0, 3_100);
+        sel.record_success("https://r2.example", f64::NAN, 3_200);
+        sel.record_success("https://r2.example", -10.0, 3_300);
+        sel.record_success("https://r2.example", f64::INFINITY, 3_400);
+        assert_eq!(sel.ewma_latency_ms("https://r2.example"), Some(42.0));
     }
 }

@@ -95,6 +95,10 @@ impl PenLinks {
             entry.last_known_path = Some(MachinePath::Direct);
             entry.active_relay_url = None;
         }
+        drop(map);
+        if !relayed {
+            self.clear_no_direct_path_cache(pen_node_id);
+        }
         self.publish_direct_hint(pen_node_id, !relayed);
     }
 
@@ -125,7 +129,12 @@ impl PenLinks {
                 };
             }
         }
-        self.publish_direct_hint(pen_node_id, matches!(path, PenPath::Direct(_)));
+        let is_direct = matches!(path, PenPath::Direct(_));
+        drop(map);
+        if is_direct {
+            self.clear_no_direct_path_cache(pen_node_id);
+        }
+        self.publish_direct_hint(pen_node_id, is_direct);
     }
 
     /// Record a probe-observed path hint for `DialRank` prioritization without mutating active
@@ -140,6 +149,10 @@ impl PenLinks {
             PenPath::Relay(_) => MachinePath::Relay,
             PenPath::Direct(_) => MachinePath::Direct,
         });
+        drop(map);
+        if matches!(path, PenPath::Direct(_)) {
+            self.clear_no_direct_path_cache(pen_node_id);
+        }
     }
 
     /// Dial priority for a Pen node: known-relayed peers yield to direct/unknown peers behind the
@@ -191,6 +204,23 @@ impl PenLinks {
         u64::try_from(self.relay_health_epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    pub(super) fn publish_relay_health(&self) {
+        let Some(ch) = self.channel else {
+            return;
+        };
+        let snapshot = self
+            .relay_health
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        crate::pen_snapshot::record_relay_health(
+            ch,
+            &self.self_id,
+            snapshot,
+            self.relay_health_epoch,
+        );
+    }
+
     /// Update the multi-relay health scorer with the latest Pen snapshot relays. Returns relays
     /// that transitioned out of `up` and wakes relayed links when any relay recovers to `up`.
     pub fn sync_relays(&self, relays: &[SnapshotRelay]) -> Vec<String> {
@@ -215,6 +245,7 @@ impl PenLinks {
             });
             (lost, recovered)
         };
+        self.publish_relay_health();
         if had_recovery {
             self.direct_upgrade_wake.notify_waiters();
         }
@@ -262,6 +293,7 @@ impl PenLinks {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .record_success(relay_url, rtt.as_secs_f64() * 1000.0, now_ms);
+        self.publish_relay_health();
     }
 
     /// Record a failed dial/probe against `relay_url`, advancing its circuit-breaker state.
@@ -271,6 +303,42 @@ impl PenLinks {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .record_failure(relay_url, now_ms);
+        self.publish_relay_health();
+    }
+
+    pub(super) fn record_relay_failover(
+        &self,
+        from_relay: &str,
+        to_relay: Option<&str>,
+        reason: FailoverReason,
+    ) {
+        let now_ms = self.relay_now_ms();
+        self.relay_health
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .record_failover(from_relay, to_relay, reason, now_ms);
+        self.publish_relay_health();
+    }
+
+    fn snapshot_relay_candidates(
+        &self,
+        snapshot_relays: &[SnapshotRelay],
+    ) -> Vec<goat2_mesh::relay_health::RelayCandidate> {
+        let roles = self
+            .channel
+            .map(crate::pen_snapshot::channel_roles)
+            .unwrap_or_default();
+        snapshot_relays
+            .iter()
+            .map(|r| {
+                let role = if roles.is_standby(&r.url) {
+                    goat2_mesh::relay_health::RelayRole::Standby
+                } else {
+                    goat2_mesh::relay_health::RelayRole::Primary
+                };
+                goat2_mesh::relay_health::RelayCandidate::from_snapshot(r, role)
+            })
+            .collect()
     }
 
     /// Snapshot multi-relay EWMA latency, circuit-breaker, and failover telemetry.
@@ -284,35 +352,16 @@ impl PenLinks {
 
     /// Whether a link pinned on `current_relay` should probe `service.dial.primary` right now.
     ///
-    /// - Pulls the latest live snapshot relays observed via `sync_relays` or
-    ///   `pen_snapshot::node_info` and evaluates `RelaySelector::should_failover` with real
-    ///   primary/standby roles and hysteresis.
-    /// - When no snapshot relay list has been observed yet (fallback-only session), permits
-    ///   probing unknown primaries and half-open recoveries; only suppresses probing when all
-    ///   other known relays are actively inside an open-circuit cooldown window.
+    /// Separated from switching (`should_commit_relay_switch`): allows probing when failover is
+    /// recommended OR when another `Primary` relay is `HalfOpen` with an `Up` uplink (so recovery
+    /// verification always closes its circuit even while another primary is healthy).
     pub(super) fn should_attempt_primary_relay(&self, current_relay: &str) -> bool {
         let snapshot_relays = self.refresh_observed_snapshot_relays();
         let now_ms = self.relay_now_ms();
         let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
         if !snapshot_relays.is_empty() {
-            let roles = self
-                .channel
-                .map(crate::pen_snapshot::channel_roles)
-                .unwrap_or_default();
-            let candidates: Vec<goat2_mesh::relay_health::RelayCandidate> = snapshot_relays
-                .iter()
-                .map(|r| {
-                    let role = if roles.is_standby(&r.url) {
-                        goat2_mesh::relay_health::RelayRole::Standby
-                    } else {
-                        goat2_mesh::relay_health::RelayRole::Primary
-                    };
-                    goat2_mesh::relay_health::RelayCandidate::from_snapshot(r, role)
-                })
-                .collect();
-            return health
-                .should_failover(current_relay, &candidates, now_ms)
-                .is_some();
+            let candidates = self.snapshot_relay_candidates(&snapshot_relays);
+            return health.should_probe_primary(current_relay, &candidates, now_ms);
         }
         let cur_key = goat2_mesh::relay_health::canonical_relay_key(current_relay);
         let snap = health.telemetry(now_ms);
@@ -326,6 +375,56 @@ impl PenLinks {
                 goat2_mesh::relay_health::CircuitState::Open { .. }
             )
         })
+    }
+
+    /// Whether a verified primary-relay candidate on `to_relay` should replace the active link on
+    /// `from_relay`. Returns the failover reason to commit and record, or `None` when the probe
+    /// only served to verify/close a half-open primary while `from_relay` remains healthier.
+    pub(super) fn should_commit_relay_switch(
+        &self,
+        from_relay: &str,
+        to_relay: &str,
+    ) -> Option<FailoverReason> {
+        let snapshot_relays = self.refresh_observed_snapshot_relays();
+        if snapshot_relays.is_empty() {
+            return Some(FailoverReason::PrimaryRecovered);
+        }
+        let now_ms = self.relay_now_ms();
+        let candidates = self.snapshot_relay_candidates(&snapshot_relays);
+        let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+        let to_key = goat2_mesh::relay_health::canonical_relay_key(to_relay);
+        if let Some((target, reason)) = health.should_failover(from_relay, &candidates, now_ms)
+            && goat2_mesh::relay_health::canonical_relay_key(&target) == to_key
+        {
+            return Some(reason);
+        }
+        let ranked = health.rank_candidates(&candidates, now_ms);
+        let first_configured_key = candidates
+            .first()
+            .map(|c| goat2_mesh::relay_health::canonical_relay_key(&c.url));
+        if first_configured_key.as_deref() == Some(to_key.as_str())
+            && ranked.first().is_some_and(|best| {
+                goat2_mesh::relay_health::canonical_relay_key(&best.url) == to_key
+            })
+        {
+            return Some(FailoverReason::PrimaryRecovered);
+        }
+        None
+    }
+
+    pub(super) fn best_remaining_relay(&self, excluding: &HashSet<String>) -> Option<String> {
+        let snapshot_relays = self.refresh_observed_snapshot_relays();
+        if snapshot_relays.is_empty() {
+            return None;
+        }
+        let now_ms = self.relay_now_ms();
+        let candidates = self.snapshot_relay_candidates(&snapshot_relays);
+        let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+        health
+            .rank_candidates(&candidates, now_ms)
+            .into_iter()
+            .find(|r| r.uplink.is_up() && !excluding.contains(&relay_uplink::relay_key(&r.url)))
+            .map(|r| r.url)
     }
 
     /// Record a successful direct P2P upgrade/connection for `pen_node_id`.
@@ -683,6 +782,7 @@ mod ha_and_direct_tests {
         assert_eq!(tel.failovers, 1);
         assert_eq!(tel.last_failover_reason, Some(FailoverReason::UplinkLost));
 
+        pen.record_relay_dial_success("https://r2.example", Duration::from_millis(20));
         pen.sync_relays(&[
             SnapshotRelay {
                 url: "https://r1.example".into(),
@@ -693,7 +793,22 @@ mod ha_and_direct_tests {
                 uplink: "up".into(),
             },
         ]);
-        pen.record_relay_dial_success("https://r1.example", Duration::from_millis(20));
+        // r1 just entered HalfOpen while Primary r2 is healthy: r1 must still be probe-eligible.
+        assert!(pen.should_attempt_primary_relay("https://r2.example"));
+        // If r1 verifies with worse RTT than r2, circuit closes without flapping off r2.
+        pen.record_relay_dial_success("https://r1.example", Duration::from_millis(200));
+        assert_eq!(
+            pen.should_commit_relay_switch("https://r2.example", "https://r1.example"),
+            None
+        );
+        // Once r1's RTT beats r2, switching back to primary r1 commits with PrimaryRecovered.
+        for _ in 0..8 {
+            pen.record_relay_dial_success("https://r1.example", Duration::from_millis(10));
+        }
+        assert_eq!(
+            pen.should_commit_relay_switch("https://r2.example", "https://r1.example"),
+            Some(FailoverReason::PrimaryRecovered)
+        );
         let recovered = pen.relay_health_telemetry();
         assert!(
             recovered
