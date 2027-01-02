@@ -728,14 +728,10 @@ impl Shared {
     fn apply_refreshed_config_options(&self, options: &[Value]) {
         {
             let mut state = self.state();
-            state.config_options = options.to_vec();
-            if let Some(current_model) = crate::wire::find_model_config_option(options)
-                .and_then(|o| text_field(o, "currentValue"))
-                && let Some(models) = state.setup.models.as_mut()
-            {
-                models.current_model_id = current_model;
-            }
+            prompt_usage::apply_config_option_model_update(&mut state, options, false);
         }
+        self.flavor
+            .session_config_options_updated(&self.session_id(), options);
         self.advertised.send_modify(|n| *n += 1);
         if self.probe || self.suppress_instance_notifications {
             self.flavor.config_options_updated(options);
@@ -763,8 +759,21 @@ impl Shared {
                         .map_err(|e| {
                             format!("session/set_config_option {config_id}={value}: {e}")
                         })?;
-                    if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+                    let is_model_opt =
+                        crate::wire::find_model_config_option(&self.state().config_options)
+                            .and_then(crate::wire::config_option_id)
+                            == Some(config_id.as_str());
+                    let refreshed = response.get("configOptions").and_then(Value::as_array);
+                    if let Some(options) = refreshed {
                         self.apply_refreshed_config_options(options);
+                    }
+                    if is_model_opt
+                        && refreshed.is_none_or(|opts| {
+                            crate::wire::find_model_config_option(opts).is_none()
+                        })
+                    {
+                        let mut state = self.state();
+                        prompt_usage::confirm_active_model(&mut state, &value);
                     }
                 }
                 ModelWrite::SetModel { model_id, meta } => {
@@ -776,11 +785,15 @@ impl Shared {
                         .request("session/set_model", params, self.timeouts.request)
                         .await
                         .map_err(|e| format!("session/set_model {model_id}: {e}"))?;
-                    if let Some(models) = self.state().setup.models.as_mut() {
-                        models.current_model_id = model_id;
-                    }
-                    if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+                    let refreshed = response.get("configOptions").and_then(Value::as_array);
+                    if let Some(options) = refreshed {
                         self.apply_refreshed_config_options(options);
+                    }
+                    if refreshed
+                        .is_none_or(|opts| crate::wire::find_model_config_option(opts).is_none())
+                    {
+                        let mut state = self.state();
+                        prompt_usage::confirm_active_model(&mut state, &model_id);
                     }
                 }
                 ModelWrite::ConfigOptions(writes) => {
@@ -913,8 +926,21 @@ impl Shared {
             .await
         {
             Ok(response) => {
-                if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+                let is_model_opt =
+                    crate::wire::find_model_config_option(&self.state().config_options)
+                        .and_then(crate::wire::config_option_id)
+                        == Some(write.config_id.as_str());
+                let refreshed = response.get("configOptions").and_then(Value::as_array);
+                if let Some(options) = refreshed {
                     self.apply_refreshed_config_options(options);
+                }
+                if is_model_opt
+                    && refreshed
+                        .is_none_or(|opts| crate::wire::find_model_config_option(opts).is_none())
+                    && let Some(model_id) = write.value.as_str()
+                {
+                    let mut state = self.state();
+                    prompt_usage::confirm_active_model(&mut state, model_id);
                 }
                 Ok(())
             }

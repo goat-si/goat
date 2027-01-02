@@ -105,6 +105,11 @@ impl Shared {
         }
     }
 
+    pub(super) fn scrub_error_text(&self, text: &str) -> String {
+        let clean = crate::stderr::sanitize_error_text(text, &self.extra_secrets);
+        self.tool_redaction.scrub_text(&clean)
+    }
+
     pub(super) fn notify(&self, method: &str, params: Value) -> Result<(), EngineError> {
         let message = UntypedMessage::new(method, params)
             .map_err(|e| EngineError::Transport(e.to_string()))?;
@@ -154,8 +159,13 @@ impl Shared {
                     );
                 }
                 let params = self.flavor.normalize_update(params);
+                let extra_events = self.flavor.session_update_events(&params);
                 let active_update = self.on_session_update(&params);
-                if active_update {
+                let had_extra = !extra_events.is_empty();
+                for event in extra_events {
+                    self.on_flavor_event(event);
+                }
+                if active_update || had_extra {
                     self.note_agent_work();
                     self.rearm_deferred_finalize();
                     self.rearm_idle_settlement();
@@ -187,10 +197,20 @@ impl Shared {
 
     pub(super) fn on_flavor_event(self: &Arc<Self>, event: FlavorEvent) {
         match event {
-            FlavorEvent::SessionUpdate(params) => {
+            FlavorEvent::SessionUpdate(mut params) => {
+                if let Some(update) = params.get_mut("update").and_then(Value::as_object_mut)
+                    && update.get("sessionUpdate").and_then(Value::as_str) == Some("notice")
+                {
+                    for key in ["title", "description"] {
+                        if let Some(text) = update.get(key).and_then(Value::as_str) {
+                            update.insert(key.into(), json!(self.scrub_error_text(text)));
+                        }
+                    }
+                }
                 let _ = self.on_session_update(&params);
             }
             FlavorEvent::Notice { message, warning } => {
+                let message = self.scrub_error_text(&message);
                 let mut out = Vec::new();
                 {
                     let mut state = self.state();
@@ -246,7 +266,7 @@ impl Shared {
                 if let Some((turn_id, seq)) = current
                     && prompt_id.is_none_or(|id| id == prompt_id_of(&turn_id, seq))
                 {
-                    self.settle(&turn_id, seq, Err(message));
+                    self.settle(&turn_id, seq, Err(self.scrub_error_text(&message)));
                 }
             }
             FlavorEvent::PromptUsageLimited {
@@ -634,15 +654,9 @@ impl Shared {
                             if let Some(options) =
                                 update.get("configOptions").and_then(Value::as_array)
                             {
-                                state.config_options = options.clone();
-                                state.config_options_from_update = true;
-                                if let Some(current_model) =
-                                    crate::wire::find_model_config_option(options)
-                                        .and_then(|o| text_field(o, "currentValue"))
-                                    && let Some(models) = state.setup.models.as_mut()
-                                {
-                                    models.current_model_id = current_model;
-                                }
+                                prompt_usage::apply_config_option_model_update(
+                                    state, options, true,
+                                );
                                 updated_config_options = Some(options.clone());
                             }
                             self.advertised.send_modify(|n| *n += 1);
