@@ -66,7 +66,10 @@ interface AppPagesState {
   readonly changing: Readonly<Record<string, number>>;
 }
 
-export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {}, back: {}, isSaving: false, changing: {} }));
+/** Without the names that every object has, because an app can be called "constructor". */
+const countsOf = (counts: Readonly<Record<string, number>> = {}): Record<string, number> => Object.assign(Object.create(null), counts);
+
+export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {}, back: {}, isSaving: false, changing: countsOf() }));
 const isChanging = (appId: string) => (useAppPages.getState().changing[appId] ?? 0) > 0;
 
 export const appPageId = (place: string, appId: string) => "goat-app:" + place + ":" + appId;
@@ -75,7 +78,7 @@ export const appPageId = (place: string, appId: string) => "goat-app:" + place +
  * The version and the rights that a page was loaded with. The host ends the page when one of them changes.
  * With an older host, which gives no revisions, another order of the addresses counts too.
  */
-export const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
+export const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha, app.source.releaseTag, app.source.assetSha256,
   app.permissions.storage, app.permissions.composerChip, app.revision === undefined ? reachOf(app) : reachOf(app).toSorted(),
   app.sidecarConsentAccepted, Boolean(app.manifest.runtime.remoteMcp)]);
 
@@ -333,9 +336,18 @@ async function finishWindow(): Promise<void> {
   useAppPages.setState({ isSaving: false });
 }
 
+let session = goatAppsStore.generation;
+// A change on the host before does not hold the pages of this one.
+goatAppsStore.subscribe(() => {
+  if (session === goatAppsStore.generation) return;
+  session = goatAppsStore.generation;
+  useAppPages.setState({ changing: countsOf() });
+});
+
 /** A change of an app that loads its pages again. They store first what was done in them last, and get no calls and no input until it is over. */
 export async function storesBeforeChange<T>(appId: string, change: (isAllStored: boolean) => Promise<T>): Promise<T> {
-  const counts = (by: number) => useAppPages.setState(({ changing }) => ({ changing: { ...changing, [appId]: (changing[appId] ?? 0) + by } }));
+  const counts = (by: number) => useAppPages.setState(({ changing }) => ({ changing: countsOf({ ...changing, [appId]: (changing[appId] ?? 0) + by }) }));
+  const { generation } = goatAppsStore;
   counts(1);
   settle();
   try {
@@ -344,7 +356,7 @@ export async function storesBeforeChange<T>(appId: string, change: (isAllStored:
     for (let left = neededBy(pagesOf(appId)); left > 0 && Date.now() < until; left = neededBy(pagesOf(appId))) await waits(left);
     return await change(pagesOf(appId).every((use) => isStored(use, Date.now())));
   } finally {
-    counts(-1);
+    if (generation === goatAppsStore.generation) counts(-1);
     settle();
   }
 }

@@ -11,6 +11,7 @@ use goat2_host_store::apps::{
 };
 use serde_json::{Value, json};
 
+use super::release::{other_diff, refuse_other_diff};
 use super::requests::*;
 use super::secrets::AppVault;
 use super::{Agreed, AppsHub, invalid, refusal, store_refusal};
@@ -111,7 +112,13 @@ impl AppsHub {
     async fn fetch(self: &Arc<Self>, source: GoatAppSource) -> Result<Fetched, Box<SurfaceError>> {
         let archive = self.parts.source.archive(&source).await?;
         self.blocking(move |hub| {
-            let app = app_bundle::unpack(&archive, &source.commit_sha).map_err(invalid)?;
+            let app = app_bundle::unpack(&archive, &source.commit_sha).map_err(|error| {
+                if app_bundle::is_without_page(&error) {
+                    let code = ErrorCode::InvalidRequest;
+                    return refusal(code, "app_page_missing", &error.0);
+                }
+                invalid(error)
+            })?;
             Fetched::new(&hub.parts.vault, source.into(), app)
         })
         .await
@@ -145,9 +152,13 @@ impl AppsHub {
         self: &Arc<Self>,
         request: FolderRef,
     ) -> Result<Value, Box<SurfaceError>> {
-        let mut preview = self.read_folder(request.path.clone()).await?.preview();
+        let new = self.read_folder(request.path.clone()).await?;
+        let mut preview = self.blocking(move |hub| hub.preview_of(&new)).await?;
         // As it was sent, not where a link leads: the window compares it.
         preview["path"] = json!(request.path);
+        if preview.get("updateDiff").is_none() {
+            preview["isNew"] = json!(true);
+        }
         Ok(preview)
     }
 
@@ -170,18 +181,27 @@ impl AppsHub {
         request: FolderRef,
         agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
-        let new = self.read_folder(request.path).await?;
-        new.is_shown(request.bundle_id.as_deref())?;
+        let FolderRef {
+            path,
+            bundle_id,
+            update_diff_id,
+            is_new,
+        } = request;
+        let new = self.read_folder(path).await?;
+        new.is_shown(bundle_id.as_deref())?;
         let app_id = new.app.manifest.id.clone();
         let install = move |hub: &Self| {
             let (source, app) = (&new.source, &new.app);
             let (text, files) = (&app.manifest_text, &app.files);
             let installed = match hub.store.get(&app.manifest.id) {
                 Ok(old) if new.is_installed_as(&old) => Ok(old),
-                Ok(old) if old.source.is_same_place(source) => {
+                Ok(old) if old.source.is_same_place(source) && !is_new => {
                     refuse_remix(&old)?;
+                    refuse_other_diff(&old, &new, update_diff_id.as_deref())?;
                     hub.store.update(text, source, files)
                 }
+                Ok(old) if old.source.is_same_place(source) => return Err(other_diff()),
+                _ if update_diff_id.is_some() => return Err(other_diff()),
                 _ => hub.store.install(text, source, files),
             };
             installed.map_err(store_refusal)

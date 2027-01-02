@@ -1,31 +1,43 @@
-// The apps the hub offers. Each entry repeats the goat-app.json of the commit it installs.
+// The apps the hub offers. Each entry repeats the goat-app.json of the commit or the release it installs. The commits are also in official_apps.json of the host.
 import type { CatalogEntry } from "./types.ts";
 
 export const OFFICIAL_APPS_CATALOG = Object.freeze([
   {
     id: "goat-canvas",
     repoUrl: "https://github.com/goat-si/goat-canvas",
-    formerShas: ["9559ecbf28202a21d410ec4f3f15d07d703df015"],
-    pinnedSha: "11f297f1e4014e0a1c8bc4626552e32bb1e8594e",
+    formerShas: ["9559ecbf28202a21d410ec4f3f15d07d703df015", "11f297f1e4014e0a1c8bc4626552e32bb1e8594e"],
+    pinnedSha: "8cd39cd2e3e104c9236ec0072248b9847902a582",
+    release: {
+      tag: "v0.2.0", assetName: "goat-canvas-v0.2.0.zip", commitSha: "8cd39cd2e3e104c9236ec0072248b9847902a582",
+      assetSha256: "344dd7019d1c6da3d4ca419f2fc2cc5ac3df773388062efaa5741a887f44d0ca",
+    },
     manifest: {
-      schemaVersion: 1, id: "goat-canvas", slug: "goat_canvas", name: "GOAT Canvas", version: "0.1.0", level: 1,
-      description: "Clean-room MIT HTML/CSS visual UI design canvas — works standalone in browser or inside GOAT with live sync, composer chips, and Everywhere ACP/MCP tools.",
+      schemaVersion: 1, id: "goat-canvas", slug: "goat_canvas", name: "GOAT Canvas", version: "0.2.0", level: 1,
+      description: "Clean-room MIT HTML/CSS visual UI design canvas — works standalone in browser or inside GOAT with live sync, composer chips, and Everywhere ACP/MCP tools. Call read_guide({ topic: \"canvas-instructions\" }) first for authoring instructions.",
       runtime: { entry: "dist/index.html", bundleMaxBytes: 33_554_432, wasm: false },
       ui: { slots: ["rail", "right_dock", "tab"], defaultSlot: "right_dock", icon: "canvas" },
       permissions: { storage: true, composerChip: true, network: false, localAgent: true, bots: false, externalAcp: false },
       mcp: {
         namespace: "app.goat_canvas",
         tools: [
-          { name: "list_frames", description: "List artboard frames on the current or specified page." },
+          { name: "read_guide", description: "Read curated GOAT Canvas authoring guides on demand by topic (start with \"canvas-instructions\")." },
+          { name: "list_frames", description: "List artboard frames on the current or specified page with document freshness metadata." },
           { name: "read_layers", description: "Read the layer tree or sanitized HTML of a frame or layer." },
-          { name: "find_layers", description: "Search layers by text, tag, or name across frames." },
-          { name: "patch_layers", description: "Atomically apply immutable layer patch operations with optimistic expectedRev check." },
+          { name: "find_layers", description: "Search layers by text, tag, or resolved CSS styles across frames with per-frame counts." },
+          { name: "patch_layers", description: "Atomically apply layer patches with expectedRev. Call read_guide(\"canvas-instructions\") first for schema/layout rules." },
           { name: "read_selection", description: "Read the currently selected frame/layer IDs (also attached as composer chips)." },
           { name: "screenshot", description: "Render a PNG data URL snapshot of a frame or layer at 1x, 2x, or 3x scale." },
-          { name: "read_code", description: "Export clean React+Tailwind or inline-CSS HTML for a frame or layer." },
+          { name: "read_code", description: "Export React+Tailwind, React inline-style, HTML fragment, standalone HTML, or Tailwind @theme CSS." },
           { name: "comments", description: "List, add, reply to, or resolve canvas comment pins." },
-          { name: "create_component", description: "Make a layer or artboard a reusable component. Its ID becomes the master ID." },
-          { name: "instantiate_component", description: "Insert a linked instance of a master. Edit its layers to override text, fill or visibility. Returns the new ID in createdIds." },
+          { name: "create_component", description: "Promote a layer or artboard to a master component. See read_guide(\"components-and-overrides\") for rules." },
+          { name: "instantiate_component", description: "Insert a linked component instance; edit layers to override. See read_guide(\"components-and-overrides\")." },
+          { name: "list_tokens", description: "List document design tokens (Color, Spacing, Radius, Font) as JSON, :root CSS, or Tailwind @theme CSS." },
+          { name: "patch_tokens", description: "Atomically upsert, rename, or delete design tokens (Color/Spacing/Radius/Font). See read_guide(\"tokens-and-themes\")." },
+          { name: "import_html", description: "Import sanitized HTML+Tailwind (<=512 KiB, no JSX expressions). See read_guide(\"tailwind-and-export\")." },
+          { name: "read_styles", description: "Read effective cascaded styles for 1 to 100 layers with all $token references expanded." },
+          { name: "measure_layers", description: "Measure live or estimated layout bounds, textContent, component metadata, and rev for 1 to 100 layers." },
+          { name: "list_fonts", description: "List loaded browser fonts, built-in stacks, and document-used font families, reporting missing families non-fatally." },
+          { name: "patch_pages", description: "Atomically create, rename, reorder, or delete canvas pages. See read_guide(\"layout-and-typography\") for guards." },
         ],
       },
     },

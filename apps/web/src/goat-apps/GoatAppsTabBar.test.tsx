@@ -10,9 +10,10 @@ import { appPageId, useAppPages } from "./appPages.ts";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { __resetAppComposerChipsForTests, attachAppComposerChip, clearAppComposerChips, removeAppComposerChip } from "./composerAppChips.ts";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
-import { goatAppHasDeviation, goatAppHasUpdate, goatAppsStore } from "./GoatAppsStore.ts";
+import { goatAppsStore } from "./GoatAppsStore.ts";
 import { GoatAppsTabBar } from "./GoatAppsTabBar.tsx";
 import type { InstalledGoatApp } from "./types.ts";
+import { goatAppHasDeviation, offeredUpdate, useUpdateChecks } from "./updateChecks.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const cleanups: Array<() => void> = [];
@@ -62,11 +63,12 @@ it("removes frame header/chip badge, splits neutral vs danger banners, clears ch
   }
   const dev = [
     makeApp({ remix: { active: true, modifiedFiles: ["a.ts"], diffSummary: "1", updatedAtMs: 2 } }),
-    makeApp({ source: { ...app.source, latestSha: "b".repeat(40) } }),
+    makeApp({ source: { ...app.source, commitSha: entry.formerShas[0] } }),
     makeApp({ permissions: { ...app.permissions, network: true } }),
     makeApp({ notGranted: ["network"] }),
   ];
-  expect([goatAppHasUpdate(app), goatAppHasDeviation(app), goatAppHasUpdate(dev[1]!), dev.every(goatAppHasDeviation)]).toEqual([false, false, true, true]);
+  const checks = useUpdateChecks.getState(), deviates = (each: InstalledGoatApp) => goatAppHasDeviation(each, checks);
+  expect([offeredUpdate(app, checks), deviates(app), offeredUpdate(dev[1]!, checks), dev.every(deviates)]).toEqual([null, false, { kind: "release", ...entry.release }, true]);
   const cleanBar = mount(createElement(GoatAppsTabBar, { openTabIds: [app.manifest.id], activeTabId: app.manifest.id, installedById: new Map([[app.manifest.id, app]]) }));
   const devBar = mount(createElement(GoatAppsTabBar, { openTabIds: [app.manifest.id], activeTabId: null, installedById: new Map([[app.manifest.id, dev[1]!]]) }));
   expect([cleanBar.querySelector("[data-goat-app-deviation]"), cleanBar.querySelector(`[data-goat-app-overflow-trigger="${app.manifest.id}"]`) !== null, devBar.querySelector("[data-goat-app-deviation]") !== null, devBar.querySelector("[data-goat-app-overflow-trigger]")]).toEqual([null, true, true, null]);

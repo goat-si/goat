@@ -230,7 +230,9 @@ impl AppsHub {
                 format!("update {name} of {place} {file}{older} {KEEPS}")
             }
             "install_local" => {
-                let FolderRef { path, bundle_id } = read(args)?;
+                let FolderRef {
+                    path, bundle_id, ..
+                } = read(args)?;
                 let new = self.read_folder(path.clone()).await?;
                 new.is_shown(bundle_id.as_deref())?;
                 if let Some(args) = call.args.as_object_mut() {

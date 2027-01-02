@@ -6,6 +6,7 @@ import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
 import { APPS_PAGE } from "./appPages.ts";
+import { CheckAllForUpdates } from "./AppUpdateLine.tsx";
 import { AppsCatalog } from "./AppsCatalog.tsx";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
@@ -15,6 +16,7 @@ import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { GoatAppsTabBar } from "./GoatAppsTabBar.tsx";
 import { InstalledAppCard } from "./InstalledAppCard.tsx";
 import { updateApp } from "./updateApp.ts";
+import { ensureUpdatesChecked } from "./updateChecks.ts";
 import { openGoatAppInRightPanel } from "./navigation.ts";
 import { PublishRemixDrawer } from "./PublishRemixDrawer.tsx";
 import { isValidCommitSha, type InstalledGoatApp } from "./types.ts";
@@ -33,10 +35,12 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
   const snap = useGoatAppsState();
 
   goatAppsStore.ensureLoaded();
+  ensureUpdatesChecked();
 
   const [importSeed, setImportSeed] = useState<{
     readonly repoUrl?: string;
     readonly commitSha?: string;
+    readonly mode?: "release";
   } | null>(null);
   const [permissionsAppId, setPermissionsAppId] = useState<string | null>(null);
   const [drawerState, setDrawerState] = useState<{
@@ -60,7 +64,7 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
     const app = shaEdit && installedById.get(shaEdit.appId);
     if (!app || !isValidCommitSha(shaEdit.value)) return;
     setBusyAppId(shaEdit.appId);
-    const res = await updateApp(app, shaEdit.value);
+    const res = await updateApp(app, { kind: "commit_sha", commitSha: shaEdit.value });
     setBusyAppId(null);
     if (res?.ok) setShaEdit(null);
   };
@@ -127,6 +131,7 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
                 <p className="goat-apps-hub-subtitle">{t("goatApps.hub.subtitle")}</p>
               </div>
               <div className="goat-apps-hub-head-actions">
+                <CheckAllForUpdates apps={snap.installed} />
                 <button type="button" className="goat-app-btn-primary" data-open-github-import-main=""
                   onClick={() => setImportSeed({})}>
                   <GitBranchIcon size={14} />
@@ -162,6 +167,7 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
                         shaValue={shaEdit?.appId === appId ? shaEdit.value : null}
                         onShaEdit={(value) => setShaEdit(value === null ? null : { appId, value })}
                         onShaCommit={() => void handleShaCommit()}
+                        onChooseRelease={() => setImportSeed({ repoUrl: app.source.repoUrl ?? "", mode: "release" })}
                         onTogglePermissions={() => setPermissionsAppId(showingPerms ? null : appId)}
                         onOpenDrawer={(tab) => setDrawerState({ appId, tab })}
                         onOpenInDock={() => openInRightDock(app)}
@@ -179,7 +185,7 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
 
       {importSeed !== null ? (
         <GitHubImportModal initialRepoUrl={importSeed.repoUrl}
-          initialCommitSha={importSeed.commitSha} onClose={() => setImportSeed(null)}/>
+          initialCommitSha={importSeed.commitSha} initialMode={importSeed.mode} onClose={() => setImportSeed(null)}/>
       ) : null}
 
       {drawerApp && drawerState ? (
