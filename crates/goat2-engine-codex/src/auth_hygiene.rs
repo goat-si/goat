@@ -43,6 +43,8 @@ pub async fn run_provider_auth_command(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Result<String, AuthCommandError> {
+    goat2_engine_api::vault_fence::refuse_unasked()
+        .map_err(|e| AuthCommandError::Spawn(e.kind().to_string()))?;
     let mut cmd = Command::new(program);
     cmd.args(args);
     scrub_host_runtime_env(cmd.as_std_mut());
