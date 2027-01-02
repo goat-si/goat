@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::*;
 
-const DOCTOR_USAGE: &str = "usage: goat2 doctor | goat2 doctor prompt-audit [--cwd <path>] | goat2 doctor hook-footprint [--cwd <path>] | goat2 doctor --reindex-threads | goat2 doctor --storage [--dry-run] [--days <n>]";
+const DOCTOR_USAGE: &str = "usage: goat2 doctor | goat2 doctor prompt-audit [--cwd <path>] [--dry-run | --apply [--plan-hash <hash>]] | goat2 doctor hook-footprint [--cwd <path>] | goat2 doctor --reindex-threads | goat2 doctor --storage [--dry-run] [--days <n>]";
 const IMPORT_USAGE: &str = "usage: goat2 import goat1 [--from <dir>] [--dry-run]";
 
 pub(super) fn parse_doctor(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
@@ -13,7 +13,7 @@ pub(super) fn parse_doctor(args: &[String], json: bool) -> Result<CliCommand, Pa
         [flag] if flag == "--reindex-threads" => {
             Ok(CliCommand::Doctor(DoctorCommand::ReindexThreads))
         }
-        [name, rest @ ..] if name == "prompt-audit" => audit(DoctorAudit::Prompt, rest, json),
+        [name, rest @ ..] if name == "prompt-audit" => parse_prompt_audit(rest, json),
         [name, rest @ ..] if name == "hook-footprint" => audit(DoctorAudit::Hooks, rest, json),
         _ if args.iter().any(|a| a == "--storage") => parse_doctor_storage(args, json),
         _ => Err(ParseError::new("invalid_arguments", DOCTOR_USAGE, json)),
@@ -33,6 +33,82 @@ fn audit(audit: DoctorAudit, args: &[String], json: bool) -> Result<CliCommand, 
     Ok(CliCommand::Doctor(DoctorCommand::Audit {
         audit,
         cwd: cwd.map(PathBuf::from),
+    }))
+}
+
+fn parse_prompt_audit(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let invalid = || ParseError::new("invalid_arguments", DOCTOR_USAGE, json);
+    let mut cwd: Option<PathBuf> = None;
+    let mut plan_hash: Option<String> = None;
+    let mut dry_run = false;
+    let mut apply = false;
+    let mut prune_stale = false;
+    let mut yes = false;
+    let mut idx = 0;
+
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--cwd" {
+            idx += 1;
+            let val = args.get(idx).map(String::as_str).unwrap_or("");
+            if val.trim().is_empty() || cwd.replace(PathBuf::from(val)).is_some() {
+                return Err(invalid());
+            }
+        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+            if val.trim().is_empty() || cwd.replace(PathBuf::from(val)).is_some() {
+                return Err(invalid());
+            }
+        } else if arg == "--plan-hash" {
+            idx += 1;
+            let val = args.get(idx).map(String::as_str).unwrap_or("");
+            if val.trim().is_empty() || plan_hash.replace(val.to_owned()).is_some() {
+                return Err(invalid());
+            }
+        } else if let Some(val) = arg.strip_prefix("--plan-hash=") {
+            if val.trim().is_empty() || plan_hash.replace(val.to_owned()).is_some() {
+                return Err(invalid());
+            }
+        } else {
+            let duplicate = match arg {
+                "--dry-run" => std::mem::replace(&mut dry_run, true),
+                "--apply" => std::mem::replace(&mut apply, true),
+                "--prune-stale" => std::mem::replace(&mut prune_stale, true),
+                "--yes" => std::mem::replace(&mut yes, true),
+                _ => return Err(invalid()),
+            };
+            if duplicate {
+                return Err(invalid());
+            }
+        }
+        idx += 1;
+    }
+
+    if (apply || yes) && dry_run {
+        return Err(invalid());
+    }
+    if yes && !prune_stale && !apply {
+        return Err(invalid());
+    }
+    let will_apply = apply || (prune_stale && yes);
+    if plan_hash.is_some() && !will_apply {
+        return Err(invalid());
+    }
+
+    if will_apply {
+        return Ok(CliCommand::Doctor(DoctorCommand::PromptAudit {
+            cwd,
+            mode: PromptAuditMode::Apply { plan_hash },
+        }));
+    }
+    if dry_run || prune_stale {
+        return Ok(CliCommand::Doctor(DoctorCommand::PromptAudit {
+            cwd,
+            mode: PromptAuditMode::DryRun,
+        }));
+    }
+    Ok(CliCommand::Doctor(DoctorCommand::Audit {
+        audit: DoctorAudit::Prompt,
+        cwd,
     }))
 }
 

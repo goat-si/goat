@@ -146,8 +146,11 @@ function focusMoves(slot: HTMLElement) {
   };
 }
 
-/** An update covers nothing and holds all of GOAT. A page that is only out of sight needs no picture. */
-const needsPicture = (free: boolean) => !free || document.documentElement.hasAttribute("inert");
+/** An update holds the page before anything covers it. One that is only out of sight needs no picture. */
+function needsPicture(slot: HTMLElement, free: boolean) {
+  const held = slot.closest("[inert]");
+  return !free || (held !== null && !held.matches(".goat-app-page"));
+}
 const show = (slot: HTMLElement, picture: string | null) => { slot.style.backgroundImage = picture ? "url(" + picture + ")" : ""; };
 
 export function attachAppPageView(views: AppPageViews, slot: HTMLElement, request: Request, { attachFrame, failed, leftNowhere }: Goat): () => void {
@@ -156,7 +159,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const finishes = passFinish(views, page, frame);
   const detach = attachFrame(frame);
   let free = false;
-  /** An update makes GOAT inert before it starts again, and what is typed after that is lost. No view hears of it by itself. */
+  /** An update of GOAT or of the app makes the page inert, and what is typed after that is lost. No view hears of it by itself. */
   const isFree = () => free && slot.closest("[inert]") === null;
   let ended = false;
   let scheme = getRenderedAppearance();
@@ -245,7 +248,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
       focus.move();
       views.tabOn(page, event.backward);
     }
-    if (event.type === "picture" && needsPicture(free)) show(slot, event.picture);
+    if (event.type === "picture" && needsPicture(slot, free)) show(slot, event.picture);
   });
   /** Once the page itself had time to appear over it. */
   const dropPicture = () => setTimeout(() => { if (isFree()) slot.style.backgroundImage = ""; }, 250);
@@ -271,7 +274,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   });
   const body = slot.closest(".goat-app-page");
   if (body) moved.observe(body, { attributeFilter: ["style"] });
-  moved.observe(document.documentElement, { attributeFilter: ["inert"] });
+  for (const held of [document.documentElement, slot.parentElement]) if (held) moved.observe(held, { attributeFilter: ["inert"] });
   const stopSaying = visibleInterval(() => {
     moves.note();
     if (free || (!asked && isOpening())) place();

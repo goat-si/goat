@@ -12,12 +12,7 @@ use crate::domains::bot_session::types::{
     BotApprovalCard, BotSessionDomainError, FullAccessOverride,
 };
 
-fn non_empty_str(val: Option<&Value>) -> Option<String> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
+use crate::text_util::non_empty_json_string as non_empty_str;
 
 fn default_approval_options() -> Vec<ApprovalOption> {
     vec![

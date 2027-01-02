@@ -11,6 +11,7 @@
   "goatApps.actions.reload": "Перезагрузить",
   "goatApps.actions.saveSha": "Закрепить SHA",
   "goatApps.actions.uninstall": "Удалить",
+  "goatApps.actions.update": "Обновить",
   "goatApps.actions.updateSha": "Обновить SHA",
   "goatApps.bridge.allowed": "Сеть: разрешённые домены ({count})",
   "goatApps.bridge.allowedOne": "Сеть: разрешённые домены (1)",
@@ -131,5 +132,8 @@
   "goatApps.sidebar.reload": "Перезагрузить",
   "goatApps.tabs.aria": "Открытые GOAT Apps",
   "goatApps.uninstall.confirm": "Удалить {name}?\n\nВсё, что приложение сохранило в GOAT на этом компьютере, будет удалено навсегда. Это нельзя отменить.",
-  "goatApps.update.reconsentNotice": "Обновление расширило разрешения ({permissions}); они отключены до повторного подтверждения."
+  "goatApps.update.notStored": "{name} не удалось сохранить последнее изменение. При обновлении приложение загрузится заново, и это изменение будет потеряно. Продолжить?",
+  "goatApps.update.reconsentNotice": "Обновление расширило разрешения ({permissions}); они отключены до повторного подтверждения.",
+  "goatApps.update.unsaved": "В {name} есть текст, который ещё не сохранён, например в открытом текстовом поле. При обновлении приложение загрузится заново, и этот текст будет потерян. Продолжить?",
+  "goatApps.update.updating": "Обновление..."
 }

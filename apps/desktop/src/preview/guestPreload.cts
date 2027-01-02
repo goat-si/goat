@@ -113,13 +113,8 @@ const reportHumanPointerInput = (event: PointerEvent): void => {
 };
 
 const reportHumanKeyInput = (event: KeyboardEvent): void => {
-  if (!event.isTrusted || isComposingKeyEvent(event)) return;
-  ipcRenderer.send(HUMAN_INPUT_CHANNEL, {
-    kind: "key",
-    key: event.key,
-    code: event.code,
-    sentAt: Date.now(),
-  });
+  if (!event.isTrusted || isComposingKeyEvent(event) || /^(Shift|Control|Alt|Meta|AltGraph|CapsLock|NumLock|ScrollLock|Fn|FnLock|OS|Super|Hyper)$/.test(event.key)) return;
+  ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "key", key: event.key, code: event.code, sentAt: Date.now() });
 };
 
 window.addEventListener(
@@ -170,6 +165,7 @@ window.addEventListener("blur", () => {
 
 window.addEventListener("pointerdown", reportHumanPointerInput, true);
 window.addEventListener("keydown", reportHumanKeyInput, true);
+window.addEventListener("copy", (e) => { if (e.isTrusted) ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "copy", sentAt: Date.now() }); }, true);
 window.addEventListener("wheel", reportHumanWheelInput, { capture: true, passive: true });
 
 // Page-first shortcuts (find, zoom) reach the host app only when the page leaves them unhandled.

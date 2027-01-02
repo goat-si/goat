@@ -105,7 +105,7 @@ fn person_took_over(body: &Value) -> bool {
         .or_else(|| body.pointer("/result/v/haltReason"));
     matches!(
         code.and_then(Value::as_str),
-        Some("user_in_control" | "not_in_control")
+        Some("user_in_control" | "not_in_control" | "browser_control_paused")
     )
 }
 

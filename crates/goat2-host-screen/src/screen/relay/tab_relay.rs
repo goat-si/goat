@@ -23,6 +23,11 @@ impl TabRelay {
         }
     }
 
+    /// Shared turn-less co-browsing coordinator for tabs on this relay.
+    pub fn cobrowsing(&self) -> &Arc<super::super::cobrowsing::CobrowsingHub> {
+        &self.cobrowsing
+    }
+
     /// Attaches the browser live-frames synchronous gate signal (called by [BrowserLiveFramesHub]).
     pub fn set_live_frames_signal(&self, signal: Arc<super::super::live_frames::LiveStateSignal>) {
         let _ = self.live_frames_signal.set(signal);
@@ -172,6 +177,7 @@ impl TabRelay {
                 capture_redaction: None,
             }),
             attach_signal: Arc::new(tokio::sync::Notify::new()),
+            cobrowsing: super::super::cobrowsing::CobrowsingHub::new(),
         }
     }
 

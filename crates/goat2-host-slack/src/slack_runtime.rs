@@ -98,6 +98,8 @@ pub struct SlackRuntime {
     agent: Arc<agent::AgentState>,
     /// The followed conversations: status, progress message, Stop, streams ([live]).
     live: SlackLiveState,
+    /// Unregisters the outbound secret egress hold observer when the runtime shuts down.
+    egress_observer: Mutex<Option<goat2_host_secrets::EgressHoldObserverGuard>>,
 }
 
 /// One blocking read of the host's thread store in flight. It owns the store handle the read
@@ -316,6 +318,26 @@ fn install_with_factory(
     if let Some(old) = old.and_then(downcast_handle) {
         abort_all(&old);
     }
+    // Hydrate unlocked Vault secrets into the process-wide egress fingerprint registry at host
+    // startup BEFORE Slack bridges or unified bot channels begin delivering outbound messages.
+    let secrets_dir = host.options().data_dir.join("secrets");
+    if secrets_dir.exists()
+        && !goat2_host_secrets::is_vault_dir_hydrated(&secrets_dir)
+        && let Err(err) = goat2_host_secrets::vault::ManagedSecretsVault::open(
+            &secrets_dir,
+            Arc::new(|| i64::try_from(now_ms()).unwrap_or(i64::MAX)),
+        )
+        && !matches!(
+            err,
+            goat2_host_secrets::vault::VaultError::Locked
+                | goat2_host_secrets::vault::VaultError::Unavailable
+        )
+    {
+        tracing::warn!(
+            kind = err.kind(),
+            "startup Vault egress fingerprint hydration failed"
+        );
+    }
     if rt.serves() {
         // The connections enabled when the host opened, read now (an in-memory read of the
         // restored state), so a connection saved later is started by its own command only.
@@ -367,6 +389,13 @@ pub(crate) async fn shutdown(host: &Host) {
     let Some(rt) = taken else {
         return;
     };
+    // Drop the egress-hold observer and any pending replay closures immediately so they release
+    // Host/channel runtime handles before store close.
+    rt.egress_observer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    goat2_host_secrets::clear_egress_hold_replays();
     // Its tasks reach the host through the scans they start: they end first and are joined.
     rt.live.shutdown().await;
     // Under the tasks lock, so no task is added after this point; then the owned tasks
@@ -435,6 +464,10 @@ pub(crate) async fn shutdown(host: &Host) {
 
 /// Aborts (retires) every task of the runtime.
 fn abort_all(rt: &SlackRuntime) {
+    rt.egress_observer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     rt.live.cancel();
     let owned: Vec<JoinHandle<()>> = rt
         .tasks
@@ -474,6 +507,7 @@ fn open(
     let manager = manager.with_token_verifier(verifier);
     let conversations = SlackConversationStore::open(state_dir.join("state.sqlite"))
         .map_err(|err| err.to_string())?;
+    let (egress_guard, egress_task) = egress_review::spawn(host.clone());
     let rt = Arc::new(SlackRuntime {
         manager: Arc::new(manager),
         conversations: Arc::new(conversations),
@@ -492,13 +526,14 @@ fn open(
         store_reads: Arc::default(),
         agent: Arc::default(),
         live: SlackLiveState::open(&host.options().data_dir),
+        egress_observer: Mutex::new(Some(egress_guard)),
     });
     let events = tokio::spawn(event_loop(host.clone(), rt.clone(), events_rx));
     let outbound = tokio::spawn(outbound_loop(host.clone(), rt.clone()));
     rt.tasks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .extend([events, outbound]);
+        .extend([events, outbound, egress_task]);
     Ok(rt)
 }
 
@@ -517,6 +552,7 @@ use goat2_host_kit::primitives::now_ms;
 mod agent;
 mod bridge;
 mod command;
+mod egress_review;
 mod flow;
 
 use bridge::*;

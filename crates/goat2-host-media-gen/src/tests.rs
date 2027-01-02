@@ -25,7 +25,7 @@ use crate::error::MediaGenError;
 use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input};
 use crate::providers::ProviderEndpoints;
-use crate::save_path::{SavePathPolicy, validate_output_path};
+use crate::save_path::{SavePathError, SavePathPolicy, validate_output_path};
 use crate::service::MediaGenService;
 use crate::validate::{validate_edit_image, validate_generate_image, validate_generate_video};
 
@@ -334,7 +334,7 @@ fn save_path_security_blocks_traversal_secrets_symlinks_data_dir_and_phone() {
         assert!(
             matches!(
                 validate_output_path(bad, &policy),
-                Err(MediaGenError::PathDenied(_))
+                Err(SavePathError::PathDenied(_))
             ),
             "expected PathDenied for {bad}"
         );
@@ -366,7 +366,7 @@ fn save_path_security_blocks_traversal_secrets_symlinks_data_dir_and_phone() {
     };
     assert!(matches!(
         validate_output_path("assets/out.png", &plan_policy),
-        Err(MediaGenError::PathDenied(_))
+        Err(SavePathError::PathDenied(_))
     ));
 
     // Traversal threadId is rejected by validate_thread_id.

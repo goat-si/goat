@@ -249,6 +249,12 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         "user_in_control" => {
             "The person is using this tab. Please wait until they hand it back, then call tab.observe()."
         }
+        "browser_control_paused" => {
+            "The person is currently interacting with this browser tab; agent mutations are paused until control returns."
+        }
+        "browser_page_used" => {
+            "The person interacted with this page since your last observation; call tab.observe() before acting again."
+        }
         "not_in_control" => {
             "The tab is no longer under active human control. Call tab.claim() to regain control, then tab.observe() before acting."
         }

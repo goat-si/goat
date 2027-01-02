@@ -11,7 +11,7 @@ use goat2_contracts::{
 };
 use serde_json::{Value, json};
 
-use crate::slack::auth::{SlackAuthDecision, SlackAuthRequest};
+use crate::slack::auth::{SlackAuthDecision, SlackAuthRequest, cap_runtime_mode};
 use crate::slack::{SlackChannelManager, SlackManagerError, SlackSocketCredentials};
 use crate::slack_agent::cards::{clamp, refused_scope, section};
 use crate::slack_agent::{
@@ -119,6 +119,137 @@ pub async fn authorize_actor(
     }
 }
 
+/// Resolves the authorized linked Slack approver for a shared-channel approval:
+/// prefers `triggering_user_id` when linked and authorized for `thread_mode`, otherwise selects
+/// the first linked workspace user whose ceiling covers `thread_mode`.
+pub async fn resolve_approver_user_id(
+    manager: &Arc<SlackChannelManager>,
+    connection_id: &str,
+    team_id: Option<&str>,
+    channel_id: &str,
+    triggering_user_id: Option<&str>,
+    thread_mode: RuntimeMode,
+    now_ms: u64,
+) -> Option<String> {
+    let mgr = manager.clone();
+    let id = connection_id.to_owned();
+    let team = team_id.map(str::to_owned);
+    let channel = channel_id.to_owned();
+    let trigger = triggering_user_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let config = mgr.get_connection(&id, now_ms).ok()??;
+        let resolved_team = team
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(config.team_id.as_deref())?;
+        let can_approve = |user_id: &str| {
+            matches!(
+                mgr.auth().authorize(
+                    &config,
+                    &SlackAuthRequest {
+                        team_id: resolved_team,
+                        channel_id: &channel,
+                        slack_user_id: user_id,
+                        is_direct_message: false,
+                        requested_runtime_mode: Some(RuntimeMode::FullAccess),
+                    },
+                ),
+                Ok(SlackAuthDecision::Allowed {
+                    linked: true,
+                    effective_runtime_mode,
+                    ..
+                }) if cap_runtime_mode(&thread_mode, &effective_runtime_mode) == thread_mode
+            )
+        };
+        if let Some(ref user_id) = trigger
+            && can_approve(user_id)
+        {
+            return Some(user_id.clone());
+        }
+        let linked = mgr.auth().list_linked_users(&id).ok()?;
+        linked
+            .into_iter()
+            .find(|u| u.team_id == resolved_team && can_approve(&u.slack_user_id))
+            .map(|u| u.slack_user_id)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Opens or resolves a 1:1 DM channel with `user_id` via Slack's `conversations.open`
+/// (`slack/open_dm`), rejecting any non-DM channel ID fail-closed.
+pub async fn open_approver_dm(
+    slot: &TransportSlot,
+    manager: &SlackChannelManager,
+    connection_id: &str,
+    lease_seq: u64,
+    user_id: &str,
+    timeout: Duration,
+) -> Result<String, SlackTransportError> {
+    let params = json!({
+        "connectionId": connection_id,
+        "leaseSeq": lease_seq,
+        "userId": user_id,
+    });
+    match call_slot(slot, "slack/open_dm", params, timeout).await {
+        Ok(answer) => match answer
+            .get("channelId")
+            .and_then(Value::as_str)
+            .filter(|id| id.starts_with('D'))
+        {
+            Some(channel_id) => Ok(channel_id.to_owned()),
+            None => Err(SlackTransportError::Failed {
+                code: "invalid_dm_channel".into(),
+                message: "conversations.open did not return a DM channel id".into(),
+            }),
+        },
+        Err(err) => {
+            debug_failure("open approver DM", manager, connection_id, &err);
+            Err(err)
+        }
+    }
+}
+
+/// Posts a minimal non-sensitive status notice in the originating shared channel and returns
+/// `(channel_id, ts)` on delivery so the notice can be updated once the DM approval resolves.
+#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason mirrors post_request_card parameters
+pub async fn post_shared_channel_notice(
+    slot: &TransportSlot,
+    manager: &SlackChannelManager,
+    agent: &AgentState,
+    connection_id: &str,
+    lease_seq: u64,
+    address: &ReplyAddress,
+    bot_name: Option<&str>,
+    blocks: Value,
+    text: String,
+    timeout: Duration,
+) -> Option<(String, String)> {
+    match post_request_card(
+        slot,
+        manager,
+        agent,
+        connection_id,
+        lease_seq,
+        address,
+        bot_name,
+        blocks,
+        text.clone(),
+        text,
+        None,
+        timeout,
+    )
+    .await
+    {
+        CardPost::Posted(card) => Some((card.channel_id, card.ts)),
+        _ => None,
+    }
+}
+
 /// Builds `slack/set_suggested_prompts` params for an opened agent tab or Assistant thread.
 pub fn build_suggested_prompts_params(
     connection_id: &str,
@@ -194,7 +325,7 @@ pub async fn record_bridge_failure(
 
 /// Result of attempting to post an interactive Slack request card.
 pub enum CardPost {
-    Posted(Card),
+    Posted(Box<Card>),
     NotSent { retry_after_ms: Option<u64> },
     Refused,
     Settled,
@@ -216,6 +347,13 @@ pub async fn post_request_card(
     question: Option<UserInputQuestion>,
     timeout: Duration,
 ) -> CardPost {
+    let target = format!("{connection_id}/{}", address.channel_id);
+    if goat2_host_secrets::scan_outbound_egress("slack_card", &target, text.as_bytes()).is_err()
+        || goat2_host_secrets::scan_outbound_egress("slack_card", &target, fallback.as_bytes())
+            .is_err()
+    {
+        return CardPost::Refused;
+    }
     let params = |text: String, username: Option<&str>| {
         let mut params = json!({
             "connectionId": connection_id,
@@ -259,12 +397,15 @@ pub async fn post_request_card(
     match answer {
         Ok(answer) => match answer.get("outcome").and_then(Value::as_str) {
             Some("delivered") => match answer.get("ts").and_then(Value::as_str) {
-                Some(ts) => CardPost::Posted(Card {
+                Some(ts) => CardPost::Posted(Box::new(Card {
                     channel_id: address.channel_id.clone(),
                     ts: ts.to_owned(),
                     text,
                     question,
-                }),
+                    approver_user_id: None,
+                    notice_channel_id: None,
+                    notice_ts: None,
+                })),
                 None => CardPost::Settled,
             },
             Some("retryable") => CardPost::NotSent {

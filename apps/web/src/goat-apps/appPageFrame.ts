@@ -77,12 +77,13 @@ function attachBridge(iframe: HTMLIFrameElement, page: AppPage, render: AppOpenR
   const { id, app, load } = page;
   const transport = resolveAppsHttpTransport();
   let told = Promise.resolve<boolean | null>(true);
-  noteAppPageHost(id, load, (finishing) => {
+  const tellsHost = () => noteAppPageHost(id, load, (finishing) => {
     iframe.dispatchEvent(new CustomEvent(PAGE_FINISHES, { detail: finishing }));
     // One after the other: the person can open the page again while the host still hears that it ends.
     told = told.then(() => session.generation === null || finishGoatAppRender(app.manifest.id, session.generation, finishing, transport));
     return told;
   });
+  tellsHost();
   return attachGoatAppBridge(iframe, {
     appId: app.manifest.id,
     pageId: id,
@@ -93,7 +94,12 @@ function attachBridge(iframe: HTMLIFrameElement, page: AppPage, render: AppOpenR
     base: transport?.base ?? null,
     bridgeHandle: render.bridgeHandle ?? "",
     frameGeneration: render.frameGeneration,
-    renewSession: () => renewPage(page, render, session, iframe),
+    renewSession: async () => {
+      const renewed = await renewPage(page, render, session, iframe);
+      // The host heard only for the session before that the page is finishing.
+      if (renewed) tellsHost();
+      return renewed;
+    },
     fetcher: transport?.fetcher,
     rpcTransport: transport,
     documentLoads,

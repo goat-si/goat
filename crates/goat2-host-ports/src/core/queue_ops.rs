@@ -282,3 +282,50 @@ pub fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
         .into(),
     }
 }
+
+/// Builds an `InputChanged` event cancelling a queued input.
+pub fn cancel_input_event(input_id: goat2_contracts::InputId) -> goat2_contracts::LogEvent {
+    goat2_contracts::LogEvent::InputChanged(goat2_contracts::InputChanged {
+        input_id,
+        text: None,
+        mode: None,
+        cancelled: Some(true),
+        position: None,
+        starts_run: None,
+    })
+}
+
+/// Collects queued `InputSource::System` input IDs so callers can skip scanning the thread log
+/// when no system wakes are pending.
+pub fn pending_system_input_ids(
+    pending: Vec<goat2_contracts::QueuedInput>,
+) -> Vec<goat2_contracts::InputId> {
+    pending
+        .into_iter()
+        .filter(|q| q.source == goat2_contracts::InputSource::System)
+        .map(|q| q.input_id)
+        .collect()
+}
+
+/// Filters thread log events for pending PR watch or scheduled wake inputs to cancel.
+pub fn cancel_watch_wake_events(
+    events: impl IntoIterator<Item = goat2_contracts::LogEvent>,
+    pending_system_ids: &[goat2_contracts::InputId],
+    wake_ids: Option<&[String]>,
+    is_scheduled_wake: impl Fn(&str) -> bool,
+) -> Vec<goat2_contracts::LogEvent> {
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            goat2_contracts::LogEvent::InputAccepted(input)
+                if pending_system_ids.contains(&input.input_id)
+                    && (input.client_request_id.starts_with("pr-watch:")
+                        || (wake_ids.is_some() && is_scheduled_wake(&input.client_request_id)))
+                    && wake_ids.is_none_or(|ids| ids.contains(&input.client_request_id)) =>
+            {
+                Some(cancel_input_event(input.input_id))
+            }
+            _ => None,
+        })
+        .collect()
+}

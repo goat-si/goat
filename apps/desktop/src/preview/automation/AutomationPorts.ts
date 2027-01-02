@@ -24,7 +24,7 @@ import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentT
 import { createLogCollectors, LOG_TIMESTAMP_THRESHOLD_MS } from "./AutomationPortLogs.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { createAgentTabLookups, refOf, stateEvent } from "./AutomationAgentTabLookups.ts";
-import { controlRefusal, createHandBack } from "./AutomationHandBack.ts";
+import { controlRefusal, createHandBack, isInternalObserve } from "./AutomationHandBack.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
 import { createPersonTabs } from "./AutomationPersonTabs.ts";
 import { EffectRefusedError, fenceWithRoutes, maskAgentUrl } from "./AutomationRoutes.ts";
@@ -116,7 +116,7 @@ export function createAutomationPorts(deps: {
     const settleCommit = pendingInitialCommits.get(runtimeTabId);
     if (settleCommit) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
   };
-  const { reclaim, takeoverChanged } = createHandBack({ agentTabs, tabs: deps.tabs, collabGuards, emit });
+  const { reclaim, finishIncidentalReturn, takeoverChanged, yieldThread } = createHandBack({ agentTabs, tabs: deps.tabs, collabGuards, emit });
   const personTabs = createPersonTabs({
     tabs: deps.tabs, renderer: deps.renderer, agentTabs, sessions, now, isDestroyed: () => destroyed, refOf, reclaim, egress: deps.egress,
     opened: (id, tab, state) => { emit(id, tab, state, "opened"); tab.logsStarting = true; void startLogs(id, tab).finally(() => (tab.logsStarting = false)); },
@@ -154,8 +154,7 @@ export function createAutomationPorts(deps: {
     } else if (state.controller === "none" && tab.controller === "human" && tab.remoteHumanTakeover !== true && deps.tabs.isExplicitHumanTakeover?.(runtimeTabId) !== true) {
       if (tab.incidentalHumanGesture === true && deps.tabs.isIncidentalHumanInput?.(runtimeTabId) === true) {
         tab.controller = "agent";
-        tab.surfaceGeneration += 1;
-        collabGuards.markNeedsFreshObserve(runtimeTabId);
+        finishIncidentalReturn(runtimeTabId, tab);
         reset = "returned";
       }
       tab.incidentalHumanGesture = false;
@@ -232,7 +231,7 @@ export function createAutomationPorts(deps: {
     const liveWithOwner = (
       ref: AgentTabRef,
       allowHumanOwner: boolean,
-      allowAsleep = false,
+      allowAsleep = false, allowInternalRead = false,
     ): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal => {
       if (disposed || destroyed) return refusal("disconnected", "This automation port was disposed.");
       if (ref.threadId !== threadKey) return refusal("not_owner", `Tab ${ref.tabId} is not this thread's.`);
@@ -242,7 +241,7 @@ export function createAutomationPorts(deps: {
       if (tab.closed || (state === null && !tab.asleep)) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
       if (tab.generation !== ref.generation) return refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`);
       if (tab.asleep && !allowAsleep) return refusal("unavailable", `Tab ${ref.tabId} was asleep and its page is not back yet; try again.`);
-      const blocked = controlRefusal(deps.tabs, ref.tabId, state, tab, allowHumanOwner);
+      const blocked = controlRefusal(deps.tabs, ref.tabId, state, tab, allowHumanOwner, allowInternalRead);
       if (blocked) return blocked;
       tab.lastTouchAt = now(); deps.onAgentTouch?.(ref.tabId);
       return { tab, state: state ?? (tab.asleep as NonNullable<AgentTab["asleep"]>).state };
@@ -714,7 +713,7 @@ export function createAutomationPorts(deps: {
         return lease;
       },
       async observe(ref, options) {
-        const checked = live(ref);
+        const checked = liveWithOwner(ref, false, false, isInternalObserve(options));
         if ("kind" in checked) return checked;
         if (deps.tabs.hasOpenDialog?.(ref.tabId) === true) {
           const readCookies = deps.tabs.readCookies;
@@ -735,7 +734,7 @@ export function createAutomationPorts(deps: {
         if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
         if (sources === "unavailable") return refusal("unavailable", "The page could not be read (too large, or the debugger failed); try again.");
         if (sources === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
-        const recheck = live(ref);
+        const recheck = liveWithOwner(ref, false, false, isInternalObserve(options));
         if ("kind" in recheck) return recheck;
         const { draft: initialDraft, sensitiveValues: baseSensitiveValues } = buildObservationDraft({
           ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField, ...(sources.viewport ? { viewport: sources.viewport } : {}), read: options?.read === true,
@@ -899,7 +898,7 @@ export function createAutomationPorts(deps: {
   return {
     epoch,
     portFor,
-    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup, takeoverChanged,
+    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup, takeoverChanged, yieldThread,
     openAgentTabs: () => [...agentTabs].filter(([, t]) => t.seen && !t.closed).map(([id, t]) => ({ threadKey: t.threadKey, event: stateEvent(id, t, deps.tabs.state(id) ?? t.asleep?.state ?? null) })),
     keepAgentTabAwake: sleep.keepAwake, noteAgentTabSleeping: sleep.noteSleeping,
     tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },

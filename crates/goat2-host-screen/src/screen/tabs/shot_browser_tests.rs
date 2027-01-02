@@ -434,7 +434,8 @@ async fn responsive_capture_saves_png_without_holding_an_image() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("page.png");
+    // The answer names the file by its real path, and the temp folder of macOS lies behind a link.
+    let path = dir.path().canonicalize().unwrap().join("page.png");
     let (meta, images) = crate::screen::screenshot_save::scope(
         Some(dir.path()),
         None,
@@ -474,7 +475,7 @@ async fn a_jpg_path_saves_a_masked_jpeg_and_a_path_must_match_the_format() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("page.jpg");
+    let path = dir.path().canonicalize().unwrap().join("page.jpg");
     let (meta, _) = crate::screen::screenshot_save::scope(
         Some(dir.path()),
         None,

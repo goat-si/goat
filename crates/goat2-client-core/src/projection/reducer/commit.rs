@@ -1,6 +1,7 @@
 //! Batch commit and O(N log N) reset LIS edit script computation for [super::FeedReducer].
 
 use super::{FeedReducer, HeldRow, LaneTouch, OwnedBacking, OwnedBatchCommit, apply_staged_to_row};
+use crate::projection::longest_increasing_indices;
 use crate::projection::row::{
     FeedAppliedBatch, FeedRowKind, FeedViewCommands, RowBatchDiff, RowPosition, TextLaneDelta,
     TextLaneName, TextLaneUpdate,
@@ -40,21 +41,28 @@ impl OwnedBatchCommit {
 
             let updated_set: HashSet<&str> =
                 updated_pairs.iter().map(|(_, id)| id.as_str()).collect();
-            let mut text_entries: Vec<(usize, u8, String, TextLaneName, LaneTouch)> = self
-                .text_touches
-                .into_iter()
-                .filter_map(|((id, lane), touch)| {
-                    if updated_set.contains(id.as_str()) {
-                        return None;
+            let mut text_entries: Vec<(usize, u8, String, TextLaneName, LaneTouch)> = Vec::new();
+            for (id, [text_touch, output_touch]) in self.text_touches {
+                if updated_set.contains(id.as_str()) {
+                    continue;
+                }
+                let Some(&pos) = reducer.positions.get(&id) else {
+                    continue;
+                };
+                match (text_touch, output_touch) {
+                    (Some(t), Some(o)) => {
+                        text_entries.push((pos, 0, id.clone(), TextLaneName::Text, t));
+                        text_entries.push((pos, 1, id, TextLaneName::Output, o));
                     }
-                    let &pos = reducer.positions.get(&id)?;
-                    let lane_ord = match lane {
-                        TextLaneName::Text => 0,
-                        TextLaneName::Output => 1,
-                    };
-                    Some((pos, lane_ord, id, lane, touch))
-                })
-                .collect();
+                    (Some(t), None) => {
+                        text_entries.push((pos, 0, id, TextLaneName::Text, t));
+                    }
+                    (None, Some(o)) => {
+                        text_entries.push((pos, 1, id, TextLaneName::Output, o));
+                    }
+                    (None, None) => {}
+                }
+            }
             text_entries.sort_unstable_by_key(|(pos, lane_ord, _, _, _)| (*pos, *lane_ord));
 
             let mut updated_ids = Vec::with_capacity(updated_pairs.len());
@@ -157,7 +165,7 @@ impl OwnedBatchCommit {
 
         if self.reset {
             let commands =
-                compute_reset_commands(&old_rows, &reducer.rows, &reducer.positions, prepended);
+                compute_reset_commands(old_rows, &reducer.rows, &reducer.positions, prepended);
             let reset_rows = reducer.rows.iter().map(|h| h.row.clone()).collect();
             return FeedAppliedBatch {
                 from_revision,
@@ -210,51 +218,55 @@ impl OwnedBatchCommit {
                     position: pos as u32,
                 });
                 changed_rows.push(held.row.clone());
-            } else if !self.text_touches.is_empty() {
-                for lane in [TextLaneName::Text, TextLaneName::Output] {
-                    if let Some(touch) = self.text_touches.remove(&(id.clone(), lane)) {
-                        text.push(format!("{id}:{}", lane.as_wire()));
-                        text_updates.push(TextLaneUpdate {
+            } else if let Some([text_touch, output_touch]) = self.text_touches.remove(id.as_str()) {
+                for (lane, touch) in [
+                    (TextLaneName::Text, text_touch),
+                    (TextLaneName::Output, output_touch),
+                ] {
+                    let Some(touch) = touch else {
+                        continue;
+                    };
+                    text.push(format!("{id}:{}", lane.as_wire()));
+                    text_updates.push(TextLaneUpdate {
+                        id: id.clone(),
+                        lane,
+                        position: pos as u32,
+                    });
+                    let delta = match touch {
+                        LaneTouch::Appended { text: chunk, base } => TextLaneDelta::Append {
                             id: id.clone(),
                             lane,
                             position: pos as u32,
-                        });
-                        let delta = match touch {
-                            LaneTouch::Appended { text: chunk, base } => TextLaneDelta::Append {
+                            text: chunk,
+                            base,
+                        },
+                        LaneTouch::Replaced => {
+                            let (base, value) = match held.row.lane(lane) {
+                                Some(held_lane) => (held_lane.base, held_lane.value.clone()),
+                                None => (0, String::new()),
+                            };
+                            TextLaneDelta::Replace {
                                 id: id.clone(),
                                 lane,
                                 position: pos as u32,
-                                text: chunk,
                                 base,
-                            },
-                            LaneTouch::Replaced => {
-                                let (base, value) = match held.row.lane(lane) {
-                                    Some(held_lane) => (held_lane.base, held_lane.value.clone()),
-                                    None => (0, String::new()),
-                                };
-                                TextLaneDelta::Replace {
-                                    id: id.clone(),
-                                    lane,
-                                    position: pos as u32,
-                                    base,
-                                    value,
-                                }
+                                value,
                             }
-                        };
-                        text_deltas.push(delta);
-                    }
+                        }
+                    };
+                    text_deltas.push(delta);
                 }
             }
         }
 
         let mut removed = Vec::new();
         let mut removed_positions_desc = Vec::new();
-        for (old_pos, old_held) in old_rows.iter().enumerate() {
-            let id = &old_held.row.id;
-            if !reducer.positions.contains_key(id) {
-                removed.push(id.clone());
+        for (old_pos, old_held) in old_rows.into_iter().enumerate() {
+            let id = old_held.row.id;
+            if !reducer.positions.contains_key(&id) {
+                removed.push(id);
                 removed_positions_desc.push(old_pos as u32);
-            } else if self.removed_during_batch.contains(id) {
+            } else if self.removed_during_batch.contains(&id) {
                 removed_positions_desc.push(old_pos as u32);
             }
         }
@@ -299,7 +311,7 @@ impl OwnedBatchCommit {
 /// Computes exact reset edit commands in O(N log N) using the Longest Increasing Subsequence of
 /// surviving same-kind rows so Android RecyclerView never runs main-thread `DiffUtil`.
 fn compute_reset_commands(
-    old_rows: &[HeldRow],
+    mut old_rows: Vec<HeldRow>,
     new_rows: &[HeldRow],
     new_positions: &HashMap<String, usize>,
     prepended: bool,
@@ -309,18 +321,18 @@ fn compute_reset_commands(
     // Pairs of (old_pos, new_pos) for rows surviving with the same FeedRowKind.
     let mut surviving_same_kind: Vec<(usize, usize)> = Vec::new();
 
-    for (old_pos, old_held) in old_rows.iter().enumerate() {
-        let id = &old_held.row.id;
-        match new_positions.get(id) {
+    for (old_pos, old_held) in old_rows.iter_mut().enumerate() {
+        match new_positions.get(&old_held.row.id) {
             None => {
-                reset_forgotten_ids.push(id.clone());
+                reset_forgotten_ids.push(std::mem::take(&mut old_held.row.id));
             }
             Some(&new_pos) => {
                 let old_kind: FeedRowKind = old_held.row.kind();
                 let new_kind: FeedRowKind = new_rows[new_pos].row.kind();
                 if old_kind != new_kind {
+                    let id = std::mem::take(&mut old_held.row.id);
                     reset_forgotten_ids.push(id.clone());
-                    reset_kind_changed_ids.push(id.clone());
+                    reset_kind_changed_ids.push(id);
                 } else {
                     surviving_same_kind.push((old_pos, new_pos));
                 }
@@ -334,7 +346,7 @@ fn compute_reset_commands(
     let mut reset_rebound_positions_asc = Vec::new();
 
     if kept_same_kind_count > 0 {
-        let lis_indices = lis_by_new_pos(&surviving_same_kind);
+        let lis_indices = longest_increasing_indices(&surviving_same_kind, |&(_, new_pos)| new_pos);
         let mut keep_old = vec![false; old_rows.len()];
         let mut keep_new: Vec<Option<usize>> = vec![None; new_rows.len()];
         for idx in lis_indices {
@@ -377,41 +389,4 @@ fn compute_reset_commands(
         changes_content_size: true,
         ..FeedViewCommands::default()
     }
-}
-
-/// Indices into `pairs` (sorted by `old_pos`) forming a longest strictly increasing subsequence of `new_pos`.
-fn lis_by_new_pos(pairs: &[(usize, usize)]) -> Vec<usize> {
-    let n = pairs.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let mut tails_val: Vec<usize> = Vec::with_capacity(n);
-    let mut tails_idx: Vec<usize> = Vec::with_capacity(n);
-    let mut prev = vec![usize::MAX; n];
-
-    for (i, &(_, new_pos)) in pairs.iter().enumerate() {
-        let pos = tails_val.partition_point(|&v| v < new_pos);
-        if pos > 0 {
-            prev[i] = tails_idx[pos - 1];
-        }
-        if pos == tails_val.len() {
-            tails_val.push(new_pos);
-            tails_idx.push(i);
-        } else {
-            tails_val[pos] = new_pos;
-            tails_idx[pos] = i;
-        }
-    }
-
-    let mut out = Vec::with_capacity(tails_idx.len());
-    let Some(&last_tail) = tails_idx.last() else {
-        return out;
-    };
-    let mut cursor = last_tail;
-    while cursor != usize::MAX {
-        out.push(cursor);
-        cursor = prev[cursor];
-    }
-    out.reverse();
-    out
 }

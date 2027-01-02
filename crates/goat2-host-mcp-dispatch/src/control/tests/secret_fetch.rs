@@ -521,6 +521,7 @@ async fn deleting_asks_outside_full_access_and_never_reaches_other_kinds() {
             password: "login-canary-value".into(),
             totp: None,
             previous_passwords: Vec::new(),
+            custom_fields: Vec::new(),
         })
     };
     let delete = |name: &str| json!({"name": name, "clientRequestId": "delete-1"});

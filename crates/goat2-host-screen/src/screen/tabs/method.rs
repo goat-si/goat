@@ -172,4 +172,17 @@ impl TabMethod {
             | Self::Batch => true,
         }
     }
+
+    /// Whether this tab call is a read-only or wait operation that blocks up to 25s while a human
+    /// is actively using the tab (`observe`, `read`, `screenshot`, `waitFor`, `collect`, etc.).
+    pub(in crate::screen) fn is_cobrowsing_read_wait(self, args: &serde_json::Value) -> bool {
+        if !self.effecting() {
+            return true;
+        }
+        // `tab.collect()` / `tab.extract()` dispatch a read-only extraction via `tab_evaluate`.
+        if self == Self::Evaluate && args.get("readOnly") == Some(&serde_json::Value::Bool(true)) {
+            return true;
+        }
+        false
+    }
 }

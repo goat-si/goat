@@ -582,8 +582,7 @@ async fn download(release: Release, url: &str, archive: &Path) -> Result<(), Str
             .await
             .map_err(|e| format!("Cannot save browser download: {e}"))?;
     }
-    let digest = hash.finalize();
-    let digest_hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let digest_hex = goat2_host_kit::primitives::hex_encode(&hash.finalize());
     if total != release.bytes || digest_hex != release.sha256 {
         return Err("Browser download failed its size or SHA-256 check.".into());
     }

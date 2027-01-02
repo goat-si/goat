@@ -201,7 +201,7 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
   releaseHid(): Promise<object>;
   waitFor(text: string, o?: { timeoutMs?: number }): Promise<object>;
   waitGone(text: string, o?: { timeoutMs?: number }): Promise<object>;
-  waitStable(o?: { stableMs?: number; timeoutMs?: number }): Promise<object>;
+  waitStable(o?: { stableMs?: number; timeoutMs?: number; ignore?: { roles?: string[]; refs?: string[]; labels?: string[] } }): Promise<object>;
   waitAuth(reason: string, o?: { timeoutMs?: number }): Promise<object>;
   emergencyStop(o?: { all?: boolean }): Promise<object>;
 }
@@ -302,7 +302,7 @@ pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (screen-t
 // - phone.fillSecret(handle, mode?, target?): mode keypad, ax_press or text; target: the secure field or keypad.
 // - phone.waitFor(text, { timeoutMs? }): until shown.
 // - phone.waitGone(text, { timeoutMs? }): until gone.
-// - phone.waitStable({ stableMs?, timeoutMs? }): until the screen is still.
+// - phone.waitStable({ stableMs?, timeoutMs?, ignore? }): until the screen is still.
 // - phone.waitAuth(reason, { timeoutMs? }): hands a locked phone to the person.
 // - phone.claimControl(): needed before input; the lease outlives the cell.
 // - phone.releaseControl(): also works after a halt.

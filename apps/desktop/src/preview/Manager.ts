@@ -162,7 +162,7 @@ export const createPreviewManager = (
     port,
     store, keyboardShield,
     onRecordingInput: (tabId, wc, raw) => recording?.handleGuestInput(tabId, wc, raw),
-    resolvePopup: (tabId) => tabs.getPopup(tabId),
+    resolvePopup: (tabId) => tabs.getPopup(tabId), hasOpenUserDialog: (tabId) => tabs.hasOpenDialog(tabId),
     wakeForAgentInput: async (_tabId, wc) => {
       try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(false); } catch { /* destroyed guest */ }
       // Throws when the page stays frozen: the input then fails instead of being reported as sent.
@@ -433,8 +433,7 @@ export const createPreviewManager = (
           releaseHold();
         }
       },
-      isIncidentalHumanInput: (tabId) => input.isIncidentalHumanInput(tabId),
-      isExplicitHumanTakeover: (tabId) => input.isExplicitHumanTakeover(tabId),
+      isIncidentalHumanInput: input.isIncidentalHumanInput, isHumanEpisodeScrollOnly: input.isHumanEpisodeScrollOnly, isExplicitHumanTakeover: input.isExplicitHumanTakeover, yieldTab: input.yieldTab,
       dispatchDirectInput: async (tabId, method, params, admit) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return false;
@@ -879,9 +878,7 @@ export const createPreviewManager = (
     hardReload: tabs.hardReload,
     setAudioMuted: tabs.setAudioMuted,
     setColorScheme: tabs.setColorScheme,
-    setExplicitHumanTakeover: async (tabId: string, active: boolean, handedBack?: boolean): Promise<void> => {
-      input.setExplicitHumanTakeover(tabId, active); automation.takeoverChanged(tabId, active, handedBack);
-    },
+    setExplicitHumanTakeover: async (tabId: string, active: boolean, handedBack?: boolean): Promise<void> => { input.setExplicitHumanTakeover(tabId, active); automation.takeoverChanged(tabId, active, handedBack); },
     isAgentOrBackgroundWebContents: (webContentsId: number): boolean => {
       const tabId = store.tabIdForWebContents(webContentsId);
       if (tabId !== null) {

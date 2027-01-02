@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contracts::ClientSurface;
 use crate::domains::thread_groups::ZERO_IDLE_CAPABILITY;
+use crate::text_util::truncate_utf8;
 
 use super::queue::PipelineChangeQueue;
 use super::types::{
@@ -615,16 +616,5 @@ fn append_preview(preview: &mut String, chunk: &str) {
         return;
     }
     let remaining = MAX_PREVIEW_BYTES.saturating_sub(preview.len());
-    preview.push_str(&truncate_utf8(chunk, remaining));
-}
-
-fn truncate_utf8(input: &str, max_bytes: usize) -> String {
-    if input.len() <= max_bytes {
-        return input.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !input.is_char_boundary(end) {
-        end -= 1;
-    }
-    input[..end].to_owned()
+    preview.push_str(crate::text_util::truncate_utf8_str(chunk, remaining));
 }

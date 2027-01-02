@@ -1,10 +1,9 @@
 //! Safe fast-forward-only automatic pull (`auto_pull`) for project repositories.
 //!
-//! When a project enables `auto_pull == Some(true)`, this module verifies the repository is on an
-//! attached branch with a clean working tree, no in-progress merge or rebase, and a configured
-//! upstream tracking ref, fetches non-interactively, and performs a strict `--ff-only` merge.
-//! Dirty checkouts, detached HEADs, missing upstreams, and diverged histories are skipped without
-//! modifying the working tree.
+//! When a project enables `auto_pull == Some(true)`, this module delegates to
+//! [`crate::worktree::safe_sync`] to audit repository git config, enforce `GIT_REFLOG_ACTION`
+//! provenance, run a `git merge-tree --write-tree` dry-run, and fast-forward with
+//! `--ff-only --no-autostash --no-overwrite-ignore`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,7 +11,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use goat2_contracts::Project;
 
-use crate::worktree::git::{Git, GitOptions, NON_INTERACTIVE_ENV, WORKTREE_BASE_FETCH_STALL};
+use crate::worktree::git::{Git, GitOptions};
+use crate::worktree::safe_sync::{ReflogProvenance, SafeSyncOutcome, safe_ff_sync_upstream};
 
 const OP: &str = "projects.auto_pull";
 
@@ -39,6 +39,10 @@ pub enum AutoPullOutcome {
     SkippedDetachedHead,
     SkippedNoUpstream,
     SkippedDirty,
+    /// Repository-local or worktree-local git config contains unsafe overrides.
+    RejectedUnsafeConfig {
+        keys: Vec<String>,
+    },
     UpToDate {
         head_oid: String,
     },
@@ -57,25 +61,6 @@ pub enum AutoPullOutcome {
     Failed {
         detail: String,
     },
-}
-
-fn non_interactive_env() -> Vec<(String, String)> {
-    NON_INTERACTIVE_ENV
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-        .collect()
-}
-
-fn has_in_progress_git_operation(git_dir: &Path) -> bool {
-    const SENTINELS: [&str; 6] = [
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "BISECT_LOG",
-        "rebase-merge",
-        "rebase-apply",
-    ];
-    SENTINELS.iter().any(|name| git_dir.join(name).exists())
 }
 
 /// [run_auto_pull_for_project] for the timed sweep, which must not make macOS ask about an external volume.
@@ -102,15 +87,22 @@ pub async fn run_auto_pull_for_project(git: &Git, project: &Project) -> AutoPull
     if !root.is_dir() {
         return AutoPullOutcome::SkippedNotGitRepo;
     }
-    // Serialize concurrent auto-pull sweeps/triggers against the same repository so parallel
-    // `git fetch --prune` calls never contend on tracking-ref locks.
     let _repo_lock = auto_pull_lock_for(root).lock_owned().await;
 
+    let null_hooks = if cfg!(windows) {
+        "core.hooksPath=NUL"
+    } else {
+        "core.hooksPath=/dev/null"
+    };
     let repo_check = match git
         .run(
             OP,
             root,
             &[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                null_hooks,
                 "rev-parse",
                 "--path-format=absolute",
                 "--show-toplevel",
@@ -140,192 +132,137 @@ pub async fn run_auto_pull_for_project(git: &Git, project: &Project) -> AutoPull
     let repo_root = PathBuf::from(toplevel);
     let git_dir = PathBuf::from(git_dir_str);
 
-    // Ensure HEAD is attached to a local branch (skip detached HEAD safely).
-    let branch_out = match git
-        .run(
-            OP,
-            &repo_root,
-            &["symbolic-ref", "--quiet", "--short", "HEAD"],
-            GitOptions {
-                allow_non_zero_exit: true,
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        Ok(out) => out,
-        Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
-    };
-    if !branch_out.success() || branch_out.stdout.trim().is_empty() {
-        return AutoPullOutcome::SkippedDetachedHead;
-    }
-
-    // Refuse to touch repositories with in-progress merges/rebases or uncommitted changes.
-    if has_in_progress_git_operation(&git_dir) {
-        return AutoPullOutcome::SkippedDirty;
-    }
-    let status = match git
-        .stdout(
-            OP,
-            &repo_root,
-            &[
-                "-c",
-                "status.showUntrackedFiles=normal",
-                "status",
-                "--porcelain",
-            ],
-        )
-        .await
-    {
-        Ok(out) => out,
-        Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
-    };
-    if !status.trim().is_empty() {
-        return AutoPullOutcome::SkippedDirty;
-    }
-
-    // Verify the current branch tracks an upstream ref.
-    let upstream_out = match git
-        .run(
-            OP,
-            &repo_root,
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-            GitOptions {
-                allow_non_zero_exit: true,
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        Ok(out) => out,
-        Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
-    };
-    if !upstream_out.success() || upstream_out.stdout.trim().is_empty() {
-        return AutoPullOutcome::SkippedNoUpstream;
-    }
-
-    // Fetch upstream non-interactively.
-    if let Err(err) = git
-        .run(
-            OP,
-            &repo_root,
-            &["fetch", "--prune"],
-            GitOptions {
-                env: non_interactive_env(),
-                stall: Some(WORKTREE_BASE_FETCH_STALL),
-                fallback_detail: Some("git fetch --prune failed"),
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        return AutoPullOutcome::Failed { detail: err.detail };
-    }
-
-    let local_oid = match git.stdout(OP, &repo_root, &["rev-parse", "HEAD"]).await {
-        Ok(oid) => oid.trim().to_owned(),
-        Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
-    };
-    let remote_oid = match git.stdout(OP, &repo_root, &["rev-parse", "@{u}"]).await {
-        Ok(oid) => oid.trim().to_owned(),
-        Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
-    };
-
-    if local_oid == remote_oid {
-        return AutoPullOutcome::UpToDate {
-            head_oid: local_oid,
-        };
-    }
-
-    // Check whether local HEAD is a strict ancestor of upstream @{u}.
-    let ancestor = match git
-        .run(
-            OP,
-            &repo_root,
-            &["merge-base", "--is-ancestor", "HEAD", "@{u}"],
-            GitOptions {
-                allow_non_zero_exit: true,
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        Ok(out) => out,
-        Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
-    };
-    if ancestor.exit_code == Some(1) {
-        let ahead = match git
-            .run(
-                OP,
-                &repo_root,
-                &["merge-base", "--is-ancestor", "@{u}", "HEAD"],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            Ok(out) => out,
-            Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
-        };
-        if ahead.success() {
-            return AutoPullOutcome::AheadOfUpstream {
-                local_oid,
-                remote_oid,
+    let provenance = match ReflogProvenance::for_automated_pull("auto-pull") {
+        Ok(p) => p,
+        Err(err) => {
+            return AutoPullOutcome::Failed {
+                detail: err.to_string(),
             };
         }
-        if ahead.exit_code == Some(1) {
-            return AutoPullOutcome::SkippedDiverged {
-                local_oid,
-                remote_oid,
-            };
-        }
-        return AutoPullOutcome::Failed {
-            detail: format!(
-                "git merge-base --is-ancestor failed: {}",
-                ahead.stderr.trim()
-            ),
-        };
-    }
-    if !ancestor.success() {
-        return AutoPullOutcome::Failed {
-            detail: format!(
-                "git merge-base --is-ancestor failed: {}",
-                ancestor.stderr.trim()
-            ),
-        };
-    }
-
-    // Fast-forward only; never overwrite ignored files or create merge commits.
-    if let Err(err) = git
-        .run(
-            OP,
-            &repo_root,
-            &[
-                "merge",
-                "--ff-only",
-                "--no-overwrite-ignore",
-                "--quiet",
-                "@{u}",
-            ],
-            GitOptions {
-                env: non_interactive_env(),
-                fallback_detail: Some("git merge --ff-only failed"),
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        return AutoPullOutcome::Failed { detail: err.detail };
-    }
-
-    let new_oid = match git.stdout(OP, &repo_root, &["rev-parse", "HEAD"]).await {
-        Ok(oid) => oid.trim().to_owned(),
-        Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
     };
-    AutoPullOutcome::FastForwarded {
-        old_oid: local_oid,
-        new_oid,
+
+    match safe_ff_sync_upstream(git, &repo_root, &git_dir, &provenance, true).await {
+        SafeSyncOutcome::UpToDate { head_oid } => AutoPullOutcome::UpToDate { head_oid },
+        SafeSyncOutcome::AheadOfTarget {
+            local_oid,
+            target_oid,
+        } => AutoPullOutcome::AheadOfUpstream {
+            local_oid,
+            remote_oid: target_oid,
+        },
+        SafeSyncOutcome::FastForwarded {
+            old_oid, new_oid, ..
+        } => AutoPullOutcome::FastForwarded { old_oid, new_oid },
+        SafeSyncOutcome::RejectedUnsafeConfig { violations } => {
+            let keys: Vec<String> = violations.into_iter().map(|v| v.key).collect();
+            tracing::warn!(
+                project_id = %project.id.as_str(),
+                keys = ?keys,
+                "auto_pull skipped repository with unsafe local git config overrides"
+            );
+            AutoPullOutcome::RejectedUnsafeConfig { keys }
+        }
+        SafeSyncOutcome::RejectedDirty => AutoPullOutcome::SkippedDirty,
+        SafeSyncOutcome::RejectedDetachedHead => AutoPullOutcome::SkippedDetachedHead,
+        SafeSyncOutcome::RejectedNoUpstream => AutoPullOutcome::SkippedNoUpstream,
+        SafeSyncOutcome::RejectedNonFastForward {
+            local_oid,
+            target_oid,
+        } => AutoPullOutcome::SkippedDiverged {
+            local_oid,
+            remote_oid: target_oid,
+        },
+        SafeSyncOutcome::RejectedMergeTreeMismatch {
+            expected_tree_oid,
+            actual_tree_oid,
+        } => AutoPullOutcome::Failed {
+            detail: format!(
+                "merge-tree dry-run mismatch: expected {expected_tree_oid}, got {actual_tree_oid}"
+            ),
+        },
+        SafeSyncOutcome::Failed { detail } => AutoPullOutcome::Failed { detail },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::{PROJECTS_FILE_NAME, ProjectCreate, Projects, ProjectsOptions};
+    use goat2_contracts::{ProjectId, ProjectText};
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let out = goat2_host_testkit::git()
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[tokio::test]
+    async fn auto_pull_rejects_unsafe_config_and_records_reflog_provenance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (r, p, c) = (
+            tmp.path().join("r.git"),
+            tmp.path().join("p"),
+            tmp.path().join("c"),
+        );
+        std::fs::create_dir_all(&r).unwrap();
+        run_git(&r, &["init", "--bare", "-q", "-b", "main"]);
+        run_git(tmp.path(), &["clone", "-q", r.to_str().unwrap(), "p"]);
+        std::fs::write(p.join("README.md"), "base\n").unwrap();
+        for a in [
+            &["add", "."][..],
+            &["commit", "-q", "-m", "base"],
+            &["push", "-q", "-u", "origin", "main"],
+        ] {
+            run_git(&p, a);
+        }
+        run_git(tmp.path(), &["clone", "-q", r.to_str().unwrap(), "c"]);
+        std::fs::write(p.join("NEXT.txt"), "remote\n").unwrap();
+        for a in [
+            &["add", "."][..],
+            &["commit", "-q", "-m", "next"],
+            &["push", "-q", "origin", "main"],
+        ] {
+            run_git(&p, a);
+        }
+        let projects = Projects::open(ProjectsOptions {
+            path: tmp.path().join("data").join(PROJECTS_FILE_NAME),
+            home: Some(tmp.path().to_path_buf()),
+            fsync: false,
+        })
+        .unwrap();
+        let mut proj = projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new("proj_safe_sync"),
+                title: ProjectText::parse("safe-sync").unwrap(),
+                workspace_root: c.to_string_lossy().into_owned(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+        proj.auto_pull = Some(true);
+        let (git, head0) = (Git::default(), run_git(&c, &["rev-parse", "HEAD"]));
+        run_git(&c, &["config", "--local", "core.fsmonitor", "./evil.sh"]);
+        assert_eq!(
+            run_auto_pull_for_project(&git, &proj).await,
+            AutoPullOutcome::RejectedUnsafeConfig {
+                keys: vec!["core.fsmonitor".to_owned()]
+            }
+        );
+        assert_eq!(run_git(&c, &["rev-parse", "HEAD"]), head0);
+        assert!(!c.join("NEXT.txt").exists());
+        run_git(&c, &["config", "--local", "--unset-all", "core.fsmonitor"]);
+        assert!(matches!(
+            run_auto_pull_for_project(&git, &proj).await,
+            AutoPullOutcome::FastForwarded { .. }
+        ));
+        assert!(
+            run_git(&c, &["log", "-g", "-1", "--format=%gs", "HEAD"])
+                .starts_with("goat2-safe-sync:auto-pull")
+        );
     }
 }

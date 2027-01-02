@@ -230,6 +230,10 @@ async fn fast_replies_are_off_by_default() {
         turn_models(&codex, &tid),
         ["claude-opus-5", "claude-opus-5"]
     );
+    eventually("second run accepted", || {
+        accepted_kinds(&host, &tid).len() == 2
+    })
+    .await;
     assert_eq!(accepted_kinds(&host, &tid), [None, None]);
     host.shutdown().await;
 }

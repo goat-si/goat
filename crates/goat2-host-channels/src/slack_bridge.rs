@@ -281,12 +281,7 @@ pub fn short_hash(parts: &[&str]) -> String {
         hasher.update(part.as_bytes());
         hasher.update([0u8]);
     }
-    hasher
-        .finalize()
-        .iter()
-        .take(12)
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    goat2_host_kit::primitives::hex_encode(&hasher.finalize()[..12])
 }
 
 /// The channels in the transport's `slack/list_channels` answer (an entry without an id is skipped).

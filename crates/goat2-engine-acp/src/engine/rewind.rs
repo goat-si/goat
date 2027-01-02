@@ -669,17 +669,22 @@ pub(super) mod tests {
                 "mcpServers command absolute path"
             )
         ));
+        let expected_npx = if cfg!(windows) {
+            PathBuf::from(r"C:\tools\npx.cmd")
+        } else {
+            PathBuf::from("/usr/local/bin/npx")
+        };
         let resolved = resolve_bare_mcp_server_commands_with(
             &[McpServer::Stdio(
                 McpServerStdio::new("fs", "npx").args(vec!["-y".into()]),
             )],
-            |cmd| (cmd == "npx").then(|| PathBuf::from("/usr/local/bin/npx")),
+            |cmd| (cmd == "npx").then(|| expected_npx.clone()),
         )
         .expect("resolved");
         let McpServer::Stdio(stdio) = &resolved[0] else {
             panic!("expected stdio")
         };
-        assert_eq!(stdio.command, PathBuf::from("/usr/local/bin/npx"));
+        assert_eq!(stdio.command, expected_npx);
 
         let (shared, _events) = test_shared_with(
             None,

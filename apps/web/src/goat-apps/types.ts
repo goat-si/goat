@@ -124,6 +124,8 @@ export interface CatalogEntry {
   readonly id: string;
   readonly repoUrl: string;
   readonly pinnedSha: string;
+  /** What GOAT installed before. Whoever has one of these is offered the update, and nobody who chose another commit is. */
+  readonly formerShas: readonly string[];
   readonly manifest: GoatAppManifest;
 }
 

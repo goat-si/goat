@@ -14,7 +14,7 @@ fn overlay_channel_pair_waits_for_the_descriptor_lock() {
     let (held_tx, held_rx) = mpsc::channel::<()>();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {
-        goat2_engine_api::spawn_guard::create_locked(|| {
+        goat2_engine_api::spawn_guard::spawn_locked(|| {
             held_tx.send(()).expect("signal held");
             release_rx
                 .recv_timeout(Duration::from_secs(30))

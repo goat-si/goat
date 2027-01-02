@@ -47,7 +47,7 @@ use store_write::*;
 #[cfg(test)]
 mod crash_tests;
 mod diff;
-mod disk;
+pub(crate) mod disk;
 mod extract;
 #[cfg(test)]
 mod gc_tests;

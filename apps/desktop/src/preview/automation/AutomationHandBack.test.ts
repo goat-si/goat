@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { eventFrame } from "../../screen/ScreenRelay.ts";
 import { flush, makeListenedWebContents, makeTestPort } from "../../test-fixtures/previewTestkit.ts";
 import { createPreviewManager } from "../Manager.ts";
+import { COBROWSING_DECAY_ACTION_MS, COBROWSING_DECAY_HOLD_MS, COBROWSING_DECAY_SCROLL_COPY_MS, COBROWSING_DECAY_TYPING_MS, isCopyChord, isModifierOnlyKey } from "./AutomationHandBack.ts";
+import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { runtimeTabIdFor } from "./AutomationPorts.ts";
 import { harness, id, openTab, THREAD } from "./testing/automationPorts.test.harness.ts";
@@ -70,4 +72,37 @@ test("a handed back tab needs a fresh look, and is not taken from a person who a
   const taken = await port.humanTakeControl?.(ref);
   assert.ok(taken && !("kind" in taken), JSON.stringify(taken));
   assert.deepEqual(await handBack(), []);
+});
+
+test("turn-less desktop handback: decay constants, modifier/copy classification, scroll-only raw coord invalidation, and thread chat-send yield", async (t) => {
+  assert.deepEqual([COBROWSING_DECAY_ACTION_MS, COBROWSING_DECAY_TYPING_MS, COBROWSING_DECAY_SCROLL_COPY_MS, COBROWSING_DECAY_HOLD_MS], [10_000, 20_000, 3_000, 60_000]);
+  assert.deepEqual([isModifierOnlyKey("Shift"), isModifierOnlyKey(" "), isModifierOnlyKey("Meta"), isModifierOnlyKey("a")], [true, false, true, false]);
+  assert.deepEqual([isCopyChord("c", { metaKey: true }), isCopyChord("c", { ctrlKey: true, shiftKey: true })], [true, false]);
+  // Scroll-only return invalidates raw (x, y) coordinates while preserving DOM ref validity.
+  const guards = createAutomationCollabGuards();
+  guards.markScrollOnlyReturn?.("tab-1");
+  assert.deepEqual([guards.areRawCoordsInvalidated?.("tab-1"), guards.needsFreshObserve("tab-1"), guards.checkMutationAllowed("tab-1", { isRawCoordMethod: true })?.reason, guards.checkMutationAllowed("tab-1")], [true, false, "stale_generation", null]);
+  guards.markObserved("tab-1");
+  assert.equal(guards.areRawCoordsInvalidated?.("tab-1"), false);
+  // yieldThread immediately returns human-controlled tabs for the owning thread without touching other threads.
+  const h = harness();
+  t.after(() => h.ports.destroy());
+  const port = h.ports.portFor(THREAD);
+  const { runtime } = await openTab(h, port);
+  const returned: unknown[] = [];
+  port.subscribe((event) => { if (event.kind === "state" && event.reset === "returned") returned.push(event.controller); });
+  const page = h.tabs.get(runtime)!;
+  h.set(runtime, { ...page, controller: "human" });
+  h.set(runtime, { ...page, controller: "none" });
+  await flush();
+  returned.length = 0;
+  h.set(runtime, { ...page, controller: "human" });
+  await flush();
+  h.ports.yieldThread("other-thread");
+  await flush();
+  assert.deepEqual(returned, []);
+  h.set(runtime, { ...page, controller: "none" });
+  h.ports.yieldThread(THREAD);
+  await flush();
+  assert.deepEqual(returned, ["agent"]);
 });

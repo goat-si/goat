@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Frame, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
-import { CANVAS, frameOf, goat, inViews, install, localApp, NOVEL, openTab, ready, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
+import { CANVAS, frameOf, goat, inViews, install, localApp, NOVEL, openTab, person, ready, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 const FIRST = "First thread", SECOND = "Second thread";
 const open = { path: "goat_apps.manage", args: { action: "open", args: { appId: CANVAS.id }, clientRequestId: "open-canvas" } };
@@ -21,8 +21,8 @@ const inStore = async (frame: Frame, text: string) => {
 const canvasOnScreen = async (page: Page) => ready(await frameOf(page, CANVAS), CANVAS);
 
 /** Two threads with the same design. The agent of the second one changes it, in a page that is on screen or not. */
-async function twoThreads(page: Page, rig: AppsRig, where: string) {
-  await install(rig, CANVAS);
+async function twoThreads(page: Page, rig: AppsRig, where: string, canvas = CANVAS) {
+  await install(rig, canvas);
   const [first, second] = [await rig.agent([], { title: FIRST }), await rig.agent([], { title: SECOND })].map(({ threadId }) => threadId);
   await goat(page, rig);
   await page.getByRole("button", { name: "Threads" }).first().click();
@@ -84,8 +84,8 @@ for (const where of ["on screen", "out of sight"]) {
   }
 }
 
-/** Where a text is stored, read from the files of the host. */
-function placesOf(rig: AppsRig, text: string): string[] {
+/** What the apps have stored, by key, read from the files of the host. */
+function storedBy(rig: AppsRig): [string, string][] {
   const dir = join(rig.dataDir, "apps/kv");
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((name) => name.endsWith(".sqlite")).flatMap((name) => {
@@ -93,17 +93,18 @@ function placesOf(rig: AppsRig, text: string): string[] {
     try {
       // The file is there a moment before its table.
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'kv'").get()) return [];
-      return db.prepare("SELECT key FROM kv WHERE instr(value, ?) > 0").all(text).map(({ key }) => String(key));
+      return db.prepare("SELECT key, value FROM kv").all().map(({ key, value }): [string, string] => [String(key), String(value)]);
     } finally {
       db.close();
     }
   });
 }
-/** A conflict copy is not the design. */
-const isInDesign = (rig: AppsRig, text: string) => placesOf(rig, text).some((key) => !key.startsWith("conflict/"));
+/** A conflict copy is not the design. Two pages that open an empty storage at once can leave one of the example. */
+const designsOf = (rig: AppsRig) => storedBy(rig).filter(([key]) => !key.startsWith("conflict/"));
+const isInDesign = (rig: AppsRig, text: string) => designsOf(rig).some(([, value]) => value.includes(text));
 async function becomesStored(page: Page, rig: AppsRig, text: string): Promise<boolean> {
   for (let tries = 0; tries < 24 && !isInDesign(rig, text); tries++) await page.waitForTimeout(250);
-  if (!isInDesign(rig, text)) console.log("NOT IN THE DESIGN: " + text + " " + (placesOf(rig, text).join() || "nowhere"));
+  if (!isInDesign(rig, text)) console.log("NOT IN THE DESIGN: " + text + " " + (storedBy(rig).filter(([, value]) => value.includes(text)).map(([key]) => key).join() || "nowhere"));
   return isInDesign(rig, text);
 }
 /** Two pages that open on an empty storage at once both store the example, and the edit of one becomes a conflict copy. */
@@ -239,22 +240,22 @@ const GOES = {
 };
 /** Fields of an app that the person is in, and what they write goes in. Answers the page that has the field: an app in a view has its own. */
 const FIELDS = {
-  "GOAT Canvas": { needs: "9559ecbf", opens: async (page: Page, rig: AppsRig) => {
+  "GOAT Canvas": async (page: Page, rig: AppsRig) => {
     const { second, layer } = await twoThreads(page, rig, "on screen");
     await storedDesign(page, rig, second, layer);
     const canvas = await canvasOnScreen(page);
     await canvas.locator("[data-layer-id]", { hasText: "Stored before" }).last().dblclick({ force: true });
     await canvas.page().keyboard.press("ControlOrMeta+a");
     return canvas.page();
-  } },
-  "GOAT Novel": { needs: null, opens: async (page: Page, rig: AppsRig) => {
+  },
+  "GOAT Novel": async (page: Page, rig: AppsRig) => {
     await install(rig, NOVEL);
     await goat(page, rig);
     const novel = await openTab(page, NOVEL);
     await novel.getByRole("button", { name: "쓰기", exact: true }).click();
     await novel.getByLabel("원고 본문").click();
     return novel.page();
-  } },
+  },
 };
 const inElectron = process.env.GOAT2_E2E_WINDOW === "electron";
 for (const [how, goes] of inElectron ? Object.entries(GOES) : []) {
@@ -267,9 +268,8 @@ for (const [how, goes] of inElectron ? Object.entries(GOES) : []) {
     expect(isInDesign(rig, "Right before.")).toBe(true);
   });
 
-  for (const [what, { opens, needs }] of Object.entries(FIELDS)) {
+  for (const [what, opens] of Object.entries(FIELDS)) {
     test("words in a text field of " + what + " that is still open are kept when " + how, async ({ page, rig }, info) => {
-      test.fixme(needs !== null && CANVAS.commitSha.startsWith(needs), "needs a GOAT Canvas that stores an open text field once nobody sees it");
       const written = await opens(page, rig);
       await written.keyboard.insertText("아직 쓰는 중인 ");
       // The last syllable is not finished either.
@@ -354,3 +354,90 @@ if (inElectron && process.platform === "darwin") {
     expect(isInDesign(rig, last)).toBe(true);
   });
 }
+
+/** The one that GOAT installed before. It does not store an open text field by itself. */
+const FORMER = { ...CANVAS, commitSha: "9559ecbf28202a21d410ec4f3f15d07d703df015" };
+const offer = (page: Page) => page.locator('[data-catalog-update="goat-canvas"]');
+const question = (page: Page) => page.getByRole("alertdialog").or(page.getByRole("dialog"));
+const answers = (page: Page, name: RegExp) => question(page).getByRole("button", { name }).click();
+const isVersion = (page: Page, { commitSha }: { commitSha: string }) => expect(page.locator('[data-installed-app="goat-canvas"]')).toContainText(commitSha.slice(0, 10));
+const toThread = async (page: Page, title: string) => { await page.getByRole("button", { name: "Threads" }).first().click(); await show(page, title); };
+for (const colorScheme of ["light", "dark"] as const) {
+  test("an earlier GOAT Canvas is offered the update, which takes nothing that is not stored without a word, " + colorScheme, async ({ page, rig }) => {
+    await page.emulateMedia({ colorScheme });
+    const { first, second, layer } = await twoThreads(page, rig, "on screen", FORMER);
+    await storedDesign(page, rig, second, layer);
+    const former = await canvasOnScreen(page);
+    await former.locator("[data-layer-id]", { hasText: "Stored before" }).last().dblclick({ force: true });
+    await former.page().keyboard.press("ControlOrMeta+a");
+    await former.page().keyboard.type("Words in an open field");
+    await page.locator("[data-rail-apps]").click();
+    await shot(page, "app-update-" + colorScheme);
+    await offer(page).click();
+    await expect(question(page)).toContainText("text that is not saved yet");
+    await expect(question(page)).toHaveCSS("opacity", "1");
+    await shot(page, "app-update-unsaved-" + colorScheme);
+    await answers(page, /cancel/i);
+    await isVersion(page, FORMER);
+    await toThread(page, SECOND);
+    const canvas = await canvasOnScreen(page);
+    await canvas.getByText("Words in an open field").first().click();
+    await canvas.page().keyboard.press("Enter");
+    expect(await becomesStored(page, rig, "Words in an open field")).toBe(true);
+    // The agent of the other thread changes something at the moment of the click.
+    await page.locator("[data-rail-apps]").click();
+    isOk((await rig.tell(first, [rename(layer, "Right before.")]))[0]);
+    await offer(page).click();
+    await answers(page, /^(ok|continue|confirm)/i);
+    // It goes on meanwhile, and its call waits for the new version.
+    isOk((await rig.tell(first, [find("Right before.")]))[0]);
+    await isVersion(page, CANVAS);
+    expect(isInDesign(rig, "Right before.")).toBe(true);
+  });
+}
+
+test("an update that fails leaves the page as it is, and one that works leaves every design as it was", async ({ page, rig }) => {
+  const { first, second, layer } = await twoThreads(page, rig, "on screen", FORMER);
+  await storedDesign(page, rig, second, layer);
+  const before = new Map(designsOf(rig));
+  const canvas = await canvasOnScreen(page), text = canvas.locator("[data-layer-id]", { hasText: "Stored before" }).last();
+  // Nothing is left of this once the page loads again.
+  await canvas.evaluate(() => { document.body.dataset.heard = ""; for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => { document.body.dataset.heard += type; }, true); });
+  const heard = () => canvas.evaluate(() => document.body.dataset.heard);
+  const arrives = Promise.withResolvers<void>();
+  await page.route("**/api/apps/rpc/update_sha", async (route) => {
+    await arrives.promise;
+    await route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), commitSha: "0123456789abcdef0123456789abcdef01234567" }) });
+  }, { times: 1 });
+  await page.locator("[data-rail-apps]").click();
+  await offer(page).click();
+  await answers(page, /^(ok|continue|confirm)/i);
+  // While the new version is on its way nobody can type into the page, where it would be lost, and the call of an agent waits. The host hears that again for a session that is renewed meanwhile.
+  await toThread(page, SECOND);
+  await expect(page.locator("[data-goat-app-page]:not([inert])").getByRole("status")).toHaveText("Updating...");
+  await expect(page.locator("[data-goat-app-page]:not([inert]) > .goat-app-page-body")).toHaveAttribute("inert", "");
+  await shot(page, "app-updating");
+  const presses = await person(page).aim(text);
+  await presses();
+  await presses();
+  await person(page).type("Typed too late");
+  await Promise.all([page.waitForRequest((sent) => sent.url().endsWith("/rpc/finish") && sent.postDataJSON().finishing === true), rig.rpc("update_sha", { appId: CANVAS.id, commitSha: FORMER.commitSha })]);
+  const call = rig.tell(first, [find("Stored before")]);
+  await page.locator("[data-rail-apps]").click();
+  await expect(offer(page)).toBeDisabled();
+  arrives.resolve();
+  await expect(page.getByRole("alert").first()).toBeVisible();
+  await isVersion(page, FORMER);
+  isOk((await call)[0]);
+  await toThread(page, SECOND);
+  await canvasOnScreen(page);
+  expect(await heard()).toBe("");
+  await text.click({ force: true });
+  await expect.poll(heard).toBe("pointerdown");
+  await page.locator("[data-rail-apps]").click();
+  await offer(page).click();
+  await answers(page, /^(ok|continue|confirm)/i);
+  await isVersion(page, CANVAS);
+  for (const thread of [first, second]) isOk((await rig.tell(thread, [find("Stored before")]))[0]);
+  expect(new Map(designsOf(rig))).toEqual(before);
+});

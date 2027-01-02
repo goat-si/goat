@@ -8,6 +8,16 @@
   height: 100%;
   width: 100%;
 }
+.goat-app-page-changing {
+  align-items: center;
+  background: color-mix(in srgb, var(--surface-code-well) 82%, transparent);
+  color: var(--foreground);
+  display: flex;
+  font-size: 13px;
+  inset: 0;
+  justify-content: center;
+  position: absolute;
+}
 .goat-app-iframe {
   border: 0;
   display: block;

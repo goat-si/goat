@@ -58,7 +58,7 @@ pub type ControlStream = tokio::net::UnixStream;
 pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
     node.check_channel()?;
     let p = node.socket_path();
-    tokio::net::UnixStream::connect(&p)
+    goat2_engine_api::spawn_guard::unix_connect(&p)
         .await
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {

@@ -195,6 +195,22 @@ impl LiveControlTable {
                 ));
             };
 
+            let nav_outcome = hub.cobrowsing().record_human_input(
+                thread_id,
+                tab_ref.tab_id.as_str(),
+                crate::screen::cobrowsing::HumanInputEvent::Navigation,
+            );
+            if let Some(until) = nav_outcome.decay_until_ms {
+                self.schedule_decay_check(
+                    hub,
+                    key.clone(),
+                    thread_id.clone(),
+                    tab_ref.tab_id.as_str().to_owned(),
+                    nav_outcome.turn,
+                    until,
+                );
+            }
+
             let sent = hub
                 .port()
                 .send_live_frame(
@@ -251,7 +267,7 @@ impl LiveControlTable {
                             | ScreenTabRefusalReason::NotOwner
                     ) {
                         if let Some(lease_id) = own_lease
-                            && let Some(removed) = self.remove_if_matching(&key, lease_id)
+                            && let Some(removed) = self.remove_if_matching(hub, &key, lease_id)
                         {
                             hub.set_human_takeover(thread_id, Some(tab_ref.tab_id.as_str()), false);
                             self.notify_revoked_leases(hub, vec![removed]);
@@ -298,7 +314,7 @@ impl LiveControlTable {
                     let _prune = PruneTabOpLocksOnDrop(&self.tab_op_locks);
                     let old_lock = self.tab_op_lock(&old_key);
                     let _old_guard = old_lock.lock_owned().await;
-                    if let Some(removed) = self.remove_if_matching(&old_key, old_lease_id) {
+                    if let Some(removed) = self.remove_if_matching(hub, &old_key, old_lease_id) {
                         let release_thread = removed.thread_id.clone();
                         let release_tab_ref = removed.tab_ref.clone();
                         self.notify_revoked_leases(hub, vec![removed]);

@@ -8,7 +8,7 @@ import { personAt } from "./person.ts";
 
 export type App = { readonly id: string; readonly name: string; readonly repoUrl: string; readonly commitSha: string };
 /** GOAT2_E2E_CANVAS=<commit> tries another GOAT Canvas before it is pinned. */
-export const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: process.env.GOAT2_E2E_CANVAS ?? "9559ecbf28202a21d410ec4f3f15d07d703df015" };
+export const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: process.env.GOAT2_E2E_CANVAS ?? "11f297f1e4014e0a1c8bc4626552e32bb1e8594e" };
 export const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "f6771f11af89dc5630ec8436922c156a30ba5992" };
 const SHOTS = join(import.meta.dirname, "../.results/goat-apps-shots");
 

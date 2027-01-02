@@ -243,15 +243,7 @@ fn extension(s: &str) -> String {
     }
 }
 fn cut(s: &str, units: usize) -> &str {
-    let mut count = 0;
-    let mut end = 0;
-    for (i, c) in s.char_indices() {
-        if count + c.len_utf16() > units {
-            break;
-        }
-        count += c.len_utf16();
-        end = i + c.len_utf8();
-    }
+    let end = goat2_host_kit::primitives::utf16_prefix_byte_len(s, units);
     s.get(..end).unwrap_or_default()
 }
 fn trim_dots(s: &str) -> &str {

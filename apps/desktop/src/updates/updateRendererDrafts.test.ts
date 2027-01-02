@@ -24,13 +24,13 @@ function renderer(ready: boolean, volatile = false) {
   return { contents, heard, stored, root: document.documentElement };
 }
 
-test("an unready window or RAM-only draft aborts the handoff and releases every frozen window", async () => {
-  for (const blocked of [renderer(false), renderer(true, true)]) {
+test("an unready window, a RAM-only draft or a popup with unsaved input aborts the handoff and releases every frozen window", async () => {
+  for (const [blocked, leavesPopups] of [[renderer(false), true], [renderer(true, true), true], [renderer(true), false]] as const) {
     const safe = renderer(true);
     safe.stored.resolve();
     assert.equal(await prepareRendererRestart([safe.contents]), true);
     assert.equal(safe.root.inert, true);
-    assert.equal(await prepareRendererRestart([safe.contents, blocked.contents]), false);
+    assert.equal(await prepareRendererRestart([safe.contents, blocked.contents], async () => leavesPopups), false);
     assert.equal(safe.root.inert, false);
     assert.equal(blocked.root.inert, false);
     // The apps hear that their window goes only once nothing can stop the update, and that it stays after all.
@@ -60,4 +60,10 @@ test("the update goes on only once the apps are done, not when it was cancelled 
   stored.resolve();
   await turns();
   assert.equal(answer, false);
+  // The same while somebody is asked about a popup. The apps have not heard by then that their window goes.
+  const leaves = Promise.withResolvers<boolean>(), asked = prepareRendererRestart([closing.contents], () => leaves.promise);
+  await turns();
+  await cancelRendererRestart([]);
+  leaves.resolve(true);
+  assert.deepEqual([await asked, closing.heard, closing.root.inert], [false, ["goat2:shown-again"], false]);
 });

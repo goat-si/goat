@@ -44,6 +44,28 @@ pub(in crate::screen) fn named_tab(
     Some(TabLane::in_thread(stored.tab.tab_id.as_str(), thread))
 }
 
+/// Returns `true` when `args` targets a raw `(x, y)` coordinate point (CSS or screenshot space)
+/// rather than a DOM element `ref` or CSS selector. Scroll-only human input invalidates raw
+/// coordinates while preserving valid DOM refs.
+pub(super) fn has_raw_point_target(args: &Value) -> bool {
+    let has_xy = |v: &Value| v.get("x").is_some() && v.get("y").is_some();
+    if args.get("ref").is_some() {
+        return false;
+    }
+    if has_xy(args)
+        || args.get("point").is_some_and(has_xy)
+        || args.get("sourcePoint").is_some_and(has_xy)
+        || args.get("destinationPoint").is_some_and(has_xy)
+        || args.get("from").is_some_and(has_xy)
+        || args.get("to").is_some_and(has_xy)
+    {
+        return true;
+    }
+    args.get("path")
+        .and_then(Value::as_array)
+        .is_some_and(|pts| pts.iter().any(has_xy))
+}
+
 pub(super) fn verified_url_of(value: &Value) -> Option<&str> {
     value
         .get("url")

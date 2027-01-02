@@ -87,67 +87,67 @@
       if (n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable)) return true;
       return !/^(INPUT|TEXTAREA|SELECT)$/.test(tag) && attr.call(n, 'role') === 'textbox';
     }
+    function isTrackedSensitive(el) {
+      const watcher = globalThis.__goat2_filled_input_watcher__ || null;
+      if (watcher && typeof watcher.isFilledSecret === 'function' && watcher.isFilledSecret(el)) return true;
+      return Boolean(tracker && typeof tracker.isTrackedSensitive === 'function' && tracker.isTrackedSensitive(el));
+    }
+    function recordField(n, tag, style, boxes) {
+      const type = tag === 'INPUT' ? (n.type || 'text').toLowerCase() : (tag === 'TEXTAREA' ? 'textarea' : tag === 'SELECT' ? 'select' : 'contenteditable');
+      const editable = isEditable(n, tag);
+      const trackedSensitive = isTrackedSensitive(n);
+      if (!boxes.length || !(trackedSensitive || tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && !/^(hidden|button|submit|reset|image|checkbox|radio|range|color|file)$/.test(type)) || editable)) return;
+      try {
+        const sec = (style.getPropertyValue('-webkit-text-security') || '').trim().toLowerCase();
+        const effectiveType = trackedSensitive ? 'password' : type;
+        const value = tag === 'SELECT' ? Array.from(n.multiple || n.size > 1 ? n.options : n.selectedOptions, o => o.text).join('\n') : editable ? (n.textContent || '') : readNativeVal(n, tag);
+        fields.push({index:fields.length,type:effectiveType,autocomplete:attr.call(n,'autocomplete'),name:attr.call(n,'name'),id:attr.call(n,'id'),ariaLabel:attr.call(n,'aria-label'),placeholder:attr.call(n,'placeholder'),title:attr.call(n,'title'),labelTexts:labels(n),value,maskedByCss:trackedSensitive || (!!sec && sec !== 'none'),rects:boxes});
+      } catch (_) {
+        fields.push({index:fields.length,type:'password',autocomplete:null,name:null,id:null,ariaLabel:null,placeholder:null,title:null,labelTexts:[],value:'',maskedByCss:true,rects:boxes});
+      }
+    }
+    function collectText(n, doc, map, clip) {
+      const owner = textOwner(n);
+      if (!owner || !(n.nodeValue || '').trim()) return;
+      for (let el = owner; el; el = el.parentElement) {
+        if (/^(SCRIPT|STYLE|TEMPLATE|TEXTAREA|OPTION|TITLE|DESC|METADATA)$/.test(el.tagName)) return;
+        const style = doc.defaultView.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) === 0) return;
+      }
+      const range = doc.createRange(); range.selectNodeContents(n);
+      const boxes = rectangles(rangeRects.call(range), map, clip);
+      if (!boxes.length) return;
+      const value = n.nodeValue, size = encoder.encode(value).length;
+      if (used + size > limit) { overflow = true; return; }
+      used += size;
+      // Inherited, so the parent says how the text is drawn, wherever its own box is.
+      const sec = (doc.defaultView.getComputedStyle(owner).getPropertyValue('-webkit-text-security') || '').trim().toLowerCase();
+      texts.push({index:texts.length,text:value,maskedByCss:!!sec && sec !== 'none',rects:boxes});
+    }
     function walk(root, doc, map, clip) {
       const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-      let n = walker.nextNode();
-      while (n) {
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
         if (n.nodeType === 1) {
           const tag = n.tagName.toUpperCase();
           const style = doc.defaultView.getComputedStyle(n);
           const visible = style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && Number(style.opacity) !== 0;
           const boxes = visible ? rectangles([rectOf.call(n)], map, clip) : [];
           if (boxes.length && (tag === 'IFRAME' || tag === 'FRAME' || tag === 'EMBED' || tag === 'OBJECT')) {
-            let child = null;
+            let child = null, box = null;
             if (tag === 'IFRAME' || tag === 'FRAME') {
               try { child = n.contentDocument; if (child) void child.documentElement; } catch (_) { child = null; }
             }
-            // Boxes inside are mapped through a plain scale. Any other transform keeps the whole frame masked.
-            let box = null;
             if (child && child.defaultView) try { box = contentBox(n, doc.defaultView); } catch (_) { box = null; }
             if (box) {
               const [inner] = rectangles([box], map, boxes[0]);
               if (inner) walk(child, child, {x:map.x+box.left*map.sx, y:map.y+box.top*map.sy, sx:map.sx*box.sx, sy:map.sy*box.sy}, inner);
             } else opaque.push({reason:tag.toLowerCase(), rect:boxes[0]});
           }
-          const type = tag === 'INPUT' ? (n.type || 'text').toLowerCase() : (tag === 'TEXTAREA' ? 'textarea' : tag === 'SELECT' ? 'select' : 'contenteditable');
-          const editable = isEditable(n, tag);
-          const trackedSensitive = tracker && typeof tracker.isTrackedSensitive === 'function' ? Boolean(tracker.isTrackedSensitive(n)) : false;
-          if (boxes.length && (trackedSensitive || tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && !/^(hidden|button|submit|reset|image|checkbox|radio|range|color|file)$/.test(type)) || editable)) {
-            try {
-              const sec = (style.getPropertyValue('-webkit-text-security') || '').trim().toLowerCase();
-              const effectiveType = trackedSensitive ? 'password' : type;
-              const value = tag === 'SELECT' ? Array.from(n.multiple || n.size > 1 ? n.options : n.selectedOptions, o => o.text).join('\n') : editable ? (n.textContent || '') : readNativeVal(n, tag);
-              fields.push({index:fields.length,type:effectiveType,autocomplete:attr.call(n,'autocomplete'),name:attr.call(n,'name'),id:attr.call(n,'id'),ariaLabel:attr.call(n,'aria-label'),placeholder:attr.call(n,'placeholder'),title:attr.call(n,'title'),labelTexts:labels(n),value,maskedByCss:trackedSensitive || (!!sec && sec !== 'none'),rects:boxes});
-            } catch (_) {
-              fields.push({index:fields.length,type:'password',autocomplete:null,name:null,id:null,ariaLabel:null,placeholder:null,title:null,labelTexts:[],value:'',maskedByCss:true,rects:boxes});
-            }
-          }
+          recordField(n, tag, style, boxes);
           if (n.shadowRoot) walk(n.shadowRoot, doc, map, clip);
-        } else if (n.nodeType === 3 && textOwner(n) && (n.nodeValue || '').trim()) {
-          const owner = textOwner(n);
-          let el = owner, skip = false;
-          while (el) {
-            if (/^(SCRIPT|STYLE|TEMPLATE|TEXTAREA|OPTION|TITLE|DESC|METADATA)$/.test(el.tagName)) { skip = true; break; }
-            const style = doc.defaultView.getComputedStyle(el);
-            if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) === 0) { skip = true; break; }
-            el = el.parentElement;
-          }
-          if (!skip) {
-            const range = doc.createRange(); range.selectNodeContents(n);
-            const boxes = rectangles(rangeRects.call(range), map, clip);
-            if (boxes.length) {
-              const value = n.nodeValue, size = encoder.encode(value).length;
-              if (used + size > limit) overflow = true;
-              else {
-                used += size;
-                // Inherited, so the parent says how the text is drawn, wherever its own box is.
-                const sec = (doc.defaultView.getComputedStyle(owner).getPropertyValue('-webkit-text-security') || '').trim().toLowerCase();
-                texts.push({index:texts.length,text:value,maskedByCss:!!sec && sec !== 'none',rects:boxes});
-              }
-            }
-          }
+        } else if (n.nodeType === 3) {
+          collectText(n, doc, map, clip);
         }
-        n = walker.nextNode();
       }
     }
     const viewportWidth = topWindow.innerWidth, viewportHeight = topWindow.innerHeight;

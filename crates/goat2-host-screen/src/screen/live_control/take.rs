@@ -207,6 +207,24 @@ impl LiveControlTable {
                         "Live-view control session ended before takeover completed.",
                     ));
                 }
+                let take_outcome = hub.cobrowsing().record_human_input(
+                    thread_id,
+                    tab_ref.tab_id.as_str(),
+                    crate::screen::cobrowsing::HumanInputEvent::ExplicitTakeover {
+                        signin_handover: false,
+                        checkout_locked: false,
+                    },
+                );
+                if let Some(until) = take_outcome.decay_until_ms {
+                    self.schedule_decay_check(
+                        hub,
+                        key.clone(),
+                        thread_id.clone(),
+                        tab_ref.tab_id.as_str().to_owned(),
+                        take_outcome.turn,
+                        until,
+                    );
+                }
                 Ok(LiveViewControlState {
                     thread_id: thread_id.clone(),
                     surface: PreviewFrameSurface::Browser,
@@ -219,7 +237,7 @@ impl LiveControlTable {
                 })
             }
             TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => {
-                self.remove_if_matching(&key, lease_id);
+                self.remove_if_matching(hub, &key, lease_id);
                 hub.notify_worker();
                 if matches!(
                     reason,
@@ -243,7 +261,7 @@ impl LiveControlTable {
             _ => {
                 // Timeout / Unknown: HumanTakeControl may have already reached the browser, so
                 // dispatch a best-effort HumanReleaseControl while still holding `_tab_guard`.
-                self.remove_if_matching(&key, lease_id);
+                self.remove_if_matching(hub, &key, lease_id);
                 hub.notify_worker();
                 let _ = hub
                     .port()
