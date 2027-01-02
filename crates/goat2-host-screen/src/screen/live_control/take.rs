@@ -237,7 +237,7 @@ impl LiveControlTable {
                 })
             }
             TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => {
-                self.remove_if_matching(&key, lease_id);
+                self.remove_if_matching(hub, &key, lease_id);
                 hub.notify_worker();
                 if matches!(
                     reason,
@@ -261,7 +261,7 @@ impl LiveControlTable {
             _ => {
                 // Timeout / Unknown: HumanTakeControl may have already reached the browser, so
                 // dispatch a best-effort HumanReleaseControl while still holding `_tab_guard`.
-                self.remove_if_matching(&key, lease_id);
+                self.remove_if_matching(hub, &key, lease_id);
                 hub.notify_worker();
                 let _ = hub
                     .port()

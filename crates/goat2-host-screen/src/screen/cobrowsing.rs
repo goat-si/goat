@@ -318,11 +318,16 @@ impl TabCobrowsingState {
                 }
                 return self.active_outcome(false);
             }
-            HumanInputEvent::UserDialogClosed => {
-                if !self.user_dialog_open && !self.in_use {
+            HumanInputEvent::UserDialogClosed | HumanInputEvent::UserFilePickerClosed => {
+                let flag = if matches!(event, HumanInputEvent::UserDialogClosed) {
+                    &mut self.user_dialog_open
+                } else {
+                    &mut self.user_file_picker_open
+                };
+                if !*flag && !self.in_use {
                     return self.ignored_outcome();
                 }
-                self.user_dialog_open = false;
+                *flag = false;
                 self.deeds = self.deeds.saturating_add(1);
                 self.scroll_gen = self.scroll_gen.saturating_add(1);
                 if self.explicit_signin_handover {
@@ -333,26 +338,7 @@ impl TabCobrowsingState {
                     && !self.pointer_held
                     && !self.explicit_signin_handover
                     && !self.checkout_locked
-                {
-                    self.decay_until_ms = Some(now_ms.saturating_add(DECAY_ACTION_MS));
-                }
-                return self.active_outcome(false);
-            }
-            HumanInputEvent::UserFilePickerClosed => {
-                if !self.user_file_picker_open && !self.in_use {
-                    return self.ignored_outcome();
-                }
-                self.user_file_picker_open = false;
-                self.deeds = self.deeds.saturating_add(1);
-                self.scroll_gen = self.scroll_gen.saturating_add(1);
-                if self.explicit_signin_handover {
-                    self.signin_user_acted = true;
-                    self.signin_fields_clear_since_ms = None;
-                }
-                if !self.has_blocking_open_hold()
-                    && !self.pointer_held
-                    && !self.explicit_signin_handover
-                    && !self.checkout_locked
+                    && !self.local_desktop_owned
                 {
                     self.decay_until_ms = Some(now_ms.saturating_add(DECAY_ACTION_MS));
                 }
@@ -779,7 +765,7 @@ impl CobrowsingHub {
                     decay_until_ms: None,
                 },
                 |slot| {
-                    let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let st = slot.lock();
                     st.ignored_outcome()
                 },
             );
@@ -787,7 +773,7 @@ impl CobrowsingHub {
         let slot = self.slot(thread_id, tab_id);
         let now = self.now_ms();
         let (outcome, snap) = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             st.last_runtime_tab_id = Some(tab_id.to_owned());
             let outcome = st.on_human_input(now, event);
             (outcome, st.snapshot())
@@ -810,7 +796,7 @@ impl CobrowsingHub {
         };
         let now = self.now_ms();
         let (decision, snap, returned) = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             let was_in_use = st.in_use;
             let decision = st.check_agent_call(now, class, uses_raw_coords);
             let returned = was_in_use && !st.in_use;
@@ -825,13 +811,26 @@ impl CobrowsingHub {
         (decision, snap.turn)
     }
 
+    /// Returns `true` if any tracked tab currently holds local desktop ownership (`BrowserTabOwner::Human`),
+    /// so the live-frames owner watcher stays alive until desktop publishes `BrowserTabOwner::Agent`.
+    pub fn has_any_local_desktop_owned(&self) -> bool {
+        let slots: Vec<Arc<TabSlot>> = self
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        slots.into_iter().any(|s| s.lock().local_desktop_owned)
+    }
+
     /// Marks whether a probed decay task owns expiry for `(thread_id, tab_id)` so concurrent
     /// reads/mutations cannot bypass the open-dialog probe and expire `in_use` early.
     pub fn set_probed_decay_owned(&self, thread_id: &ThreadId, tab_id: &str, owned: bool) {
         let Some(slot) = self.existing_slot(thread_id, tab_id) else {
             return;
         };
-        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = slot.lock();
         st.probed_decay_owned = owned;
     }
 
@@ -849,7 +848,7 @@ impl CobrowsingHub {
         };
         let now = self.now_ms();
         let (outcome, snap) = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             if !st.in_use {
                 return DecayExpiryOutcome::NoOp;
             }
@@ -890,7 +889,7 @@ impl CobrowsingHub {
         };
         let now = self.now_ms();
         let (ok, snap) = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             let ok = st.mark_observed(now);
             (ok, st.snapshot())
         };
@@ -904,7 +903,7 @@ impl CobrowsingHub {
         };
         let now = self.now_ms();
         let (ok, snap) = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             let ok = st.mark_screenshot_observed(now);
             (ok, st.snapshot())
         };
@@ -940,7 +939,7 @@ impl CobrowsingHub {
         let mut local_tabs = Vec::new();
         for (tab_id, slot) in matching {
             let (changed, was_local, runtime_id, snap) = {
-                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut st = slot.lock();
                 let was_local = st.local_desktop_owned;
                 let runtime_id = st.last_runtime_tab_id.clone().unwrap_or(tab_id);
                 let changed = st.yield_control();
@@ -968,7 +967,7 @@ impl CobrowsingHub {
             return (false, false);
         };
         let (changed, was_local, snap) = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             let was_local = st.local_desktop_owned;
             (st.yield_control(), was_local, st.snapshot())
         };
@@ -985,7 +984,7 @@ impl CobrowsingHub {
             return false;
         };
         let (changed, snap) = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             (st.yield_if_not_locked(), st.snapshot())
         };
         if changed {
@@ -1004,7 +1003,7 @@ impl CobrowsingHub {
         let slot = self.existing_slot(thread_id, tab_id)?;
         let now = self.now_ms();
         let (res, snap) = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             let deadline = st.clear_explicit_handover(now);
             (deadline.map(|d| (st.turn, d)), st.snapshot())
         };
@@ -1026,7 +1025,7 @@ impl CobrowsingHub {
         };
         let now = self.now_ms();
         let (outcome, snap) = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             (st.poll_signin_return(now, url, page), st.snapshot())
         };
         if outcome == LoginPollOutcome::AutoReturned {
@@ -1045,7 +1044,7 @@ impl CobrowsingHub {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key)
         {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             st.yield_control();
             let snap = st.snapshot();
             drop(st);
@@ -1101,7 +1100,7 @@ impl CobrowsingHub {
             }
         }
         let _guard = {
-            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = slot.lock();
             let now = self.now_ms();
             if !st.is_in_use(now) {
                 let snap = st.snapshot();
@@ -1123,7 +1122,7 @@ impl CobrowsingHub {
         loop {
             let now_ms = self.now_ms();
             let (in_use, returned, next_decay_wait_ms) = {
-                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut st = slot.lock();
                 let was_in_use = st.in_use;
                 let returned = st.tick(now_ms);
                 let wait_ms = if st.in_use

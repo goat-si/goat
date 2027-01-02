@@ -606,9 +606,12 @@ impl BrowserLiveFramesHub {
                     owner.tab_ref.tab_id.as_str(),
                     super::cobrowsing::HumanInputEvent::LocalDesktopOwned,
                 );
-            } else if is_agent {
-                self.cobrowsing
-                    .yield_tab_if_not_locked(&thread_id, owner.tab_ref.tab_id.as_str());
+            } else if is_agent
+                && self
+                    .cobrowsing
+                    .yield_tab_if_not_locked(&thread_id, owner.tab_ref.tab_id.as_str())
+            {
+                self.notify_worker();
             }
         }
         if !is_indeterminate && !is_local_human {

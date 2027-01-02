@@ -304,7 +304,7 @@ impl LiveControlTable {
         expected_turn: u64,
         expected_deadline: u64,
     ) {
-        self.cancel_decay_task(&key);
+        self.cancel_decay_task(&key, hub);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -418,7 +418,7 @@ impl LiveControlTable {
             .insert(key, handle.abort_handle());
     }
 
-    pub(super) fn cancel_decay_task(&self, key: &TabControlKey) {
+    pub(super) fn cancel_decay_task(&self, key: &TabControlKey, hub: &BrowserLiveFramesHub) {
         if let Some(handle) = self
             .decay_tasks
             .lock()
@@ -427,12 +427,22 @@ impl LiveControlTable {
         {
             handle.abort();
         }
+        hub.cobrowsing().set_probed_decay_owned(
+            &ThreadId::new(key.0.as_str()),
+            key.1.as_str(),
+            false,
+        );
     }
 
-    fn remove_if_matching(&self, key: &(String, String), lease_id: u64) -> Option<ControlLease> {
+    fn remove_if_matching(
+        &self,
+        hub: &BrowserLiveFramesHub,
+        key: &(String, String),
+        lease_id: u64,
+    ) -> Option<ControlLease> {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         if leases.get(key).is_some_and(|l| l.lease_id == lease_id) {
-            self.cancel_decay_task(key);
+            self.cancel_decay_task(key, hub);
             let removed = leases.remove(key);
             self.publish_remote_locked(&leases);
             removed

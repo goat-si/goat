@@ -364,6 +364,17 @@ pub(super) async fn cobrowsing_precheck(
         return Ok(None);
     };
     let tab_id = tab.tab_id.as_str();
+    if method == TabMethod::Claim {
+        let snap = hub.raw_snapshot(thread, tab_id);
+        if snap.local_desktop_owned
+            && !snap.checkout_locked
+            && !snap.explicit_signin_handover
+            && !snap.user_dialog_open
+            && !snap.user_file_picker_open
+        {
+            return Ok(Some(snap.turn));
+        }
+    }
     let is_read_wait = method.is_cobrowsing_read_wait(args);
     let class = if is_read_wait {
         AgentCallClass::ReadWait

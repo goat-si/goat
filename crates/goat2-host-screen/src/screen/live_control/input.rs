@@ -152,7 +152,7 @@ impl LiveControlTable {
                         | ScreenTabRefusalReason::StaleGeneration
                         | ScreenTabRefusalReason::NotOwner
                         | ScreenTabRefusalReason::NotInControl
-                ) && let Some(removed) = self.remove_if_matching(&key, lease_id)
+                ) && let Some(removed) = self.remove_if_matching(hub, &key, lease_id)
                 {
                     hub.set_human_takeover(thread_id, Some(tab_ref.tab_id.as_str()), false);
                     hub.notify_worker();

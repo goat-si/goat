@@ -73,7 +73,7 @@ impl LiveControlTable {
             keys.sort();
             let mut out = Vec::with_capacity(keys.len());
             for key in keys {
-                self.cancel_decay_task(&key);
+                self.cancel_decay_task(&key, &hub);
                 if let Some(lease) = leases.remove(&key) {
                     hub.set_human_takeover(
                         &lease.thread_id,
@@ -151,7 +151,7 @@ impl LiveControlTable {
                 .collect();
             let mut count = 0usize;
             for key in keys {
-                self.cancel_decay_task(&key);
+                self.cancel_decay_task(&key, &hub);
                 if let Some(lease) = leases.remove(&key) {
                     hub.set_human_takeover(
                         &lease.thread_id,
@@ -205,7 +205,7 @@ impl LiveControlTable {
                 .collect();
             let mut out = Vec::with_capacity(keys.len());
             for key in keys {
-                self.cancel_decay_task(&key);
+                self.cancel_decay_task(&key, &hub);
                 if let Some(lease) = leases.remove(&key) {
                     if send_browser_release && lease.ready {
                         queue_pending_release(&mut pending, &mut release_keys, key, &lease);
@@ -242,7 +242,7 @@ impl LiveControlTable {
                 .collect();
             let mut out = Vec::with_capacity(keys.len());
             for key in keys {
-                self.cancel_decay_task(&key);
+                self.cancel_decay_task(&key, &hub);
                 if let Some(lease) = leases.remove(&key) {
                     if lease.ready {
                         queue_pending_release(&mut pending, &mut release_keys, key, &lease);
@@ -294,7 +294,7 @@ impl LiveControlTable {
                 .collect();
             let mut out = Vec::with_capacity(keys.len());
             for key in keys {
-                self.cancel_decay_task(&key);
+                self.cancel_decay_task(&key, &hub);
                 if let Some(lease) = leases.remove(&key) {
                     if lease.ready {
                         queue_pending_release(&mut pending, &mut release_keys, key, &lease);
@@ -395,7 +395,7 @@ impl LiveControlTable {
             let removed: Vec<ControlLease> = keys
                 .into_iter()
                 .filter_map(|k| {
-                    self.cancel_decay_task(&k);
+                    self.cancel_decay_task(&k, hub);
                     leases.remove(&k)
                 })
                 .collect();
@@ -418,7 +418,7 @@ impl LiveControlTable {
                 .unwrap_or_else(|e| e.into_inner());
             let mut out = Vec::with_capacity(leases.len());
             for (key, lease) in leases.drain() {
-                self.cancel_decay_task(&key);
+                self.cancel_decay_task(&key, &hub);
                 if lease.ready {
                     queue_pending_release(&mut pending, &mut release_keys, key, &lease);
                 }
