@@ -221,7 +221,8 @@ for (const platform of ["linux", "darwin"] as const) describe("the keys of a per
     const owner = { isDestroyed: () => false, focus: mock.fn(), send: sent } as unknown as Electron.WebContents;
     const real = Object.assign(page.webContents, { isFocused: () => true, focusedFrame: {}, setIgnoreMenuShortcuts: ignore, debugger: { sendCommand: async () => ({}) }, getType: () => "window" }) as unknown as Electron.WebContents;
     const contents = appPageContents(real, { owner, url: "goat-app://notes/", title: "Notes", mask: (text) => text });
-    const input = createGuestInput({ port: kit.port, store: createTabStore(kit.port) });
+    const actions: string[] = [];
+    const input = createGuestInput({ port: { ...kit.port, sendAppAction: (action) => actions.push(action) }, store: createTabStore(kit.port) });
     input.setForwardedShortcuts([{ command: "preview.focusUrl", shortcut: { ...MOD, key: "l" } }, { command: "preview.zoomIn", shortcut: { ...MOD, key: "=" } }, { command: "sidebar.toggle", shortcut: { ...MOD, key: "b" } }, ...own]);
     const isMenuOpen = () => ignore.mock.calls.at(-1)?.arguments[0] === false;
     /** Whether the page gets the key, and the menu after it, and what GOAT's window hears. */
@@ -233,17 +234,34 @@ for (const platform of ["linux", "darwin"] as const) describe("the keys of a per
     };
     /** The same once the code for agents listens to the page. */
     const pressAttached = (over: Partial<Electron.Input>) => press(over, (event, pressed) => page.listeners.get("before-input-event")!(event as never, pressed as never));
-    return { input, contents, press, pressAttached, isMenuOpen };
+    return { input, contents, press, pressAttached, isMenuOpen, actions };
   };
   const RELOADS: Array<Partial<Electron.Input>> = [{ key: "r", code: "KeyR" }, { key: "R", code: "KeyR", shift: true }, { key: "ㄱ", code: "KeyR" }];
 
   it("go to the app and then to GOAT's menu, except what GOAT forwards", () => {
     const { press, isMenuOpen } = setup();
-    assert.deepEqual(press({ key: "q" }), { goesOn: true, heard: [] });
+    assert.deepEqual(press({ key: "x" }), { goesOn: true, heard: [] });
     assert.equal(isMenuOpen(), true);
     assert.deepEqual(press({ key: "b" }), { goesOn: false, heard: ["sidebar.toggle"] });
     assert.deepEqual(press({ key: "=" }), { goesOn: false, heard: ["in"] }, "zoom, which the menu of Linux does not hear from such a page");
     assert.deepEqual(press({ key: "l" }), { goesOn: true, heard: [] }, "the address bar of a browser tab");
+  });
+
+  it("quit, hide and minimize GOAT on a Mac before the app hears them, once, also while an agent is at work", async () => {
+    const { input, contents, press, pressAttached, actions } = setup(), keys = ["q", "h", "m"], isMac = platform === "darwin";
+    const all = isMac ? ["terminate:", "hide:", "performMiniaturize:"] : [];
+    for (const key of keys) assert.equal(press({ key }).goesOn, !isMac);
+    assert.deepEqual(actions.splice(0), all);
+    const detach = input.attach("tab_app", contents);
+    for (const key of keys) press({ key });
+    assert.deepEqual(actions, [], "the listener of the code for agents does it");
+    for (const key of keys) pressAttached({ key });
+    await input.withAgentInputInjection("tab_app", async () => { for (const key of keys) pressAttached({ key }); });
+    assert.deepEqual(actions.splice(0), [...all, ...all]);
+    const agent = debuggerThatMarksInput({ id: 44, getType: () => "window", debugger: { sendCommand: () => Promise.resolve(pressAttached({ key: "q" })) } as unknown as Electron.Debugger });
+    await agent.sendCommand("Input.dispatchKeyEvent", { type: "keyDown" });
+    assert.deepEqual(actions, []);
+    detach();
   });
 
   it("never reload, which would cost the person what is open", () => {

@@ -141,9 +141,16 @@ const show = (slot: HTMLElement, picture: string | null) => { slot.style.backgro
 export function attachAppPageView(views: AppPageViews, slot: HTMLElement, request: Request, { attachFrame, failed, leftNowhere }: Goat): () => void {
   const { page } = request;
   const { frame, source } = frameOf(slot);
+  let finishing = false;
+  // A page that finishes already says so while it is attached.
+  frame.addEventListener(PAGE_FINISHES, (event) => {
+    finishing = (event as CustomEvent<boolean>).detail;
+    views.finish(page, finishing);
+  });
   const detach = attachFrame(frame);
-  frame.addEventListener(PAGE_FINISHES, (event) => views.finish(page, (event as CustomEvent<boolean>).detail));
   let free = false;
+  /** An update makes GOAT inert before it starts again, and what is typed after that is lost. No view hears of it by itself. */
+  const isFree = () => free && slot.closest("[inert]") === null;
   let ended = false;
   let scheme = getRenderedAppearance();
   const moves = focusMoves(slot);
@@ -158,12 +165,12 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     if (isInside && [document.body, slot].includes(document.activeElement as HTMLElement)) leftNowhere();
     isInside = false;
   };
-  const place = (keyboard = !free && isOpening()) => {
+  const place = (keyboard = !isFree() && isOpening()) => {
     const { x, y, width, height } = slot.getBoundingClientRect();
     asked = keyboard;
-    const back = goesBack && free && document.activeElement === slot;
-    if (free) goesBack = false;
-    views.place({ page, rect: { x, y, width, height }, free, keyboard, back, scheme });
+    const isOpen = isFree(), back = goesBack && isOpen && document.activeElement === slot;
+    if (isOpen) goesBack = false;
+    views.place({ page, rect: { x, y, width, height }, free: isOpen, keyboard, back, scheme });
     // The page that went away under the person leaves them nowhere. An iframe would lose the focus, which GOAT notices by itself.
     if (keyboard && slot.closest("[inert]")) askForPlaceToType();
     if (back) watchMoves();
@@ -251,6 +258,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const moved = new MutationObserver(() => { if (free) place(); });
   const body = slot.closest(".goat-app-page");
   if (body) moved.observe(body, { attributeFilter: ["style"] });
+  moved.observe(document.documentElement, { attributeFilter: ["inert"] });
   const stopSaying = visibleInterval(() => {
     moves.note();
     if (free || (!asked && isOpening())) place();
@@ -266,7 +274,10 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   });
   // Main hears nothing when the process of the app dies. Its bridge closes with it.
   const stopPort = takePort(page, source, () => { if (!ended) failed(); });
-  void views.open({ ...request, scheme }).catch(() => false).then((isOpen) => {
+  const opened = views.open({ ...request, scheme });
+  // Main knew no such page before.
+  if (finishing) views.finish(page, true);
+  void opened.catch(() => false).then((isOpen) => {
     if (ended) return;
     if (isOpen) seen.observe(inside);
     else failed();

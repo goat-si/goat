@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { it, mock } from "node:test";
 import { AGENT_TAB_IDLE_MS } from "./automation/AutomationAgentTabSleep.ts";
+import { runtimeTabIdFor } from "./automation/AutomationPortsContract.ts";
 import { createGuestInput } from "./Input.ts";
 import { createPreviewManager } from "./Manager.ts";
 import { createScreencast } from "./Screencast.ts";
@@ -92,25 +93,42 @@ it("fails agent input without dispatching when the guest cannot be woken", async
 });
 
 for (const staysAwake of [true, false]) {
-  it("a window that is hidden " + (staysAwake ? "leaves the page of an app running" : "freezes a tab of the person"), async () => {
+  const setup = () => {
     const kit = makeTestPort();
     const guest = makeAttachingGuest(42), host = makeTestPreviewWebContents(1);
     const throttle = mock.fn();
     Object.assign(guest.wc, { hostWebContents: host, setBackgroundThrottling: throttle, isCurrentlyAudible: () => false, isLoadingMainFrame: () => false });
     kit.setFromId(() => guest.wc as never);
-    const manager = createPreviewManager(kit.port, { egress: { dnsCheck: false }, staysAwake });
+    const manager = createPreviewManager(kit.port, { egress: { dnsCheck: false }, staysAwake, browserPartitions: { partitionOf: () => "persist:goat2-browser", has: () => true } });
     const window = new Map<string, () => void>();
     manager.setMainWindow({ isDestroyed: () => false, webContents: host, on: (event: string, heard: () => void) => window.set(event, heard), off: () => {}, once: () => {} } as never);
+    const isSlow = () => throttle.mock.calls.at(-1)?.arguments[0] === true;
+    return { kit, guest, manager, window, isSlow };
+  };
+
+  it("a window that is hidden " + (staysAwake ? "leaves the page of an app running" : "freezes a tab of the person"), async () => {
+    const { guest, manager, window, isSlow } = setup();
     await manager.createTab("tab");
     await manager.registerWebview("tab", 42);
     await flush();
-    const before = throttle.mock.callCount();
     window.get("hide")!();
     await flush();
+    assert.equal(guest.sendCommand.mock.calls.some(({ arguments: [method, params] }) => method === "Page.setWebLifecycleState" && (params as { state: string }).state === "frozen"), !staysAwake);
+    assert.equal(isSlow(), !staysAwake);
+    await manager.destroy();
+  });
+
+  it("an agent that is idle " + (staysAwake ? "leaves the page of an app at its speed" : "lets its tab rest"), async () => {
+    const { kit, manager, isSlow } = setup();
+    manager.subscribeAgentTabRequests((request) => {
+      const tab = runtimeTabIdFor(request.threadKey, request.tabId)!;
+      if (request.action === "open") void manager.createTab(tab).then(() => manager.registerWebview(tab, 42));
+    });
+    // This page answers no navigation, and the tab is the agent's all the same.
+    await manager.automation.portFor("env-1:thr").openAgentTab({ requestId: manager.automation.epoch + ".host0123456789abcdef-1:1", url: "https://example.com/" });
     kit.clock.advance(AGENT_TAB_IDLE_MS * 2);
     await flush();
-    assert.equal(guest.sendCommand.mock.calls.some(({ arguments: [method, params] }) => method === "Page.setWebLifecycleState" && (params as { state: string }).state === "frozen"), !staysAwake);
-    assert.equal(throttle.mock.calls.slice(before).some(({ arguments: args }) => args[0] === true), !staysAwake);
+    assert.equal(isSlow(), !staysAwake);
     await manager.destroy();
   });
 }

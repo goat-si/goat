@@ -90,6 +90,23 @@ it("passes on an agent's steps to the page's bridge, and to main that the page o
   expect(steps).toEqual(["stepStarts", "personActs", "stepEnds"]);
   for (const detail of [true, false]) frame!.dispatchEvent(new CustomEvent("goat:page-finishes", { detail }));
   expect(views.finish.mock.calls).toEqual([["p", true], ["p", false]]);
+  detach();
+  views.finish.mockClear();
+  views.open.mockClear();
+  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, { ...GOAT, attachFrame: (it) => { it.dispatchEvent(new CustomEvent("goat:page-finishes", { detail: true })); return undefined; } });
+  expect(views.finish.mock.calls.at(-1)).toEqual(["p", true]);
+  expect(views.finish.mock.invocationCallOrder.at(-1), "main knows the page by then").toBeGreaterThan(views.open.mock.invocationCallOrder[0]!);
+});
+
+it("takes the page and the keyboard away while an update holds GOAT, and shows the page again when it does not come", async () => {
+  sees({ isVisible: true, intersectionRatio: 1 });
+  expect(lastSaid()).toBe(true);
+  document.documentElement.setAttribute("inert", "");
+  await Promise.resolve();
+  expect(views.place.mock.calls.at(-1)?.[0]).toMatchObject({ free: false, keyboard: true });
+  document.documentElement.removeAttribute("inert");
+  await Promise.resolve();
+  expect(views.place.mock.calls.at(-1)?.[0]).toMatchObject({ free: true, keyboard: false });
 });
 
 it("says whether GOAT is light or dark, also while something lies over it", () => {

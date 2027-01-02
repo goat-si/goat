@@ -619,7 +619,7 @@ export const createGuestInput = (deps: {
       }
     };
     // A popup has no window of GOAT that could get a forwarded shortcut.
-    const beforeInput = withAppShortcuts(port, (input) => !isInputOverCdp(wc) && !isAgentInjectingInput(tabId) && holdsKeyboardFocus(wc) && !(wc.hostWebContents && forwardedCommandOf(input, wc)), (event, input) => {
+    const beforeInput = withAppShortcuts(port, (input) => !isInputOverCdp(wc) && (isAppContents(wc) || !isAgentInjectingInput(tabId)) && holdsKeyboardFocus(wc) && !(wc.hostWebContents && forwardedCommandOf(input, wc)), (event, input) => {
       if (isInputOverCdp(wc)) {
         // The last key of the person may have left the menu open to the page. An agent's key has no business there.
         if (isAppContents(wc)) applyIgnoreMenuShortcuts(wc, true);
@@ -724,8 +724,10 @@ export const createGuestInput = (deps: {
     /** For a page that no agent has. In the others `attach` does it. */
     passShortcut: (event: Electron.Event, input: Electron.Input, wc: Electron.WebContents): void => {
       if (attached.has(wc)) return;
-      stopReload(event, input, wc, hostPlatform);
-      passShortcut(event, input, wc);
+      withAppShortcuts(port, () => holdsKeyboardFocus(wc) && !forwardedCommandOf(input, wc), () => {
+        stopReload(event, input, wc, hostPlatform);
+        passShortcut(event, input, wc);
+      })(event, input);
     },
     noteRemoteInput,
     withRemotePointerInput,

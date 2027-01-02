@@ -195,7 +195,12 @@ window is hidden or minimized. A review of the merge asked whether that hits app
 seconds with `app_tool_timeout`, where an iframe answered in 98 ms. Pages of apps are no longer frozen or slowed down
 (`staysAwake` in `apps/desktop/src/preview/Manager.ts`). Now the answer takes 81 ms with the window hidden and 98 ms with it minimized. A quit
 hides the window as well, but lost no edit: 4 of 4 were stored before the change and 3 of 3 after it. The price is that an app in a view goes on at full
-speed while nobody sees GOAT's window. What that costs in power was not measured.
+speed while nobody sees GOAT's window. By Electron's description one such page also keeps the rest of its window drawing. What that costs in
+power was not measured.
+
+The same review led to three smaller changes. While an update holds GOAT, the views are hidden and give the keyboard away, because what is
+typed then would be lost. On a Mac, Cmd+Q, H and M work in every page of an app before the app hears them, also in the full tab and while an
+agent is at work there (Batch #33 gave this to browser tabs). And a page that finishes already when its view is made says so to main.
 
 Playwright makes every page say that it has the focus and that it is seen, and a second session cannot turn the latter off. So its cases
 passed with the fault. What hiding does was measured in the real window on Linux with only the debugger of the main process attached. The
@@ -292,6 +297,7 @@ To be sure that the app has a view, open the command palette over it: the app tu
 |---|---|
 | Korean (2-Set), then Japanese (Hiragana). Double-click a text in Canvas, type 한글 입력 and にほんご with conversion, press Enter. Then the same in the message box, and change between the two in the middle of a syllable. | Each syllable once and in the right place. The candidate window is beside the text. |
 | Type Korean in the message box while an agent works in the app. | Nothing is lost, and no syllable is cut in two. |
+| Cmd+Q, Cmd+H and Cmd+M with the focus in the app: beside a thread, in the full tab, and while an agent works in it. Then with a Korean syllable that is not finished, which needs a packaged app: the part of Batch #33 that handles it is not in one started as above. | Each acts at the first press, once. |
 | With the focus in the app: Cmd+K, Cmd+B, Cmd+W, Cmd+Q, Cmd+plus, minus and zero, Cmd+C, V, X, A and Z. | GOAT's commands work as they do beside the app. Editing stays in the app. |
 | Tab and Shift+Tab through the whole window. | In, through and out of the app, in both directions. |
 | VoiceOver. Move into the app, read it, move out. Open the palette over it. | The app is reached by its name and read. The still picture is not. |
