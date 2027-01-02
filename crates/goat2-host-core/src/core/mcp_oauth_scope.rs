@@ -11,7 +11,7 @@ use goat2_host_mcp::oauth::{McpOAuthScope, TransferDenial};
 use goat2_host_ports::connectors::{
     google_ledger::AccessPoint, provenance::build_approval_origin, scope::BotScopeEvaluator,
 };
-use goat2_host_ports::core::workspace_data::WorkspaceData as _;
+use goat2_host_ports::core::{connector_auto_review, workspace_data::WorkspaceData as _};
 
 use super::{
     Host, Inner,
@@ -23,10 +23,12 @@ use super::{
 struct HostOAuthScope(Weak<Inner>);
 
 impl HostOAuthScope {
+    fn host(&self) -> Option<Host> {
+        self.0.upgrade().map(|inner| Host { inner })
+    }
+
     fn resolve(&self, id: &str) -> Option<(Host, ThreadCard, OwningBotResolution)> {
-        let host = Host {
-            inner: self.0.upgrade()?,
-        };
+        let host = self.host()?;
         let card = host.inner.store.card(&ThreadId::from(id))?;
         let owning = resolve_owning_bot_status(&host, &card);
         Some((host, card, owning))
@@ -61,18 +63,15 @@ impl McpOAuthScope for HostOAuthScope {
     }
 
     fn access_point(&self, thread_id: &str) -> AccessPoint {
-        let Some(inner) = self.0.upgrade() else {
+        let Some(host) = self.host() else {
             return AccessPoint::default();
         };
         let id = ThreadId::from(thread_id);
-        let rt = Host {
-            inner: inner.clone(),
-        }
-        .runtime_of(&id);
+        let rt = host.runtime_of(&id);
         AccessPoint {
             session_generation: rt.as_ref().map(|r| r.process_generation),
             run_id: rt.and_then(|r| r.active_run),
-            last_seq: inner.store.last_seq(&id),
+            last_seq: host.inner.store.last_seq(&id),
         }
     }
 
@@ -102,22 +101,20 @@ impl McpOAuthScope for HostOAuthScope {
         connectors: &BTreeSet<String>,
         record: bool,
     ) -> Result<(), TransferDenial> {
-        let inner = self.0.upgrade().ok_or_else(TransferDenial::unavailable)?;
-        Host { inner }
-            .running_model_refusal(&ThreadId::from(id), connectors, record)
+        let host = self.host().ok_or_else(TransferDenial::unavailable)?;
+        host.running_model_refusal(&ThreadId::from(id), connectors, record)
             .map_or(Ok(()), |r| Err(r.into()))
     }
 
     fn connect_refusal(&self, connectors: &WorkspaceSet) -> Option<TransferRefusal> {
-        match self.0.upgrade() {
-            Some(inner) => Host { inner }.connect_refusal(connectors),
-            None => Some(TransferRefusal::Unavailable),
-        }
+        self.host().map_or(Some(TransferRefusal::Unavailable), |h| {
+            h.connect_refusal(connectors)
+        })
     }
 
     fn transfer_consent_withdrawn(&self) {
-        if let Some(inner) = self.0.upgrade() {
-            Host { inner }.stop_refused_runs();
+        if let Some(host) = self.host() {
+            host.stop_refused_runs();
         }
     }
 
@@ -136,13 +133,7 @@ pub(super) fn install(host: &Host) {
             w.upgrade()
                 .is_some_and(|h| h.may_review_call(&t.into(), s, m))
         });
-        goat2_host_ports::core::connector_auto_review::install(
-            svc,
-            &i.providers,
-            &i.settings,
-            &i.opts.data_dir,
-            cb,
-        );
+        connector_auto_review::install(svc, &i.providers, &i.settings, &i.opts.data_dir, cb);
     }
     if let Some(broker) = i.mcp.oauth() {
         broker.set_scope(Arc::new(HostOAuthScope(Arc::downgrade(i))));
