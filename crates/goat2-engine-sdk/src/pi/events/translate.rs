@@ -168,42 +168,17 @@ impl Translator {
                     .streams
                     .values()
                     .any(|item| !item.reasoning && !item.text.trim().is_empty());
-                let assistant_text: String = self
-                    .streams
-                    .values()
-                    .filter(|item| !item.reasoning)
-                    .map(|item| item.text.as_str())
-                    .collect();
                 out.extend(self.finish_streams(turn_id));
                 let m = &record["message"];
-                let refused = super::super::failure::is_policy_refusal(m);
-                if refused {
+                if super::super::failure::is_policy_refusal(m) {
                     self.failure = Some(goat2_engine_api::policy_refusal_message(self.name()));
-                    self.record_context_entry(
-                        turn_id,
-                        goat2_engine_api::ContextEntryKind::AssistantReply {
-                            text: assistant_text,
-                            refused: true,
-                        },
-                    );
-                } else {
-                    if !assistant_text.trim().is_empty() {
-                        self.record_context_entry(
-                            turn_id,
-                            goat2_engine_api::ContextEntryKind::AssistantReply {
-                                text: assistant_text,
-                                refused: false,
-                            },
-                        );
-                    }
-                    if s(m, "stopReason") == Some("error") {
-                        self.failure = Some(super::super::failure::safe_answer(
-                            self.name(),
-                            s(m, "errorMessage"),
-                            "reported a model error.",
-                            self.progress,
-                        ));
-                    }
+                } else if s(m, "stopReason") == Some("error") {
+                    self.failure = Some(super::super::failure::safe_answer(
+                        self.name(),
+                        s(m, "errorMessage"),
+                        "reported a model error.",
+                        self.progress,
+                    ));
                 }
                 // GOAT's own stop of a loop aborts the answer too.
                 if s(m, "stopReason") == Some("aborted") && !self.looping && !self.echo_looping {
@@ -218,29 +193,14 @@ impl Translator {
                 self.progress |= phase == "tool_execution_end";
                 if phase == "tool_execution_start" {
                     self.thinking.tool_started();
-                    if !self.may_execute_tool_call(id) {
-                        return out;
-                    }
                     // A start told twice is one running item.
                     let running = self.tools.get(id).filter(|tool| tool.active);
                     let shown = running.and_then(|tool| tool.shown.clone());
                     let first = shown.is_none();
-                    let tool_name = s(record, "toolName").unwrap_or("tool");
-                    if first {
-                        self.record_context_entry(
-                            turn_id,
-                            goat2_engine_api::ContextEntryKind::ToolCall {
-                                call_id: id.to_owned(),
-                                tool_name: tool_name.to_owned(),
-                                disposition:
-                                    goat2_engine_api::ToolExecutionDisposition::DispatchedUnknown,
-                            },
-                        );
-                    }
                     self.tools.insert(
                         id.into(),
                         Tool {
-                            name: tool_name.into(),
+                            name: s(record, "toolName").unwrap_or("tool").into(),
                             args: record.get("args").cloned().unwrap_or(Value::Null),
                             parent: s(record, "parentToolCallId").map(str::to_owned),
                             active: true,
@@ -325,15 +285,6 @@ impl Translator {
                 } else {
                     TurnItemStatus::Completed
                 };
-                self.record_context_entry(
-                    turn_id,
-                    goat2_engine_api::ContextEntryKind::ToolResult {
-                        call_id: id.to_owned(),
-                        tool_name: name.clone(),
-                        succeeded: !error,
-                        summary: String::new(),
-                    },
-                );
                 let text = content(&result["content"]);
                 let mut body = tool_body(&name, &args);
                 match &mut body {

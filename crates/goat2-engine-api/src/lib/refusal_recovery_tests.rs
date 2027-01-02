@@ -277,6 +277,51 @@ fn preserves_cross_turn_tool_result_pairs_and_guards_standalone_prior_results() 
     assert!(!session.may_execute_tool_call("call-prior-standalone"));
     assert!(!session.may_execute_tool_call("call-cross-turn"));
     assert_eq!(committed.preserved_tool_receipts.len(), 2);
+
+    // Refused turn's ToolCall whose ToolResult arrives in a later non-refused turn leaves no
+    // orphan ToolResult in the later turn.
+    let late_entries = vec![
+        entry(
+            "t2-u",
+            "t2",
+            ContextEntryKind::UserPrompt {
+                input_id: "in-2".into(),
+                text: "refused".into(),
+            },
+        ),
+        entry(
+            "t2-tc-late",
+            "t2",
+            ContextEntryKind::ToolCall {
+                call_id: "call-late".into(),
+                tool_name: "deploy".into(),
+                disposition: ToolExecutionDisposition::DispatchedUnknown,
+            },
+        ),
+        entry(
+            "t3-tr-late",
+            "t3",
+            ContextEntryKind::ToolResult {
+                call_id: "call-late".into(),
+                tool_name: "deploy".into(),
+                succeeded: true,
+                summary: "deployed".into(),
+            },
+        ),
+    ];
+    let mut s2 = PolicyRefusalRecoverySession::new(PolicyRefusalRecoveryConfig::opt_in());
+    let plan2 = s2
+        .stage_recovery(&late_entries, "t2", &refusal_failure())
+        .expect("stage late result");
+    assert!(plan2.stripped_entry_ids.contains(&"t3-tr-late".to_owned()));
+    assert!(!plan2
+        .recovered_entries
+        .iter()
+        .any(|e| matches!(&e.kind, ContextEntryKind::ToolResult { call_id, .. } if call_id == "call-late")));
+    assert!(plan2.recovered_entries.iter().any(|e| matches!(
+        &e.kind,
+        ContextEntryKind::ExecutedToolReceiptNote(r) if r.call_id == "call-late" && r.succeeded && r.summary == "deployed"
+    )));
 }
 
 #[test]

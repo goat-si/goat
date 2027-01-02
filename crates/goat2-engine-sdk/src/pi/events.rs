@@ -65,12 +65,6 @@ pub(super) struct Translator {
     echo_loop_stop: bool,
     /// Session-scoped flag recording whether any response triggered an echo loop before compaction.
     session_echo_loop_seen: bool,
-    /// Opt-in staged recovery coordinator for mid-session `policy_refusal` failures.
-    refusal_recovery: goat2_engine_api::PolicyRefusalRecoverySession,
-    /// Session context entries tracked for opt-in staged refusal recovery.
-    recovery_context: Vec<goat2_engine_api::ContextEntry>,
-    /// Monotonic counter for synthetic recovery context entry ids.
-    recovery_seq: u64,
     finished: bool,
     retry: Option<(ProviderRetry, String)>,
     /// Runs that go on after the call that started them, with that call and its turn.
@@ -321,9 +315,6 @@ impl Translator {
             echo_looping: false,
             echo_loop_stop: false,
             session_echo_loop_seen: false,
-            refusal_recovery: Default::default(),
-            recovery_context: Vec::new(),
-            recovery_seq: 0,
             finished: false,
             retry: None,
             async_tools: HashMap::new(),
@@ -464,63 +455,6 @@ impl Translator {
     /// Whether this session previously triggered an echo loop (used to sanitize compaction input).
     pub(super) fn had_echo_loop_in_session(&self) -> bool {
         self.session_echo_loop_seen
-    }
-    /// Enables or configures opt-in staged recovery for mid-session `policy_refusal` failures.
-    #[cfg(test)]
-    pub(super) fn with_policy_refusal_recovery(
-        mut self,
-        config: goat2_engine_api::PolicyRefusalRecoveryConfig,
-    ) -> Self {
-        self.refusal_recovery = goat2_engine_api::PolicyRefusalRecoverySession::new(config);
-        self
-    }
-    pub(super) fn record_context_entry(
-        &mut self,
-        turn_id: &str,
-        kind: goat2_engine_api::ContextEntryKind,
-    ) {
-        self.recovery_seq = self.recovery_seq.saturating_add(1);
-        self.recovery_context.push(goat2_engine_api::ContextEntry {
-            entry_id: format!("ctx:{turn_id}:{}", self.recovery_seq),
-            turn_id: turn_id.to_owned(),
-            kind,
-        });
-    }
-    pub(super) fn record_user_prompt(&mut self, turn_id: &str, input_id: &str, text: &str) {
-        self.record_context_entry(
-            turn_id,
-            goat2_engine_api::ContextEntryKind::UserPrompt {
-                input_id: input_id.to_owned(),
-                text: text.to_owned(),
-            },
-        );
-    }
-    #[cfg(test)]
-    pub(super) fn stage_policy_refusal_recovery(
-        &mut self,
-        refused_turn_id: &str,
-    ) -> Result<&goat2_engine_api::StagedRefusalPlan, goat2_engine_api::RefusalRecoveryError> {
-        let failure = goat2_engine_api::policy_refusal_failure(
-            goat2_engine_api::policy_refusal_message(self.name()),
-        );
-        self.refusal_recovery
-            .stage_recovery(&self.recovery_context, refused_turn_id, &failure)
-    }
-    #[cfg(test)]
-    pub(super) fn commit_policy_refusal_recovery(
-        &mut self,
-    ) -> Result<goat2_engine_api::CommittedRefusalRecovery, goat2_engine_api::RefusalRecoveryError>
-    {
-        let committed = self.refusal_recovery.commit()?;
-        self.recovery_context = committed.recovered_entries.clone();
-        let refusal = goat2_engine_api::policy_refusal_message(self.name());
-        if self.failure.as_ref() == Some(&refusal) {
-            self.failure = None;
-        }
-        Ok(committed)
-    }
-    pub(super) fn may_execute_tool_call(&self, call_id: &str) -> bool {
-        self.refusal_recovery.may_execute_tool_call(call_id)
     }
     pub(super) fn cancel_interrupt(&mut self) {
         self.interrupted = false;

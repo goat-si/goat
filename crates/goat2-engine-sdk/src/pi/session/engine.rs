@@ -125,9 +125,6 @@ impl EngineSession for PiSession {
                 };
             }
             state.translator.start_turn();
-            if compact.is_none() {
-                state.translator.record_user_prompt(&turn, &id, &message);
-            }
             let strip_echoes = state.translator.had_echo_loop_in_session();
             state.turn = Some(turn.clone());
             state.last_turn = Some(turn.clone());

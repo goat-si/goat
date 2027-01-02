@@ -34,6 +34,21 @@ pub(super) fn strip_container_prefixes(mut line: &str) -> (usize, &str) {
     (quote_depth, line)
 }
 
+/// Strips at most `max_quotes` blockquote (`>`) prefixes from `line`, returning
+/// `(stripped_quotes, remainder)`. Used when checking whether a line closes an already-open
+/// fence so literal `>` or `- ` inside a non-quoted code block is never treated as a container.
+fn strip_exact_blockquotes(mut line: &str, max_quotes: usize) -> (usize, &str) {
+    let mut depth = 0usize;
+    while depth < max_quotes {
+        let Some(after) = strip_blockquote_step(line) else {
+            break;
+        };
+        depth += 1;
+        line = after;
+    }
+    (depth, line)
+}
+
 fn strip_blockquote_step(line: &str) -> Option<&str> {
     let bytes = line.as_bytes();
     let mut spaces = 0usize;
@@ -46,7 +61,7 @@ fn strip_blockquote_step(line: &str) -> Option<&str> {
     if bytes.get(spaces) != Some(&b'>') {
         return None;
     }
-    let after = &line[spaces + 1..];
+    let after = line.get(spaces + 1..)?;
     Some(after.strip_prefix(' ').unwrap_or(after))
 }
 
@@ -59,11 +74,14 @@ fn strip_list_marker_step(line: &str) -> Option<&str> {
             return None;
         }
     }
-    let rest = &line[spaces..];
+    let rest = line.get(spaces..)?;
     let rbytes = rest.as_bytes();
     let &first = rbytes.first()?;
     if matches!(first, b'-' | b'*' | b'+') {
-        return matches!(rbytes.get(1), Some(b' ' | b'\t')).then_some(&rest[2..]);
+        if matches!(rbytes.get(1), Some(b' ' | b'\t')) {
+            return rest.get(2..);
+        }
+        return None;
     }
     if first.is_ascii_digit() {
         let mut digits = 0usize;
@@ -73,16 +91,15 @@ fn strip_list_marker_step(line: &str) -> Option<&str> {
         if matches!(rbytes.get(digits), Some(b'.' | b')'))
             && matches!(rbytes.get(digits + 1), Some(b' ' | b'\t'))
         {
-            return Some(&rest[digits + 2..]);
+            return rest.get(digits + 2..);
         }
     }
     None
 }
 
-/// Parses a CommonMark fence prefix (`0..=3` spaces after optional container prefixes, followed by
-/// `>= 3` `` ` `` or `~`), returning `(blockquote_depth, fence_char, fence_len, rest)`.
-pub(super) fn parse_fence_line(line: &str) -> Option<(usize, char, usize, &str)> {
-    let (quote_depth, inner) = strip_container_prefixes(line);
+/// Parses a CommonMark fence prefix (`0..=3` spaces followed by `>= 3` `` ` `` or `~`) from an
+/// already container-stripped slice, returning `(fence_char, fence_len, rest)`.
+fn parse_raw_fence(inner: &str) -> Option<(char, usize, &str)> {
     let bytes = inner.as_bytes();
     let mut spaces = 0usize;
     while spaces < bytes.len() && bytes[spaces] == b' ' {
@@ -91,7 +108,7 @@ pub(super) fn parse_fence_line(line: &str) -> Option<(usize, char, usize, &str)>
             return None;
         }
     }
-    let after_spaces = &inner[spaces..];
+    let after_spaces = inner.get(spaces..)?;
     let fence_ch = after_spaces
         .chars()
         .next()
@@ -100,8 +117,15 @@ pub(super) fn parse_fence_line(line: &str) -> Option<(usize, char, usize, &str)>
     if count < 3 {
         return None;
     }
-    let rest = &after_spaces[count * fence_ch.len_utf8()..];
-    Some((quote_depth, fence_ch, count, rest))
+    let rest = after_spaces.get(count * fence_ch.len_utf8()..)?;
+    Some((fence_ch, count, rest))
+}
+
+/// Parses an opening CommonMark fence line (stripping blockquote/list container prefixes first).
+fn parse_opening_fence_line(line: &str) -> Option<(usize, char, usize, &str)> {
+    let (quote_depth, inner) = strip_container_prefixes(line);
+    let (ch, count, rest) = parse_raw_fence(inner)?;
+    Some((quote_depth, ch, count, rest))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,13 +147,13 @@ impl FenceState {
     }
 
     pub(super) fn advance_line(&mut self, line: &str) -> bool {
-        let (quote_depth, _) = strip_container_prefixes(line);
         if let Some(open) = self.open {
-            if open.quote_depth > 0 && quote_depth < open.quote_depth {
+            let (quotes, inner) = strip_exact_blockquotes(line, open.quote_depth);
+            if quotes < open.quote_depth {
                 self.open = None;
                 return self.try_open_fence(line);
             }
-            if let Some((_, ch, count, rest)) = parse_fence_line(line)
+            if let Some((ch, count, rest)) = parse_raw_fence(inner)
                 && ch == open.ch
                 && count >= open.len
                 && rest.bytes().all(|b| b == b' ' || b == b'\t')
@@ -142,7 +166,7 @@ impl FenceState {
     }
 
     pub(super) fn try_open_fence(&mut self, line: &str) -> bool {
-        let Some((quote_depth, ch, count, rest)) = parse_fence_line(line) else {
+        let Some((quote_depth, ch, count, rest)) = parse_opening_fence_line(line) else {
             return false;
         };
         if ch == '`' && rest.contains('`') {
@@ -158,10 +182,18 @@ impl FenceState {
 }
 
 /// Streaming O(1)-memory fence-line classifier for an in-progress line of arbitrary length.
+///
+/// Tracks arbitrarily long fence runs (including `> 64` backticks/tildes) and arbitrarily long
+/// trailing whitespace or info strings in constant memory.
 #[derive(Debug, Clone, Default)]
 pub(super) struct StreamingFenceLine {
     prefix: String,
     prefix_full: bool,
+    /// When the fence run extended past `prefix`, tracks how many additional fence characters
+    /// immediately continued that run before any non-fence character appeared.
+    overflow_fence_char: Option<char>,
+    overflow_fence_extra: usize,
+    in_overflow_fence_run: bool,
     remainder_all_ws: bool,
     remainder_has_backtick: bool,
 }
@@ -170,6 +202,9 @@ impl StreamingFenceLine {
     pub(super) fn reset(&mut self) {
         self.prefix.clear();
         self.prefix_full = false;
+        self.overflow_fence_char = None;
+        self.overflow_fence_extra = 0;
+        self.in_overflow_fence_run = false;
         self.remainder_all_ws = true;
         self.remainder_has_backtick = false;
     }
@@ -182,6 +217,19 @@ impl StreamingFenceLine {
                     continue;
                 }
                 self.prefix_full = true;
+                // Check whether `prefix` ends right inside a fence character run.
+                let tail_ch = self.prefix.chars().next_back();
+                if matches!(tail_ch, Some('`' | '~')) {
+                    self.overflow_fence_char = tail_ch;
+                    self.in_overflow_fence_run = true;
+                }
+            }
+            if self.in_overflow_fence_run {
+                if Some(ch) == self.overflow_fence_char {
+                    self.overflow_fence_extra = self.overflow_fence_extra.saturating_add(1);
+                    continue;
+                }
+                self.in_overflow_fence_run = false;
             }
             if ch != ' ' && ch != '\t' {
                 self.remainder_all_ws = false;
@@ -190,6 +238,16 @@ impl StreamingFenceLine {
                 self.remainder_has_backtick = true;
             }
         }
+    }
+
+    fn effective_fence_from_inner<'a>(&self, inner: &'a str) -> Option<(char, usize, &'a str)> {
+        let (ch, count, rest) = parse_raw_fence(inner)?;
+        let total = if rest.is_empty() && self.overflow_fence_char == Some(ch) {
+            count.saturating_add(self.overflow_fence_extra)
+        } else {
+            count
+        };
+        Some((ch, total, rest))
     }
 
     pub(super) fn may_become_opening_fence(&self) -> bool {
@@ -202,7 +260,7 @@ impl StreamingFenceLine {
                 return false;
             }
         }
-        let after_spaces = &inner[spaces..];
+        let after_spaces = inner.get(spaces..).unwrap_or("");
         let Some(first) = after_spaces.chars().next() else {
             return !self.prefix_full;
         };
@@ -214,23 +272,26 @@ impl StreamingFenceLine {
         }
         let run = after_spaces.chars().take_while(|c| *c == first).count();
         if run == after_spaces.chars().count() {
+            if self.prefix_full && first == '`' && self.remainder_has_backtick {
+                return false;
+            }
             return true;
         }
         if run < 3 {
             return false;
         }
-        let info = &after_spaces[run * first.len_utf8()..];
+        let info = after_spaces.get(run * first.len_utf8()..).unwrap_or("");
         !(first == '`' && (info.contains('`') || self.remainder_has_backtick))
     }
 
     pub(super) fn finish_into(&self, fence: &mut FenceState) -> bool {
-        let (quote_depth, _) = strip_container_prefixes(&self.prefix);
         if let Some(open) = fence.open {
-            if open.quote_depth > 0 && quote_depth < open.quote_depth {
+            let (quotes, inner) = strip_exact_blockquotes(&self.prefix, open.quote_depth);
+            if quotes < open.quote_depth {
                 fence.open = None;
                 return self.try_open_into(fence);
             }
-            if let Some((_, ch, count, rest)) = parse_fence_line(&self.prefix)
+            if let Some((ch, count, rest)) = self.effective_fence_from_inner(inner)
                 && ch == open.ch
                 && count >= open.len
                 && rest.bytes().all(|b| b == b' ' || b == b'\t')
@@ -244,7 +305,8 @@ impl StreamingFenceLine {
     }
 
     fn try_open_into(&self, fence: &mut FenceState) -> bool {
-        let Some((quote_depth, ch, count, rest)) = parse_fence_line(&self.prefix) else {
+        let (quote_depth, inner) = strip_container_prefixes(&self.prefix);
+        let Some((ch, count, rest)) = self.effective_fence_from_inner(inner) else {
             return false;
         };
         if ch == '`' && (rest.contains('`') || self.remainder_has_backtick) {
@@ -415,8 +477,12 @@ pub(super) struct TagMatch {
     pub(super) tag_index: usize,
 }
 
-/// Scans `text` in a single linear pass for complete `<tag...>` or `</tag>` tokens matching
+/// Scans `text` in a single strict O(n) pass for complete `<tag...>` or `</tag>` tokens matching
 /// `tags`, returning all matches and the byte offset safe to advance an incremental cursor to.
+///
+/// An inner `<` before any `>` immediately restarts tag matching from the newer `<`, guaranteeing
+/// linear time on adversarial `<<<<...>` inputs and ensuring a long unmatched `<` never discards
+/// a later split `<goat_...` tag at the chunk boundary.
 pub(super) fn scan_internal_tags(text: &str, tags: &[String]) -> (Vec<TagMatch>, usize) {
     let mut matches = Vec::new();
     let mut pos = 0usize;
@@ -424,24 +490,27 @@ pub(super) fn scan_internal_tags(text: &str, tags: &[String]) -> (Vec<TagMatch>,
     while let Some(rel) = text[pos..].find('<') {
         let start = pos + rel;
         let rest = &text[start + 1..];
-        let Some(gt_rel) = rest.find('>') else {
+        let Some(delim_rel) = rest.find(['<', '>']) else {
             if text.len() - start <= MAX_TAG_TOKEN_BYTES {
                 safe_end = start;
             }
             break;
         };
-        let end = start + 1 + gt_rel + 1;
-        if let Some((closing, tag_index)) = match_tag_inside(&rest[..gt_rel], tags) {
+        if rest.as_bytes()[delim_rel] == b'<' {
+            // The earlier `<` had no `>` before the next `<`, so advance directly to the next `<`.
+            pos = start + 1 + delim_rel;
+            continue;
+        }
+        let end = start + 1 + delim_rel + 1;
+        if let Some((closing, tag_index)) = match_tag_inside(&rest[..delim_rel], tags) {
             matches.push(TagMatch {
                 start,
                 end,
                 closing,
                 tag_index,
             });
-            pos = end;
-        } else {
-            pos = start + 1;
         }
+        pos = end;
     }
     (matches, safe_end)
 }

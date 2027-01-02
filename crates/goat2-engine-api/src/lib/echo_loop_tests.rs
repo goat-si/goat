@@ -292,3 +292,45 @@ fn failure_message_is_fixed_retryable_and_typed() {
     assert!(failure.message.contains("Pi"));
     assert!(failure.message.contains("session is still open"));
 }
+
+#[test]
+fn regression_standalone_markers_literal_quoted_fence_long_backticks_and_unmatched_lt() {
+    // Standalone marker deltas & multibyte chars must never panic.
+    let mut b = EchoLoopBreaker::default();
+    for piece in ["-", "*", "+", "*한", "1.", "1.한", "\n"] {
+        assert_eq!(b.feed_delta(piece), EchoLoopDecision::Continue);
+    }
+
+    // Literal `> ~~~` inside an outer non-quoted `~~~` fence must NOT close the fence early.
+    let literal_quote_in_fence = "~~~\n> ~~~\n<goat_memory>1</goat_memory>\n\
+        <goat_memory>2</goat_memory>\n<goat_memory>3</goat_memory>\n~~~\nDone.\n";
+    let mut b2 = EchoLoopBreaker::default();
+    assert_eq!(
+        b2.feed_delta(literal_quote_in_fence),
+        EchoLoopDecision::Continue
+    );
+    assert!(!b2.in_code_fence());
+
+    // >64 backticks fence opens and closes accurately without misclassifying as info string.
+    let fence70 = "`".repeat(70);
+    let long_fence = format!(
+        "{fence70}\n<goat_memory>1</goat_memory>\n<goat_memory>2</goat_memory>\n\
+         <goat_memory>3</goat_memory>\n{fence70}\nAfter.\n"
+    );
+    let mut b3 = EchoLoopBreaker::default();
+    assert_eq!(b3.feed_delta(&long_fence), EchoLoopDecision::Continue);
+    assert!(!b3.in_code_fence());
+
+    // An unmatched `<` >256 bytes earlier must not discard a later split `<goat_` + `memory>`.
+    let mut b4 = EchoLoopBreaker::default();
+    let filler = "a".repeat(300);
+    assert_eq!(
+        b4.feed_delta("<goat_memory>1</goat_memory><goat_memory>2</goat_memory>"),
+        EchoLoopDecision::Continue
+    );
+    assert_eq!(
+        b4.feed_delta(&format!("<unmatched {filler} <goat_")),
+        EchoLoopDecision::Continue
+    );
+    assert!(b4.feed_delta("memory>3</goat_memory>").should_terminate());
+}

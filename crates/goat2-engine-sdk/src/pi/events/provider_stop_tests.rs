@@ -215,11 +215,9 @@ fn body_text(events: &[EngineEvent]) -> Vec<String> {
 
 #[test]
 fn streaming_echo_loop_terminates_only_the_response_strips_echoes_and_keeps_session_usable() {
-    use goat2_engine_api::PolicyRefusalRecoveryConfig;
-    let mut t = translator().with_policy_refusal_recovery(PolicyRefusalRecoveryConfig::opt_in());
+    let mut t = translator();
     let tx = |t: &mut Translator, s: &str, id: &str| t.translate(&update("text_delta", s), id);
     t.start_turn();
-    t.record_user_prompt("t1", "in-1", "status");
     for n in 1..=2 {
         tx(&mut t, &format!("<goat_memory>{n}</goat_memory>\n"), "t1");
         assert!(!t.take_echo_loop_stop());
@@ -247,22 +245,10 @@ fn streaming_echo_loop_terminates_only_the_response_strips_echoes_and_keeps_sess
     assert!(summary.contains("Kept.") && !summary.contains("<goat_memory>x</goat_memory>"));
     assert!(summary.contains("```xml\n<goat_memory>f</goat_memory>\n```"));
 
+    // Next turn on the same live session starts clean and succeeds.
     t.start_turn();
-    t.record_user_prompt("t2", "in-2", "write and summarize");
-    let ts = json!({"type":"tool_execution_start","toolCallId":"cw","toolName":"write","args":{}});
-    let te = json!({"type":"tool_execution_end","toolCallId":"cw","toolName":"write","result":{"content":"ok"}});
-    let rf = json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","rawStopReason":"refusal"}});
-    for rec in [&ts, &te, &rf] {
-        t.translate(rec, "t2");
-    }
-    t.stage_policy_refusal_recovery("t2").expect("stage");
-    let done = t.commit_policy_refusal_recovery().expect("commit");
-    assert!(done.non_rerun_call_ids.contains("cw") && !t.may_execute_tool_call("cw"));
-    assert!(t.translate(&ts, "t3").is_empty());
-
-    t.start_turn();
-    assert!(!tx(&mut t, "Recovered next turn.", "t3").is_empty());
-    let settled = t.translate(&json!({"type":"agent_settled"}), "t3");
+    assert!(!tx(&mut t, "Recovered next turn.", "t2").is_empty());
+    let settled = t.translate(&json!({"type":"agent_settled"}), "t2");
     assert_eq!(outcome(&settled), TurnOutcome::Done);
 }
 

@@ -422,6 +422,17 @@ fn build_staged_plan(
 
     for entry in entries {
         if entry.turn_id != refused_turn_id {
+            // If a later non-refused turn carries a ToolResult for a ToolCall that originated in
+            // the stripped refused turn, that result is already preserved inside the refused turn's
+            // immutable ExecutedToolReceiptNote; drop the detached ToolResult so no orphan remains.
+            if let ContextEntryKind::ToolResult { call_id, .. } = &entry.kind
+                && global_tools
+                    .get(call_id)
+                    .is_some_and(|fact| !fact.origin_in_non_refused_turn)
+            {
+                stripped_entry_ids.push(entry.entry_id.clone());
+                continue;
+            }
             match &entry.kind {
                 ContextEntryKind::ToolCall { call_id, .. }
                 | ContextEntryKind::ToolResult { call_id, .. } => {

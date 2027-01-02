@@ -25,20 +25,15 @@ pub(super) fn stop_loop_turn(
     tx: mpsc::UnboundedSender<EngineEvent>,
 ) {
     tokio::spawn(async move {
-        // Clear any queued prompts before aborting so a waiting prompt cannot restart the loop,
-        // tolerating engines where `clear_queue` is unsupported (`CallError::Remote`).
-        let cleared = match client
+        // Best-effort clear queued prompts before aborting so a waiting prompt cannot restart the
+        // loop; always proceed to `abort` even if `clear_queue` is unsupported or times out.
+        let _ = client
             .call_bounded(json!({"type":"clear_queue"}), SETTLE)
+            .await;
+        let aborted = client
+            .call_bounded(json!({"type":"abort"}), SETTLE)
             .await
-        {
-            Ok(_) | Err(CallError::Remote(_)) => true,
-            Err(_) => false,
-        };
-        let aborted = cleared
-            && client
-                .call_bounded(json!({"type":"abort"}), SETTLE)
-                .await
-                .is_ok();
+            .is_ok();
         {
             let mut state = shared.lock().await;
             if state.turn.as_deref() != Some(turn.as_str()) {
@@ -58,19 +53,16 @@ pub(super) fn stop_loop_turn(
             if tokio::time::timeout(SETTLE, ended).await.is_ok() {
                 return;
             }
-            if policy == LoopStopPolicy::ResponseOnly {
-                // Abort was accepted; never tear down the live session on slow settlement.
-                return;
-            }
-        }
-        if policy == LoopStopPolicy::ResponseOnly {
-            return;
         }
         let mut state = shared.lock().await;
         if state.exited || state.turn.as_deref() != Some(turn.as_str()) {
             return;
         }
         state.fail_turn(&turn, &fallback_reason, &tx);
+        if policy == LoopStopPolicy::ResponseOnly {
+            // Terminate only the degenerate response; keep the live session process open.
+            return;
+        }
         let process = state.exit(fallback_reason, &tx);
         drop(state);
         if let Some(process) = process {
