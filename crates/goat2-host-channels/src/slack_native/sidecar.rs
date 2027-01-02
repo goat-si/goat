@@ -181,14 +181,9 @@ pub struct Sidecar {
 }
 
 /// Wall-clock epoch milliseconds (the host's lease times are epoch milliseconds).
-pub(super) fn now_ms() -> u64 {
-    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0)
-}
-
+pub(super) use goat2_host_kit::primitives::now_ms;
 /// `new Date(now).toISOString()`.
-pub(super) fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
+pub(super) use goat2_host_kit::util::now_rfc3339 as now_iso;
 
 impl Sidecar {
     /// Builds the connection and arms its lease watchdog (a lease already past is revoked now).

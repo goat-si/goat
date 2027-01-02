@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use goat2_secret_redaction::redact_text;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// Hard maximum size for a raw inbound email payload (1 MiB).
 pub const MAX_RAW_EMAIL_BYTES: usize = 1024 * 1024;
@@ -760,18 +759,21 @@ fn compute_thread_key(
     if let Some(mid) = message_id.map(str::trim).filter(|s| !s.is_empty()) {
         return mid.to_owned();
     }
-    let digest = Sha256::digest(format!("{sender}|{subject}").as_bytes());
-    let hex: String = digest.iter().take(12).map(|b| format!("{b:02x}")).collect();
-    format!("email-thread-{hex}")
+    let digest = goat2_host_kit::primitives::sha256_bytes(format!("{sender}|{subject}").as_bytes());
+    format!(
+        "email-thread-{}",
+        goat2_host_kit::primitives::hex_encode(&digest[..12])
+    )
 }
 
 fn compute_dedup_key(message_id: Option<&str>, sender: &str, subject: &str, body: &str) -> String {
     if let Some(mid) = message_id.map(str::trim).filter(|s| !s.is_empty()) {
         return format!("msgid:{}", mid.to_ascii_lowercase());
     }
-    let digest = Sha256::digest(format!("{sender}|{subject}|{body}").as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("sha256:{hex}")
+    format!(
+        "sha256:{}",
+        goat2_host_kit::primitives::sha256_hex(format!("{sender}|{subject}|{body}").as_bytes())
+    )
 }
 
 #[cfg(test)]

@@ -45,7 +45,7 @@ fn enable_stores_only_the_digest_in_a_private_file() {
     assert_eq!(status.path, "/v1/bots/b1/messages");
     let text = std::fs::read_to_string(dir.path().join(STORE_FILE)).unwrap();
     assert!(!text.contains(&key), "the plaintext key is never stored");
-    assert!(text.contains(&sha256_hex(&key)));
+    assert!(text.contains(&sha256_hex(key.as_bytes())));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -57,7 +57,7 @@ fn enable_stores_only_the_digest_in_a_private_file() {
     }
     // The status never carries the digest.
     let json = serde_json::to_string(&status).unwrap();
-    assert!(!json.contains(&sha256_hex(&key)));
+    assert!(!json.contains(&sha256_hex(key.as_bytes())));
     assert!(!json.contains("keyHash"));
 }
 

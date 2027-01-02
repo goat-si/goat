@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use goat2_contracts::sidecar::{
     SidecarEventEnvelope, SidecarOutboundMessage, SidecarSlotState, SidecarSlotSummary,
 };
@@ -455,9 +454,7 @@ async fn wait_for_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
     }
 }
 
-fn now_epoch_ms() -> i64 {
-    Utc::now().timestamp_millis()
-}
+use goat2_host_kit::primitives::now_ms_i64 as now_epoch_ms;
 
 fn compute_backoff(
     config: &ValidatedSidecarConfig,

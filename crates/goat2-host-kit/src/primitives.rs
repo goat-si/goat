@@ -1,4 +1,5 @@
-//! Shared host primitives: wall-clock ms, hex, SHA-256, loopback checks, and UTF-8 truncation.
+//! Shared host primitives: wall-clock ms, hex, SHA-256, loopback checks, UTF-8/UTF-16 helpers,
+//! and serde defaults.
 
 use std::io::{self, Read};
 use std::net::IpAddr;
@@ -180,5 +181,41 @@ pub fn truncate_utf8_in_place(value: &mut String, max_bytes: usize) {
     if value.len() > max_bytes {
         let end = truncate_utf8_bytes(value, max_bytes).len();
         value.truncate(end);
+    }
+}
+
+pub const fn default_true() -> bool {
+    true
+}
+
+pub fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+pub fn utf16_prefix_byte_len(text: &str, max_units: usize) -> usize {
+    let mut units = 0;
+    for (idx, ch) in text.char_indices() {
+        let len = ch.len_utf16();
+        if len > max_units - units {
+            return idx;
+        }
+        units += len;
+    }
+    text.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_true_and_utf16_helpers_handle_surrogates_and_bounds() {
+        assert!(default_true());
+        assert_eq!(utf16_len("a가😀"), 4);
+        assert_eq!(utf16_prefix_byte_len("a가😀b", 0), 0);
+        assert_eq!(utf16_prefix_byte_len("a가😀b", 2), "a가".len());
+        assert_eq!(utf16_prefix_byte_len("a가😀b", 3), "a가".len());
+        assert_eq!(utf16_prefix_byte_len("a가😀b", 4), "a가😀".len());
+        assert_eq!(utf16_prefix_byte_len("a가😀b", usize::MAX), "a가😀b".len());
     }
 }

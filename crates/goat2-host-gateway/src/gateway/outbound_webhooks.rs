@@ -216,11 +216,10 @@ impl OutboundEvent {
             hash.update(part.as_bytes());
         }
         let digest = hash.finalize();
-        let mut id = String::with_capacity(36);
-        id.push_str("evt_");
-        for byte in &digest[..16] {
-            id.push_str(&format!("{byte:02x}"));
-        }
+        let id = format!(
+            "evt_{}",
+            goat2_host_kit::primitives::hex_encode(&digest[..16])
+        );
         Self {
             id,
             kind,
