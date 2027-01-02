@@ -54,7 +54,9 @@ export interface DesktopSubsystemInstallDeps {
   readonly supervisor: HostSupervisor;
   readonly mainWindow: () => BrowserWindow | undefined;
   readonly getPromptBridge: () => ReturnType<Subsystems["createBrowserPromptBridge"]>;
-  readonly getBrowserSessions: () => { partitionOfSession(session: unknown): string | undefined; listPartitions(): readonly string[] } | undefined;
+  readonly getBrowserSessions: () =>
+    | Pick<ReturnType<Subsystems["createBrowserSessionManager"]>, "partitionOfSession" | "listPartitions" | "exportState" | "importState">
+    | undefined;
   readonly getBrowserDownloads: () => ReturnType<Subsystems["createBrowserDownloadManager"]> | undefined;
   readonly syncTrayComputerUseFromSafety: (() => void) | undefined;
   readonly isDevChannel: boolean;
@@ -185,6 +187,19 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       browserPartitions: {
         partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
         has: (partition) => getBrowserSessions()?.listPartitions().includes(partition) === true,
+      },
+      browserSessions: {
+        partitionOfSession: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
+        exportState: (partition, consent, adapter) => {
+          const sessions = getBrowserSessions();
+          if (!sessions) throw new Error("Browser sessions are not initialized.");
+          return sessions.exportState(partition, consent, adapter);
+        },
+        importState: (partition, consent, payload, adapter) => {
+          const sessions = getBrowserSessions();
+          if (!sessions) throw new Error("Browser sessions are not initialized.");
+          return sessions.importState(partition, consent, payload, adapter);
+        },
       },
       downloads: () => [...(getBrowserDownloads()?.listDownloads() ?? []), ...(getBrowserDownloads()?.listRefusedDownloads() ?? [])],
       onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {

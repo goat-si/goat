@@ -98,6 +98,12 @@ fn handle_host_boxed<'a>(
         }
         "computer_use.request" => Some(Box::pin(handle_computer_use_request(host, caller, args))),
         "computer_use.update" => Some(Box::pin(handle_computer_use_update(host, caller, args))),
+        "browser.export_state" => Some(Box::pin(browser_state::handle_export_state(
+            host, caller, args,
+        ))),
+        "browser.import_state" => Some(Box::pin(browser_state::handle_import_state(
+            host, caller, args,
+        ))),
         "queue.hold" => Some(Box::pin(handle_queue_hold(host, caller, args))),
         "queue.edit" => Some(Box::pin(handle_queue_edit(host, caller, args))),
         "queue.cancel" => Some(Box::pin(handle_queue_cancel(host, caller, args))),
@@ -210,6 +216,7 @@ struct ExtraWritePolicy {
     handoff_title: String,
 }
 
+mod browser_state;
 mod write_policy;
 pub(crate) use write_policy::*;
 mod cloud;

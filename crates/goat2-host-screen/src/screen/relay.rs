@@ -209,6 +209,97 @@ pub trait TabPort: Send + Sync {
     )> {
         None
     }
+    /// Trusted host-owned registry of browser state handoff consents, when supported.
+    fn state_consents(
+        &self,
+    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
+        None
+    }
+    /// AEAD sealing key for browser state handoff, when supported.
+    fn state_seal_key(&self) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+        None
+    }
+    /// Resolves a live tab ref for browser state handoff on `thread`.
+    fn resolve_state_tab(&self, _thread: &ThreadId, _tab_id: &str) -> Option<ScreenTabRef> {
+        None
+    }
+    /// Low-level consent-gated AEAD state export on a resolved tab.
+    async fn export_browser_state_raw(
+        &self,
+        _thread: &ThreadId,
+        _tab_ref: ScreenTabRef,
+        _consent_id: &str,
+        _deadline: Instant,
+    ) -> TabSend {
+        TabSend::Unavailable
+    }
+    /// Low-level consent-gated AEAD state import on a resolved tab.
+    async fn import_browser_state_raw(
+        &self,
+        _thread: &ThreadId,
+        _tab_ref: ScreenTabRef,
+        _consent_id: &str,
+        _sealed_state: goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
+        _navigate_url: Option<&str>,
+        _deadline: Instant,
+    ) -> TabSend {
+        TabSend::Unavailable
+    }
+    /// Registers an explicit human-approved origin-scoped browser state handoff consent.
+    #[allow(clippy::too_many_arguments)]
+    fn register_state_handoff_consent(
+        &self,
+        _thread: &ThreadId,
+        _op: crate::direct_cdp::state_handoff::StateHandoffOp,
+        _origins: &[String],
+        _include_cookies: bool,
+        _include_storage: bool,
+        _ttl_ms: u64,
+        _consent_id: Option<&str>,
+    ) -> Result<
+        crate::direct_cdp::state_handoff::StateHandoffConsent,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        Err(crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
+            "Browser state handoff is not available on this tab port.".into(),
+        ))
+    }
+    /// Revokes a registered browser state handoff consent by id.
+    fn revoke_state_handoff_consent(&self, _consent_id: &str) -> bool {
+        false
+    }
+    /// Consent-gated AEAD state export returning only an opaque handle & non-secret counts.
+    async fn export_browser_state_handle(
+        &self,
+        _thread: &ThreadId,
+        _tab_id: &str,
+        _consent_id: &str,
+        _deadline: Instant,
+    ) -> Result<
+        crate::screen::state_handoff::OpaqueStateExportReceipt,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        Err(crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
+            "Browser state handoff is not available on this tab port.".into(),
+        ))
+    }
+    /// Consent-gated AEAD state import from an opaque handle or sealed envelope.
+    async fn import_browser_state_handle(
+        &self,
+        _thread: &ThreadId,
+        _tab_id: &str,
+        _consent_id: &str,
+        _source: crate::screen::state_handoff::BrowserStateImportSource,
+        _navigate_url: Option<&str>,
+        _deadline: Instant,
+    ) -> Result<
+        crate::direct_cdp::state_handoff::StateHandoffReceipt,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        Err(crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
+            "Browser state handoff is not available on this tab port.".into(),
+        ))
+    }
 }
 
 /// A structured reason for [TabSend::Unavailable], surfaced to agents as the error code.

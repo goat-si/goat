@@ -37,6 +37,7 @@ pub(crate) use batch::preflight_batch_budget_info;
 mod binding;
 mod blocked_host;
 mod cookie_guard;
+mod download_receipt;
 pub(crate) use self::cookie_guard::is_blocked_cookie_evaluate_expression;
 pub(crate) use self::leapfrog_args::route_host_blocked;
 mod cursor;
@@ -59,6 +60,7 @@ mod shot_map;
 mod site_note_call;
 mod types;
 use self::args::*;
+use self::download_receipt::{finalize_wait_for_download_reply, wait_for_download_request};
 pub(in crate::screen) use self::binding::named_tab;
 #[cfg(test)]
 pub(super) use self::binding::seed_tab_for_child_test;
@@ -364,7 +366,8 @@ async fn dispatch_step(
                 Click | RightClick | Hover | TypeText | Paste | PressKey | Scroll => true,
                 SetValue | Drag | SelectText | VerifyState | WaitFor => true,
                 Screenshot | Claim | Keep | Reload | Status | ReadPage | Fetch | Select => false,
-                Emulate | Network | WsFrames | Analyze | WaitForFunction | DomSettle => false,
+                Emulate | Network | WsFrames | Analyze | WaitForFunction | WaitForDownload
+                | DomSettle => false,
                 Pdf | ExportHar | Route | Unroute | ClearStorage | Evaluate | Dialog | Upload => {
                     false
                 }

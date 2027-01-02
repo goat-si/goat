@@ -31,6 +31,7 @@ pub mod remote_app;
 pub mod screenshot_save;
 pub mod shot_options;
 pub mod site_notes;
+pub mod state_handoff;
 pub mod supervisor;
 mod tabs;
 pub use self::tabs::auth_diagnostics;

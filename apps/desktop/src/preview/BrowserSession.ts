@@ -3,8 +3,32 @@ import { createHash } from "node:crypto";
 import { mkdir as fsMkdir, readFile as fsReadFile, rename as fsRename, rm as fsRm, writeFile as fsWriteFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AsyncLock } from "./asyncLock.ts";
+import {
+  exportBrowserSessionState,
+  importBrowserSessionState,
+  type BrowserSessionStorageAdapter,
+  type BrowserStateConsentScope,
+  type BrowserStateImportReceipt,
+  type BrowserStatePayload,
+} from "./BrowserSessionStateHandoff.ts";
 import type { GuestCookieDetailInput } from "./guestCookiePolicy.ts";
 import { GOAT2_BROWSER_PARTITION } from "./previewContracts.ts";
+
+export {
+  BrowserStateConsentError,
+  cookieMatchesConsentedOrigins,
+  exportBrowserSessionState,
+  importBrowserSessionState,
+  normalizeBrowserStateOrigin,
+  validateBrowserStateConsent,
+  type BrowserOriginStorageRecord,
+  type BrowserSessionStorageAdapter,
+  type BrowserStateConsentScope,
+  type BrowserStateCookieRecord,
+  type BrowserStateErrorCode,
+  type BrowserStateImportReceipt,
+  type BrowserStatePayload,
+} from "./BrowserSessionStateHandoff.ts";
 
 export const DEFAULT_BROWSER_PROFILE_ID = "default";
 export const INCOGNITO_BROWSER_PROFILE_ID = "incognito";
@@ -48,6 +72,23 @@ export interface BrowserSessionScopeInput {
 }
 
 export interface BrowserSessionCookiesLike {
+  get?(filter: {
+    readonly url?: string;
+    readonly name?: string;
+    readonly domain?: string;
+    readonly path?: string;
+    readonly secure?: boolean;
+    readonly session?: boolean;
+  }): Promise<ReadonlyArray<{
+    readonly name: string;
+    readonly value: string;
+    readonly domain?: string;
+    readonly path?: string;
+    readonly secure?: boolean;
+    readonly httpOnly?: boolean;
+    readonly expirationDate?: number;
+    readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict";
+  }>>;
   set?(details: {
     readonly url: string;
     readonly name?: string;
@@ -59,6 +100,7 @@ export interface BrowserSessionCookiesLike {
     readonly expirationDate?: number;
     readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict";
   }): Promise<void>;
+  remove?(url: string, name: string): Promise<void>;
   flushStore?(): Promise<void>;
 }
 
@@ -155,6 +197,17 @@ export interface BrowserSessionManager<TSession extends BrowserSessionLike = Bro
   readonly clearCookies: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly setCookies: (partition: string, cookies: ReadonlyArray<GuestCookieDetailInput>) => Promise<void>;
   readonly flushCookies: (partition: string) => Promise<void>;
+  readonly exportState: (
+    partition: string,
+    consent: BrowserStateConsentScope,
+    storageAdapter?: BrowserSessionStorageAdapter,
+  ) => Promise<BrowserStatePayload>;
+  readonly importState: (
+    partition: string,
+    consent: BrowserStateConsentScope,
+    payload: BrowserStatePayload,
+    storageAdapter?: BrowserSessionStorageAdapter,
+  ) => Promise<BrowserStateImportReceipt>;
   readonly cookiesCleared: (session: TSession) => Promise<void>;
   readonly clearCache: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly listCertificateApprovals: () => Promise<ReadonlyArray<TrustedCertificateRecord>>;
@@ -822,6 +875,29 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     await entry.session.cookies.flushStore();
   };
 
+  const exportState = async (
+    partition: string,
+    consent: BrowserStateConsentScope,
+    storageAdapter?: BrowserSessionStorageAdapter,
+  ): Promise<BrowserStatePayload> => {
+    if (!isBrowserPartition(partition)) throw new Error(`Invalid browser session partition: ${partition}`);
+    const entry = sessions.get(partition);
+    if (!entry) throw new Error(`Unknown browser session partition: ${partition}`);
+    return exportBrowserSessionState(entry.session, consent, (deps.now ?? Date.now)(), storageAdapter);
+  };
+
+  const importState = async (
+    partition: string,
+    consent: BrowserStateConsentScope,
+    payload: BrowserStatePayload,
+    storageAdapter?: BrowserSessionStorageAdapter,
+  ): Promise<BrowserStateImportReceipt> => {
+    if (!isBrowserPartition(partition)) throw new Error(`Invalid browser session partition: ${partition}`);
+    const entry = sessions.get(partition);
+    if (!entry) throw new Error(`Unknown browser session partition: ${partition}`);
+    return importBrowserSessionState(entry.session, consent, (deps.now ?? Date.now)(), payload, storageAdapter);
+  };
+
   return {
     resolvePartition: (input) => resolvePartitionScope(input.environmentId, input.profileId, input.incognito, input.tabNonce),
     isPartition: isBrowserPartition,
@@ -842,6 +918,8 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     clearCookies,
     setCookies,
     flushCookies,
+    exportState,
+    importState,
     cookiesCleared,
     clearCache,
     listCertificateApprovals,

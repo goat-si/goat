@@ -337,6 +337,8 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "secret.locate_peer_vault",
             "computer_use.request",
             "computer_use.update",
+            "browser.export_state",
+            "browser.import_state",
         ],
     },
     CatalogGroup {

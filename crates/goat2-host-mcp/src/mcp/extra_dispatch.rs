@@ -42,9 +42,11 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         // Review findings
         "review_findings.record" => Some(check_decode::<ReviewFindingsRecordMcpInput>(args)),
         "review_findings.export" => Some(check_decode::<ReviewFindingsExportArgs>(args)),
-        // Computer use
+        // Computer use & consent-gated browser state handoff
         "computer_use.request" => Some(check_decode::<ComputerUseRequestArgs>(args)),
         "computer_use.update" => Some(check_decode::<ComputerUseUpdateArgs>(args)),
+        "browser.export_state" => Some(check_decode::<BrowserExportStateArgs>(args)),
+        "browser.import_state" => Some(check_decode::<BrowserImportStateArgs>(args)),
         // Queue
         "queue.list" | "thread.queue.list" => Some(check_decode::<QueueListArgs>(args)),
         "queue.read" => Some(check_decode::<QueueReadArgs>(args)),
@@ -181,6 +183,8 @@ pub async fn dispatch(
         | "review_findings.export"
         | "computer_use.request"
         | "computer_use.update"
+        | "browser.export_state"
+        | "browser.import_state"
         | "queue.list"
         | "queue.read"
         | "queue.hold"

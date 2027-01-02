@@ -179,6 +179,44 @@ pub struct ComputerUseUpdateArgs {
     pub client_request_id: Option<String>,
 }
 
+/// `browser.export_state` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserExportStateArgs {
+    pub tab_id: String,
+    pub consent_id: String,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// AEAD-sealed envelope shape accepted by `browser.import_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserSealedStateEnvelopeArgs {
+    pub schema_version: u32,
+    pub key_id: String,
+    pub origins: Vec<String>,
+    pub nonce_b64: String,
+    pub ciphertext_b64: String,
+}
+
+/// `browser.import_state` arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserImportStateArgs {
+    pub tab_id: String,
+    pub consent_id: String,
+    #[serde(default)]
+    pub state_handle: Option<String>,
+    #[serde(default)]
+    pub sealed_state: Option<BrowserSealedStateEnvelopeArgs>,
+    #[serde(default)]
+    pub navigate_url: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    pub client_request_id: String,
+}
+
 /// `queue.list` arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

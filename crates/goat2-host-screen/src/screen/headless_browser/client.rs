@@ -174,6 +174,17 @@ impl HeadlessBrowser {
         }
     }
 
+    /// AEAD sealing key for headless browser state handoff.
+    pub fn state_seal_key_arc(
+        &self,
+    ) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+        match &self.inner.backend {
+            Backend::Direct(direct) => direct.state_seal_key_arc(),
+            #[cfg(test)]
+            Backend::Scripted(_) => None,
+        }
+    }
+
     /// Consent-gated AEAD browser state export (`browser.export_state`) on a headless tab.
     pub async fn export_browser_state(
         &self,

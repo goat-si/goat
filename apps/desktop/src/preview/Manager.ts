@@ -50,6 +50,13 @@ import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
 import { createScreencast, IDLE_POSTER_DEADLINE_MS } from "./Screencast.ts";
 import { createLiveFrameCapture } from "./LiveFrameCapture.ts";
+import {
+  createTabCdpStorageAdapter,
+  type BrowserSessionManager,
+  type BrowserStateConsentScope,
+  type BrowserStateImportReceipt,
+  type BrowserStatePayload,
+} from "./BrowserSessionStateHandoff.ts";
 import { createTabLife, createTabStore, type OpenLinkListener, type StateListener } from "./TabLife.ts";
 import type { BackgroundThrottlingController } from "../window/backgroundThrottling.ts";
 
@@ -72,6 +79,7 @@ export const createPreviewManager = (
     readonly onGuestRegistered?: (webContentsId: number) => void;
     readonly egress?: AgentEgressOptions;
     readonly browserPartitions?: { readonly partitionOf: (session: unknown) => string | undefined; readonly has: (partition: string) => boolean };
+    readonly browserSessions?: Pick<BrowserSessionManager, "partitionOfSession" | "exportState" | "importState">;
     readonly downloads?: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
     readonly agentTabHost?: {
       ensureReady(input: { readonly requestId: string; readonly deadlineAt?: number }): Promise<AgentTabRendererReadyResult>;
@@ -953,6 +961,26 @@ export const createPreviewManager = (
     subscribeAnnotationCaptured: annotation.subscribeCaptured,
     subscribePickState: annotation.subscribePickState,
     controlSession: (webContentsId: number) => control.get(webContentsId),
+    exportTabState: async (tabId: string, consent: BrowserStateConsentScope): Promise<BrowserStatePayload> => {
+      if (!options?.browserSessions) throw new Error("Browser session state handoff is not wired.");
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") throw new Error("Tab debugger session unavailable.");
+      const partition = options.browserSessions.partitionOfSession(found.wc.session);
+      if (!partition) throw new Error("Tab belongs to an unregistered browser session partition.");
+      return options.browserSessions.exportState(partition, consent, createTabCdpStorageAdapter(found.session.debugger));
+    },
+    importTabState: async (
+      tabId: string,
+      consent: BrowserStateConsentScope,
+      payload: BrowserStatePayload,
+    ): Promise<BrowserStateImportReceipt> => {
+      if (!options?.browserSessions) throw new Error("Browser session state handoff is not wired.");
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") throw new Error("Tab debugger session unavailable.");
+      const partition = options.browserSessions.partitionOfSession(found.wc.session);
+      if (!partition) throw new Error("Tab belongs to an unregistered browser session partition.");
+      return options.browserSessions.importState(partition, consent, payload, createTabCdpStorageAdapter(found.session.debugger));
+    },
     screencast,
     recording: recordings,
     destroy,

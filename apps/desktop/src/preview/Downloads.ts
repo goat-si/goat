@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { rawFsSync } from "../updates/rawFs.ts";
 const { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } = rawFsSync;
 import { tmpdir } from "node:os";
@@ -248,6 +249,64 @@ const savedExtension = (rawFilename: string): string => extname(sanitizeDownload
 
 export const isBlockedAutoSaveExecutable = (filename: string): boolean =>
   BLOCKED_AUTO_SAVE_EXTENSIONS.has(savedExtension(filename));
+
+export const matchesDownloadFilename = (filename: string, pattern: string): boolean => {
+  const text = filename.toLowerCase();
+  const pat = pattern.toLowerCase();
+  if (!pat.includes("*") && !pat.includes("?")) return text.includes(pat);
+  let ti = 0;
+  let pi = 0;
+  let starPi = -1;
+  let starTi = 0;
+  while (ti < text.length) {
+    if (pi < pat.length && (pat[pi] === "?" || pat[pi] === text[ti])) {
+      ti += 1;
+      pi += 1;
+    } else if (pi < pat.length && pat[pi] === "*") {
+      starPi = pi;
+      pi += 1;
+      starTi = ti;
+    } else if (starPi !== -1) {
+      pi = starPi + 1;
+      starTi += 1;
+      ti = starTi;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pat.length && pat[pi] === "*") pi += 1;
+  return pi === pat.length;
+};
+
+export const computeDownloadSha256 = async (
+  filePath: string,
+  maxBytes: number = DEFAULT_MAX_AUTO_SAVE_BYTES,
+): Promise<string | undefined> => {
+  if (filePath.length === 0) return undefined;
+  try {
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) return undefined;
+  } catch {
+    return undefined;
+  }
+  return new Promise<string | undefined>((resolve) => {
+    const hash = createHash("sha256");
+    let seen = 0;
+    const stream = createReadStream(filePath);
+    stream.on("data", (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      seen += buf.length;
+      if (seen > maxBytes) {
+        stream.destroy();
+        resolve(undefined);
+        return;
+      }
+      hash.update(buf);
+    });
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", () => resolve(undefined));
+  });
+};
 
 const baseMimeType = (raw: string): string => (raw.split(";")[0] ?? "").trim().toLowerCase();
 

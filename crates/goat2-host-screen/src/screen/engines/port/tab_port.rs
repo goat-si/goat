@@ -58,6 +58,79 @@ impl TabPort for RoutingTabPort {
         self.builtin.take_last_fill_diagnostics(thread, tab_id)
     }
 
+    fn state_consents(
+        &self,
+    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
+        Some(&self.state_consents)
+    }
+
+    fn register_state_handoff_consent(
+        &self,
+        thread: &ThreadId,
+        op: crate::direct_cdp::state_handoff::StateHandoffOp,
+        origins: &[String],
+        include_cookies: bool,
+        include_storage: bool,
+        ttl_ms: u64,
+        consent_id: Option<&str>,
+    ) -> Result<
+        crate::direct_cdp::state_handoff::StateHandoffConsent,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        RoutingTabPort::register_state_handoff_consent(
+            self,
+            thread,
+            op,
+            origins,
+            include_cookies,
+            include_storage,
+            ttl_ms,
+            consent_id,
+        )
+    }
+
+    fn revoke_state_handoff_consent(&self, consent_id: &str) -> bool {
+        RoutingTabPort::revoke_state_handoff_consent(self, consent_id)
+    }
+
+    async fn export_browser_state_handle(
+        &self,
+        thread: &ThreadId,
+        tab_id: &str,
+        consent_id: &str,
+        deadline: Instant,
+    ) -> Result<
+        crate::screen::state_handoff::OpaqueStateExportReceipt,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        RoutingTabPort::export_browser_state_handle(self, thread, tab_id, consent_id, deadline)
+            .await
+    }
+
+    async fn import_browser_state_handle(
+        &self,
+        thread: &ThreadId,
+        tab_id: &str,
+        consent_id: &str,
+        source: crate::screen::state_handoff::BrowserStateImportSource,
+        navigate_url: Option<&str>,
+        deadline: Instant,
+    ) -> Result<
+        crate::direct_cdp::state_handoff::StateHandoffReceipt,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        RoutingTabPort::import_browser_state_handle(
+            self,
+            thread,
+            tab_id,
+            consent_id,
+            source,
+            navigate_url,
+            deadline,
+        )
+        .await
+    }
+
     async fn send(
         &self,
         thread: &ThreadId,

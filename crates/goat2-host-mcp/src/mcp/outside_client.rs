@@ -110,6 +110,8 @@ pub(crate) fn check_outside_client_policy(
             | "pending_request.respond"
             | "computer_use.request"
             | "computer_use.update"
+            | "browser.export_state"
+            | "browser.import_state"
             | "screen.run"
             | "code.run"
             | "html.preview"

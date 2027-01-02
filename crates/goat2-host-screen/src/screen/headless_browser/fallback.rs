@@ -722,6 +722,52 @@ impl TabPort for FallbackTabPort {
             .or_else(|| self.desktop.take_last_fill_diagnostics(thread, tab_id))
     }
 
+    fn state_consents(
+        &self,
+    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
+        FallbackTabPort::state_consents(self)
+    }
+
+    fn state_seal_key(&self) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+        self.state_seal_key_arc()
+    }
+
+    fn resolve_state_tab(&self, thread: &ThreadId, tab_id: &str) -> Option<ScreenTabRef> {
+        self.resolve_live_tab(thread, Some(tab_id))
+            .or_else(|| self.resolve_closable_tab(thread, tab_id))
+    }
+
+    async fn export_browser_state_raw(
+        &self,
+        thread: &ThreadId,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        deadline: Instant,
+    ) -> TabSend {
+        self.export_browser_state(thread, tab_ref, consent_id, deadline)
+            .await
+    }
+
+    async fn import_browser_state_raw(
+        &self,
+        thread: &ThreadId,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        sealed_state: goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
+        navigate_url: Option<&str>,
+        deadline: Instant,
+    ) -> TabSend {
+        self.import_browser_state(
+            thread,
+            tab_ref,
+            consent_id,
+            sealed_state,
+            navigate_url,
+            deadline,
+        )
+        .await
+    }
+
     async fn send(
         &self,
         thread: &ThreadId,

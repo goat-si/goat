@@ -543,6 +543,48 @@ impl ExternalTabEngine for ChromeExtensionEngine {
         self.broker.clone()
     }
 
+    fn state_consents(
+        &self,
+    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
+        ChromeExtensionEngine::state_consents(self)
+    }
+
+    fn state_seal_key(&self) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+        self.state_seal_key_arc()
+    }
+
+    async fn export_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        deadline: Instant,
+    ) -> TabSend {
+        ChromeExtensionEngine::export_browser_state(self, thread_key, tab_ref, consent_id, deadline)
+            .await
+    }
+
+    async fn import_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        sealed_state: goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
+        navigate_url: Option<&str>,
+        deadline: Instant,
+    ) -> TabSend {
+        ChromeExtensionEngine::import_browser_state(
+            self,
+            thread_key,
+            tab_ref,
+            consent_id,
+            sealed_state,
+            navigate_url,
+            deadline,
+        )
+        .await
+    }
+
     async fn diagnose(&self) -> EngineDiagnosis {
         self.diagnose_for_profile(None).await
     }

@@ -288,6 +288,10 @@ impl DirectCdpTabPort {
         self.inner.state_seal_key.as_deref()
     }
 
+    pub fn state_seal_key_arc(&self) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+        self.inner.state_seal_key.clone()
+    }
+
     /// Consumes the granular non-secret `locator_error` and `submission_diagnostics` captured from
     /// the last credential fill refusal/completion on `(thread_key, tab_id)`.
     pub fn take_last_fill_diagnostics(

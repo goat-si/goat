@@ -114,6 +114,7 @@ pub(super) async fn build_and_finalize_reply(
             Ok(saved) => saved,
             Err(err) => return (err, false),
         },
+        TabMethod::WaitForDownload => finalize_wait_for_download_reply(ok.value).await,
         TabMethod::ExportHar => fit_har(
             ok.value,
             ok.truncated,

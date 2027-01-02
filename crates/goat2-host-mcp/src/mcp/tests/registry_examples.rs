@@ -358,6 +358,12 @@ fn registry_examples_decode() {
                 "computer_use.update" => {
                     serde_json::from_value::<extra_dispatch::ComputerUseUpdateArgs>(a).map(|_| ())
                 }
+                "browser.export_state" => {
+                    serde_json::from_value::<extra_dispatch::BrowserExportStateArgs>(a).map(|_| ())
+                }
+                "browser.import_state" => {
+                    serde_json::from_value::<extra_dispatch::BrowserImportStateArgs>(a).map(|_| ())
+                }
                 "queue.list" => {
                     serde_json::from_value::<extra_dispatch::QueueListArgs>(a).map(|_| ())
                 }

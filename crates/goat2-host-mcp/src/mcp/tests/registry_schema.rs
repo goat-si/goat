@@ -543,6 +543,25 @@ fn registry_schema_fields_match_structs() {
             "cloud.raise_budget" => fields::<goat2_host_ports::mcp::cloud::CloudRaiseBudgetArgs>(e),
             "computer_use.request" => fields::<extra_dispatch::ComputerUseRequestArgs>(e),
             "computer_use.update" => fields::<extra_dispatch::ComputerUseUpdateArgs>(e),
+            "browser.export_state" => fields::<extra_dispatch::BrowserExportStateArgs>(e),
+            "browser.import_state" => fields_of::<extra_dispatch::BrowserImportStateArgs>(
+                e,
+                json!({
+                    "tabId": "tab-2",
+                    "consentId": "bsc_abcdef0123456789abcdef01",
+                    "stateHandle": "bsh_0123456789abcdef0123456789abcdef",
+                    "sealedState": {
+                        "schemaVersion": 1,
+                        "keyId": "0123456789abcdef",
+                        "origins": ["https://app.example.com"],
+                        "nonceB64": "AAAAAAAAAAAAAAAA",
+                        "ciphertextB64": "AAAA"
+                    },
+                    "navigateUrl": "https://app.example.com/dashboard",
+                    "timeoutMs": 15000,
+                    "clientRequestId": "browser-import-1"
+                }),
+            ),
             "queue.list" => fields_host::<extra_dispatch::QueueListArgs>(e),
             "queue.read" => fields_host::<extra_dispatch::QueueReadArgs>(e),
             "queue.hold" => fields_host::<extra_dispatch::QueueHoldArgs>(e),

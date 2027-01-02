@@ -77,6 +77,8 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_bot_wait_until",
     "goat_browser_claim_list",
     "goat_browser_claim_request",
+    "goat_browser_export_state",
+    "goat_browser_import_state",
     "goat_browser_site_note_read",
     "goat_browser_site_note_write",
     "goat_call",

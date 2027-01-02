@@ -902,6 +902,8 @@ impl_fake_host! {
             }
             "computer_use.request" => "computer_use.request",
             "computer_use.update" => "computer_use.update",
+            "browser.export_state" => "browser.export_state",
+            "browser.import_state" => "browser.import_state",
             "queue.list" => "queue.list",
             "queue.read" => "queue.read",
             "queue.hold" => "queue.hold",

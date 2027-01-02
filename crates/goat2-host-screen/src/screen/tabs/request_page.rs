@@ -373,6 +373,10 @@ pub(super) fn page_request(
             Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),
         },
+        TabMethod::WaitForDownload => match wait_for_download_request(args, tab_ref) {
+            Ok(request) => request,
+            Err(refusal) => return Err((refusal, false)),
+        },
         TabMethod::DomSettle => match dom_settle_request(args, tab_ref) {
             Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),

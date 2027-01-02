@@ -95,6 +95,88 @@ impl Supervisor {
             .as_ref()
             .and_then(|port| port.chrome_bridge_broker())
     }
+    /// Registers an explicit human-approved origin-scoped browser state handoff consent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_state_handoff_consent(
+        &self,
+        thread: &goat2_contracts::ThreadId,
+        op: crate::direct_cdp::state_handoff::StateHandoffOp,
+        origins: &[String],
+        include_cookies: bool,
+        include_storage: bool,
+        ttl_ms: u64,
+        consent_id: Option<&str>,
+    ) -> Result<
+        crate::direct_cdp::state_handoff::StateHandoffConsent,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        let Some(port) = self.tab_port.as_ref() else {
+            return Err(
+                crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
+                    "Browser tab port is not configured on this host.".into(),
+                ),
+            );
+        };
+        port.register_state_handoff_consent(
+            thread,
+            op,
+            origins,
+            include_cookies,
+            include_storage,
+            ttl_ms,
+            consent_id,
+        )
+    }
+    /// Revokes a registered browser state handoff consent immediately.
+    pub fn revoke_state_handoff_consent(&self, consent_id: &str) -> bool {
+        self.tab_port
+            .as_ref()
+            .is_some_and(|port| port.revoke_state_handoff_consent(consent_id))
+    }
+    /// Consent-gated AEAD state export returning only an opaque handle & non-secret counts.
+    pub async fn export_browser_state_handle(
+        &self,
+        thread: &goat2_contracts::ThreadId,
+        tab_id: &str,
+        consent_id: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<
+        crate::screen::state_handoff::OpaqueStateExportReceipt,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        let Some(port) = self.tab_port.as_ref() else {
+            return Err(
+                crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
+                    "Browser tab port is not configured on this host.".into(),
+                ),
+            );
+        };
+        port.export_browser_state_handle(thread, tab_id, consent_id, deadline)
+            .await
+    }
+    /// Consent-gated AEAD state import from an opaque handle or sealed envelope.
+    pub async fn import_browser_state_handle(
+        &self,
+        thread: &goat2_contracts::ThreadId,
+        tab_id: &str,
+        consent_id: &str,
+        source: crate::screen::state_handoff::BrowserStateImportSource,
+        navigate_url: Option<&str>,
+        deadline: tokio::time::Instant,
+    ) -> Result<
+        crate::direct_cdp::state_handoff::StateHandoffReceipt,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        let Some(port) = self.tab_port.as_ref() else {
+            return Err(
+                crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
+                    "Browser tab port is not configured on this host.".into(),
+                ),
+            );
+        };
+        port.import_browser_state_handle(thread, tab_id, consent_id, source, navigate_url, deadline)
+            .await
+    }
     /// The host-owned agent cursor phase tracker for live cursor snapshot emissions.
     pub fn with_cursor_phases(
         mut self,

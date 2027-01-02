@@ -28,6 +28,13 @@ impl FallbackTabPort {
         self.headless.as_ref().and_then(|h| h.state_consents())
     }
 
+    /// AEAD sealing key for headless browser state handoff, when configured.
+    pub fn state_seal_key_arc(
+        &self,
+    ) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+        self.headless.as_ref().and_then(|h| h.state_seal_key_arc())
+    }
+
     /// Consent-gated AEAD browser state export (`browser.export_state`) on a headless tab.
     pub async fn export_browser_state(
         &self,
