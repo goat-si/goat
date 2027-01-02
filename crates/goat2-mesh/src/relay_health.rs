@@ -569,34 +569,31 @@ impl RelaySelector {
         None
     }
 
-    /// Whether a link currently on `current_relay` is eligible to run a primary-relay probe.
+    /// Whether a link currently on `current_relay` is eligible to probe the node's configured
+    /// primary relay (`candidates[0]`, the only relay Pen's `service.dial.primary` dials).
     ///
-    /// Separated from [`Self::should_failover`]: in multi-primary configs (the channel default),
-    /// a previously circuit-broken primary entering `HalfOpen` while another primary is healthy
-    /// still ranks below the healthy primary until a verification probe closes its circuit.
-    /// Permitting the probe lets half-open primaries verify and recover without prematurely
-    /// forcing a failover switch.
+    /// Separated from [`Self::should_failover`]: allows periodic verification of the configured
+    /// primary whenever it is different from `current_relay`, its uplink is `Up`, and its circuit
+    /// is not `Open` — covering initially-connecting primaries that just came `Up` (`Closed` with
+    /// no RTT sample yet), `HalfOpen` recoveries, and previously slower primaries re-probed for
+    /// EWMA refresh — while preventing non-primary relays from authorizing probes of an `Open`
+    /// primary.
     pub fn should_probe_primary(
         &self,
         current_relay: &str,
         candidates: &[RelayCandidate],
         now_ms: u64,
     ) -> bool {
-        if self
-            .should_failover(current_relay, candidates, now_ms)
-            .is_some()
-        {
-            return true;
-        }
+        let Some(primary) = candidates.first() else {
+            return false;
+        };
+        let primary_key = canonical_relay_key(&primary.url);
         let cur_key = canonical_relay_key(current_relay);
-        candidates.iter().any(|c| {
-            let key = canonical_relay_key(&c.url);
-            if key.is_empty() || key == cur_key || c.role != RelayRole::Primary {
-                return false;
-            }
-            let (circuit, _, uplink) = self.effective_state(c, now_ms);
-            uplink.is_up() && matches!(circuit, CircuitState::HalfOpen)
-        })
+        if primary_key.is_empty() || primary_key == cur_key {
+            return false;
+        }
+        let (circuit, _, uplink) = self.effective_state(primary, now_ms);
+        uplink.is_up() && !matches!(circuit, CircuitState::Open { .. })
     }
 
     /// Snapshot all tracked relay endpoints and failover counters.
@@ -873,8 +870,9 @@ mod tests {
             sel.circuit_state("https://r1.example", 3_000),
             CircuitState::HalfOpen
         );
-        // Even while healthy Primary r2 ranks first (should_failover == None), HalfOpen Primary
-        // r1 remains probe-eligible so verification closes its circuit.
+        // Even while healthy Primary r2 ranks first (should_failover == None), configured primary
+        // r1 remains probe-eligible when HalfOpen or Closed+Up (initial come-up or periodic RTT
+        // re-verification), and a third HalfOpen relay r3 must NOT authorize probing an Open r1.
         let both_primary = vec![
             cand("https://r1.example", RelayRole::Primary, RelayUplink::Up),
             cand("https://r2.example", RelayRole::Primary, RelayUplink::Up),
@@ -884,6 +882,29 @@ mod tests {
             None
         );
         assert!(sel.should_probe_primary("https://r2.example", &both_primary, 3_000));
+        // Initially-connecting primary turning up (Closed, no prior sample) while r2 is healthy.
+        let mut fresh = RelaySelector::default();
+        fresh.record_success("https://r2.example", 20.0, 1_000);
+        assert!(fresh.should_probe_primary("https://r2.example", &both_primary, 1_100));
+        // Half-open third relay r3 must not authorize probing when configured primary r1 is Open.
+        for i in 0..3 {
+            fresh.record_failure("https://r1.example", 1_200 + i * 10);
+            fresh.record_failure("https://r3.example", 1_200 + i * 10);
+        }
+        fresh.sync_uplinks(
+            &snap(&[
+                ("https://r1.example", "connecting"),
+                ("https://r2.example", "up"),
+                ("https://r3.example", "up"),
+            ]),
+            1_500,
+        );
+        let three_primary = vec![
+            cand("https://r1.example", RelayRole::Primary, RelayUplink::Up),
+            cand("https://r2.example", RelayRole::Primary, RelayUplink::Up),
+            cand("https://r3.example", RelayRole::Primary, RelayUplink::Up),
+        ];
+        assert!(!fresh.should_probe_primary("https://r2.example", &three_primary, 1_500));
 
         // Invalid RTT samples must not overwrite EWMA with 0.0.
         sel.record_success("https://r2.example", 42.0, 3_100);

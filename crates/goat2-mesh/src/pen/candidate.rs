@@ -500,7 +500,7 @@ where
                 fallback_done = true;
                 if let Some(conn) = res {
                     if !direct_done {
-                        diagnostics.record_failure(DirectFailureReason::Timeout);
+                        diagnostics.record_failure(DirectFailureReason::CancelledByFallback);
                     }
                     return DirectFallbackRaceOutcome {
                         winner: Some(conn),
@@ -538,6 +538,8 @@ pub enum DirectFailureReason {
     DialFailed,
     /// Direct dial or upgrade exceeded its timeout budget.
     Timeout,
+    /// Direct dial was still pending when a staggered fallback candidate won and cancelled it.
+    CancelledByFallback,
     /// Pen node stream slots were full (`{"t":"busy"}`).
     NodeBusy,
     /// Direct UDS dialing was disabled via `GOAT2_PEN_UDS_DIAL=0`.
@@ -563,6 +565,7 @@ impl DirectFailureReason {
             Self::NoDirectAddress => "no_direct_path",
             Self::DialFailed => "direct_dial_failed",
             Self::Timeout => "direct_timeout",
+            Self::CancelledByFallback => "cancelled_by_fallback",
             Self::NodeBusy => "node_busy",
             Self::UdsDisabled => "uds_disabled",
             Self::UnsupportedOp => "unsupported_op",
@@ -583,6 +586,7 @@ pub struct DirectFailureDiagnostics {
     pub no_direct_address: u64,
     pub dial_failed: u64,
     pub timeout: u64,
+    pub cancelled_by_fallback: u64,
     pub node_busy: u64,
     pub uds_disabled: u64,
     pub unsupported_op: u64,
@@ -612,6 +616,9 @@ impl DirectFailureDiagnostics {
             }
             DirectFailureReason::Timeout => {
                 self.timeout = self.timeout.saturating_add(1);
+            }
+            DirectFailureReason::CancelledByFallback => {
+                self.cancelled_by_fallback = self.cancelled_by_fallback.saturating_add(1);
             }
             DirectFailureReason::NodeBusy => {
                 self.node_busy = self.node_busy.saturating_add(1);
@@ -657,6 +664,9 @@ impl DirectFailureDiagnostics {
             .saturating_add(other.no_direct_address);
         self.dial_failed = self.dial_failed.saturating_add(other.dial_failed);
         self.timeout = self.timeout.saturating_add(other.timeout);
+        self.cancelled_by_fallback = self
+            .cancelled_by_fallback
+            .saturating_add(other.cancelled_by_fallback);
         self.node_busy = self.node_busy.saturating_add(other.node_busy);
         self.uds_disabled = self.uds_disabled.saturating_add(other.uds_disabled);
         self.unsupported_op = self.unsupported_op.saturating_add(other.unsupported_op);
@@ -819,5 +829,25 @@ mod tests {
         assert_eq!(winner.as_ref().map(|(_, v)| *v), Some("relay-fallback"));
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(diag.no_direct_address, 3);
+
+        // An ineligible fallback returning `None` must NOT cancel a still-viable direct open.
+        let (fb_done_tx, fb_done_rx) = tokio::sync::oneshot::channel::<()>();
+        let outcome = race_direct_and_fallback(
+            ProbeRacePolicy::default(),
+            Duration::from_secs(10),
+            async move {
+                let _ = fb_done_rx.await;
+                Ok("direct-after-ineligible-fallback")
+            },
+            Some(move || async move {
+                let _ = fb_done_tx.send(());
+                None::<&str>
+            }),
+        )
+        .await;
+        assert!(outcome.direct_won);
+        assert_eq!(outcome.winner, Some("direct-after-ineligible-fallback"));
+        assert_eq!(outcome.direct_diagnostics.successes, 1);
+        assert_eq!(outcome.direct_diagnostics.cancelled_by_fallback, 0);
     }
 }

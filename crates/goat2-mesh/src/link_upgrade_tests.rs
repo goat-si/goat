@@ -539,5 +539,8 @@ async fn a_stalled_direct_open_still_lets_the_primary_relay_upgrade_run() {
         .unwrap();
     l.changed().await;
     assert_eq!(l.commits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let diag = l.stats.lock().unwrap().direct_diagnostics.clone();
+    assert_eq!(diag.cancelled_by_fallback, 1);
+    assert_eq!(diag.timeout, 0);
     l.task.abort();
 }

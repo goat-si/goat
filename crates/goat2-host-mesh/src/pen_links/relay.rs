@@ -795,12 +795,14 @@ mod ha_and_direct_tests {
         ]);
         // r1 just entered HalfOpen while Primary r2 is healthy: r1 must still be probe-eligible.
         assert!(pen.should_attempt_primary_relay("https://r2.example"));
-        // If r1 verifies with worse RTT than r2, circuit closes without flapping off r2.
+        // If r1 verifies with worse RTT than r2, circuit closes without flapping off r2, AND r1
+        // stays eligible for periodic re-verification so improved RTT can later be observed.
         pen.record_relay_dial_success("https://r1.example", Duration::from_millis(200));
         assert_eq!(
             pen.should_commit_relay_switch("https://r2.example", "https://r1.example"),
             None
         );
+        assert!(pen.should_attempt_primary_relay("https://r2.example"));
         // Once r1's RTT beats r2, switching back to primary r1 commits with PrimaryRecovered.
         for _ in 0..8 {
             pen.record_relay_dial_success("https://r1.example", Duration::from_millis(10));

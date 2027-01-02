@@ -17,8 +17,8 @@ pub struct PenCardConn {
     path: Option<PathWatch>,
     /// A direct candidate's verified hello, used when it is committed.
     candidate_hello: Option<PeerHello>,
-    /// For a primary-relay upgrade candidate, the relay URL being switched away from.
-    from_relay: Option<String>,
+    /// For a pre-approved primary-relay upgrade candidate: `(from_relay, to_relay, reason)`.
+    relay_switch: Option<(String, String, FailoverReason)>,
     /// True when closed for a planned replay (refill/opened) so Drop skips disconnect flash.
     replacing: bool,
 }
@@ -178,7 +178,7 @@ impl CardSource for PenCardSource {
                     path_task,
                     path: watch,
                     candidate_hello: None,
-                    from_relay: None,
+                    relay_switch: None,
                     replacing: false,
                 })
             }
@@ -275,7 +275,7 @@ impl CardSource for PenCardSource {
                 path_task: None,
                 path: Some(path),
                 candidate_hello: Some(hello),
-                from_relay: None,
+                relay_switch: None,
                 replacing: false,
             })
         }
@@ -363,9 +363,13 @@ impl CardSource for PenCardSource {
                         return None;
                     }
                 };
-            if let Some(links) = pen_links.upgrade() {
+            let reason = {
+                let links = pen_links.upgrade()?;
                 links.record_relay_dial_success(&new_relay, elapsed);
-            }
+                // Filter ineligible relay candidates BEFORE returning `Some` to the race so an
+                // unapproved verification probe cannot cancel an in-flight direct open.
+                links.should_commit_relay_switch(&current_relay, &new_relay)?
+            };
             Some(PenCardConn {
                 inner,
                 pen_links,
@@ -375,35 +379,26 @@ impl CardSource for PenCardSource {
                 path_task: None,
                 path: Some(path),
                 candidate_hello: Some(hello),
-                from_relay: Some(current_relay),
+                relay_switch: Some((current_relay, new_relay, reason)),
                 replacing: false,
             })
         }
     }
 
-    /// Commits a direct or primary-relay candidate: it becomes the link's connection under a new
-    /// generation (so the old one's drop reports nothing), preserves the actual selected path
-    /// through commit, records relay failover transitions when switching relays, and retires the
-    /// machine's pooled mux stream so the next request dials again.
+    /// Commits a direct or primary-relay candidate: retains the final link-generation fence,
+    /// preserves the actual selected path through commit, records relay failover transitions only
+    /// after commit succeeds, and retires the machine's pooled mux stream so the next request
+    /// dials again.
     fn commit_upgrade(&self, candidate: &mut PenCardConn) -> bool {
         let Some(links) = self.pen_links.upgrade() else {
             return false;
         };
         let path = candidate.path.as_ref().and_then(|p| p.borrow().clone());
-        let relay_switch = match (candidate.from_relay.as_deref(), path.as_ref()) {
-            (Some(from_relay), Some(PenPath::Relay(Some(to_relay)))) => {
-                let Some(reason) = links.should_commit_relay_switch(from_relay, to_relay) else {
-                    return false;
-                };
-                Some((from_relay.to_owned(), to_relay.clone(), reason))
-            }
-            _ => None,
-        };
         let Some(hello) = candidate.candidate_hello.take() else {
             return false;
         };
-        // The candidate's path was checked when it opened (direct, or the primary relay): it is recorded with the
-        // connection, in one step (P15-9).
+        // The candidate's path was checked when it opened (direct, or an approved primary relay):
+        // it is recorded with the connection, in one step (P15-9).
         let Some(conn_gen) = links.on_link_connected_on_path(
             &self.target.node_id,
             &self.device,
@@ -413,7 +408,7 @@ impl CardSource for PenCardSource {
         ) else {
             return false;
         };
-        if let Some((from_relay, to_relay, reason)) = relay_switch {
+        if let Some((from_relay, to_relay, reason)) = candidate.relay_switch.take() {
             links.record_relay_failover(&from_relay, Some(&to_relay), reason);
         }
         candidate.conn_gen = Some(conn_gen);
