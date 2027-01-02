@@ -1,5 +1,8 @@
 # GOAT 2 Part 2 lanes (bot runtime + every GOAT v1 provider)
 
+> Status 2027-01-02: landing follows [landing speed](../operations/landing-speed.md). The merge-lock and direct-push steps named
+> below no longer apply.
+
 Design source of truth (read first): PRD `part2`
 (source `prd-src/part2/*.md` in the design PRD).
 Pages: `index` (scope, done criteria), `providers` (every v1 provider from source, trait gaps), `bot` (what "bot works"

@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import type { HostSettings, MachineRef, ModelSelection, ProviderOptionSelection } from "@goat2/contracts-rs";
 import type { HostClient } from "./host/client.ts";
 import type { CommandBody } from "./host/wire.ts";
-import { modelSelectionsEqual } from "./providers/modelTraits.ts";
+import { modelSelectionsEqual } from "@goat2/client";
 import {
   DEFAULT_HOST_SETTINGS,
   DEFAULT_TEXT_GENERATION_MODEL_SELECTION,

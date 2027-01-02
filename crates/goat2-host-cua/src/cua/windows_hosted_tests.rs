@@ -223,3 +223,141 @@ fn a_package_id_finds_its_installed_apps() {
     assert_eq!(of("Two.Apps_8wekyb3d8bbwe").len(), 2);
     assert!(of("Missing.App_8wekyb3d8bbwe").is_empty());
 }
+
+#[test]
+fn minimized_frame_unblocks_only_bring_to_front_for_bound_window() {
+    let detached = window(None, 10);
+    let calculator = window(Some(CALCULATOR), 10);
+    let settings = window(Some(SETTINGS), 10);
+
+    // Minimized bound frame with detached CoreWindow permits bring_to_front only.
+    assert!(frame_call_allowed_for_tool(
+        "bring_to_front",
+        Some(CALCULATOR),
+        Some(&detached),
+        true
+    ));
+    // Non-minimized app: None frame remains strictly fail-closed even for bring_to_front.
+    assert!(!frame_call_allowed_for_tool(
+        "bring_to_front",
+        Some(CALCULATOR),
+        Some(&detached),
+        false
+    ));
+    // Non-bring_to_front tools stay fail-closed even when minimized.
+    for tool in [
+        "click",
+        "type_text",
+        "press_key",
+        "get_window_state",
+        "run_steps",
+    ] {
+        assert!(
+            !frame_call_allowed_for_tool(tool, Some(CALCULATOR), Some(&detached), true),
+            "{tool} must stay fail-closed on minimized app: None frame"
+        );
+    }
+    // Unbound frames and frames occupied by another app / excluded / unresolved stay fail-closed.
+    assert!(!frame_call_allowed_for_tool(
+        "bring_to_front",
+        None,
+        Some(&detached),
+        true
+    ));
+    for bad in [
+        Some(settings),
+        Some(WindowsRowIdentity::Excluded),
+        Some(WindowsRowIdentity::Unresolved),
+        Some(WindowsRowIdentity::StaleWindowOwner),
+        None,
+    ] {
+        assert!(
+            !frame_call_allowed_for_tool("bring_to_front", Some(CALCULATOR), bad.as_ref(), true),
+            "{bad:?} must stay fail-closed"
+        );
+    }
+    // Already attached matching frame and non-frame windows remain allowed.
+    assert!(frame_call_allowed_for_tool(
+        "bring_to_front",
+        Some(CALCULATOR),
+        Some(&calculator),
+        false
+    ));
+    assert!(frame_call_allowed_for_tool(
+        "bring_to_front",
+        None,
+        None,
+        true
+    ));
+}
+
+#[tokio::test]
+async fn restored_frame_reverification_accepts_reattached_app_and_revokes_takeover_or_timeout() {
+    let detached = window(None, 10);
+    let calculator = window(Some(CALCULATOR), 10);
+    let settings = window(Some(SETTINGS), 10);
+
+    // CoreWindow reattaches as Calculator on the third poll: accepted without revoking.
+    let mut seq = [detached.clone(), detached.clone(), calculator.clone()].into_iter();
+    let mut revoked = false;
+    let mut waits = 0usize;
+    let ok = verify_restored_frame_with(
+        CALCULATOR,
+        5,
+        || seq.next(),
+        || {
+            waits += 1;
+            async {}
+        },
+        || revoked = true,
+    )
+    .await;
+    assert!(ok);
+    assert!(!revoked);
+    assert_eq!(waits, 2);
+
+    // A different app occupies the frame after restore: revokes immediately without extra waits.
+    let mut seq = [detached.clone(), settings].into_iter();
+    let mut revoked = false;
+    let mut waits = 0usize;
+    let ok = verify_restored_frame_with(
+        CALCULATOR,
+        5,
+        || seq.next(),
+        || {
+            waits += 1;
+            async {}
+        },
+        || revoked = true,
+    )
+    .await;
+    assert!(!ok);
+    assert!(revoked);
+    assert_eq!(waits, 1);
+
+    // Identity never reattaches before budget expires: revokes and returns false.
+    let mut revoked = false;
+    let mut waits = 0usize;
+    let ok = verify_restored_frame_with(
+        CALCULATOR,
+        3,
+        || Some(detached.clone()),
+        || {
+            waits += 1;
+            async {}
+        },
+        || revoked = true,
+    )
+    .await;
+    assert!(!ok);
+    assert!(revoked);
+    assert_eq!(waits, 2);
+
+    // Grant revocation immediately clears FRAME_WINDOWS.
+    let test_pid = 9_999_001;
+    let test_hwnd = 9_999_002;
+    insert_frame_window_for_test(test_pid, test_hwnd, CALCULATOR);
+    assert!(bound_frame_window_key(test_pid, test_hwnd).is_some());
+    revoke_frame_window(test_pid, test_hwnd);
+    assert!(bound_frame_window_key(test_pid, test_hwnd).is_none());
+}

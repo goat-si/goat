@@ -105,7 +105,22 @@ export {
   supportsProviderFork,
   supportsProviderPlanMode,
   type ModelCapabilitySummary,
+  type ModelCapabilitySummaryInput,
+  type ModelEffortOption,
+  type ModelModality,
 } from "../providerManifest.ts";
+export {
+  findReasoningDescriptor,
+  isReasoningControl,
+  isReasoningSelect,
+  modelSelectionsEqual,
+  resolveEffortStepIndex,
+  selectableProviderOptionChoices,
+  withImplicitFastModeDefault,
+  type ModelSelectionLike,
+  type ProviderOptionSelectionLike,
+  type SelectProviderOptionDescriptor,
+} from "../runtime/modelTraits.ts";
 export { PullRequestRefreshesFeedController, type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
 export {
   normalizePullRequestCheckStatus,

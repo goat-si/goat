@@ -3,6 +3,24 @@ use super::*;
 use crate::screen::child::tab_call::classify_tab_press_key_clipboard_chord;
 use goat2_contracts::screen_relay::{ScreenTabDragPath, ScreenTabDragSteps, ScreenTabObserveQuery};
 
+/// The longest a key or a button stays down.
+const MAX_HOLD_MS: u32 = 10_000;
+
+/// How long the input stays down. `alone`: nothing else of the call rules a hold out.
+fn hold_ms(args: &Value, alone: bool) -> Result<Option<u32>, (Value, bool)> {
+    match parse_u32_opt(args.get("holdMs")) {
+        Ok(None) => Ok(None),
+        Ok(Some(ms)) if alone && (1..=MAX_HOLD_MS).contains(&ms) => Ok(Some(ms)),
+        _ => Err((
+            invalid_arg(
+                "holdMs must be a whole number from 1 to 10000, and goes with one press only; nothing was sent.",
+                "Leave out count and checked, and do not hold a copy, cut or paste key.",
+            ),
+            false,
+        )),
+    }
+}
+
 /// The request for one of the navigation, observe, input and wait methods on a resolved tab.
 /// `Err` carries the refusal reply when an argument is invalid (nothing was sent).
 #[allow(clippy::too_many_arguments)] // reason: the call arguments plus the call_impl locals the request sets
@@ -318,6 +336,7 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            let alone = count.is_none_or(|count| count == 1) && checked.is_none();
             ScreenTabRequest::Click {
                 tab_ref: tab_ref.clone(),
                 target,
@@ -326,6 +345,7 @@ pub(super) fn input_request(
                 modifiers,
                 checked,
                 timeout_ms,
+                hold_ms: hold_ms(args, alone)?,
             }
         }
         TabMethod::Hover => {
@@ -460,6 +480,7 @@ pub(super) fn input_request(
                 key,
                 modifiers,
                 target,
+                hold_ms: hold_ms(args, chord.is_none())?,
             }
         }
         TabMethod::Scroll => {

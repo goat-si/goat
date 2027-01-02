@@ -1,6 +1,7 @@
 # Agent attachments and artifacts over Pen 2
 
-Status: design (lane AT, 2026-12-07). Baseline `origin/goat2` 356f01d5f9.
+Status: shipped in four pull requests, 2026-12-07 to 2026-12-08 (lane AT, #4199 to #4316). "Problem" describes the
+baseline `origin/goat2` 356f01d5f9, before them.
 
 ## Problem
 

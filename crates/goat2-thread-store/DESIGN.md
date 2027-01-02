@@ -17,6 +17,7 @@ v1 rules this crate carries over are listed in `docs/PROVENANCE.md` (section goa
     goat.<first>-<last>.jsonl.zst  sealed history of a compacted log (zstd, lines first..last, no header)
     card.json                  CardFile {"v":1,"card","fold"}, temp file + rename
     blobs/<itemId>-<8hex>.txt  one externalized item field, or a host attachment (put_blob)
+    blobs/.pack-v1.gpk         item blobs of an idle thread, packed (src/store/cold.rs)
     goat.jsonl.torn-<n>        bytes cut by tail repair, kept for inspection
 ```
 
@@ -56,9 +57,9 @@ plus the active `goat.jsonl` while streaming any `.jsonl.zst` segments overlappi
 bounded per-line reader. Logs exceeding the bounds or currently compacting fail closed.
 For merge-back admission, `recovery_boundary` and checked append rescan small uncompacted logs
 under the slot lock; larger or compacted logs receive a bounded head check. This rescan is not on
-the normal append hot path. Checked boundary and append refuse on Windows because file identity
-cannot be verified there. These APIs do not establish that a prior host and its detached admission
-tasks have stopped. They must not authorize a retry or negative recovery decision until the host
+the normal append hot path. Checked boundary and append refuse when the log's file identity cannot
+be read (on Windows it is trusted only on a local NTFS or ReFS drive). These APIs do not
+establish that a prior host and its detached admission tasks have stopped. They must not authorize a retry or negative recovery decision until the host
 supplies that lifetime fence and connects it to durable receipt ownership.
 
 Validation on append: one active run at a time; `run.accepted` / `run.finished` only for the active
@@ -209,9 +210,9 @@ Append handles are bounded: at most `max_open_logs` (128) thread logs keep one o
 recently appended is closed, so file descriptors do not grow with the thread count (a 256 soft limit
 broke appends for a host with a few hundred threads). A thread whose handle was closed reopens it on
 its next append and first checks the file against what the store wrote: its length must equal what
-the store wrote and, on unix, it must be the same file as before: device and inode, plus the birth
-time (statx) and on Linux the inode generation (FS_IOC_GETVERSION) where the file system records
-them, because ext4 hands a freed inode number to the next file created, so a log deleted and written
+the store wrote and it must be the same file as before: on Windows the file id,
+on unix device and inode, plus the birth time (statx) and on Linux the inode generation
+(FS_IOC_GETVERSION) where the file system records them, because ext4 hands a freed inode number to the next file created, so a log deleted and written
 again with the same bytes can come back with the same device and inode. Where a file system records
 neither, only device and inode remain. Compaction's
 own swap resets that. A mismatch is the same "replaced outside the store" quarantine as above, with
@@ -311,7 +312,8 @@ outside the store also drops its subscribers; a resubscribe returns `CorruptLog`
 
 `goat.jsonl` only grows, so a long thread is compacted. Once the hot file holds more than
 `StoreOptions::compact_bytes` (64 MiB) of lines, the next checkpoint the store writes after `run.finished`
-is a cut: no run is active and the checkpoint carries the whole fold.
+is a cut: no run is active and the checkpoint carries the whole fold. The host's store runs the cut on a
+background worker (`src/store/compact_queue.rs`); a store without one compacts inline.
 A hot file is also cut once it holds more than 4 MiB of lines and more than half of them are checkpoint lines
 this process appended since it opened or last compacted it (P0-02.4, GOAT 1 #3865). Each checkpoint copies the
 whole card and fold and only the newest is current; with 256 native agents in the fold a copy is ~170 KB, so

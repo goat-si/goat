@@ -1,4 +1,6 @@
+// discipline-allow: test-bloat-ratio covers Sources/Features/Threads/ and Sources/Core/RPC/ capability projection and picker rendering (separate tree from Tests/)
 import Foundation
+import ImageIO
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
@@ -121,6 +123,117 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
         XCTAssertEqual(parsed[0].subtitle, "OpenRouter")
         XCTAssertTrue(parsed[0].isLegacy)
         XCTAssertTrue(parsed[0].isHidden)
+    }
+
+    func testCatalogParserProjectsCapabilitiesAndExactDescriptorEfforts() throws {
+        let store = LiveHostCatalogStore()
+        store.updateProviders(
+            from: [
+                "providers": [
+                    [
+                        "instanceId": "codex",
+                        "driver": "codex",
+                        "displayName": "Codex",
+                        "probe": [
+                            "installed": true,
+                            "status": "ready",
+                            "auth": ["status": "authenticated"],
+                            "models": [
+                                [
+                                    "slug": "model-rich",
+                                    "name": "Model Rich",
+                                    "capabilities": [
+                                        "contextWindowTokens": 1_048_576,
+                                        "maxOutputTokens": 65_536,
+                                        "inputModalities": ["image": true, "pdf": true],
+                                        "videoInput": ["maxBytes": 1024],
+                                        "audioInput": ["maxBytes": 1024],
+                                        "supportsWebSearch": true,
+                                        "supportsMultiAgent": true,
+                                        "retirementAt": "2027-06-01T00:00:00Z",
+                                        "upgradeTargetSlug": "model-v2",
+                                        "optionDescriptors": [
+                                            [
+                                                "id": "reasoningEffort",
+                                                "label": "Reasoning",
+                                                "type": "select",
+                                                "role": "reasoning",
+                                                "options": [
+                                                    ["id": "low", "label": "Low"],
+                                                    ["id": "medium", "label": "Medium", "isDefault": true],
+                                                    ["id": "ultrathink", "label": "Ultrathink"],
+                                                    ["id": "persistent", "label": "Persistent"],
+                                                ],
+                                                "promptInjectedValues": ["ultrathink"],
+                                            ],
+                                            [
+                                                "id": "fastMode",
+                                                "label": "Fast Mode",
+                                                "type": "boolean",
+                                                "currentValue": false,
+                                            ],
+                                        ],
+                                    ],
+                                ],
+                                [
+                                    "slug": "model-explicit-empty",
+                                    "name": "Model No Efforts",
+                                    "capabilities": [
+                                        "supportsReasoning": true,
+                                        "optionDescriptors": [],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+            environmentID: "mac-studio"
+        )
+        let env = try XCTUnwrap(store.liveModelsByEnvironment()["mac-studio"])
+        XCTAssertEqual(env.models.count, 2)
+        let rich = env.models[0]
+        XCTAssertEqual(rich.capabilities.contextLabel, "1M")
+        XCTAssertEqual(rich.capabilities.maxOutputLabel, "64K")
+        XCTAssertEqual(rich.capabilities.modalities, ["image", "video", "audio", "pdf"])
+        XCTAssertTrue(rich.capabilities.hasReasoning)
+        XCTAssertTrue(rich.capabilities.hasFast)
+        XCTAssertTrue(rich.capabilities.hasWebSearch)
+        XCTAssertTrue(rich.capabilities.hasMultiAgent)
+        XCTAssertTrue(rich.capabilities.isRetiring)
+        XCTAssertEqual(rich.capabilities.upgradeTargetSlug, "model-v2")
+        XCTAssertEqual(rich.capabilities.effortOptions.map(\.id), ["low", "medium"])
+        XCTAssertEqual(rich.capabilities.defaultEffortID, "medium")
+
+        let richTraits = try XCTUnwrap(env.traits[rich.selectionKey])
+        XCTAssertEqual(richTraits.effortLevels, [.low, .medium], "must derive exact efforts, not blanket allCases")
+        XCTAssertEqual(richTraits.defaultEffort, .medium)
+
+        let emptyModel = env.models[1]
+        let emptyTraits = try XCTUnwrap(env.traits[emptyModel.selectionKey])
+        XCTAssertEqual(emptyTraits.effortLevels, [], "explicit empty optionDescriptors must not fall back to allCases")
+        XCTAssertNil(emptyTraits.defaultEffort)
+
+        let pickerState = ComposerPickerState(
+            models: env.models,
+            config: ComposerConfiguration(modelID: rich.id, modelLabel: rich.displayName, providerInstanceID: "codex"),
+            traits: env.traits,
+            stage: .models
+        )
+        try assertRenders(
+            ComposerModelStageView(state: .constant(pickerState), onCollapse: nil, onClose: {})
+                .frame(width: 390, height: 640)
+                .background(ThreadRNFeedStyle.threadCanvas(for: .light).color),
+            palette: .light,
+            evidenceName: "ios-model-picker-capabilities-light"
+        )
+        try assertRenders(
+            ComposerModelStageView(state: .constant(pickerState), onCollapse: nil, onClose: {})
+                .frame(width: 390, height: 640)
+                .background(ThreadRNFeedStyle.threadCanvas(for: .dark).color),
+            palette: .dark,
+            evidenceName: "ios-model-picker-capabilities-dark"
+        )
     }
 
     func testPickerSessionReconcilePreservesFilterTogglesAndHiddenIDs() {
@@ -310,13 +423,21 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
     private func assertRenders<V: View>(
         _ view: V,
         palette: GoatColorPalette = .light,
+        evidenceName: String? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws {
         let content = view
             .environment(\.goatPalette, palette)
             .environment(\.colorScheme, ThreadRNFeedStyle.isDark(palette) ? .dark : .light)
-        XCTAssertNotNil(paritySnapshot(content, scale: 1), file: file, line: line)
+        let scale: CGFloat = evidenceName == nil ? 1 : 2
+        let image = try XCTUnwrap(paritySnapshot(content, scale: scale), file: file, line: line)
+        if let evidenceName, let dir = ProcessInfo.processInfo.environment["THREAD_FEED_EVIDENCE_DIR"] {
+            let url = URL(fileURLWithPath: dir).appendingPathComponent("headless-\(evidenceName).png")
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil), file: file, line: line)
+            CGImageDestinationAddImage(dest, image, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(dest), file: file, line: line)
+        }
     }
 }
 

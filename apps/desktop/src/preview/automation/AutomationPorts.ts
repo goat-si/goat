@@ -13,9 +13,9 @@ import { createInspectActions } from "./AutomationInspectActions.ts";
 import { agentProfileRefusal, createLeapfrogActions, rendererProfileId } from "./AutomationLeapfrogActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, endLeaseFocusEmulation, focusEmulationClaim, endKeptFocusEmulationOf, keepFocusEmulationOnlyFor } from "./AutomationFocusEmulation.ts";
-import { maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, receiptBehindDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { isRendererGone } from "../RendererCrashRecovery.ts";
-import { createHeldAgentInput, createHeldInputTracker, GuestInputRefusedError, mergeHeldInput, NOT_DISPATCHED, releaseHeldAgentInput, type HeldInputSnapshot, type InputFlight } from "./AutomationHeldInput.ts";
+import { createHeldAgentInput, createHeldInputTracker, GuestInputRefusedError, mergeHeldInput, NOT_DISPATCHED, waitWhileHeld, type InputFlight } from "./AutomationHeldInput.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -561,25 +561,8 @@ export function createAutomationPorts(deps: {
         // Tracks pressed inputs to release if the lease ends mid-gesture (takeover, stop, deadline).
         const held = createHeldAgentInput();
         let endedBy: AutomationRefusal["reason"] | null = null;
-        const releaseHeld = (snapshot: HeldInputSnapshot | null, outlived = false): Promise<void> | null => {
-          if (snapshot === null || endedBy === "tab_closed" || endedBy === "stale_generation") return null;
-          // Outlived press landed after a newer lease started: defer so we don't release the newer lease's button.
-          if (outlived && heldInput.hasLiveLease(ref.tabId)) {
-            heldInput.defer(ref.tabId, snapshot);
-            return null;
-          }
-          const direct = deps.tabs.dispatchDirectInput;
-          const fence = { stale: false };
-          // Route key releases through direct input because unfocused webviews drop root CDP key events.
-          const run = () =>
-            releaseHeldAgentInput(snapshot, async (method, params) =>
-              fence.stale ? {} : method === "Input.dispatchKeyEvent" && direct && (await direct(ref.tabId, method, params)) ? {} : fence.stale ? {} : session.send(method, params));
-          const inject = deps.tabs.withAgentInputInjection;
-          const sent = (inject ? inject(ref.tabId, run, { kind: "any" }).catch(() => run()) : run()).catch(() => undefined);
-          heldInput.trackRelease(ref.tabId, fence, sent);
-          return sent;
-        };
-        const noteHeld = (method: string, params: Record<string, unknown>, receipt: "dispatched" | "unknown", flight?: InputFlight) => {
+        const releaseHeld = heldInput.releaser(ref.tabId, deps.tabs, session, () => endedBy === "tab_closed" || endedBy === "stale_generation");
+        const noteHeld = (method: string, params: Record<string, unknown>, receipt: "dispatched" | "unknown" | "unsent", flight?: InputFlight) => {
           held.note(method, params, receipt);
           if (!leaseLive) releaseHeld(held.take(), flight?.outlived === true);
         };
@@ -688,7 +671,7 @@ export function createAutomationPorts(deps: {
               const runSend = () => raceCdpSendWithDialog(deps.tabs, ref.tabId, method, innerSend);
               const raw = inputOpts !== null && deps.tabs.withAgentInputInjection ? await deps.tabs.withAgentInputInjection(ref.tabId, runSend, inputOpts) : await runSend();
               const result = projectCdpResult(method, raw) ?? {};
-              noteHeld(method, cdpParams, "dispatched", inFlight.flight);
+              noteHeld(method, cdpParams, receiptBehindDialog(raw), inFlight.flight);
               return { result, receipt: threadLedger().settle(requestId as string, { kind: "dispatched", requestId: requestId as string, ref, at: now() }) };
             } catch (error) {
               if (error === NOT_DISPATCHED) {
@@ -725,6 +708,7 @@ export function createAutomationPorts(deps: {
               ...(inject ? { withPointerInjection: (fn: () => Promise<unknown>) => inject(ref.tabId, fn, { kind: "pointer" }) } : {}),
             });
           },
+          hold: (ms, requestId) => waitWhileHeld(ms, ref.tabId, deps.tabs, requestId, offs, () => leaseLive),
           end() { endLease(null); },
         };
         return lease;

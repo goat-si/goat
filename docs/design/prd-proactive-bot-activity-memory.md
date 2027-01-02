@@ -1,9 +1,10 @@
 # PRD: Proactive Bot Activity Memory & Morning/Contextual Briefings
 
+- **Current state (2027-01-02):** shipped in #5428 (2026-12-12) and amended in §3.8. The main bot's briefings are on by default since #7053 (2026-12-23), and the React Native app (`apps/mobile`) was removed.
 - **Status:** Locked (Cycle 1 Complete — Incorporates Independent A-Gate Round 1 & Round 2 P1 Resolutions)
 - **Baseline:** `origin/goat2` @ `ed016bc5e47`
 - **Work Class:** **C4** (crosses host/contracts/WS/Web/Mobile boundaries, adds persisted SQLite state, secret-backed passive Discord REST credentials, `SETTINGS_ACCESS` person-only settings, Pool failover checkpointing, and external channel draft-reply send path)
-- **Devlog:** [`docs/design/devlog/2026-12-12-proactive-bot-activity-memory.md`](./devlog/2026-12-12-proactive-bot-activity-memory.md)
+- **Devlog:** [`docs/design/devlog/2026-12-12-proactive-bot-activity-memory.md`](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-12-proactive-bot-activity-memory.md)
 - **Clean-Room Scope:** External competitor/reference product names and local corpus paths are strictly excluded from all GOAT 2 code, docs, devlogs, and PRs. First-party connector targets (`GitHub`, `Slack`, `Discord`) are named solely as GOAT 2's supported external integrations.
 
 ---
@@ -196,7 +197,7 @@ WAL mode, `synchronous = FULL`, `auto_vacuum = INCREMENTAL`, `foreign_keys = ON`
 ### 3.8 Amendment 2026-12-23: the main bot manages its channels
 
 This replaces what the sections above say about who can change the watched channels and which connections are read. Details,
-threat model and proofs are in [the channel management devlog](./devlog/2026-12-23-proactive-channel-management.md).
+threat model and proofs are in [the channel management devlog](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-23-proactive-channel-management.md).
 
 - **Who can change them (3.2).** `proactiveBot` stays person-only in `SETTINGS_ACCESS` and `environment.settings_update` still refuses it.
   One MCP tool, `bot.proactive_update`, writes to it for the person: only in the main bot's own chat, in a run made entirely of the

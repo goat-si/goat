@@ -1,5 +1,8 @@
 # GOAT 2 Part 3 lanes (browser, computer use, right panel, terminal, files, diff, PR)
 
+> Status 2027-01-02: landing follows [landing speed](../operations/landing-speed.md). The merge-lock and direct-push steps named
+> below no longer apply.
+
 Design source of truth (read first): PRD `part3`.
 Source pages in the design PRD: `prd-src/part3/*.md` (+ `browser.md`, `secrets.md`);
 pull the latest design PRD first. The full lane hand-off page is

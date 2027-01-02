@@ -436,6 +436,7 @@ async fn make_v0792_test_driver(
     version: &str,
     manifest_text: String,
     advertise_v0792_tools: bool,
+    extra_tools: Vec<Value>,
 ) -> (CuaDriver, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let ver = version.to_owned();
@@ -511,6 +512,7 @@ async fn make_v0792_test_driver(
                             }
                         }));
                     }
+                    tools.extend(extra_tools.iter().cloned());
                     json!({ "tools": tools })
                 }
                 "tools/call" => {
@@ -621,7 +623,7 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
 
     // 1) Older driver version fails closed before sending any tools/call.
     let (old_driver, old_calls, old_task) =
-        make_v0792_test_driver("0.73.1-goat.15", opt_in.clone(), true).await;
+        make_v0792_test_driver("0.73.1-goat.15", opt_in.clone(), true, vec![]).await;
     assert_eq!(
         old_driver.probe_capabilities().await,
         DriverCapabilities::default()
@@ -648,7 +650,7 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
     // 2) v0.79.2 driver with default production manifest stays fail-closed (not opted in).
     let default_manifest = capability_manifest(&[], None);
     let (default_driver, default_calls, default_task) =
-        make_v0792_test_driver("0.79.2-goat.1", default_manifest, true).await;
+        make_v0792_test_driver("0.79.2-goat.1", default_manifest, true, vec![]).await;
     assert!(default_driver.probe_capabilities().await.rich_paste);
     assert!(matches!(
         default_driver.clipboard_write_rich(&paste_req, None).await,
@@ -658,7 +660,7 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
     default_task.abort();
 
     // 3) v0.79.2 driver with opt-in manifest succeeds and enforces denylist + --read-only.
-    let (driver, calls, task) = make_v0792_test_driver("0.79.2-goat.1", opt_in, true).await;
+    let (driver, calls, task) = make_v0792_test_driver("0.79.2-goat.1", opt_in, true, vec![]).await;
     assert_eq!(
         driver
             .tool_supported(ClipboardWriteRichInput::TOOL_NAME)
@@ -755,5 +757,71 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
             .await
             .is_ok()
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn post_087_capabilities_and_dynamic_tool_set_negotiate_fail_closed() {
+    let add = |m: &mut HashMap<String, HashSet<String>>, t: &str, ks: &[&str]| {
+        m.insert(t.into(), ks.iter().map(|k| (*k).into()).collect());
+    };
+    let f = |c: DriverCapabilities| {
+        [
+            c.locked_input,
+            c.drag_path,
+            c.display_monitors,
+            c.smart_punctuation,
+            c.text_styles,
+        ]
+    };
+    let neg = |v, m: &HashMap<_, _>| f(DriverCapabilities::negotiate(v, m));
+    let (v, base) = ("0.88.0-goat.1", full_v0792_advertised_map());
+    assert_eq!(neg(v, &base), [false; 5]);
+    let mut all = base.clone();
+    for (t, ks) in [
+        ("click", &["x", "y", "locked_input"][..]),
+        ("drag", &["from_x", "from_y", "to_x", "to_y", "waypoints"]),
+        ("list_monitors", &["session"]),
+        ("type_text", &["text", "smart_punctuation"]),
+        ("get_window_state", &["pid", "include_text_styles"]),
+    ] {
+        add(&mut all, t, ks);
+    }
+    assert_eq!(neg("0.79.1-goat.9", &all), [false; 5]);
+    assert_eq!(neg(v, &all), [true; 5]);
+    let mut partial = base.clone();
+    add(&mut partial, "lock_input", &["session"]);
+    assert!(!neg(v, &partial)[0]);
+    add(&mut partial, "unlock_input", &["session"]);
+    assert!(neg(v, &partial)[0]);
+    // Excluded get_desktop_state never flips display_monitors; list_windows.monitor_id does.
+    let mut alt = base;
+    add(&mut alt, "drag_path", &["path"]);
+    add(&mut alt, "get_desktop_state", &["include_monitors"]);
+    add(&mut alt, "get_text_styles", &["pid"]);
+    assert_eq!(neg(v, &alt), [false, true, false, false, true]);
+    add(&mut alt, "list_windows", &["monitor_id"]);
+    assert!(neg(v, &alt)[2]);
+    let extra = [
+        ("move_cursor", &["x"][..]),
+        ("set_agent_cursor_enabled", &["enabled"]),
+        ("set_agent_cursor_badge", &["show_session_label"]),
+        ("drag", &["waypoints"]),
+        ("type_text", &["text", "smart_punctuation"]),
+        ("list_monitors", &[]),
+    ]
+    .into_iter()
+    .map(|(n, ks)| {
+        let p: Map<String, Value> = ks.iter().map(|k| ((*k).into(), json!({}))).collect();
+        json!({"name": n, "inputSchema": {"type": "object", "properties": p}})
+    })
+    .collect();
+    let m = capability_manifest(&[], None);
+    let (drv, _, task) = make_v0792_test_driver(v, m, false, extra).await;
+    assert_eq!(drv.tool_set(), super::manifest::ToolSet::Merged);
+    assert_eq!(drv.probe_tool_set().await, super::manifest::ToolSet::Split);
+    assert_eq!(drv.tool_set(), super::manifest::ToolSet::Split);
+    let got = f(drv.probe_capabilities().await);
+    assert_eq!(got, [false, true, true, true, false]);
     task.abort();
 }

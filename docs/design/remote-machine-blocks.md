@@ -1,5 +1,7 @@
 # Remote machine blocks: audit and plan (lane goat2_remote_provider_flows)
 
+> Status 2027-01-02: section A and every page of section B shipped. In section C, adding a project, the Device tab, skills and project scripts reach the owning machine; file search in a new chat on another machine and opening a changed file in an editor from the Git controls are still refused. Section D is mostly open: owner phones create, edit and delete routines, while provider setup, secrets, memory upkeep and GitHub App sign-in stay `LocalUiOnly` (`crates/goat2-host-ws/src/ws/phone_policy.rs`). Lines and names in the "site" columns are those of the audit; `packages/v1` and the React Native app (`apps/mobile`) are gone.
+
 Audited at `3ef21db4c1` (origin/goat2). Owner rule (2026-12-07): every action a window refuses or hides because its target is another machine in the Pen 2 mesh is ALLOWED over Pen 2 by default, under the same trust as starting a thread on that machine (`PeerCapability::ControlThreads`), with the owning machine running the action and no token crossing. A block stays only when it is technically impossible, with the reason and what would make it possible. "Safer to keep local" or "not built yet" is not a reason.
 
 Delivery: **PR 1** (this branch) lifts every Settings > Providers block (section A) and adds in-app install, update and repair with each provider's official installer. Later stacked PRs lift section B page by page (Skills & MCP, Computer use, Projects & Git, Memory & Storage, Bots & Channels, Security & System, Fleet), then C and D. Each row says which PR takes it.
@@ -22,9 +24,9 @@ Before PR 1 one allowlist refused all of these for every driver (Codex, Claude, 
 | same | Install, repair (Reinstall), update | allowlist; and no driver could install at all (below) | ALLOW | routing landed in #4334; this PR adds the in-app installers, Update CLI, and goes straight on to sign-in after an install |
 | same | Cancel an install | same | ALLOW | routing landed in #4334; the owner kills the installer's process group |
 | same | ACP registry search, prepare, URL-sign-in consent | same | ALLOW | routed |
-| `crates/goat2-engine-api/src/lib.rs:1387` | Install on any machine, this one included | every production `EngineFactory` keeps `can_install: false` and `install_start` unsupported; only the fake engine installs | ALLOW | `crates/goat2-host-engines/src/providers/install_recipes.rs`: recipes for every built-in driver (codex, claudeAgent, opencode, antigravity, grok, pi, omo, muse, fx; POSIX); `setup.canInstall` true for them |
+| `crates/goat2-engine-api/src/lib.rs:1387` | Install on any machine, this one included | every production `EngineFactory` keeps `can_install: false` and `install_start` unsupported; only the fake engine installs | ALLOW | `crates/goat2-host-engines/src/providers/install_recipes.rs`: recipes for every built-in driver (codex, claudeAgent, opencode, antigravity, grok, pi, omo, muse, fx), and `install_recipes_windows.rs` for all of them but fx; `setup.canInstall` true for them |
 | `apps/web/src/providers/ProviderDetail.tsx` Details | Update CLI | `server.updateProvider` unserved | ALLOW where the machine can install | Update CLI runs the installer (latest release); the disabled button stays only where nothing can install |
-| `hostProviderPort.ts:42` | Remove CLI, uninstall registry binary, `providerAuth.complete` | no host command, locally or remotely | KEEP for now: no host command exists to route | building the local commands first; then they ride `UiProviderFlow` unchanged |
+| `hostProviderPort.ts:42` | Remove CLI, uninstall registry binary, `providerAuth.complete` | no host command, locally or remotely | DONE after PR 1 | `provider_install_remove`, `uninstall_acp_registry_managed_binary` and `provider_auth_complete` exist and take `machine` |
 
 Provider by provider (sign-in on another machine, and install):
 
@@ -33,13 +35,13 @@ Provider by provider (sign-in on another machine, and install):
 | Codex | device code (`crates/goat2-engine-codex/src/auth.rs:45`, `:696`) and API key work as they are; "Sign in with ChatGPT" (`:42`) needs Codex's local login server on the owner, so the owner runs the device-code method instead | npm `@openai/codex@latest` into npm's prefix when this user can write it, else `~/.local`; needs Node.js with npm, else says so |
 | Claude Code | terminal relay: `claude auth login` output and the person's pasted code (`crates/goat2-engine-claude/src/auth.rs:1-13`) | official native installer `curl -fsSL https://claude.ai/install.sh \| bash` (no Node.js) |
 | Grok | API key, or the CLI's link and code (`crates/goat2-engine-acp/src/agents/grok_sign_in.rs:69-90`) | npm `@xai-official/grok` (GOAT 1 recipe) |
-| Antigravity | `agy` code login: Google link, then paste the code (`crates/goat2-engine-acp/src/agents/antigravity_sign_in.rs:41`) | KEEP manual: no documented non-interactive installer for the `agy` CLI; possible once Google publishes one or GOAT pins the manifest build it already reads for updates (`crates/goat2-host-service/src/service/fleet_latest.rs`) |
+| Antigravity | `agy` code login: Google link, then paste the code (`crates/goat2-engine-acp/src/agents/antigravity_sign_in.rs:41`) | official `curl -fsSL https://antigravity.google/cli/install.sh \| bash` |
 | OpenCode | its own provider logins run inside OpenCode | official `curl -fsSL https://opencode.ai/install \| bash`, linked into `~/.local/bin` |
-| Pi, OmO | their own `/login` inside the CLI | npm `@mariozechner/pi-coding-agent` (the package GOAT 2's fleet updater updates), npm `omo-ai` (GOAT 1 recipe) |
-| Muse, fx | no sign-in in GOAT (`setup.canAuthenticate` false) | KEEP manual: no published installer found; possible once the vendor publishes one |
+| Pi, OmO | their own `/login` inside the CLI | npm `@earendil-works/pi-coding-agent`; OmO's official `curl -fsSL https://get.omo.dev/install.sh \| bash` |
+| Muse, fx | no sign-in in GOAT (`setup.canAuthenticate` false) | official `https://dev.meta.ai/install.sh` and `https://fx.sh/setup.sh` |
 | custom ACP | the agent's own methods (`crates/goat2-engine-acp/src/sign_in.rs`): device code, terminal and credentials work; a browser URL with consent opens at home | `prepare_acp_registry_agent` routed |
 
-Windows owners: no install recipe yet (the vendor scripts above are POSIX); sign-in and the registry work.
+Windows owners: native recipes for every driver but fx, which has no Windows release (`crates/goat2-host-engines/src/providers/install_recipes_windows.rs`).
 
 ## B. Other Settings (PR 2 onward, stacked on PR 1)
 
@@ -57,7 +59,7 @@ Order: PR 2 Skills & MCP and Source Control (GitHub App sign-in rides the same p
 | `apps/web/src/fleet/RemoteMcpConnectBand.tsx:424` | Fleet > Routing: Remote MCP Connect of another machine; the band itself locks changes from a hosted browser session | The band only reached this host's local `/api/fleet/remote-mcp/*` routes | DONE for mesh machines (Fleet PR, `ui_remote_settings.fleet_routing/1`, host status `remoteFleetRouting`): the Routing tab picks a machine; `fleet_routing` with `machine` runs status, settings, client tokens and revoke on the owner (`ManageSettings` plus `ControlThreads`), a new token goes back once and is never kept in the request-key store. KEEP the hosted-browser-session lock (a browser reaching the host from outside the mesh, a different boundary). The Tailscale and CLI proxy toggles follow the same machine choice (routing logic moved into `goat2-host-kit`; `runtimeStatus` and `routingSettings` requests). |
 | `apps/web/src/settings/settingsScope.tsx:198` | Scoped settings on older connected host | Capability absent | KEEP for old host until it advertises compatible remote settings; update both hosts, do not execute locally as fallback. |
 | `apps/web/src/SkillsMcpSettingsScreen.tsx:269` | Skills & MCP: external server and secret configuration | Remote scope replaced controls with a notice; #4369 then allowed on/off, dropped keys and removal only | DONE: #4369 (`ui_remote_settings.skills_mcp/1`) plus the MCP add/edit PR (`ui_remote_settings.mcp_edit/1`, host status `remoteMcpEdit`): `upsert_mcp_server` with `machine` runs on the owner; typed secret values cross once and are stored only there; replies show them as set or not set. |
-| `apps/web/src/SkillsMcpSettingsScreen.tsx:728` | Skills & MCP: global skills controls | Remote scope replaces controls with notice | ALLOW: target-scope skill reads and writes, including `RemoveGlobalSkill`, and add peer operations. |
+| `apps/web/src/SkillsMcpSettingsScreen.tsx:728` | Skills & MCP: global skills controls | Remote scope replaces controls with notice | DONE for removal: `RemoveGlobalSkill` with `machine` runs on the owner (`crates/goat2-host-ws/src/ws_remote/remote_settings.rs`). |
 
 ## C. Threads, composer, files, forge and new thread (after B)
 
@@ -108,8 +110,8 @@ GOAT 1 installed and signed in CLIs on other machines through provider host sync
 * `apps/server/src/provider/ProviderHostSync.ts:384`, `:810-843` run a sync on a remote host and cancel it there.
 * `apps/server/src/provider/AntigravityAuth.ts:315` asks a remote person to paste the redirect URL; `apps/server/src/provider/CodexChatGptAuth.ts:430-504` had a client callback mode for Codex's loopback.
 
-GOAT 2 differs in one place: for Claude Code, Cursor and OpenCode it runs the vendor's documented installer script (owner: "use each provider's official installer path"), where GOAT 1 refused to pipe vendor scripts and used npm or a pinned artifact.
+GOAT 2 differs in one place: for Claude Code, OpenCode, Antigravity, OmO, Muse and fx it runs the vendor's documented installer script (owner: "use each provider's official installer path"), where GOAT 1 refused to pipe vendor scripts and used npm or a pinned artifact.
 
 ## Verification (PR 1)
 
-Commands and results are in `docs/design/devlog/2026-12-07-remote-provider-flows.md`. Rows in B, C and D are grouped and come from reading the code at `3ef21db4c1`; each later PR re-reads its rows before it builds.
+Commands and results are in the retired devlog: `git show 1ad71be510c:docs/design/devlog/2026-12-07-remote-provider-flows.md`. Rows in B, C and D are grouped and come from reading the code at `3ef21db4c1`; each later PR re-reads its rows before it builds.

@@ -23,7 +23,7 @@ conpty and Electron's own DLLs keep their upstream form.
 
 | File | Where it ships | SignPath artifact configuration |
 |---|---|---|
-| `goat2-host.exe`, `goat2.exe`, `goat2-acp-mcp-bridge.exe`, `goat2-screen-cell.exe`, `goat2-pen.exe`, `goat2-pen-rust.exe` | server zip `goat2-host-windows-<arch>.zip` and the desktop install (`resources/bin/`) | `windows-binaries` |
+| `goat2-host.exe`, `goat2.exe`, `goat2-acp-mcp-bridge.exe`, `goat2-screen-cell.exe`, `aside-acp.exe`, `goat2-pen.exe`, `goat2-pen-rust.exe` | server zip `goat2-host-windows-<arch>.zip` and the desktop install (`resources/bin/`) | `windows-binaries` |
 | `GOAT 2.exe` / `GOAT 2 (Nightly).exe` (the fused Electron host) | inside the NSIS installer | `windows-desktop-exe` |
 | `GOAT-2-<channel>-<version>-<sha12>-win-<arch>-setup.exe` | release asset | `windows-installer` |
 
@@ -31,11 +31,12 @@ The server zip also holds `node/node.exe`, a copy of the signed `goat2-screen-ce
 entry of its own (`legacyNodeEntries` in `scripts/release/server-archive-layout.ts` says why it is there).
 
 The binary list comes from `firstPartyWindowsBinaries()` in `scripts/release/windows-signing.ts`, which reads
-`GOAT2_CLI_BINARIES` and the Pen 2 binary from `scripts/release/release-types.ts`. When a binary is added there,
+`GOAT2_CLI_BINARIES`, `aside-acp` and the two names of the Pen 2 binary from `scripts/release/release-types.ts`. When a binary is added there,
 add it to the `windows-binaries` configuration too; until then SignPath returns it unsigned, the swap refuses the
 whole set, and the leg ships all of them unsigned with a warning (an enforced leg, a dry run or a release with
 `GOAT2_SIGNPATH_REQUIRED` on, fails). `goat2-pen-rust.exe` (the Rust Pen 2 node, Phase 4a-2) joined the list on
-2026-12-19: the owner adds its `<include>` line below to the live configuration before the first run with SignPath on.
+2026-12-19, and `aside-acp.exe` later: the owner adds a missing `<include>` line below to the live configuration before the next
+run with SignPath on.
 
 
 ## Why the Windows files are built in a run of their own
@@ -65,9 +66,9 @@ GitHub-hosted runner, and `scripts/release/signpath-workflows.test.ts` fails if 
    them natively on the Windows runners instead), and `desktop_windows` packages, signs, verifies and smoke-tests each leg
    on `windows-2025` / `windows-11-arm`, with the same step text as `desktop_other` for every shared step. Two parallel
    jobs build each target. `Cross-build host <key> (host)` builds `goat2-host.exe` and `Cross-build host <key> (aux)` builds
-   `goat2.exe`, `goat2-acp-mcp-bridge.exe` and `goat2-screen-cell.exe` with the same dependency features. Each job checks its
+   `goat2.exe`, `goat2-acp-mcp-bridge.exe`, `aside-acp.exe` and `goat2-screen-cell.exe` with the same dependency features. Each job checks its
    own binaries for build-runner paths and the static CRT, and the host job also checks the `goat2-host.exe` manifest. The
-   leg waits for both jobs, unpacks both artifacts and checks that all four binaries are there before it signs them.
+   leg waits for both jobs, unpacks both artifacts and checks that all of their binaries are there before it signs them.
    While the legs build natively, job `pen_windows` builds `goat2-pen-rust.exe` beside them
    ([The Rust Pen job](#the-rust-pen-job)).
 5. Each leg writes `<key>-handoff.json` with the SHA-256 and size of every file it hands over, bound to the commit, tag,
@@ -115,7 +116,7 @@ Each cross-build job uploads its cargo `--timings` report as `<key>-<part>-cargo
 
 With `GOAT2_WINDOWS_HOSTED_XBUILD` `off`, `goat2-pen-rust.exe` is built by `Build Rust Pen <key>` (job `pen_windows`) on the
 leg's own kind of runner, while the leg builds the host. Built in the leg it came after the host and added 22 to 37 minutes
-to the longest job of a release ([measurements](../design/devlog/2026-12-27-ci-speed-research.md)).
+to the longest job of a release ([measurements](https://github.com/goat-si/goat/blob/1ad71be510c6b7b8072777bd2a71d084daf40bd5/docs/design/devlog/2026-12-27-ci-speed-research.md)).
 
 - **Same build.** Commit, toolchain, path remapping, static CRT, LTO choice and `scripts/release/build-pen-rust.sh` arguments
   are those of the leg's serial step. It uses no cache on any channel, so stable starts cold.
@@ -175,7 +176,7 @@ variables tune the run:
 | `GOAT2_SIGNPATH_ENABLED` | variable | `on` to build Windows in the GitHub-hosted run and sign; anything else (or unset) keeps signing off |
 | `SIGNPATH_API_TOKEN` | secret | API token of the SignPath CI user (submitter role on the project) |
 | `SIGNPATH_ORGANIZATION_ID` | variable | SignPath organization ID (a GUID) |
-| `SIGNPATH_PROJECT_SLUG` | variable | `goat2` |
+| `SIGNPATH_PROJECT_SLUG` | variable | the slug of the SignPath project |
 | `SIGNPATH_SIGNING_POLICY_SLUG` | variable | `test-signing` during onboarding, `release-signing` once the certificate is issued |
 | `GOAT2_SIGNPATH_REQUIRED` | variable | `on` to fail a published release that is not fully signed (6/6); unset ships unsigned parts with a warning |
 | `GOAT2_WINDOWS_HOSTED_XBUILD` | variable | `off` to build the Windows host binaries natively on the Windows runners instead of cross-building them on `ubuntu-24.04` |
@@ -194,15 +195,14 @@ Malformed means an organization ID that is not a GUID or a slug outside `[a-z0-9
 output and the SignPath API, so the plan refuses them instead of passing them through. Dry runs never reach the
 `publish` job, so test-signed files exist only as short-lived workflow artifacts.
 
-A release dispatched on `goat2` (Actions > GOAT 2 Release > Run workflow) with signing on works only for the commit at the
-tip of `goat2`: the Windows run must start on the release commit itself. For an older commit, push a
-`goat2-dryrun-v<version>` (or `goat2-v<version>`) tag at it; `windows_signpath` says so when it refuses. A release
+A release dispatched on the branch `goat2` stops at `desktop_mac`, with signing on or off: the release environments admit
+only `goat2-v*` and `goat2-dryrun-v*` tags. Push a `goat2-dryrun-v<version>` (or `goat2-v<version>`) tag at the commit instead. A release
 dispatched on its own tag works wherever `goat2` is, but only on exactly that tag: `goat2-v<version>` with `publish=true`,
 `goat2-dryrun-v<version>` without. Such a run uses the workflows and scripts of the tag's commit, so a commit older than
 this rule still refuses.
 
-Timeouts: the Windows run's legs get 180 minutes (three SignPath requests capped at 15 minutes each, 840 s of waiting,
-the second `makensis`, about 9 minutes for Stable's solid lzma, and up to 90 minutes of waiting for the hosted
+Timeouts: the Windows run's legs get 210 minutes (three SignPath requests capped at 15 minutes each, 840 s of waiting,
+the second `makensis`, about 9 minutes for Stable's solid lzma, and up to 120 minutes of waiting for the hosted
 cross-build); `windows_signpath` waits up to 300 minutes inside its 330.
 
 ## SignPath project setup
@@ -212,10 +212,7 @@ cross-build); `windows_signpath` waits up to 300 minutes inside its 330.
    `goat2`). Foundation requires a code signing policy page and the attribution "Free code signing provided by
    SignPath.io, certificate by SignPath Foundation" on the download page, naming the committers, reviewers and approvers.
    That page is [`docs/security/code-signing.md`](../security/code-signing.md), linked from the root `README.md`.
-2. **Create the project** `goat2` with the GitHub repository as its source, and link the trusted build system
-   **GitHub.com** (SignPath's GitHub Actions connector). Foundation signs only artifacts the connector can trace to a
-   GitHub-hosted run of this repository; both Windows legs run on GitHub-hosted runners (`windows-2025`,
-2. **Create the project** `goat2` with the GitHub repository as its source, and link the trusted build system
+2. **Create the project** with the GitHub repository as its source, and link the trusted build system
    **GitHub.com** (SignPath's GitHub Actions connector). Foundation signs only artifacts the connector can trace to a run
    of this repository whose every job ran on a GitHub-hosted runner: the requests come from
    `.github/workflows/goat2-windows-release.yml` runs, never from `goat2-release.yml`.
@@ -237,6 +234,7 @@ cross-build); `windows_signpath` waits up to 300 minutes inside its 330.
       <include path="goat2.exe" />
       <include path="goat2-acp-mcp-bridge.exe" />
       <include path="goat2-screen-cell.exe" />
+      <include path="aside-acp.exe" />
       <include path="goat2-pen.exe" />
       <include path="goat2-pen-rust.exe" />
       <for-each>
@@ -284,8 +282,7 @@ the unsigned app exe, and the binaries and the installer are still signed.
 
 ## Testing without publishing
 
-With `SIGNPATH_SIGNING_POLICY_SLUG=test-signing` and signing on, push a `goat2-dryrun-v<version>` tag (or dispatch
-**GOAT 2 Release** on `goat2` with publish off, for `goat2`'s tip). The release run's `windows_signpath` job links the
+With `SIGNPATH_SIGNING_POLICY_SLUG=test-signing` and signing on, push a `goat2-dryrun-v<version>` tag. The release run's `windows_signpath` job links the
 **GOAT 2 Windows release** run it dispatched in its summary. Both Windows legs there send their three requests with
 the test certificate, verify the signatures with test trust (the self-signed test root is untrusted on the runner, so
 a hash-valid signature with status `UnknownError` or `NotTrusted` passes, `HashMismatch` never does), install and smoke-test the
