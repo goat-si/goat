@@ -300,10 +300,61 @@ async fn cli_teleport_polls_checking_to_moved_resolves_local_node_and_delivers_c
     );
 }
 
+fn write_host_move(
+    data_dir: &Path,
+    thread_id: &str,
+    request_id: &str,
+    phase: &str,
+    new_id: Option<&str>,
+) {
+    let path = TeleportLedger::open(data_dir).host_offload_move_path(thread_id);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    let mut obj = json!({
+        "id": "mv-1", "requests": [request_id], "threadId": thread_id,
+        "target": { "nodeId": "node-b", "name": "B" }, "phase": phase
+    });
+    if let Some(id) = new_id {
+        obj["newThreadId"] = json!(id);
+    }
+    std::fs::write(path, obj.to_string()).expect("write move.json");
+}
+
 #[tokio::test]
-async fn cli_teleport_reconcile_absent_refuses_if_host_moved_and_resumes_or_abandons_safely() {
+async fn cli_teleport_reconcile_absent_never_starts_move_refuses_if_moved_and_resumes_safely() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    // 1. Drop after dispatch -> UnknownOutcomeReconciliationRequired.
+    // 1. CLI drops before host ever records move.json -> --reconcile-absent sends ZERO frames and clears guard!
+    let (mut c_never, _) =
+        mock_host(vec![empty_queue("thr-never"), ServerReply::DropConnection]).await;
+    execute_teleport_with_client(
+        tmp.path(),
+        &mut c_never,
+        "thr-never",
+        "node-b",
+        Some("node-a"),
+        None,
+        30,
+        true,
+        1_700_000_000_001,
+        Duration::ZERO,
+    )
+    .await
+    .expect("unknown");
+    let (mut c_absent_ok, absent_frames) = mock_host(vec![]).await;
+    let cleared = execute_reconcile_absent_with_client(
+        tmp.path(),
+        &mut c_absent_ok,
+        "thr-never",
+        "host never recorded move",
+        1_700_000_000_002,
+    )
+    .await
+    .expect("clears when move.json absent");
+    assert_eq!(cleared["hostMoveAbandoned"], false);
+    assert!(absent_frames.await.expect("frames").is_empty());
+    assert!(preflight_teleport_local(tmp.path(), "thr-never", true, None).is_ok());
+
+    // 2. Drop after dispatch; host later saves Moved in move.json -> --reconcile-absent sends ZERO frames,
+    //    refuses with split_brain_guard_active, promotes to Completed, and --resume delivers --continue-with!
     let (mut client, served) = mock_host(vec![
         empty_queue("thr-drop"),
         offload_reply("thr-drop", "checking", None, None),
@@ -331,20 +382,23 @@ async fn cli_teleport_reconcile_absent_refuses_if_host_moved_and_resumes_or_aban
                 && record.source_archived
                 && record.auto_resume_prohibited
     ));
-    assert!(served.await.expect("server")[1].get("abandon").is_none());
+    let dispatch_id = served.await.expect("server")[1]["clientRequestId"]
+        .as_str()
+        .expect("req id")
+        .to_owned();
     assert_eq!(
         execute_status(tmp.path(), "thr-drop", true).exit_code,
         EXIT_NEEDS_APPROVAL
     );
 
-    // 2. If host actually finished with Moved, --reconcile-absent MUST refuse and promote to Completed!
-    let (mut c_moved, _) = mock_host(vec![offload_reply(
+    write_host_move(
+        tmp.path(),
         "thr-drop",
+        &dispatch_id,
         "moved",
         Some("thr-dst-live"),
-        None,
-    )])
-    .await;
+    );
+    let (mut c_moved, moved_frames) = mock_host(vec![]).await;
     let refused_absent = execute_reconcile_absent_with_client(
         tmp.path(),
         &mut c_moved,
@@ -353,10 +407,11 @@ async fn cli_teleport_reconcile_absent_refuses_if_host_moved_and_resumes_or_aban
         1_700_000_000_015,
     )
     .await
-    .expect_err("reconcile-absent must refuse when host reports Moved");
+    .expect_err("reconcile-absent must refuse when host move.json is Moved");
     assert!(
         matches!(refused_absent, CliOutcome::Error { ref code, .. } if code == "split_brain_guard_active")
     );
+    assert!(moved_frames.await.expect("zero frames").is_empty());
     let saved_moved = TeleportLedger::open(tmp.path())
         .load("thr-drop")
         .expect("load")
@@ -366,10 +421,43 @@ async fn cli_teleport_reconcile_absent_refuses_if_host_moved_and_resumes_or_aban
         saved_moved.destination_thread_id.as_deref(),
         Some("thr-dst-live")
     );
-    assert!(saved_moved.auto_resume_prohibited);
+    assert!(saved_moved.has_pending_continue_with());
 
-    // 3. Another unknown move: host reports open Starting -> --reconcile-absent sends abandon=true first.
-    let (mut c_drop2, _) = mock_host(vec![
+    // --resume on Completed with undelivered --continue-with resends ONLY SendInput.
+    let (mut c_note, note_frames) = mock_host(vec![ServerReply::Command(
+        json!({ "type": "command_result", "ok": true, "value": { "threadId": "thr-dst-live" } }),
+    )])
+    .await;
+    let delivered = execute_resume_with_client(
+        tmp.path(),
+        &mut c_note,
+        "thr-drop",
+        30,
+        1_700_000_000_018,
+        Duration::ZERO,
+    )
+    .await
+    .expect("resume delivers pending continue-with");
+    assert!(matches!(
+        delivered,
+        TeleportCliResult::Completed {
+            continue_with_delivered: true,
+            ..
+        }
+    ));
+    let nframes = note_frames.await.expect("note frames");
+    assert_eq!(nframes.len(), 1);
+    assert_eq!(nframes[0]["type"], "send_input");
+    assert!(
+        !TeleportLedger::open(tmp.path())
+            .load("thr-drop")
+            .expect("load")
+            .expect("saved")
+            .has_pending_continue_with()
+    );
+
+    // 3. Open Starting move on disk -> --reconcile-absent sends ONLY abandon=true (never abandon=None).
+    let (mut c_drop2, drop2_frames) = mock_host(vec![
         empty_queue("thr-drop-2"),
         offload_reply(
             "thr-drop-2",
@@ -397,12 +485,14 @@ async fn cli_teleport_reconcile_absent_refuses_if_host_moved_and_resumes_or_aban
         res2,
         TeleportCliResult::ReconciliationRequired { .. }
     ));
+    let drop2_req = drop2_frames.await.expect("frames")[1]["clientRequestId"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    write_host_move(tmp.path(), "thr-drop-2", &drop2_req, "starting", None);
 
-    let (mut c_ab, ab_frames) = mock_host(vec![
-        offload_reply("thr-drop-2", "starting", None, Some("still unknown")),
-        offload_reply("thr-drop-2", "abandoned", None, None),
-    ])
-    .await;
+    let (mut c_ab, ab_frames) =
+        mock_host(vec![offload_reply("thr-drop-2", "abandoned", None, None)]).await;
     let rec = execute_reconcile_absent_with_client(
         tmp.path(),
         &mut c_ab,
@@ -414,9 +504,8 @@ async fn cli_teleport_reconcile_absent_refuses_if_host_moved_and_resumes_or_aban
     .expect("reconcile absent succeeds after host abandon");
     assert_eq!(rec["hostMoveAbandoned"], true);
     let sent = ab_frames.await.expect("abandon frames");
-    assert_eq!(sent.len(), 2);
-    assert!(sent[0].get("abandon").is_none());
-    assert_eq!(sent[1]["abandon"], true);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["abandon"], true);
     assert!(preflight_teleport_local(tmp.path(), "thr-drop-2", true, None).is_ok());
 
     // 4. --resume polls with saved dispatchRequestId and delivers saved --continue-with on Moved.

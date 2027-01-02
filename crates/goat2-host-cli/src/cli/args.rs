@@ -179,7 +179,7 @@ Commands:
   wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread delete-finished <thread_id> [--include-unsaved] [--yes]    (lists the finished threads below it, deletes them with --yes)
-  thread teleport <thread_id> (--to <node_id> [--source <node_id>] [--continue-with <note>] [--grace-secs <secs>] [--confirm] | --resume [--grace-secs <secs>] | --status | --reconcile-confirmed <dest_id> | --reconcile-absent <note> | --reopen <note>)
+  thread teleport <thread_id> (--to <node_id> [--source <node_id>] [--continue-with <note>] [--grace-secs <secs>] [--confirm] | --resume [--grace-secs <secs>] | --status | --reconcile-confirmed <dest_id> | --reconcile-absent <note> | --reopen <note>)    (--grace-secs sets the per-phase CLI poll window; host stop timeout is 60s)
   thread move <thread_id> (--project <project_id> | --clear-project) [--machine <node_id>]
   board status <board_id> [--machine <node_id_or_name>]
   board watch <board_id> [--machine <node_id_or_name>] [--after-seq <n>] [--timeout <secs>]

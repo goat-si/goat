@@ -56,25 +56,46 @@ pub(crate) fn guard_mcp_write_in_dir(
         | "queue.promote_to_steer"
         | "worktree.handoff"
         | "worktree.restore" => true,
-        // Archiving a guarded source thread remains allowed; unarchiving, project moves, and
-        // other mutations on a split-brain-guarded source thread are refused fail-closed.
-        "thread.organize" => !matches!(args.get("action").and_then(Value::as_str), Some("archive")),
+        // Only block reopening or structural/project-moving organize actions; allow archiving
+        // and harmless inbox triage (settle, snooze, pin, mark_unread).
+        "thread.organize" => matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("unarchive" | "reparent" | "unparent" | "detach" | "set_project")
+        ),
         _ => false,
     };
     if !guards_path {
         return None;
     }
     let data_dir = data_dir?;
-    let target_thread = args
+    let ledger = TeleportLedger::open(data_dir);
+    let mut targets: Vec<&str> = Vec::with_capacity(2);
+    if path == "thread.merge_back" {
+        for key in ["sourceThreadId", "targetThreadId", "threadId"] {
+            if let Some(id) = args
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                targets.push(id);
+            }
+        }
+    } else if let Some(id) = args
         .get("threadId")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| caller.thread_id.as_str());
-    let ledger = TeleportLedger::open(data_dir);
-    ledger
-        .guard_source_execution(target_thread)
-        .err()
-        .map(map_teleport_error)
+    {
+        targets.push(id);
+    }
+    if targets.is_empty() {
+        targets.push(caller.thread_id.as_str());
+    }
+    for target_thread in targets {
+        if let Err(err) = ledger.guard_source_execution(target_thread) {
+            return Some(map_teleport_error(err));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -118,6 +139,14 @@ mod tests {
                 json!({"threadId": "thr-src-1", "host": "local"}),
             ),
             ("thread.resend", json!({"threadId": "thr-src-1"})),
+            (
+                "thread.merge_back",
+                json!({"sourceThreadId": "thr-src-1", "targetThreadId": "thr-ok"}),
+            ),
+            (
+                "thread.merge_back",
+                json!({"sourceThreadId": "thr-ok", "targetThreadId": "thr-src-1"}),
+            ),
             ("queued_run.start", json!({"threadId": "thr-src-1"})),
             ("queue.resume", json!({"threadId": "thr-src-1"})),
             ("worktree.handoff", json!({"threadId": "thr-src-1"})),
@@ -136,21 +165,27 @@ mod tests {
                 "{p}"
             );
         }
-        assert!(check("thread.read", json!({"threadId": "thr-src-1"})).is_none());
-        assert!(
-            check(
+        for (p, a) in [
+            ("thread.read", json!({"threadId": "thr-src-1"})),
+            (
                 "thread.organize",
-                json!({"threadId": "thr-src-1", "action": "archive"})
-            )
-            .is_none()
-        );
-        assert!(
-            check(
+                json!({"threadId": "thr-src-1", "action": "archive"}),
+            ),
+            (
+                "thread.organize",
+                json!({"threadId": "thr-src-1", "action": "settle"}),
+            ),
+            (
+                "thread.organize",
+                json!({"threadId": "thr-src-1", "action": "snooze"}),
+            ),
+            (
                 "thread.send",
-                json!({"threadId": "thr-dst-99", "host": "host-b"})
-            )
-            .is_none()
-        );
+                json!({"threadId": "thr-dst-99", "host": "host-b"}),
+            ),
+        ] {
+            assert!(check(p, a).is_none(), "{p}");
+        }
 
         let res = ReconciliationResolution::VerifiedAbsentAtDestination {
             operator_note: "verified absent".to_owned(),

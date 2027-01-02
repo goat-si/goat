@@ -3,9 +3,11 @@
 //! and fail-closed split-brain guard.
 
 use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use goat2_contracts::{MachineRef, ThreadId, ThreadOffloadPhase};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -18,19 +20,51 @@ pub const MIN_GRACE_SHUTDOWN_SECS: u64 = 1;
 /// Maximum allowed grace window in seconds.
 pub const MAX_GRACE_SHUTDOWN_SECS: u64 = 300;
 
-/// Process-wide serialization of in-flight teleports per `(ledger_dir, thread_id)`.
+/// Process-wide serialization of in-flight teleports per lock path, paired with an OS file lock
+/// so separate CLI processes also serialize cleanly without leaving stale locks on crash.
 static ACTIVE_TELEPORTS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
 
-/// RAII lock preventing concurrent teleport attempts for the same thread in one process.
+/// RAII cross-process lock preventing concurrent teleport operations for the same thread.
 #[derive(Debug)]
-pub struct ActiveTeleportGuard(PathBuf);
+pub struct ActiveTeleportGuard {
+    key: PathBuf,
+    _file: File,
+}
 
 impl Drop for ActiveTeleportGuard {
     fn drop(&mut self) {
         ACTIVE_TELEPORTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+            .remove(&self.key);
+    }
+}
+
+/// Read-only snapshot of the host's persisted offload move at
+/// `<data_dir>/offload/<sha256_16(thread_id)>/move.json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostOffloadMoveSnapshot {
+    #[serde(default)]
+    pub requests: Vec<String>,
+    pub target: MachineRef,
+    pub phase: ThreadOffloadPhase,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub new_thread_id: Option<ThreadId>,
+}
+
+impl HostOffloadMoveSnapshot {
+    pub fn is_open(&self) -> bool {
+        !matches!(
+            self.phase,
+            ThreadOffloadPhase::Moved | ThreadOffloadPhase::Failed | ThreadOffloadPhase::Abandoned
+        )
+    }
+
+    pub fn matches_request(&self, request_id: &str) -> bool {
+        self.requests.iter().any(|known| known == request_id)
     }
 }
 
@@ -233,6 +267,8 @@ pub struct TeleportRecord {
     pub auto_resume_prohibited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_with: Option<String>,
+    #[serde(default)]
+    pub continue_with_delivered: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination_thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,37 +298,85 @@ impl TeleportRecord {
             TeleportPhase::Dispatched | TeleportPhase::UnknownOutcomeReconciliationRequired
         )
     }
+
+    pub fn has_pending_continue_with(&self) -> bool {
+        self.continue_with.is_some() && !self.continue_with_delivered
+    }
+}
+
+fn thread_hash(thread_id: &str) -> String {
+    Sha256::digest(thread_id.as_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Atomic on-disk ledger storing per-thread teleport state under `<data_dir>/teleport/`.
 #[derive(Debug, Clone)]
 pub struct TeleportLedger {
+    data_dir: PathBuf,
     dir: PathBuf,
 }
 
 impl TeleportLedger {
     pub fn open(data_dir: &Path) -> Self {
         Self {
+            data_dir: data_dir.to_path_buf(),
             dir: data_dir.join("teleport"),
         }
     }
 
     fn path_for(&self, thread_id: &str) -> PathBuf {
-        let hash: String = Sha256::digest(thread_id.as_bytes())
-            .iter()
-            .take(16)
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        self.dir.join(format!("{hash}.json"))
+        self.dir.join(format!("{}.json", thread_hash(thread_id)))
     }
 
-    /// Acquires an exclusive in-process lock for teleporting `thread_id`, preventing concurrent
-    /// dispatches for the same thread.
+    fn lock_path_for(&self, thread_id: &str) -> PathBuf {
+        self.dir.join(format!("{}.lock", thread_hash(thread_id)))
+    }
+
+    /// Location of the host's persisted offload record (`move.json`) for `thread_id`.
+    pub fn host_offload_move_path(&self, thread_id: &str) -> PathBuf {
+        self.data_dir
+            .join("offload")
+            .join(thread_hash(thread_id))
+            .join("move.json")
+    }
+
+    /// Reads the host's persisted offload record read-only without starting or mutating any move.
+    pub fn read_host_offload_move(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<HostOffloadMoveSnapshot>, TeleportError> {
+        let path = self.host_offload_move_path(thread_id);
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+                TeleportError::new(
+                    TeleportRefusal::PersistenceFailed,
+                    format!("host offload move record is unreadable: {e}"),
+                )
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(TeleportError::new(
+                TeleportRefusal::PersistenceFailed,
+                format!("cannot read host offload move record: {e}"),
+            )),
+        }
+    }
+
+    /// Acquires an exclusive cross-process lock for `thread_id`, preventing concurrent teleport
+    /// or reconciliation runs across threads and separate CLI processes.
     pub fn try_lock_in_flight(
         &self,
         thread_id: &str,
     ) -> Result<ActiveTeleportGuard, TeleportError> {
-        let key = self.path_for(thread_id);
+        std::fs::create_dir_all(&self.dir).map_err(|e| {
+            TeleportError::new(
+                TeleportRefusal::PersistenceFailed,
+                format!("cannot create teleport ledger directory: {e}"),
+            )
+        })?;
+        let key = self.lock_path_for(thread_id);
         let mut active = ACTIVE_TELEPORTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -302,8 +386,32 @@ impl TeleportLedger {
                 format!("A workspace teleport is already in progress for thread `{thread_id}`."),
             ));
         }
-        active.insert(key.clone());
-        Ok(ActiveTeleportGuard(key))
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&key)
+            .map_err(|e| {
+                TeleportError::new(
+                    TeleportRefusal::PersistenceFailed,
+                    format!("cannot open teleport lock file: {e}"),
+                )
+            })?;
+        match file.try_lock() {
+            Ok(()) => {
+                active.insert(key.clone());
+                Ok(ActiveTeleportGuard { key, _file: file })
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Err(TeleportError::new(
+                TeleportRefusal::SplitBrainGuardActive,
+                format!("A workspace teleport is already in progress for thread `{thread_id}`."),
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(TeleportError::new(
+                TeleportRefusal::PersistenceFailed,
+                format!("cannot lock teleport lock file: {e}"),
+            )),
+        }
     }
 
     pub fn load(&self, thread_id: &str) -> Result<Option<TeleportRecord>, TeleportError> {
@@ -346,6 +454,25 @@ impl TeleportLedger {
                 format!("cannot persist teleport ledger record: {e}"),
             )
         })
+    }
+
+    /// Persists `record` only if the existing on-disk record (if any) still matches `record.teleport_id`.
+    pub fn save_if_teleport_id_matches(
+        &self,
+        record: &TeleportRecord,
+    ) -> Result<(), TeleportError> {
+        if let Some(existing) = self.load(&record.thread_id)?
+            && existing.teleport_id != record.teleport_id
+        {
+            return Err(TeleportError::new(
+                TeleportRefusal::SplitBrainGuardActive,
+                format!(
+                    "Refusing to overwrite teleport `{}` with stale update for `{}`.",
+                    existing.teleport_id, record.teleport_id
+                ),
+            ));
+        }
+        self.save(record)
     }
 
     /// Fail-closed split-brain guard: refuses source execution or auto-resume when a prior
@@ -442,7 +569,7 @@ impl TeleportLedger {
                     ));
                 }
                 record.phase = TeleportPhase::AbortedBeforeDispatch;
-                record.source_archived = false;
+                // Reopening the local ledger unblocks execution without claiming the host unarchived it.
                 record.auto_resume_prohibited = false;
                 record.reconciliation = None;
                 record.last_error = Some(redact_detail(note));
@@ -465,7 +592,7 @@ impl TeleportLedger {
                     ));
                 }
                 record.phase = TeleportPhase::AbortedBeforeDispatch;
-                record.source_archived = false;
+                // Reopening the local ledger unblocks execution without claiming the host unarchived it.
                 record.auto_resume_prohibited = false;
                 record.reconciliation = None;
                 record.last_error = Some(redact_detail(note));

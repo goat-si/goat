@@ -19,13 +19,20 @@ use goat2_host_worktree::carry::teleport::{
 use serde_json::{Value, json};
 
 use super::super::client::{COMMAND_TIMEOUT, HostClient, scrub_text};
-use super::super::{CliOutcome, CliOutput, EXIT_NEEDS_APPROVAL, EXIT_OK, output};
+use super::super::{CliOutcome, CliOutput, EXIT_NEEDS_APPROVAL, output};
 
 #[path = "teleport_parse.rs"]
 mod parse;
+#[path = "teleport_reconcile.rs"]
+mod reconcile;
 pub use parse::{
     ThreadMoveArgs, ThreadTeleportAction, ThreadTeleportArgs, parse_move, parse_teleport,
 };
+#[cfg(test)]
+pub(crate) use reconcile::execute_reconcile_absent_with_client;
+#[cfg(test)]
+use reconcile::execute_status;
+use reconcile::{execute_reconcile_absent_inner, execute_reconcile_local};
 
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -42,7 +49,9 @@ pub async fn execute_teleport_output(
 ) -> CliOutput {
     let now_ms = current_epoch_ms();
     match &args.action {
-        ThreadTeleportAction::Status => execute_status(data_dir, &args.thread_id, json_mode),
+        ThreadTeleportAction::Status => {
+            reconcile::execute_status(data_dir, &args.thread_id, json_mode)
+        }
         ThreadTeleportAction::ReconcileConfirmed {
             destination_thread_id,
         } => execute_reconcile_local(
@@ -65,19 +74,36 @@ pub async fn execute_teleport_output(
             json_mode,
         ),
         ThreadTeleportAction::ReconcileAbsent { operator_note } => {
-            let mut client = match HostClient::connect(data_dir).await {
-                Ok(client) => client,
-                Err(outcome) => return output::format_outcome(&outcome, None, json_mode),
+            let needs_host = matches!(
+                TeleportLedger::open(data_dir).read_host_offload_move(&args.thread_id),
+                Ok(Some(ref m)) if m.is_open()
+            );
+            let outcome = if needs_host {
+                match HostClient::connect(data_dir).await {
+                    Ok(mut client) => {
+                        let res = reconcile::execute_reconcile_absent_with_client(
+                            data_dir,
+                            &mut client,
+                            &args.thread_id,
+                            operator_note,
+                            now_ms,
+                        )
+                        .await;
+                        client.send_close().await;
+                        res
+                    }
+                    Err(err) => Err(err),
+                }
+            } else {
+                execute_reconcile_absent_inner(
+                    data_dir,
+                    None,
+                    &args.thread_id,
+                    operator_note,
+                    now_ms,
+                )
+                .await
             };
-            let outcome = execute_reconcile_absent_with_client(
-                data_dir,
-                &mut client,
-                &args.thread_id,
-                operator_note,
-                now_ms,
-            )
-            .await;
-            client.send_close().await;
             match outcome {
                 Ok(payload) => {
                     output::format_outcome(&CliOutcome::Applied(payload), None, json_mode)
@@ -142,217 +168,9 @@ pub async fn execute_teleport_output(
     }
 }
 
-fn execute_status(data_dir: &Path, thread_id: &str, json_mode: bool) -> CliOutput {
-    let ledger = TeleportLedger::open(data_dir);
-    match ledger.load(thread_id) {
-        Ok(Some(record)) => {
-            let needs_reconciliation = record.requires_reconciliation();
-            let payload = json!({
-                "status": if needs_reconciliation { "reconciliation_required" } else { "ok" },
-                "record": record,
-            });
-            let exit_code = if needs_reconciliation {
-                EXIT_NEEDS_APPROVAL
-            } else {
-                EXIT_OK
-            };
-            if json_mode {
-                CliOutput {
-                    stdout: payload.to_string(),
-                    stderr: String::new(),
-                    exit_code,
-                }
-            } else {
-                let text = format!(
-                    "Thread {} teleport {}: phase={:?}, source_archived={}, auto_resume_prohibited={}",
-                    record.thread_id,
-                    record.teleport_id,
-                    record.phase,
-                    record.source_archived,
-                    record.auto_resume_prohibited
-                );
-                CliOutput {
-                    stdout: scrub_text(&text, &[]),
-                    stderr: String::new(),
-                    exit_code,
-                }
-            }
-        }
-        Ok(None) => output::format_outcome(
-            &CliOutcome::Applied(json!({
-                "threadId": thread_id,
-                "record": Value::Null,
-            })),
-            None,
-            json_mode,
-        ),
-        Err(err) => output::format_outcome(
-            &CliOutcome::error(err.refusal.code(), err.detail),
-            None,
-            json_mode,
-        ),
-    }
-}
-
-fn execute_reconcile_local(
-    data_dir: &Path,
-    thread_id: &str,
-    resolution: ReconciliationResolution,
-    now_ms: u64,
-    json_mode: bool,
-) -> CliOutput {
-    let ledger = TeleportLedger::open(data_dir);
-    match ledger.reconcile(thread_id, resolution, now_ms) {
-        Ok(record) => output::format_outcome(
-            &CliOutcome::Applied(json!({
-                "reconciled": true,
-                "pendingContinueWith": record.continue_with,
-                "record": record,
-            })),
-            None,
-            json_mode,
-        ),
-        Err(err) => output::format_outcome(
-            &CliOutcome::error(err.refusal.code(), err.detail),
-            None,
-            json_mode,
-        ),
-    }
-}
-
-/// Queries the host's authoritative move phase using the saved `dispatch_request_id` BEFORE
-/// clearing the local guard:
-/// - If the host reports `Moved`, updates the local ledger to `Completed` and REFUSES to clear.
-/// - If the host reports `Failed` or `Abandoned`, the move is already closed; clears locally.
-/// - If the host reports an open phase, sends `abandon: true` and clears ONLY on `Abandoned`.
-pub(crate) async fn execute_reconcile_absent_with_client(
-    data_dir: &Path,
-    client: &mut HostClient,
-    thread_id: &str,
-    operator_note: &str,
-    now_ms: u64,
-) -> Result<Value, CliOutcome> {
-    let ledger = TeleportLedger::open(data_dir);
-    let saved = ledger
-        .load(thread_id)
-        .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?
-        .ok_or_else(|| {
-            CliOutcome::error(
-                TeleportRefusal::InvalidRequest.code(),
-                format!("No teleport record exists for thread `{thread_id}`."),
-            )
-        })?;
-    if !saved.requires_reconciliation() {
-        return Err(CliOutcome::error(
-            TeleportRefusal::InvalidRequest.code(),
-            format!(
-                "Teleport `{}` is in phase {:?} and does not require reconciliation.",
-                saved.teleport_id, saved.phase
-            ),
-        ));
-    }
-
-    // 1. Query the host's authoritative status for the saved dispatchRequestId first.
-    let probe_req = client.next_id("offload-probe");
-    let probe_frame = ClientFrame::OffloadThread {
-        req_id: probe_req.clone(),
-        client_request_id: saved.dispatch_request_id.clone(),
-        thread_id: ThreadId::new(thread_id),
-        machine: None,
-        source_node_id: saved.source_node_id.clone(),
-        target_node_id: Some(saved.target_node_id.clone()),
-        abandon: None,
-    };
-    let probe_val = client
-        .send_command(&probe_req, &probe_frame, COMMAND_TIMEOUT)
-        .await?;
-    let Some(offload) = probe_val.and_then(|v| v.thread_offload).map(|b| *b) else {
-        return Err(CliOutcome::error(
-            TeleportRefusal::SplitBrainGuardActive.code(),
-            "Host did not report offload phase; keeping split-brain guard active.",
-        ));
-    };
-
-    let host_move_abandoned = match offload.phase {
-        ThreadOffloadPhase::Moved => {
-            if let Some(dest_id) = offload.new_thread_id {
-                let _ = ledger.reconcile(
-                    thread_id,
-                    ReconciliationResolution::ConfirmedAtDestination {
-                        destination_thread_id: dest_id.as_str().to_owned(),
-                        destination_worktree: None,
-                    },
-                    now_ms,
-                );
-                return Err(CliOutcome::error(
-                    TeleportRefusal::SplitBrainGuardActive.code(),
-                    format!(
-                        "Refusing --reconcile-absent: host confirmed teleport SUCCEEDED on `{}` as `{}`; recorded as Completed and kept source archived.",
-                        offload.target_node_id, dest_id
-                    ),
-                ));
-            }
-            return Err(CliOutcome::error(
-                TeleportRefusal::SplitBrainGuardActive.code(),
-                "Refusing --reconcile-absent: host reports move as Moved; keeping split-brain guard active.",
-            ));
-        }
-        ThreadOffloadPhase::Failed | ThreadOffloadPhase::Abandoned => false,
-        ThreadOffloadPhase::Checking
-        | ThreadOffloadPhase::Stopping
-        | ThreadOffloadPhase::Transferring
-        | ThreadOffloadPhase::Starting => {
-            // Host still holds an open move: close it with abandon=true BEFORE clearing locally.
-            let abandon_req = client.next_id("offload-abandon");
-            let abandon_frame = ClientFrame::OffloadThread {
-                req_id: abandon_req.clone(),
-                client_request_id: client.next_id("req"),
-                thread_id: ThreadId::new(thread_id),
-                machine: None,
-                source_node_id: saved.source_node_id.clone(),
-                target_node_id: None,
-                abandon: Some(true),
-            };
-            let abandoned = client
-                .send_command(&abandon_req, &abandon_frame, COMMAND_TIMEOUT)
-                .await?;
-            if !abandoned
-                .and_then(|v| v.thread_offload)
-                .is_some_and(|r| r.phase == ThreadOffloadPhase::Abandoned)
-            {
-                return Err(CliOutcome::error(
-                    TeleportRefusal::SplitBrainGuardActive.code(),
-                    "Host did not confirm abandoning the open move; keeping split-brain guard active.",
-                ));
-            }
-            true
-        }
-        _ => {
-            return Err(CliOutcome::error(
-                TeleportRefusal::SplitBrainGuardActive.code(),
-                "Host reported an unrecognized offload phase; keeping split-brain guard active.",
-            ));
-        }
-    };
-
-    let record = ledger
-        .reconcile(
-            thread_id,
-            ReconciliationResolution::VerifiedAbsentAtDestination {
-                operator_note: operator_note.to_owned(),
-            },
-            now_ms,
-        )
-        .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
-    Ok(json!({
-        "reconciled": true,
-        "hostMoveAbandoned": host_move_abandoned,
-        "record": record,
-    }))
-}
-
 /// Resumes polling a saved in-progress or `UnknownOutcomeReconciliationRequired` teleport using
-/// its persisted `dispatch_request_id` and delivers any saved `--continue-with` note once `Moved`.
+/// its persisted `dispatch_request_id`, or retries an undelivered `--continue-with` note on a
+/// `Completed` teleport.
 pub(crate) async fn execute_resume_with_client(
     data_dir: &Path,
     client: &mut HostClient,
@@ -374,6 +192,35 @@ pub(crate) async fn execute_resume_with_client(
                 format!("No teleport record exists for thread `{thread_id}` to resume."),
             )
         })?;
+    if record.phase == TeleportPhase::Completed && record.has_pending_continue_with() {
+        let dest_id = record.destination_thread_id.clone().ok_or_else(|| {
+            CliOutcome::error(
+                TeleportRefusal::InvalidRequest.code(),
+                "Completed teleport is missing destinationThreadId; cannot resend --continue-with.",
+            )
+        })?;
+        let raw_note = record.continue_with.as_deref().unwrap_or_default();
+        let note = ContinueWithNote::parse(raw_note)
+            .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
+        deliver_continue_with_note(
+            client,
+            &ThreadId::new(&dest_id),
+            &record.target_node_id,
+            &note,
+        )
+        .await
+        .map_err(|err| CliOutcome::error("continue_with_delivery_failed", err))?;
+        record.continue_with_delivered = true;
+        record.updated_at_ms = now_ms;
+        ledger
+            .save_if_teleport_id_matches(&record)
+            .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
+        return Ok(TeleportCliResult::Completed {
+            record,
+            continue_with_delivered: true,
+            continue_with_error: None,
+        });
+    }
     if !record.requires_reconciliation() {
         return Err(CliOutcome::error(
             TeleportRefusal::InvalidRequest.code(),
@@ -474,11 +321,11 @@ pub(crate) async fn execute_teleport_with_client(
     now_ms: u64,
     poll_interval: Duration,
 ) -> Result<TeleportCliResult, CliOutcome> {
-    let note = preflight_teleport_local(data_dir, thread_id, confirm, continue_with)?;
     let ledger = TeleportLedger::open(data_dir);
     let _in_flight = ledger
         .try_lock_in_flight(thread_id)
         .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
+    let note = preflight_teleport_local(data_dir, thread_id, confirm, continue_with)?;
 
     // 1. Refuse fail-closed when unpaused or held messages sit waiting in queue, OR if queueState is absent.
     let queue_req = client.next_id("list-queued");
@@ -526,6 +373,7 @@ pub(crate) async fn execute_teleport_with_client(
         source_archived: true,
         auto_resume_prohibited: true,
         continue_with: note.as_ref().map(|n| n.as_str().to_owned()),
+        continue_with_delivered: false,
         destination_thread_id: None,
         destination_worktree: None,
         reconciliation: None,
@@ -600,7 +448,7 @@ async fn poll_offload_to_completion(
                         record.auto_resume_prohibited = false;
                         record.last_error = Some(scrub_text(&mismatch, &[]));
                         ledger
-                            .save(record)
+                            .save_if_teleport_id_matches(record)
                             .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
                         return Err(CliOutcome::error("target_mismatch", mismatch));
                     }
@@ -650,50 +498,32 @@ async fn poll_offload_to_completion(
                         record.destination_thread_id = Some(dest_thread.as_str().to_owned());
                         record.source_archived = true;
                         record.auto_resume_prohibited = true;
+                        record.continue_with_delivered = false;
                         record.reconciliation = None;
                         record.last_error = None;
                         ledger
-                            .save(record)
+                            .save_if_teleport_id_matches(record)
                             .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
 
                         let mut continue_with_delivered = false;
                         let mut continue_with_error: Option<String> = None;
                         if let Some(note_val) = note {
-                            let send_req = client.next_id("continue-with");
-                            let send_frame = ClientFrame::SendInput {
-                                req_id: send_req.clone(),
-                                client_request_id: client.next_id("req"),
-                                thread_id: dest_thread.clone(),
-                                machine: Some(MachineRef {
-                                    node_id: wire.target_node_id.clone(),
-                                    name: wire.target_node_id.clone(),
-                                }),
-                                expected_pool_owner: None,
-                                text: format!(
-                                    "Handoff instructions (--continue-with):\n{}",
-                                    note_val.as_str()
-                                ),
-                                mode: InputMode::Followup,
-                                attachments: None,
-                                workspace_strategy: None,
-                                context_records: None,
-                                model_override: None,
-                                quoted_message: None,
-                            };
-                            match client
-                                .send_command(&send_req, &send_frame, COMMAND_TIMEOUT)
-                                .await
+                            match deliver_continue_with_note(
+                                client,
+                                &dest_thread,
+                                &wire.target_node_id,
+                                note_val,
+                            )
+                            .await
                             {
-                                Ok(_) => continue_with_delivered = true,
-                                Err(CliOutcome::Error { message, .. }) => {
-                                    continue_with_error = Some(scrub_text(&message, &[]));
+                                Ok(()) => {
+                                    continue_with_delivered = true;
+                                    record.continue_with_delivered = true;
+                                    ledger.save_if_teleport_id_matches(record).map_err(|err| {
+                                        CliOutcome::error(err.refusal.code(), err.detail)
+                                    })?;
                                 }
-                                Err(_) => {
-                                    continue_with_error = Some(
-                                        "destination did not accept --continue-with note"
-                                            .to_owned(),
-                                    );
-                                }
+                                Err(err_msg) => continue_with_error = Some(err_msg),
                             }
                         }
                         return Ok(TeleportCliResult::Completed {
@@ -708,7 +538,7 @@ async fn poll_offload_to_completion(
                         record.auto_resume_prohibited = false;
                         record.last_error = offload.message.as_deref().map(|m| scrub_text(m, &[]));
                         ledger
-                            .save(record)
+                            .save_if_teleport_id_matches(record)
                             .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
                         return Err(CliOutcome::error(
                             "teleport_failed",
@@ -740,7 +570,7 @@ async fn poll_offload_to_completion(
                         record.last_error =
                             Some("workspace teleport abandoned before dispatch".to_owned());
                         ledger
-                            .save(record)
+                            .save_if_teleport_id_matches(record)
                             .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
                         return Err(CliOutcome::error(
                             "teleport_failed",
@@ -774,7 +604,7 @@ async fn poll_offload_to_completion(
                 record.auto_resume_prohibited = false;
                 record.last_error = Some(scrub_text(&message, &[]));
                 ledger
-                    .save(record)
+                    .save_if_teleport_id_matches(record)
                     .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
                 return Err(CliOutcome::Error { code, message });
             }
@@ -796,6 +626,43 @@ async fn poll_offload_to_completion(
         record,
         "workspace teleport did not advance within the per-phase poll window; use --resume to continue polling",
     )
+}
+
+async fn deliver_continue_with_note(
+    client: &mut HostClient,
+    dest_thread: &ThreadId,
+    target_node_id: &str,
+    note_val: &ContinueWithNote,
+) -> Result<(), String> {
+    let send_req = client.next_id("continue-with");
+    let send_frame = ClientFrame::SendInput {
+        req_id: send_req.clone(),
+        client_request_id: client.next_id("req"),
+        thread_id: dest_thread.clone(),
+        machine: Some(MachineRef {
+            node_id: target_node_id.to_owned(),
+            name: target_node_id.to_owned(),
+        }),
+        expected_pool_owner: None,
+        text: format!(
+            "Handoff instructions (--continue-with):\n{}",
+            note_val.as_str()
+        ),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        context_records: None,
+        model_override: None,
+        quoted_message: None,
+    };
+    match client
+        .send_command(&send_req, &send_frame, COMMAND_TIMEOUT)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(CliOutcome::Error { message, .. }) => Err(scrub_text(&message, &[])),
+        Err(_) => Err("destination did not accept --continue-with note".to_owned()),
+    }
 }
 
 fn check_queue_snapshot(snapshot: &ThreadQueueSnapshot) -> Result<(), CliOutcome> {
@@ -841,7 +708,7 @@ fn record_unknown_outcome(
     record.reconciliation = Some(reconciliation);
     record.last_error = Some(scrubbed);
     ledger
-        .save(record)
+        .save_if_teleport_id_matches(record)
         .map_err(|err| CliOutcome::error(err.refusal.code(), err.detail))?;
     Ok(TeleportCliResult::ReconciliationRequired {
         record: record.clone(),

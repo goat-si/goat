@@ -11,6 +11,7 @@ fn sample_unknown_record(thread_id: &str) -> TeleportRecord {
         source_archived: true,
         auto_resume_prohibited: true,
         continue_with: Some("Run verification suite.".to_owned()),
+        continue_with_delivered: false,
         destination_thread_id: None,
         destination_worktree: None,
         reconciliation: Some(ReconciliationState {
@@ -141,7 +142,7 @@ fn split_brain_ledger_blocks_source_until_reconciled_and_serializes_in_flight_lo
         TeleportRefusal::SplitBrainGuardActive
     );
 
-    // Explicit OperatorReopenedSource clears the Completed block and redacts note.
+    // Explicit OperatorReopenedSource clears the Completed block without falsifying source_archived.
     let reopened = ledger
         .reconcile(
             "thr-1",
@@ -152,6 +153,44 @@ fn split_brain_ledger_blocks_source_until_reconciled_and_serializes_in_flight_lo
         )
         .expect("reopen");
     assert_eq!(reopened.phase, TeleportPhase::AbortedBeforeDispatch);
+    assert!(reopened.source_archived);
     assert!(!reopened.auto_resume_prohibited);
+    assert!(reopened.has_pending_continue_with());
     ledger.guard_source_execution("thr-1").expect("unblocked");
+
+    // Stale teleport_id update is refused instead of overwriting the active record.
+    let mut stale = sample_unknown_record("thr-1");
+    stale.teleport_id = "tp-stale".to_owned();
+    assert_eq!(
+        ledger
+            .save_if_teleport_id_matches(&stale)
+            .expect_err("stale overwrite")
+            .refusal,
+        TeleportRefusal::SplitBrainGuardActive
+    );
+
+    // Read-only host offload snapshot reads absent, valid, and corrupt move.json safely.
+    assert!(
+        ledger
+            .read_host_offload_move("thr-1")
+            .expect("absent")
+            .is_none()
+    );
+    let move_path = ledger.host_offload_move_path("thr-1");
+    std::fs::create_dir_all(move_path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &move_path,
+        r#"{"id":"mv-1","requests":["req-1"],"threadId":"thr-1","target":{"nodeId":"node-b","name":"B"},"phase":"moved","newThreadId":"thr-dst-1"}"#,
+    )
+    .expect("write move");
+    let snap = ledger
+        .read_host_offload_move("thr-1")
+        .expect("parse")
+        .expect("some");
+    assert!(!snap.is_open());
+    assert!(snap.matches_request("req-1"));
+    assert_eq!(
+        snap.new_thread_id.as_ref().map(|id| id.as_str()),
+        Some("thr-dst-1")
+    );
 }
