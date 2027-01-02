@@ -326,6 +326,9 @@ async fn handle_observe_reply<'a>(
     if let Some(challenge) = ok.value.get("challenge") {
         obs["challenge"] = challenge.clone();
     }
+    if let Some(webauthn) = ok.value.get("webauthn") {
+        obs["webauthn"] = webauthn.clone();
+    }
     // Before the picture: an annotated one numbers only the rows that fit beside the note.
     let obs_url = obs
         .get("url")

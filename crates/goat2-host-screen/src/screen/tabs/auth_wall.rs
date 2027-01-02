@@ -24,6 +24,9 @@
 //! while it shows (`bot_challenge`). Both read here like a challenge page.
 
 use super::*;
+use crate::direct_cdp::webauthn::{
+    WEBAUTHN_REQUIRED_CODE, WebAuthnCeremonySignal, canonical_http_origin,
+};
 use crate::secrets::{BlockedActionKind, BlockedHostCategory, HostAccessDecision, evaluate_url};
 use url::{Host, Url};
 
@@ -315,6 +318,40 @@ pub(super) fn challenge_refusal() -> Value {
     refused_page(HumanOnlyPage::BotChallenge)
 }
 
+const WEBAUTHN_MESSAGE: &str =
+    "This page triggered a WebAuthn passkey ceremony; only the person can complete it.";
+const WEBAUTHN_NEXT_STEP: &str = "Ask the person to complete the passkey or WebAuthn prompt in this tab, then observe it again. Never attempt to bypass or automate WebAuthn prompts.";
+
+/// Structured `needsHuman` refusal emitted when a managed/headless tab triggers a WebAuthn
+/// assertion or registration ceremony, carrying canonical origin metadata and zero credentials.
+pub(super) fn webauthn_refusal(
+    signal: Option<&WebAuthnCeremonySignal>,
+    fallback_url: Option<&str>,
+) -> Value {
+    let mut detail = serde_json::Map::new();
+    detail.insert("kind".into(), json!(WEBAUTHN_REQUIRED_CODE));
+    if let Some(sig) = signal {
+        detail.insert("operation".into(), json!(sig.operation.as_str()));
+        detail.insert("origin".into(), json!(sig.origin));
+        if let Some(rp_id) = &sig.rp_id {
+            detail.insert("rpId".into(), json!(rp_id));
+        }
+    } else if let Some(origin) = fallback_url.and_then(canonical_http_origin) {
+        detail.insert("origin".into(), json!(origin));
+    }
+    json!({
+        "error": {
+            "code": WEBAUTHN_REQUIRED_CODE,
+            "message": format!("{WEBAUTHN_MESSAGE} Nothing was sent."),
+            "nextStep": WEBAUTHN_NEXT_STEP,
+            "effectStarted": false,
+            "nothingSent": true,
+            "needsHuman": true,
+            "detail": Value::Object(detail),
+        }
+    })
+}
+
 fn refused_page(page: HumanOnlyPage) -> Value {
     let mut error = json!({
         "code": page.code(),
@@ -340,7 +377,37 @@ pub(super) fn annotate(method: TabMethod, value: &mut Value) {
         .as_object_mut()
         .and_then(|v| v.remove("challenge"))
         .filter(|v| v["vendor"].is_string());
-    let by_address = verified_url_of(value).and_then(classify);
+    let raw_webauthn = value.as_object_mut().and_then(|v| v.remove("webauthn"));
+    let page_url = verified_url_of(value).map(str::to_owned);
+    let webauthn = raw_webauthn
+        .as_ref()
+        .and_then(|raw| WebAuthnCeremonySignal::from_json(raw, page_url.as_deref()));
+    let by_address = page_url.as_deref().and_then(classify);
+
+    if let Some(signal) = webauthn
+        && !matches!(
+            by_address,
+            Some(HumanOnlyPage::BotChallenge | HumanOnlyPage::Payment)
+        )
+        && shown.is_none()
+    {
+        if let Some(obj) = value.as_object_mut() {
+            let mut wall = json!({
+                "kind": WEBAUTHN_REQUIRED_CODE,
+                "needsHuman": true,
+                "message": WEBAUTHN_MESSAGE,
+                "nextStep": WEBAUTHN_NEXT_STEP,
+                "operation": signal.operation.as_str(),
+                "origin": signal.origin,
+            });
+            if let (Some(rp_id), Some(wall_obj)) = (&signal.rp_id, wall.as_object_mut()) {
+                wall_obj.insert("rpId".to_owned(), Value::String(rp_id.clone()));
+            }
+            obj.insert("authWall".to_owned(), wall);
+        }
+        return;
+    }
+
     let Some(page) = by_address.or(shown.map(|_| HumanOnlyPage::BotChallenge)) else {
         return;
     };

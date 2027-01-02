@@ -70,6 +70,8 @@ pub(crate) struct State {
     /// Popups being adopted: target id -> (thread, context id). They hold a tab slot until they are registered
     /// or discarded, so simultaneous popups cannot pass the tab limits together.
     pub(crate) adopting: HashMap<String, (String, String)>,
+    /// Sanitized WebAuthn ceremonies triggered on each tab's current document (webauthn.rs).
+    pub(crate) webauthn: super::webauthn::WebAuthnTracker,
     closed: HashMap<String, String>,
     closed_order: VecDeque<String>,
 }
@@ -129,6 +131,7 @@ impl State {
             cleanup_detached_oopif(self, None, Some(&fid), None);
         }
         cleanup_detached_oopif(self, None, Some(&tab.main_frame_id), None);
+        self.webauthn.forget(tab_id);
         self.remember_closed(tab_id, &tab.thread_key);
         tab.changed.notify_waiters();
         Some(tab)

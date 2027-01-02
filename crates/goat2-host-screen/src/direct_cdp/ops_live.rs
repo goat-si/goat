@@ -438,6 +438,7 @@ async fn release_control(handle: &TabHandle) -> Value {
         t.needs_fresh_observe = true;
         t.surface_generation = t.surface_generation.saturating_add(1);
     });
+    super::webauthn::clear_ceremony(handle).await;
     let (width, height) = viewport(handle).await;
     ok_value(
         json!({"viewportWidth": width, "viewportHeight": height}),

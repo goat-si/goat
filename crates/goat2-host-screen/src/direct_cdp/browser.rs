@@ -823,6 +823,16 @@ pub(crate) fn page_setup() -> Vec<(&'static str, Value, bool)> {
             json!({"source": super::ops_logs::HISTORY_SCRIPT.as_str(), "worldName": WORLD_NAME}),
             false,
         ),
+        (
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": super::webauthn::WEBAUTHN_OBSERVER_MAIN_SCRIPT}),
+            false,
+        ),
+        (
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": super::webauthn::WEBAUTHN_OBSERVER_ISOLATED_SCRIPT, "worldName": WORLD_NAME}),
+            false,
+        ),
         ("Network.enable", json!({}), true),
         (
             "Target.setAutoAttach",
