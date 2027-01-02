@@ -109,10 +109,18 @@ struct CacheEntry {
     snapshot: LiveRoutesSnapshot,
 }
 
+#[derive(Debug, Clone)]
+struct ExtraVideoCacheEntry {
+    captured_at: Instant,
+    providers: Vec<String>,
+    states: BTreeMap<String, MediaCliAuthState>,
+}
+
 /// Hold the mutex across the bounded probe so all callers for a data directory share one run.
 #[derive(Debug, Default)]
 pub struct LiveProbeCache {
     inner: Mutex<Option<CacheEntry>>,
+    extra_video: Mutex<Option<ExtraVideoCacheEntry>>,
 }
 
 impl LiveProbeCache {
@@ -135,10 +143,48 @@ impl LiveProbeCache {
         snapshot
     }
 
+    /// Cached auth snapshot for registered extra BYOS video backends beyond the built-in CLIs.
+    pub async fn get_or_probe_extra_video(
+        &self,
+        runtime: &ByosRuntime,
+        data_dir: &Path,
+        registry: &ByosVideoRegistry,
+    ) -> BTreeMap<String, MediaCliAuthState> {
+        if !runtime.enable_live_probes {
+            return BTreeMap::new();
+        }
+        let providers: Vec<String> = registry
+            .backends()
+            .iter()
+            .filter(|b| !is_builtin_cli_provider(b.spec().provider))
+            .map(|b| b.spec().provider.to_ascii_lowercase())
+            .collect();
+        if providers.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut guard = self.extra_video.lock().await;
+        if let Some(entry) = guard.as_ref()
+            && entry.captured_at.elapsed() < LIVE_PROBE_TTL
+            && entry.providers == providers
+        {
+            return entry.states.clone();
+        }
+        let states = probe_extra_video_backends(runtime, data_dir, registry).await;
+        *guard = Some(ExtraVideoCacheEntry {
+            captured_at: Instant::now(),
+            providers,
+            states: states.clone(),
+        });
+        states
+    }
+
     /// Immediately invalidate the cached live route snapshot (e.g. after auth/availability error).
     pub async fn invalidate(&self) {
         let mut guard = self.inner.lock().await;
         *guard = None;
+        drop(guard);
+        let mut extra = self.extra_video.lock().await;
+        *extra = None;
     }
 }
 
@@ -182,19 +228,20 @@ pub async fn probe_extra_video_backends(
     if extra.is_empty() {
         return BTreeMap::new();
     }
-    let fut = join_all(extra.into_iter().map(|backend| {
+    let pairs = join_all(extra.into_iter().map(|backend| {
         let provider = backend.spec().provider.to_ascii_lowercase();
         async move {
-            let state = backend
-                .probe(runtime.cli_runner.as_ref(), data_dir, runtime)
-                .await;
+            let state = tokio::time::timeout(
+                TOTAL_PROBE_BUDGET,
+                backend.probe(runtime.cli_runner.as_ref(), data_dir, runtime),
+            )
+            .await
+            .unwrap_or_else(|_| MediaCliAuthState::Unknown("probe timed out".into()));
             (provider, state)
         }
-    }));
-    tokio::time::timeout(TOTAL_PROBE_BUDGET, fut)
-        .await
-        .map(|pairs| pairs.into_iter().collect())
-        .unwrap_or_default()
+    }))
+    .await;
+    pairs.into_iter().collect()
 }
 
 /// Combine vault readiness, provider preferences and CLI availability.

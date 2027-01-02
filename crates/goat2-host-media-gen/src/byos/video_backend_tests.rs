@@ -190,6 +190,14 @@ fn bounded_spec_validation_and_unconfigured_error_typing() {
             ..CUSTOM_VIDEO_SPEC
         },
         ByosVideoBackendSpec {
+            provider: "openai",
+            ..CUSTOM_VIDEO_SPEC
+        },
+        ByosVideoBackendSpec {
+            provider: "auto",
+            ..CUSTOM_VIDEO_SPEC
+        },
+        ByosVideoBackendSpec {
             default_duration_seconds: 99,
             ..CUSTOM_VIDEO_SPEC
         },
@@ -435,4 +443,163 @@ async fn service_advertises_and_executes_additional_byos_video_backend() {
     assert_eq!(out.model, "custom-cli-video");
     assert_eq!(out.mime_type, "video/mp4");
     assert_eq!(out.has_audio, Some(true));
+}
+
+static OVERSIZED_VIDEO_PROFILE: ModelProfile = ModelProfile {
+    provider: "oversized_video_cli",
+    model_id: "oversized-cli-video",
+    display_name: "Oversized CLI Video",
+    ..CUSTOM_VIDEO_PROFILE
+};
+
+static OVERSIZED_VIDEO_SPEC: ByosVideoBackendSpec = ByosVideoBackendSpec {
+    provider: "oversized_video_cli",
+    display_name: "Oversized Video CLI",
+    route_detail: "oversized-video CLI",
+    login_hint: "Run `oversized-video login`.",
+    install_hint: "Install `oversized-video`.",
+    default_duration_seconds: 8,
+    max_exec_timeout_secs: 30,
+    max_output_bytes: 16,
+    caps_multi_frame_resolution: false,
+    profile: &OVERSIZED_VIDEO_PROFILE,
+};
+
+struct OversizedOutputVideoBackend;
+
+#[async_trait]
+impl ByosVideoBackend for OversizedOutputVideoBackend {
+    fn spec(&self) -> &'static ByosVideoBackendSpec {
+        &OVERSIZED_VIDEO_SPEC
+    }
+
+    async fn probe(
+        &self,
+        _runner: &dyn ByosCliRunner,
+        _data_dir: &Path,
+        _runtime: &ByosRuntime,
+    ) -> MediaCliAuthState {
+        MediaCliAuthState::SignedIn
+    }
+
+    async fn run_video(
+        &self,
+        _req: &ValidatedVideoRequest,
+        _inputs: ByosVideoExecutionInputs<'_>,
+        _runner: &dyn ByosCliRunner,
+        _data_dir: &Path,
+        _runtime: &ByosRuntime,
+        _download_policy: DownloadPolicy,
+    ) -> Result<ProviderMediaOutput, MediaGenError> {
+        Ok(ProviderMediaOutput {
+            bytes: vec![0xAA; 64],
+            mime_hint: "video/mp4".to_owned(),
+            revised_prompt: None,
+            duration_ms: Some(4000),
+            has_audio: Some(false),
+        })
+    }
+}
+
+#[tokio::test]
+async fn bounded_execution_rejects_oversized_output_and_isolated_probe_timeouts() {
+    let policy = SavePathPolicy {
+        workspace_root: Some(PathBuf::from("/tmp")),
+        data_dir: None,
+        runtime_mode: RuntimeMode::FullAccess,
+        is_plan_mode: false,
+        is_phone_caller: false,
+        fenced: None,
+    };
+    let req = validate_generate_video_with_backends(
+        &MediaGenerateVideoArgs {
+            provider: Some(MediaProviderChoice::Unknown("oversized_video_cli".into())),
+            ..base_video_args("test oversized clip")
+        },
+        &policy,
+        |_| false,
+        |_| MediaCliAuthState::SignedIn,
+        &MediaProviderPrefs::default(),
+        |_| false,
+        &[&OVERSIZED_VIDEO_SPEC],
+    )
+    .unwrap();
+    let inputs = ByosVideoExecutionInputs {
+        first_frame: None,
+        last_frame: None,
+        keyframes: &[],
+        references: &[],
+        source_video: None,
+    };
+    let err = execute_byos_video_backend(
+        &OversizedOutputVideoBackend,
+        &req,
+        inputs,
+        &EmptyCliRunner,
+        Path::new("/tmp"),
+        &ByosRuntime::disabled_for_tests(),
+        DownloadPolicy::strict(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code(), "provider_error");
+    assert!(err.to_string().contains("outside its allowed size bounds"));
+
+    // Per-backend probe timeout must not hide another healthy extra BYOS video backend.
+    struct HungProbeVideoBackend;
+
+    #[async_trait]
+    impl ByosVideoBackend for HungProbeVideoBackend {
+        fn spec(&self) -> &'static ByosVideoBackendSpec {
+            &OVERSIZED_VIDEO_SPEC
+        }
+
+        async fn probe(
+            &self,
+            _runner: &dyn ByosCliRunner,
+            _data_dir: &Path,
+            _runtime: &ByosRuntime,
+        ) -> MediaCliAuthState {
+            std::future::pending::<MediaCliAuthState>().await
+        }
+
+        async fn run_video(
+            &self,
+            _req: &ValidatedVideoRequest,
+            _inputs: ByosVideoExecutionInputs<'_>,
+            _runner: &dyn ByosCliRunner,
+            _data_dir: &Path,
+            _runtime: &ByosRuntime,
+            _download_policy: DownloadPolicy,
+        ) -> Result<ProviderMediaOutput, MediaGenError> {
+            Err(MediaGenError::Provider("unused".into()))
+        }
+    }
+
+    tokio::time::pause();
+    let registry = ByosVideoRegistry::default()
+        .with_backend(Arc::new(FakeCustomVideoBackend {
+            auth: MediaCliAuthState::SignedIn,
+        }))
+        .unwrap()
+        .with_backend(Arc::new(HungProbeVideoBackend))
+        .unwrap();
+    let states = crate::byos::probe::probe_extra_video_backends(
+        &ByosRuntime {
+            cli_runner: Arc::new(EmptyCliRunner),
+            enable_live_probes: true,
+            ..ByosRuntime::default()
+        },
+        Path::new("/tmp"),
+        &registry,
+    )
+    .await;
+    assert_eq!(
+        states.get("custom_video_cli"),
+        Some(&MediaCliAuthState::SignedIn)
+    );
+    assert!(matches!(
+        states.get("oversized_video_cli"),
+        Some(MediaCliAuthState::Unknown(_))
+    ));
 }

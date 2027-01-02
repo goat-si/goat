@@ -6,6 +6,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
@@ -135,6 +136,15 @@ impl ByosVideoBackendSpec {
                 "BYOS video backend spec requires non-empty provider, model, display, and guidance fields."
                     .into(),
             ));
+        }
+        if matches!(
+            self.provider.trim().to_ascii_lowercase().as_str(),
+            "openai" | "google" | "xai" | "auto" | "local_cli"
+        ) {
+            return Err(MediaGenError::InvalidRequest(format!(
+                "BYOS video backend provider '{}' is reserved.",
+                self.provider
+            )));
         }
         if !self.profile.provider.eq_ignore_ascii_case(self.provider) {
             return Err(MediaGenError::InvalidRequest(format!(
@@ -455,6 +465,48 @@ impl ByosVideoBackendSpec {
         }
         true
     }
+}
+
+/// Execute a registered BYOS video backend with uniform pre-spawn validation, hard timeout
+/// enforcement, and output byte ceiling checks derived from its [`ByosVideoBackendSpec`].
+pub async fn execute_byos_video_backend(
+    backend: &dyn ByosVideoBackend,
+    req: &ValidatedVideoRequest,
+    inputs: ByosVideoExecutionInputs<'_>,
+    runner: &dyn ByosCliRunner,
+    data_dir: &Path,
+    runtime: &ByosRuntime,
+    download_policy: DownloadPolicy,
+) -> Result<ProviderMediaOutput, MediaGenError> {
+    let spec = backend.spec();
+    spec.validate_request_bounds(
+        req,
+        inputs.first_frame.is_some(),
+        inputs.last_frame.is_some(),
+        inputs.keyframes.len(),
+        inputs.references.len(),
+    )?;
+    let timeout = Duration::from_secs(spec.max_exec_timeout_secs);
+    let out = tokio::time::timeout(
+        timeout,
+        backend.run_video(req, inputs, runner, data_dir, runtime, download_policy),
+    )
+    .await
+    .map_err(|_| {
+        MediaGenError::Timeout(format!(
+            "{} video generation exceeded its {}s execution budget.",
+            spec.display_name, spec.max_exec_timeout_secs
+        ))
+    })??;
+    if out.bytes.is_empty() || out.bytes.len() > spec.max_output_bytes {
+        return Err(MediaGenError::Provider(format!(
+            "{} returned video output outside its allowed size bounds (got {} bytes, max {}).",
+            spec.display_name,
+            out.bytes.len(),
+            spec.max_output_bytes
+        )));
+    }
+    Ok(out)
 }
 
 /// Built-in Grok CLI video backend adapter.

@@ -19,10 +19,10 @@ use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_PROVIDER};
 use crate::byos::codex_cli::{self, CODEX_CLI_PROVIDER};
 use crate::byos::grok_cli::{self, GROK_CLI_PROVIDER};
 use crate::byos::grok_launch::GrokCliLaunch;
-use crate::byos::probe::{
-    ByosRuntime, LiveProbeCache, merge_capabilities_with_video_backends, probe_extra_video_backends,
+use crate::byos::probe::{ByosRuntime, LiveProbeCache, merge_capabilities_with_video_backends};
+use crate::byos::video_backend::{
+    ByosVideoExecutionInputs, ByosVideoRegistry, execute_byos_video_backend,
 };
-use crate::byos::video_backend::{ByosVideoExecutionInputs, ByosVideoRegistry};
 use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_VERTEX_ACCESS_TOKEN,
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
@@ -195,12 +195,14 @@ impl MediaGenService {
             .live_probe_cache
             .get_or_probe(&self.byos_runtime, &self.data_dir)
             .await;
-        let extra_video_auth = probe_extra_video_backends(
-            &self.byos_runtime,
-            &self.data_dir,
-            &self.byos_video_registry,
-        )
-        .await;
+        let extra_video_auth = self
+            .live_probe_cache
+            .get_or_probe_extra_video(
+                &self.byos_runtime,
+                &self.data_dir,
+                &self.byos_video_registry,
+            )
+            .await;
         let prefs = load_prefs(&self.data_dir);
         merge_capabilities_with_video_backends(
             |name| self.has_allowlisted_secret(name),
@@ -388,12 +390,14 @@ impl MediaGenService {
             .live_probe_cache
             .get_or_probe(&self.byos_runtime, &self.data_dir)
             .await;
-        let extra_video_auth = probe_extra_video_backends(
-            &self.byos_runtime,
-            &self.data_dir,
-            &self.byos_video_registry,
-        )
-        .await;
+        let extra_video_auth = self
+            .live_probe_cache
+            .get_or_probe_extra_video(
+                &self.byos_runtime,
+                &self.data_dir,
+                &self.byos_video_registry,
+            )
+            .await;
         let prefs = load_prefs(&self.data_dir);
         let byos_specs = self.byos_video_registry.specs();
         let validated = validate_generate_video_with_backends(
@@ -604,16 +608,16 @@ impl MediaGenService {
                         references: &references,
                         source_video: source_video.as_ref(),
                     };
-                    match backend
-                        .run_video(
-                            &validated,
-                            inputs,
-                            self.byos_runtime.cli_runner.as_ref(),
-                            &self.data_dir,
-                            &self.byos_runtime,
-                            self.endpoints.download_policy,
-                        )
-                        .await
+                    match execute_byos_video_backend(
+                        backend.as_ref(),
+                        &validated,
+                        inputs,
+                        self.byos_runtime.cli_runner.as_ref(),
+                        &self.data_dir,
+                        &self.byos_runtime,
+                        self.endpoints.download_policy,
+                    )
+                    .await
                     {
                         Ok(out) => out,
                         Err(err) => {
