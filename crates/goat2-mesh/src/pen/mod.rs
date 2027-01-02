@@ -19,8 +19,8 @@ pub use webhook::{MemberKeys, attach_webhooks, member_keys};
 pub use candidate::{
     CandidateTier, DEFAULT_DIRECT_HEAD_START, DEFAULT_MAX_PARALLEL_DIRECT, DialCandidate,
     DirectFailureDiagnostics, DirectFailureReason, ProbeRacePlan, ProbeRacePolicy, ScheduledProbe,
-    classify_direct_ip, is_dialable_direct_addr, is_tailscale_ipv4, is_tailscale_ipv6,
-    plan_probe_race, rank_dial_candidates,
+    classify_direct_ip, execute_probe_race, is_dialable_direct_addr, is_tailscale_ipv4,
+    is_tailscale_ipv6, plan_probe_race, rank_dial_candidates,
 };
 pub use control::{
     ControlError, ControlStream, DirectSetAnswer, InviteWas, NodeStatus, OpError, Registration,

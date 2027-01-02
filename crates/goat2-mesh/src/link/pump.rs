@@ -12,7 +12,10 @@ use super::{
     SourceFrame, UPGRADE_JITTER, UPGRADE_TIMEOUT, apply,
 };
 use crate::cards::ReplayReason;
-use crate::pen::DirectFailureReason;
+use crate::pen::{
+    CandidateTier, DialCandidate, DirectFailureDiagnostics, DirectFailureReason, ProbeRacePolicy,
+    plan_probe_race,
+};
 use crate::remote::Feed;
 
 /// Upper bound on backoff between repeated failed direct/primary-relay upgrade attempts.
@@ -28,10 +31,71 @@ fn upgrade_wait(consecutive_failures: u32) -> Duration {
     base + UPGRADE_JITTER.mul_f64(rand::rng().random::<f64>())
 }
 
-/// Outcome of one upgrade attempt (direct first, then optional primary relay).
+/// Outcome of one upgrade attempt raced via [`execute_probe_race`].
 struct UpgradeOutcome<C> {
     candidate: Option<C>,
-    direct_result: Result<(), DirectFailureReason>,
+    direct_won: bool,
+    direct_diagnostics: DirectFailureDiagnostics,
+}
+
+/// Races direct-only upgrade candidates ahead of an optional primary-relay candidate using
+/// [`plan_probe_race`] and [`execute_probe_race`], cancelling the losing branch as soon as a
+/// winner arrives.
+async fn race_upgrade<S: CardSource>(
+    source: &S,
+    after: (Epoch, u64),
+    relay: Option<String>,
+) -> UpgradeOutcome<S::Conn> {
+    let mut candidates = vec![DialCandidate {
+        endpoint: "direct".to_owned(),
+        tier: CandidateTier::DirectLanV4,
+        ewma_rtt_ms: None,
+        recent_failures: 0,
+    }];
+    let primary_relay = relay.filter(|r| source.should_attempt_primary_relay(r));
+    if let Some(ref relay_url) = primary_relay {
+        candidates.push(DialCandidate::relay(relay_url.clone()));
+    }
+    let plan = plan_probe_race(
+        &candidates,
+        ProbeRacePolicy {
+            max_parallel_direct: 1,
+            direct_head_start: UPGRADE_TIMEOUT,
+            direct_wave_stagger: Duration::ZERO,
+        },
+    );
+    let direct_budget = plan
+        .probes
+        .iter()
+        .find(|p| !p.candidate.tier.is_direct())
+        .map_or(UPGRADE_TIMEOUT, |p| p.delay);
+    let mut direct_diagnostics = DirectFailureDiagnostics::default();
+    match tokio::time::timeout(direct_budget, source.open_direct_diagnosed(after.clone())).await {
+        Ok(Ok(conn)) => {
+            direct_diagnostics.record_success();
+            return UpgradeOutcome {
+                candidate: Some(conn),
+                direct_won: true,
+                direct_diagnostics,
+            };
+        }
+        Ok(Err(reason)) => direct_diagnostics.record_failure(reason),
+        Err(_) => direct_diagnostics.record_failure(DirectFailureReason::Timeout),
+    }
+    let primary = match primary_relay {
+        Some(relay_url) => {
+            tokio::time::timeout(UPGRADE_TIMEOUT, source.open_primary_relay(after, relay_url))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    UpgradeOutcome {
+        candidate: primary,
+        direct_won: false,
+        direct_diagnostics,
+    }
 }
 
 /// An upgrade attempt in flight: the upgrade future, and the cursor epoch it subscribed from.
@@ -107,39 +171,7 @@ pub(super) async fn pump<S: CardSource>(
                 stats.lock().unwrap_or_else(|p| p.into_inner()).upgrade_attempts += 1;
                 let epoch = after.0.clone();
                 let relay = conn.relay();
-                let open = async move {
-                    let direct_result = match tokio::time::timeout(
-                        UPGRADE_TIMEOUT,
-                        source.open_direct_diagnosed(after.clone()),
-                    )
-                    .await
-                    {
-                        Ok(Ok(candidate)) => {
-                            return UpgradeOutcome {
-                                candidate: Some(candidate),
-                                direct_result: Ok(()),
-                            };
-                        }
-                        Ok(Err(reason)) => Err(reason),
-                        Err(_) => Err(DirectFailureReason::Timeout),
-                    };
-                    let primary = match relay {
-                        Some(relay) if source.should_attempt_primary_relay(&relay) => {
-                            tokio::time::timeout(
-                                UPGRADE_TIMEOUT,
-                                source.open_primary_relay(after, relay),
-                            )
-                            .await
-                            .ok()
-                            .flatten()
-                        }
-                        _ => None,
-                    };
-                    UpgradeOutcome {
-                        candidate: primary,
-                        direct_result,
-                    }
-                };
+                let open = race_upgrade(source, after, relay);
                 attempt = Some((Box::pin(open), epoch));
                 continue;
             }
@@ -152,36 +184,52 @@ pub(super) async fn pump<S: CardSource>(
                 let Some((outcome, epoch)) = outcome else { continue };
                 attempt = None;
                 let mut upgraded = false;
-                let direct_opened = outcome.direct_result.is_ok();
-                if let Some(mut candidate) = outcome.candidate {
-                    let same = feed.apply(|p| (Vec::new(), p.resume_from()))
+                let reported_direct: Result<(), DirectFailureReason> = if let Some(mut candidate) =
+                    outcome.candidate
+                {
+                    let same = feed
+                        .apply(|p| (Vec::new(), p.resume_from()))
                         .is_some_and(|(now, _)| now == epoch);
                     if same && source.commit_upgrade(&mut candidate) {
                         *conn = candidate;
                         let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
                         s.upgrades += 1;
-                        if direct_opened {
-                            s.direct_diagnostics.record_success();
-                        } else if let Err(reason) = outcome.direct_result {
-                            s.direct_diagnostics.record_failure(reason);
-                        }
+                        s.direct_diagnostics.merge(&outcome.direct_diagnostics);
                         upgraded = true;
+                        if outcome.direct_won {
+                            Ok(())
+                        } else {
+                            Err(outcome
+                                .direct_diagnostics
+                                .last_failure
+                                .unwrap_or(DirectFailureReason::DialFailed))
+                        }
                     } else {
                         let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
-                        if direct_opened {
+                        if outcome.direct_won {
                             s.direct_diagnostics
                                 .record_failure(DirectFailureReason::CommitRejected);
-                        } else if let Err(reason) = outcome.direct_result {
-                            s.direct_diagnostics.record_failure(reason);
+                            Err(DirectFailureReason::CommitRejected)
+                        } else {
+                            s.direct_diagnostics.merge(&outcome.direct_diagnostics);
+                            Err(outcome
+                                .direct_diagnostics
+                                .last_failure
+                                .unwrap_or(DirectFailureReason::DialFailed))
                         }
                     }
-                } else if let Err(reason) = outcome.direct_result {
+                } else {
                     stats
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .direct_diagnostics
-                        .record_failure(reason);
-                }
+                        .merge(&outcome.direct_diagnostics);
+                    Err(outcome
+                        .direct_diagnostics
+                        .last_failure
+                        .unwrap_or(DirectFailureReason::DialFailed))
+                };
+                source.on_direct_upgrade_outcome(reported_direct);
                 upgrade_failures = if upgraded { 0 } else { upgrade_failures.saturating_add(1) };
                 try_at = tokio::time::Instant::now() + upgrade_wait(upgrade_failures);
                 continue;

@@ -150,6 +150,11 @@ pub trait CardSource: Send + Sync + 'static {
         true
     }
 
+    /// Unified callback invoked once per direct-upgrade attempt outcome (`Ok(())` after a direct
+    /// candidate commits, or the exact [`DirectFailureReason`] including `Timeout` and
+    /// `CommitRejected`) so host diagnostics stay strictly synchronized with [`LinkStats`].
+    fn on_direct_upgrade_outcome(&self, _outcome: Result<(), DirectFailureReason>) {}
+
     /// Makes `candidate`, from [CardSource::open_direct], the link's connection; the relayed one is dropped right
     /// after. False when the link moved on meanwhile: the candidate is then dropped and the relayed connection stays.
     fn commit_upgrade(&self, _candidate: &mut Self::Conn) -> bool {

@@ -59,6 +59,9 @@ impl PenLinks {
             // Cleared first either way, so a new connection that is direct starts a new hint epoch.
             self.record_connection_disconnected(pen_node_id);
             if let Some(path) = path {
+                if matches!(path, PenPath::Direct(_)) {
+                    self.clear_no_direct_path_cache(pen_node_id);
+                }
                 self.record_link_path(pen_node_id, path);
             }
             conn_gen

@@ -8,8 +8,14 @@
 //! (`directConnections: 0`).
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::JoinSet;
 
 use super::dial::DirectClass;
 
@@ -273,6 +279,106 @@ pub fn plan_probe_race(candidates: &[DialCandidate], policy: ProbeRacePolicy) ->
     }
 }
 
+/// Execute a [`ProbeRacePlan`] with bounded direct concurrency (`max_parallel_direct`),
+/// direct-before-relay head start (releasing relays early if every direct probe fails), immediate
+/// cancellation of all losing/unstarted probes on the first winner, and structured
+/// [`DirectFailureDiagnostics`] across all direct attempts.
+pub async fn execute_probe_race<T, F, Fut>(
+    plan: ProbeRacePlan,
+    probe: F,
+) -> (Option<(DialCandidate, T)>, DirectFailureDiagnostics)
+where
+    T: Send + 'static,
+    F: Fn(DialCandidate) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<T, DirectFailureReason>> + Send + 'static,
+{
+    let mut diagnostics = DirectFailureDiagnostics::default();
+    if plan.probes.is_empty() {
+        return (None, diagnostics);
+    }
+    let probe = Arc::new(probe);
+    let direct_sem = Arc::new(Semaphore::new(plan.max_parallel_direct.max(1)));
+    let direct_remaining = Arc::new(AtomicUsize::new(plan.direct_count));
+    let direct_done = Arc::new(Notify::new());
+    let direct_fail_wake = Arc::new(Notify::new());
+    if plan.direct_count == 0 {
+        direct_done.notify_waiters();
+    }
+
+    let mut set: JoinSet<(DialCandidate, Result<T, DirectFailureReason>)> = JoinSet::new();
+    for scheduled in plan.probes {
+        let probe = Arc::clone(&probe);
+        let direct_sem = Arc::clone(&direct_sem);
+        let direct_remaining = Arc::clone(&direct_remaining);
+        let direct_done = Arc::clone(&direct_done);
+        let direct_fail_wake = Arc::clone(&direct_fail_wake);
+        set.spawn(async move {
+            let is_direct = scheduled.candidate.tier.is_direct();
+            if is_direct {
+                if !scheduled.delay.is_zero() {
+                    tokio::select! {
+                        () = tokio::time::sleep(scheduled.delay) => {}
+                        () = direct_fail_wake.notified() => {}
+                    }
+                }
+                let _permit = match direct_sem.acquire_owned().await {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        return (scheduled.candidate, Err(DirectFailureReason::NodeBusy));
+                    }
+                };
+                let res = probe(scheduled.candidate.clone()).await;
+                if res.is_err() {
+                    direct_fail_wake.notify_one();
+                    if direct_remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        direct_done.notify_waiters();
+                    }
+                }
+                (scheduled.candidate, res)
+            } else {
+                if !scheduled.delay.is_zero() && direct_remaining.load(Ordering::Acquire) > 0 {
+                    let notified = direct_done.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if direct_remaining.load(Ordering::Acquire) > 0 {
+                        tokio::select! {
+                            biased;
+                            () = notified => {}
+                            () = tokio::time::sleep(scheduled.delay) => {}
+                        }
+                    }
+                }
+                let res = probe(scheduled.candidate.clone()).await;
+                (scheduled.candidate, res)
+            }
+        });
+    }
+
+    let mut winner: Option<(DialCandidate, T)> = None;
+    while let Some(joined) = set.join_next().await {
+        let Ok((candidate, outcome)) = joined else {
+            continue;
+        };
+        let is_direct = candidate.tier.is_direct();
+        match outcome {
+            Ok(value) => {
+                if is_direct {
+                    diagnostics.record_success();
+                }
+                winner = Some((candidate, value));
+                set.abort_all();
+                break;
+            }
+            Err(reason) => {
+                if is_direct {
+                    diagnostics.record_failure(reason);
+                }
+            }
+        }
+    }
+    (winner, diagnostics)
+}
+
 /// Low-cardinality structured reason explaining why a direct P2P attempt failed or fell back to
 /// relay (`directConnections: 0` diagnosis).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -495,5 +601,74 @@ mod tests {
         assert_eq!(a.total_failures(), 2);
         assert_eq!(a.hit_rate(), Some(0.5));
         assert_eq!(a.last_failure, Some(DirectFailureReason::Timeout));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn execute_probe_race_bounds_parallelism_cancels_losers_and_wakes_relay_on_direct_fail() {
+        let candidates = vec![
+            DialCandidate::direct("192.168.1.10:47021", false).unwrap(),
+            DialCandidate::direct("192.168.1.11:47021", false).unwrap(),
+            DialCandidate::direct("100.64.0.1:47021", false).unwrap(),
+            DialCandidate::relay("https://r1.example"),
+        ];
+        let policy = ProbeRacePolicy {
+            max_parallel_direct: 2,
+            direct_head_start: Duration::from_secs(5),
+            direct_wave_stagger: Duration::from_millis(10),
+        };
+
+        // Direct winner cancels relay before head start expires and caps concurrency to 2.
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let relay_started = Arc::new(AtomicUsize::new(0));
+        let (in_flight_c, peak_c, relay_c) = (
+            Arc::clone(&in_flight),
+            Arc::clone(&peak),
+            Arc::clone(&relay_started),
+        );
+        let plan = plan_probe_race(&candidates, policy);
+        let (winner, diag) = execute_probe_race(plan, move |cand| {
+            let (in_flight, peak, relay_started) = (
+                Arc::clone(&in_flight_c),
+                Arc::clone(&peak_c),
+                Arc::clone(&relay_c),
+            );
+            async move {
+                if !cand.tier.is_direct() {
+                    relay_started.fetch_add(1, Ordering::SeqCst);
+                    return Ok("relay");
+                }
+                let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(cur, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                if cand.endpoint.contains("192.168.1.10") {
+                    Ok("direct-lan")
+                } else {
+                    Err(DirectFailureReason::DialFailed)
+                }
+            }
+        })
+        .await;
+        assert_eq!(winner.as_ref().map(|(_, v)| *v), Some("direct-lan"));
+        assert!(peak.load(Ordering::SeqCst) <= 2);
+        assert_eq!(relay_started.load(Ordering::SeqCst), 0);
+        assert_eq!(diag.successes, 1);
+
+        // When all direct probes fail quickly, relay wakes immediately without waiting 5s.
+        let plan = plan_probe_race(&candidates, policy);
+        let started = tokio::time::Instant::now();
+        let (winner, diag) = execute_probe_race(plan, |cand| async move {
+            if cand.tier.is_direct() {
+                Err(DirectFailureReason::NoDirectAddress)
+            } else {
+                Ok("relay-fallback")
+            }
+        })
+        .await;
+        assert_eq!(winner.as_ref().map(|(_, v)| *v), Some("relay-fallback"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(diag.no_direct_address, 3);
     }
 }

@@ -465,7 +465,7 @@ impl RelaySelector {
         }
 
         let mut seen = HashSet::with_capacity(candidates.len());
-        let mut ranked: Vec<(u8, f64, u64, usize, RankedRelay)> =
+        let mut ranked: Vec<(u8, u64, RelayRole, f64, usize, RankedRelay)> =
             Vec::with_capacity(candidates.len());
         for (idx, c) in candidates.iter().enumerate() {
             let key = canonical_relay_key(&c.url);
@@ -490,8 +490,9 @@ impl RelaySelector {
             };
             ranked.push((
                 tier,
-                score,
                 open_until,
+                c.role,
+                score,
                 idx,
                 RankedRelay {
                     url: c.url.clone(),
@@ -506,11 +507,15 @@ impl RelaySelector {
 
         ranked.sort_by(|a, b| {
             a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
                 .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| a.1.total_cmp(&b.1))
-                .then_with(|| a.3.cmp(&b.3))
+                .then_with(|| a.3.total_cmp(&b.3))
+                .then_with(|| a.4.cmp(&b.4))
         });
-        ranked.into_iter().map(|(_, _, _, _, item)| item).collect()
+        ranked
+            .into_iter()
+            .map(|(_, _, _, _, _, item)| item)
+            .collect()
     }
 
     /// Decide whether a link currently pinned on `current_relay` should seamlessly fail over to
@@ -656,9 +661,8 @@ fn selection_tier(
             CircuitState::Closed | CircuitState::HalfOpen,
             _,
         ) => 9,
-        // Open-circuit fallback (sorted by earliest cooldown expiry in rank_candidates).
-        (RelayRole::Primary, _, CircuitState::Open { .. }, _) => 10,
-        (RelayRole::Standby, _, CircuitState::Open { .. }, _) => 11,
+        // Open-circuit fallback: share one tier so earliest cooldown expiry wins regardless of role.
+        (_, _, CircuitState::Open { .. }, _) => 10,
     }
 }
 
@@ -752,19 +756,20 @@ mod tests {
         let ranked = sel.rank_candidates(&cands, 1_000);
         assert_eq!(ranked[0].url, "https://sb.example");
 
-        // When all relays are open, earliest cooldown expiry is returned (never empty).
+        // When all relays are open, earliest cooldown expiry wins even when it is a standby.
         for _ in 0..3 {
-            sel.record_failure("https://p1.example", 1_000);
+            sel.record_failure("https://sb.example", 1_000);
         }
         for _ in 0..3 {
-            sel.record_failure("https://p2.example", 5_000);
+            sel.record_failure("https://p1.example", 5_000);
         }
         for _ in 0..3 {
-            sel.record_failure("https://sb.example", 6_000);
+            sel.record_failure("https://p2.example", 6_000);
         }
         let all_open = sel.rank_candidates(&cands, 7_000);
         assert_eq!(all_open.len(), 3);
-        assert_eq!(all_open[0].url, "https://p1.example");
+        assert_eq!(all_open[0].url, "https://sb.example");
+        assert_eq!(all_open[1].url, "https://p1.example");
     }
 
     #[test]

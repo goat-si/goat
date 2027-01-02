@@ -102,12 +102,6 @@ impl CardSource for PenCardSource {
                 Ok(s) => s,
                 Err(err) => {
                     if let Some(links) = self.pen_links.upgrade() {
-                        if let Some(relay_url) = links
-                            .relay_counters_for_node(&self.target.node_id)
-                            .active_relay_url
-                        {
-                            links.record_relay_dial_failure(&relay_url);
-                        }
                         links.on_card_unreachable(
                             &self.target.node_id,
                             &self.device,
@@ -242,35 +236,19 @@ impl CardSource for PenCardSource {
                 .upgrade()
                 .ok_or(DirectFailureReason::CommitRejected)?;
             if links.direct_upgrade_cached_absent(&target.node_id) {
-                links.record_direct_failure(&target.node_id, DirectFailureReason::NoDirectAddress);
                 return Err(DirectFailureReason::NoDirectAddress);
             }
             let Ok(_permit) = Arc::clone(&links.direct_upgrade_semaphore).try_acquire_owned()
             else {
-                links.record_direct_failure(&target.node_id, DirectFailureReason::NodeBusy);
                 return Err(DirectFailureReason::NodeBusy);
             };
-            let (stream, path) = match transport.open_direct_diagnosed(target.clone()).await {
-                Ok(opened) => opened,
-                Err(reason) => {
-                    links.record_direct_failure(&target.node_id, reason);
-                    return Err(reason);
-                }
-            };
+            let (stream, path) = transport.open_direct_diagnosed(target.clone()).await?;
             if !matches!(*path.borrow(), Some(PenPath::Direct(_))) {
-                links.record_direct_failure(&target.node_id, DirectFailureReason::NonDirectPath);
                 return Err(DirectFailureReason::NonDirectPath);
             }
-            let mut socket = match upgrade(stream, PEER_CARDS_PATH).await {
-                Ok(s) => s,
-                Err(_) => {
-                    links.record_direct_failure(
-                        &target.node_id,
-                        DirectFailureReason::HelloOrUpgradeFailed,
-                    );
-                    return Err(DirectFailureReason::HelloOrUpgradeFailed);
-                }
-            };
+            let mut socket = upgrade(stream, PEER_CARDS_PATH)
+                .await
+                .map_err(|_| DirectFailureReason::HelloOrUpgradeFailed)?;
             let check = HelloCheck {
                 expect_device: Some(device),
             };
@@ -278,26 +256,13 @@ impl CardSource for PenCardSource {
                 Ok(hello) => hello,
                 Err(error) => {
                     tracing::warn!(node = %target.node_id, ?error, "a direct card stream failed its hello: the relayed link stays");
-                    links.record_direct_failure(
-                        &target.node_id,
-                        DirectFailureReason::HelloOrUpgradeFailed,
-                    );
                     return Err(DirectFailureReason::HelloOrUpgradeFailed);
                 }
             };
             let inner =
-                match start_cards_with(socket, Some(after), CardsAsk::of(&hello.hello, &text_only))
+                start_cards_with(socket, Some(after), CardsAsk::of(&hello.hello, &text_only))
                     .await
-                {
-                    Ok(c) => c,
-                    Err(_) => {
-                        links.record_direct_failure(
-                            &target.node_id,
-                            DirectFailureReason::HelloOrUpgradeFailed,
-                        );
-                        return Err(DirectFailureReason::HelloOrUpgradeFailed);
-                    }
-                };
+                    .map_err(|_| DirectFailureReason::HelloOrUpgradeFailed)?;
             Ok(PenCardConn {
                 inner,
                 pen_links,
@@ -322,6 +287,15 @@ impl CardSource for PenCardSource {
         self.pen_links
             .upgrade()
             .is_none_or(|links| links.should_attempt_primary_relay(current_relay))
+    }
+
+    fn on_direct_upgrade_outcome(&self, outcome: Result<(), DirectFailureReason>) {
+        if let Some(links) = self.pen_links.upgrade() {
+            match outcome {
+                Ok(()) => links.record_direct_success(&self.target.node_id),
+                Err(reason) => links.record_direct_failure(&self.target.node_id, reason),
+            }
+        }
     }
 
     fn open_primary_relay(
@@ -400,17 +374,8 @@ impl CardSource for PenCardSource {
             hello,
             path.as_ref(),
         ) else {
-            if matches!(path, Some(PenPath::Direct(_))) {
-                links.record_direct_failure(
-                    &self.target.node_id,
-                    DirectFailureReason::CommitRejected,
-                );
-            }
             return false;
         };
-        if matches!(path, Some(PenPath::Direct(_))) {
-            links.record_direct_success(&self.target.node_id);
-        }
         candidate.conn_gen = Some(conn_gen);
         links.retire_mux_conn(&self.target.node_id);
         true

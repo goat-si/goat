@@ -429,6 +429,7 @@ pub type PeerConnectedCallback = Arc<dyn Fn(String) + Send + Sync>;
 /// Every member's link for one Pen service run (dropped with the run: links and tasks stop).
 pub struct PenLinks {
     transport: Arc<dyn PeerTransport>,
+    channel: Option<PenChannel>,
     self_id: String,
     links: Arc<RemoteLinks>,
     bindings: Arc<Bindings>,
@@ -452,6 +453,8 @@ pub struct PenLinks {
     relay_counters: Mutex<BTreeMap<String, PeerRelayState>>,
     /// Leaf-locked multi-relay health scorer (EWMA latency, circuit breaker, failover telemetry).
     relay_health: Mutex<RelaySelector>,
+    /// Last snapshot relay list observed via `sync_relays` or `pen_snapshot::node_info`.
+    last_snapshot_relays: Mutex<Vec<SnapshotRelay>>,
     /// Monotonic origin used to compute deterministic millisecond timestamps for `relay_health`.
     relay_health_epoch: std::time::Instant,
     /// Per-Pen-node structured diagnostics explaining direct-path outcomes and relay fallbacks.
@@ -584,13 +587,18 @@ impl PenLinks {
         bindings: Arc<Bindings>,
         alerts: Arc<IdentityAlerts>,
     ) -> Arc<Self> {
-        Self::with_transport(
-            Arc::new(PenServiceTransport::new(node, binary)),
+        let channel = node.channel;
+        Self::with_transport_channel_and_config(
+            (
+                Arc::new(PenServiceTransport::new(node, binary)),
+                Some(channel),
+            ),
             self_id,
             links,
             bindings,
             alerts,
             None,
+            PenLinksConfig::default(),
         )
     }
 
@@ -603,13 +611,18 @@ impl PenLinks {
         alerts: Arc<IdentityAlerts>,
         on_change: Option<ChangeHook>,
     ) -> Arc<Self> {
-        let links = Self::with_transport(
-            Arc::new(PenServiceTransport::new(node.clone(), binary)),
+        let channel = node.channel;
+        let links = Self::with_transport_channel_and_config(
+            (
+                Arc::new(PenServiceTransport::new(node.clone(), binary)),
+                Some(channel),
+            ),
             self_id,
             links,
             bindings,
             alerts,
             on_change,
+            PenLinksConfig::default(),
         );
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let task = handle.spawn(relay_sample_loop(Arc::downgrade(&links), node));
@@ -649,8 +662,29 @@ impl PenLinks {
         on_change: Option<ChangeHook>,
         config: PenLinksConfig,
     ) -> Arc<Self> {
+        Self::with_transport_channel_and_config(
+            (transport, None),
+            self_id,
+            links,
+            bindings,
+            alerts,
+            on_change,
+            config,
+        )
+    }
+
+    fn with_transport_channel_and_config(
+        (transport, channel): (Arc<dyn PeerTransport>, Option<PenChannel>),
+        self_id: String,
+        links: Arc<RemoteLinks>,
+        bindings: Arc<Bindings>,
+        alerts: Arc<IdentityAlerts>,
+        on_change: Option<ChangeHook>,
+        config: PenLinksConfig,
+    ) -> Arc<Self> {
         let this = Arc::new(PenLinks {
             transport,
+            channel,
             self_id,
             links,
             bindings,
@@ -666,6 +700,7 @@ impl PenLinks {
             members: Mutex::new(HashMap::new()),
             relay_counters: Mutex::new(BTreeMap::new()),
             relay_health: Mutex::new(RelaySelector::default()),
+            last_snapshot_relays: Mutex::new(Vec::new()),
             relay_health_epoch: std::time::Instant::now(),
             direct_diagnostics: Mutex::new(BTreeMap::new()),
             no_direct_path_until: Mutex::new(HashMap::new()),

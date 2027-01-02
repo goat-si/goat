@@ -31,13 +31,39 @@ fn relay_host(url: &str) -> Option<String> {
     (!host.is_empty() && !host.contains(['/', '@', ':', '?'])).then(|| host.to_owned())
 }
 
-/// The relays an invite of `node` names.
+/// The relays an invite of `node` names. When `node` came from [`crate::pen_snapshot::node_info`],
+/// live snapshot uplinks are consulted so a working `up` standby is never re-sorted behind down
+/// primaries; otherwise falls back to static primary-first ordering.
 pub(super) fn for_invite(node: &NodeInfo) -> Vec<&str> {
-    select(
-        &node.relays,
-        &allowed_relays(node.channel),
-        &compiled_relay_roles(tag(node.channel)),
-    )
+    let allowed = allowed_relays(node.channel);
+    let roles = compiled_relay_roles(tag(node.channel));
+    if let Some(observed) =
+        crate::pen_snapshot::snapshot_relays_for(Some(node.channel), &node.node_id)
+        && observed.len() == node.relays.len()
+        && node
+            .relays
+            .iter()
+            .all(|u| observed.iter().any(|r| &r.url == u))
+    {
+        return select_ranked_refs(&node.relays, &observed, &allowed, &roles);
+    }
+    select(&node.relays, &allowed, &roles)
+}
+
+/// Filter `configured` (already ranked by [`crate::pen_snapshot::node_info`]) against `allowed`,
+/// deduplicated by relay host, preserving the uplink-aware ranking via [`select_with_health`] so
+/// an `up` standby outranks down primaries without re-sorting by role alone.
+fn select_ranked_refs<'a>(
+    configured: &'a [String],
+    observed: &[SnapshotRelay],
+    allowed: &[String],
+    roles: &RelayRoles,
+) -> Vec<&'a str> {
+    let picked = select_with_health(observed, allowed, roles, &RelaySelector::default(), 0);
+    picked
+        .iter()
+        .filter_map(|url| configured.iter().find(|c| *c == url).map(String::as_str))
+        .collect()
 }
 
 /// The first [`QR_RELAYS`] of the machine's relays a phone may dial, each host once. The primary ones come first in the
@@ -158,5 +184,26 @@ mod tests {
         let picked = select_with_health(&relays, &allowed, &roles, &selector, 1_500);
         assert_eq!(picked[0], S);
         assert_eq!(picked.len(), 2);
+
+        // Production `for_invite` path preserves an `up` standby ahead of two down primaries
+        // instead of re-sorting by static role and dropping the working standby from the QR.
+        let down_primaries = vec![
+            SnapshotRelay {
+                url: A.into(),
+                uplink: "down".into(),
+            },
+            SnapshotRelay {
+                url: B.into(),
+                uplink: "connecting".into(),
+            },
+            SnapshotRelay {
+                url: S.into(),
+                uplink: "up".into(),
+            },
+        ];
+        let ranked_urls: Vec<String> = vec![S.into(), A.into(), B.into()];
+        let refs = select_ranked_refs(&ranked_urls, &down_primaries, &allowed, &roles);
+        assert_eq!(refs[0], S);
+        assert_eq!(refs.len(), 2);
     }
 }

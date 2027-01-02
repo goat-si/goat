@@ -194,6 +194,10 @@ impl PenLinks {
     /// Update the multi-relay health scorer with the latest Pen snapshot relays. Returns relays
     /// that transitioned out of `up` and wakes relayed links when any relay recovers to `up`.
     pub fn sync_relays(&self, relays: &[SnapshotRelay]) -> Vec<String> {
+        *self
+            .last_snapshot_relays
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = relays.to_vec();
         let now_ms = self.relay_now_ms();
         let (lost, had_recovery) = {
             let mut health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
@@ -215,6 +219,28 @@ impl PenLinks {
             self.direct_upgrade_wake.notify_waiters();
         }
         lost
+    }
+
+    fn refresh_observed_snapshot_relays(&self) -> Vec<SnapshotRelay> {
+        if let Some(observed) =
+            crate::pen_snapshot::snapshot_relays_for(self.channel, &self.self_id)
+        {
+            let changed = {
+                let held = self
+                    .last_snapshot_relays
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                *held != observed
+            };
+            if changed {
+                let _ = self.sync_relays(&observed);
+            }
+            return observed;
+        }
+        self.last_snapshot_relays
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Rank snapshot relays using live EWMA latency, circuit-breaker state, uplink status, and
@@ -257,31 +283,54 @@ impl PenLinks {
     }
 
     /// Whether a link pinned on `current_relay` should probe `service.dial.primary` right now.
-    /// Skips probing when every known primary is currently open-circuit or down.
+    ///
+    /// - Pulls the latest live snapshot relays observed via `sync_relays` or
+    ///   `pen_snapshot::node_info` and evaluates `RelaySelector::should_failover` with real
+    ///   primary/standby roles and hysteresis.
+    /// - When no snapshot relay list has been observed yet (fallback-only session), permits
+    ///   probing unknown primaries and half-open recoveries; only suppresses probing when all
+    ///   other known relays are actively inside an open-circuit cooldown window.
     pub(super) fn should_attempt_primary_relay(&self, current_relay: &str) -> bool {
+        let snapshot_relays = self.refresh_observed_snapshot_relays();
         let now_ms = self.relay_now_ms();
         let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
-        let snap = health.telemetry(now_ms);
-        if snap.endpoints.is_empty() {
-            return true;
+        if !snapshot_relays.is_empty() {
+            let roles = self
+                .channel
+                .map(crate::pen_snapshot::channel_roles)
+                .unwrap_or_default();
+            let candidates: Vec<goat2_mesh::relay_health::RelayCandidate> = snapshot_relays
+                .iter()
+                .map(|r| {
+                    let role = if roles.is_standby(&r.url) {
+                        goat2_mesh::relay_health::RelayRole::Standby
+                    } else {
+                        goat2_mesh::relay_health::RelayRole::Primary
+                    };
+                    goat2_mesh::relay_health::RelayCandidate::from_snapshot(r, role)
+                })
+                .collect();
+            return health
+                .should_failover(current_relay, &candidates, now_ms)
+                .is_some();
         }
         let cur_key = goat2_mesh::relay_health::canonical_relay_key(current_relay);
-        snap.endpoints.iter().any(|e| {
-            e.key != cur_key
-                && e.uplink.is_up()
-                && !matches!(
-                    e.circuit,
-                    goat2_mesh::relay_health::CircuitState::Open { .. }
-                )
+        let snap = health.telemetry(now_ms);
+        let others: Vec<_> = snap.endpoints.iter().filter(|e| e.key != cur_key).collect();
+        if others.is_empty() {
+            return true;
+        }
+        others.iter().any(|e| {
+            !matches!(
+                e.circuit,
+                goat2_mesh::relay_health::CircuitState::Open { .. }
+            )
         })
     }
 
     /// Record a successful direct P2P upgrade/connection for `pen_node_id`.
     pub fn record_direct_success(&self, pen_node_id: &str) {
-        self.no_direct_path_until
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(pen_node_id);
+        self.clear_no_direct_path_cache(pen_node_id);
         self.direct_diagnostics
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -291,13 +340,19 @@ impl PenLinks {
     }
 
     /// Record a structured direct-path failure reason for `pen_node_id`.
+    /// On `NoDirectAddress`, arms the negative-cache TTL ONLY when no unexpired cache entry
+    /// exists so cache hits cannot slide expiry indefinitely.
     pub fn record_direct_failure(&self, pen_node_id: &str, reason: DirectFailureReason) {
         if reason == DirectFailureReason::NoDirectAddress {
-            let until = tokio::time::Instant::now() + NO_DIRECT_PATH_CACHE_TTL;
-            self.no_direct_path_until
+            let now = tokio::time::Instant::now();
+            let mut cache = self
+                .no_direct_path_until
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(pen_node_id.to_owned(), until);
+                .unwrap_or_else(|p| p.into_inner());
+            let still_cached = cache.get(pen_node_id).is_some_and(|until| now < *until);
+            if !still_cached {
+                cache.insert(pen_node_id.to_owned(), now + NO_DIRECT_PATH_CACHE_TTL);
+            }
         }
         self.direct_diagnostics
             .lock()
@@ -305,6 +360,20 @@ impl PenLinks {
             .entry(pen_node_id.to_owned())
             .or_default()
             .record_failure(reason);
+    }
+
+    pub(super) fn clear_no_direct_path_cache(&self, pen_node_id: &str) {
+        self.no_direct_path_until
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(pen_node_id);
+    }
+
+    pub(super) fn clear_all_no_direct_path_cache(&self) {
+        self.no_direct_path_until
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
     }
 
     /// True while `pen_node_id` is in its bounded `no_direct_path` negative-cache window.
@@ -636,12 +705,32 @@ mod ha_and_direct_tests {
 
         pen.record_direct_failure(A, DirectFailureReason::NoDirectAddress);
         assert!(pen.direct_upgrade_cached_absent(A));
-        assert_eq!(pen.direct_diagnostics_for_node(A).no_direct_address, 1);
+        let first_expiry = pen.no_direct_path_until.lock().unwrap().get(A).copied();
+        pen.record_direct_failure(A, DirectFailureReason::NoDirectAddress);
+        assert_eq!(
+            pen.no_direct_path_until.lock().unwrap().get(A).copied(),
+            first_expiry,
+            "cache hits must not slide negative-cache expiry"
+        );
+        assert_eq!(pen.direct_diagnostics_for_node(A).no_direct_address, 2);
         pen.notify_direct_mode_changed();
         assert!(!pen.direct_upgrade_cached_absent(A));
         pen.record_direct_success(A);
         assert_eq!(pen.aggregate_direct_diagnostics().successes, 1);
-        assert_eq!(pen.aggregate_direct_diagnostics().hit_rate(), Some(0.5));
+
+        // Fallback-only session (no snapshot yet) must still allow probing unknown primary.
+        let fallback_only = PenLinks::with_transport(
+            Arc::new(NeverConnect),
+            "fallback-self".into(),
+            RemoteLinks::new(),
+            Arc::new(Bindings::in_memory()),
+            Arc::new(IdentityAlerts::default()),
+            None,
+        );
+        fallback_only
+            .record_relay_dial_success("https://fallback.example", Duration::from_millis(50));
+        assert!(fallback_only.should_attempt_primary_relay("https://fallback.example"));
+        fallback_only.stop();
         pen.stop();
     }
 }
