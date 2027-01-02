@@ -11,7 +11,7 @@
 //! - `vcs/refuseOptionLikeRefName.ts` (validate option-like input and use `--`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 mod pull;
@@ -430,22 +430,27 @@ fn validate_ref_name(name: &str, label: &str) -> Result<(), GitActionError> {
 }
 
 fn validate_file_path(path: &str) -> Result<(), GitActionError> {
-    use crate::forge::git_show_guard::{GitShowGuardError, validate_repo_local_path};
-    validate_repo_local_path(path).map_err(|err| match err {
-        GitShowGuardError::EmptySpec
-        | GitShowGuardError::NullByteOrControlChar
-        | GitShowGuardError::LeadingDashFlag
-        | GitShowGuardError::RangeOrRefInjection
-        | GitShowGuardError::PathTooLong
-        | GitShowGuardError::InvalidPath("empty path") => {
-            GitActionError::InvalidRequest("Invalid file path for commit staging.".to_owned())
-        }
-        GitShowGuardError::InvalidCommitOid
-        | GitShowGuardError::InvalidStagePrefix
-        | GitShowGuardError::InvalidPath(_) => GitActionError::InvalidRequest(
+    if path.is_empty() || path.starts_with('-') || path.starts_with(":(") || path.contains('\0') {
+        return Err(GitActionError::InvalidRequest(
+            "Invalid file path for commit staging.".to_owned(),
+        ));
+    }
+    let p = Path::new(path);
+    // `is_absolute` alone misses Windows `/x` and `\x` (rooted, no drive: the current drive's
+    // root), so any root or prefix component is refused.
+    if p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(GitActionError::InvalidRequest(
             "Commit file paths must be relative to the repository.".to_owned(),
-        ),
-    })
+        ));
+    }
+    Ok(())
 }
 
 /// Resolve the canonical shared Git directory for per-repository write serialization
