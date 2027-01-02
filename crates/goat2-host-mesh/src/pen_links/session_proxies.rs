@@ -114,6 +114,12 @@ impl PenLinks {
             .migrate_on_repair(device_id, next_gen, holder_revoked)
     }
 
+    /// Last acknowledged returning-client `(epoch, seq)` cursor for `device_id`.
+    pub fn stopped_away_cursor_with_epoch(&self, device_id: &str) -> (Option<u64>, u64) {
+        self.session_proxies
+            .client_stopped_cursor_with_epoch(device_id)
+    }
+
     /// Last acknowledged returning-client stopped-while-away cursor for `device_id`.
     pub fn stopped_away_cursor(&self, device_id: &str) -> u64 {
         self.session_proxies.client_stopped_cursor(device_id)
@@ -219,12 +225,13 @@ mod tests {
         access.revoke_member(NODE_REVOKED);
         pen.set_peer_access(access);
 
+        pen.register_active_session_proxy("device:dev-repair", "dev-repair", 1);
         pen.register_active_session_proxy("px-repair", "dev-repair", 1);
         pen.register_active_session_proxy("px-revoked", "dev-revoked", 1);
         pen.register_active_session_proxy("px-forgotten", "dev-forgotten", 1);
 
         // Block dev-repair on stale generation, revoke dev-revoked, forget dev-forgotten.
-        assert_eq!(pen.block_stale_session_proxies("dev-repair", 2), 1);
+        assert_eq!(pen.block_stale_session_proxies("dev-repair", 2), 2);
         assert_eq!(pen.revoke_session_proxy_host("dev-revoked"), 1);
         assert!(pen.forget("dev-forgotten"));
 
@@ -252,6 +259,9 @@ mod tests {
         let migrated = pen.session_proxy("px-repair").unwrap();
         assert_eq!(migrated.state, ProxyBlockState::Active);
         assert_eq!(migrated.pairing_generation, 2);
+        let migrated_dev = pen.session_proxy("device:dev-repair").unwrap();
+        assert_eq!(migrated_dev.state, ProxyBlockState::Active);
+        assert_eq!(migrated_dev.pairing_generation, 2);
 
         // A revoked candidate claiming a valid holder fails closed WITHOUT revoking the valid holder.
         alerts.raise(

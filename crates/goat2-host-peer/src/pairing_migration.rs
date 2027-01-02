@@ -3,6 +3,25 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Monotonic seed so each freshly created tracker gets a distinct non-zero incarnation epoch.
+static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+fn fresh_epoch() -> u64 {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .max(1);
+    let mut cur = NEXT_EPOCH.load(Ordering::SeqCst);
+    loop {
+        let next = cur.max(now_ms).saturating_add(1);
+        match NEXT_EPOCH.compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return next,
+            Err(observed) => cur = observed,
+        }
+    }
+}
 
 /// Maximum stopped remote session/terminal entries retained for returning clients.
 pub const MAX_STOPPED_AWAY_ENTRIES: usize = 1024;
@@ -121,7 +140,7 @@ pub struct SessionProxyTracker {
 
 impl SessionProxyTracker {
     pub fn new() -> Self {
-        Self::with_epoch(1)
+        Self::with_epoch(fresh_epoch())
     }
 
     pub fn with_epoch(epoch: u64) -> Self {
@@ -131,6 +150,11 @@ impl SessionProxyTracker {
                 ..TrackerState::default()
             }),
         }
+    }
+
+    /// Incarnation epoch of this tracker's stopped-while-away log.
+    pub fn stopped_epoch(&self) -> u64 {
+        self.lock().stopped_epoch
     }
 
     /// Current pairing generation for `host_id`, or `1` if not yet paired.
@@ -407,17 +431,24 @@ impl SessionProxyTracker {
         self.lock().stopped_seq
     }
 
+    /// Last acknowledged `(epoch, seq)` cursor received from remote `host_id`.
+    pub fn client_stopped_cursor_with_epoch(&self, host_id: &str) -> (Option<u64>, u64) {
+        match self.lock().client_cursors.get(host_id).copied() {
+            Some((epoch, seq)) if epoch > 0 => (Some(epoch), seq),
+            Some((_, seq)) => (None, seq),
+            None => (None, 0),
+        }
+    }
+
     /// Last acknowledged stopped-while-away sequence cursor received from remote `host_id`.
     pub fn client_stopped_cursor(&self, host_id: &str) -> u64 {
-        self.lock()
-            .client_cursors
-            .get(host_id)
-            .map_or(0, |(_, seq)| *seq)
+        self.client_stopped_cursor_with_epoch(host_id).1
     }
 
     /// Ingest a returning-client `StoppedAwayDelta` received over mux from `host_id`.
-    /// Discards superseded/delayed responses from an older `(epoch, cursor)` and recovers cleanly
-    /// when a remote host restarts into a higher `epoch` or signals `truncated`.
+    /// Discards superseded/delayed responses from an older `(epoch, cursor)`, never rolls back
+    /// the cursor within the same epoch (even on `truncated`), and recovers cleanly on a higher
+    /// producer `epoch`.
     pub fn ingest_remote_stopped_delta(&self, host_id: &str, delta: &StoppedAwayDelta) -> usize {
         let mut st = self.lock();
         let (cur_epoch, cur_seq) = st.client_cursors.get(host_id).copied().unwrap_or((0, 0));
@@ -428,14 +459,10 @@ impl SessionProxyTracker {
         let max_seen = delta
             .latest_seq
             .max(delta.stopped.iter().map(|e| e.seq).max().unwrap_or(0));
-        if !new_epoch && !delta.truncated && max_seen < cur_seq {
+        if !new_epoch && max_seen <= cur_seq {
             return 0;
         }
-        let effective_prev = if new_epoch || delta.truncated {
-            0
-        } else {
-            cur_seq
-        };
+        let effective_prev = if new_epoch { 0 } else { cur_seq };
         let mut added = 0usize;
         for entry in &delta.stopped {
             if entry.seq <= effective_prev {
@@ -456,23 +483,38 @@ impl SessionProxyTracker {
             });
             added += 1;
         }
-        let next_seq = effective_prev.max(max_seen);
+        let next_seq = if new_epoch {
+            max_seen
+        } else {
+            cur_seq.max(max_seen)
+        };
         st.client_cursors
             .insert(host_id.to_owned(), (delta.epoch, next_seq));
         added
     }
 
     /// Build the returning-client delta of remote sessions and terminals stopped after `since_seq`.
-    /// When `since_seq > latest_seq` (producer restarted with a fresh sequence), replays all
-    /// retained entries from `0` and marks `truncated = true` so no post-restart stops are skipped.
     pub fn stopped_away_delta(
         &self,
         since_seq: u64,
         host_filter: Option<&str>,
     ) -> StoppedAwayDelta {
+        self.stopped_away_delta_for_epoch(None, since_seq, host_filter)
+    }
+
+    /// Build the returning-client delta honoring `(since_epoch, since_seq)`: replays all retained
+    /// entries from `0` with `truncated = true` whenever the producer's incarnation epoch changed
+    /// (even if `latest_seq >= since_seq`) or `since_seq > latest_seq`.
+    pub fn stopped_away_delta_for_epoch(
+        &self,
+        since_epoch: Option<u64>,
+        since_seq: u64,
+        host_filter: Option<&str>,
+    ) -> StoppedAwayDelta {
         let st = self.lock();
         let latest_seq = st.stopped_seq;
-        let reset = since_seq > latest_seq;
+        let epoch_mismatch = since_epoch.is_some_and(|e| e != st.stopped_epoch);
+        let reset = epoch_mismatch || since_seq > latest_seq;
         let effective_since = if reset { 0 } else { since_seq };
         let truncated = reset
             || st
@@ -625,22 +667,39 @@ mod tests {
         assert_eq!(host_a_only.stopped.len(), 1);
         assert_eq!(host_a_only.stopped[0].resource_id, "term-9");
 
-        // Producer restart (since_seq > latest_seq) replays from 0 and flags truncated; delayed
-        // responses from an older epoch or lower sequence never roll back the client cursor.
-        let restarted = SessionProxyTracker::with_epoch(2);
-        restarted.record_stopped_remote(StoppedResourceKind::Session, "host-a", "s-post", 20, None);
-        let reset_delta = restarted.stopped_away_delta(10, Some("host-a"));
+        // Producer restart into a higher epoch replays from 0 even when restarted latest_seq >= old cursor;
+        // delayed older-epoch or same-epoch truncated responses never roll back or duplicate.
+        let restarted = SessionProxyTracker::with_epoch(tracker.stopped_epoch() + 1);
+        for id in ["s-post-1", "s-post-2", "s-post-3"] {
+            restarted.record_stopped_remote(StoppedResourceKind::Session, "host-a", id, 20, None);
+        }
+        let reset_delta = restarted.stopped_away_delta_for_epoch(
+            Some(tracker.stopped_epoch()),
+            2,
+            Some("host-a"),
+        );
         assert!(reset_delta.truncated);
-        assert_eq!(reset_delta.stopped.len(), 1);
+        assert_eq!(reset_delta.stopped.len(), 3);
         assert_eq!(
             tracker.ingest_remote_stopped_delta("host-a", &reset_delta),
-            1
+            3
         );
-        assert_eq!(tracker.client_stopped_cursor("host-a"), 1);
+        assert_eq!(tracker.client_stopped_cursor("host-a"), 3);
         assert_eq!(
             tracker.ingest_remote_stopped_delta("host-a", &host_a_only),
             0
         );
-        assert_eq!(tracker.client_stopped_cursor("host-a"), 1);
+        let stale_same_epoch_trunc = StoppedAwayDelta {
+            epoch: reset_delta.epoch,
+            since_seq: 0,
+            latest_seq: 1,
+            truncated: true,
+            stopped: vec![reset_delta.stopped[0].clone()],
+        };
+        assert_eq!(
+            tracker.ingest_remote_stopped_delta("host-a", &stale_same_epoch_trunc),
+            0
+        );
+        assert_eq!(tracker.client_stopped_cursor("host-a"), 3);
     }
 }

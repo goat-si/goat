@@ -49,19 +49,13 @@ pub enum SshControlError {
 impl std::fmt::Display for SshControlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidTarget => f.write_str("ssh control target is not a valid single token"),
-            Self::InvalidControlPath => f.write_str("ssh control path is invalid"),
-            Self::ControlPathTooLong => {
-                f.write_str("ssh control path exceeds unix domain socket budget")
-            }
-            Self::SymlinkRefused => f.write_str("refusing symlink for ssh control socket or lock"),
-            Self::InsecureControlDir => {
-                f.write_str("ssh control socket directory is group/world writable")
-            }
+            Self::InvalidTarget => f.write_str("invalid ssh control target"),
+            Self::InvalidControlPath => f.write_str("invalid ssh control path"),
+            Self::ControlPathTooLong => f.write_str("ssh control path invalid or too long"),
+            Self::SymlinkRefused => f.write_str("symlink refused for ssh control socket"),
+            Self::InsecureControlDir => f.write_str("insecure ssh control socket directory"),
             Self::EndpointMismatch(msg) => write!(f, "ssh control endpoint mismatch: {msg}"),
-            Self::MasterNotReady => {
-                f.write_str("ssh control master exited without serving control socket")
-            }
+            Self::MasterNotReady => f.write_str("ssh control master socket not ready"),
             Self::OpenFailed(msg) => write!(f, "ssh control master open failed: {msg}"),
             Self::Io(err) => err.fmt(f),
         }
@@ -85,31 +79,30 @@ pub enum MasterOpenOutcome {
     Opened,
 }
 
-/// Whether `path` fits inside `sockaddr_un::sun_path` with OpenSSH's 17-byte rename reserve,
-/// is valid UTF-8, and contains no control characters or unexpanded OpenSSH `%` tokens.
+/// Whether `path` is a concrete absolute UTF-8 path that fits inside `sockaddr_un::sun_path`
+/// with OpenSSH's 17-byte rename reserve and contains no control chars or OpenSSH expansion
+/// tokens (`%`, `$`, `~`, `{`, `}`).
 pub fn control_path_fits(path: &Path) -> bool {
     let Some(raw) = path.to_str() else {
         return false;
     };
     !raw.is_empty()
-        && !raw.contains('%')
-        && !raw.chars().any(char::is_control)
+        && path.is_absolute()
+        && !raw
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '%' | '$' | '~' | '{' | '}'))
         && raw.len() + OPENSSH_TEMP_RESERVE < CONTROL_PATH_SUN_BUDGET
 }
 
 fn is_safe_ssh_token(value: &str) -> bool {
-    let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_alphanumeric() {
-        return false;
-    }
-    value.len() <= 255
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@'))
-        && !matches!(value.chars().last(), Some('.' | '-' | ':' | '@'))
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 255
+        && bytes[0].is_ascii_alphanumeric()
+        && !matches!(bytes[bytes.len() - 1], b'.' | b'-' | b':' | b'@')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'@'))
 }
 
 fn is_safe_persist_token(value: &str) -> bool {
@@ -125,8 +118,11 @@ fn parse_timeout_value(raw: &str) -> Option<u64> {
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
         return None;
     }
-    let parsed = trimmed.parse::<u64>().ok()?;
-    (parsed > 0).then(|| clamp_connect_timeout(parsed))
+    trimmed
+        .parse::<u64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .map(clamp_connect_timeout)
 }
 
 /// Resolved endpoint binding fields from `ssh -G <target>` used to verify ControlPath reuse.
@@ -142,26 +138,20 @@ pub struct ResolvedSshTarget {
 /// Parse `hostname`, `user`, `port`, `controlpath`, and `connecttimeout` from `ssh -G` stdout.
 pub fn parse_ssh_g_config(stdout: &str) -> ResolvedSshTarget {
     let mut cfg = ResolvedSshTarget::default();
-    for line in stdout.lines() {
-        let Some((key, value)) = line.split_once(' ') else {
-            continue;
-        };
+    for (key, value) in stdout.lines().filter_map(|l| l.split_once(' ')) {
         let value = value.trim();
         if value.is_empty() {
             continue;
         }
-        if key.eq_ignore_ascii_case("hostname") {
-            cfg.hostname = Some(value.to_owned());
-        } else if key.eq_ignore_ascii_case("user") {
-            cfg.user = Some(value.to_owned());
-        } else if key.eq_ignore_ascii_case("port") {
-            cfg.port = value.parse::<u16>().ok().filter(|p| *p > 0);
-        } else if key.eq_ignore_ascii_case("controlpath") {
-            if !value.eq_ignore_ascii_case("none") {
-                cfg.control_path = Some(value.to_owned());
+        match key.to_ascii_lowercase().as_str() {
+            "hostname" => cfg.hostname = Some(value.to_owned()),
+            "user" => cfg.user = Some(value.to_owned()),
+            "port" => cfg.port = value.parse::<u16>().ok().filter(|p| *p > 0),
+            "controlpath" if !value.eq_ignore_ascii_case("none") => {
+                cfg.control_path = Some(value.to_owned())
             }
-        } else if key.eq_ignore_ascii_case("connecttimeout") {
-            cfg.connect_timeout = parse_timeout_value(value);
+            "connecttimeout" => cfg.connect_timeout = parse_timeout_value(value),
+            _ => {}
         }
     }
     cfg
@@ -603,7 +593,7 @@ fn acquire_advisory_file_lock(
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
         let parent = control_path
             .parent()
@@ -622,8 +612,13 @@ fn acquire_advisory_file_lock(
             if !meta.is_dir() {
                 return Err(SshControlError::InvalidControlPath);
             }
-            if (meta.mode() & 0o022) != 0 {
+            // SAFETY: `geteuid` has no preconditions and cannot fail.
+            let uid = unsafe { libc::geteuid() };
+            if meta.uid() != uid || (meta.mode() & 0o002) != 0 {
                 return Err(SshControlError::InsecureControlDir);
+            }
+            if (meta.mode() & 0o077) != 0 {
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
             }
         }
         let mut lock_os = control_path.as_os_str().to_os_string();
@@ -835,20 +830,15 @@ mod tests {
         });
         assert_eq!(opens.load(Ordering::SeqCst), 1);
         assert_eq!(max_in_flight.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            outcomes
-                .iter()
-                .filter(|o| **o == MasterOpenOutcome::Opened)
-                .count(),
-            1
-        );
-        assert_eq!(
-            outcomes
-                .iter()
-                .filter(|o| **o == MasterOpenOutcome::Reused)
-                .count(),
-            threads - 1
-        );
+        let opened = outcomes
+            .iter()
+            .filter(|o| **o == MasterOpenOutcome::Opened)
+            .count();
+        let reused = outcomes
+            .iter()
+            .filter(|o| **o == MasterOpenOutcome::Reused)
+            .count();
+        assert_eq!((opened, reused), (1, threads - 1));
     }
 
     #[test]
@@ -974,10 +964,17 @@ mod tests {
             control_master_open_args(&long_path, "fleet-1", 10, None),
             Err(SshControlError::ControlPathTooLong)
         ));
-        assert!(matches!(
-            control_master_open_args(Path::new("/tmp/cm-%h.sock"), "fleet-1", 10, None),
-            Err(SshControlError::ControlPathTooLong)
-        ));
+        for bad_path in [
+            "/tmp/cm-%h.sock",
+            "/tmp/cm-${USER}.sock",
+            "~/cm.sock",
+            "rel/cm.sock",
+        ] {
+            assert!(matches!(
+                control_master_open_args(Path::new(bad_path), "fleet-1", 10, None),
+                Err(SshControlError::ControlPathTooLong)
+            ));
+        }
     }
 
     #[cfg(unix)]

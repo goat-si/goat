@@ -27,6 +27,9 @@ pub struct PeerMuxRequest {
     /// whole digest; otherwise (or a host that predates the field) the digest comes as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_heads_since: Option<LiveHeadsSince>,
+    /// Returning client incarnation epoch paired with `stopped_away_since`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_away_epoch: Option<u64>,
     /// Returning client cursor for remote sessions/terminals that stopped while away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_away_since: Option<u64>,

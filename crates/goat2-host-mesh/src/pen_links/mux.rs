@@ -20,7 +20,7 @@ impl PenLinks {
             && !self.session_proxies.is_host_blocked(device_id)
             && self
                 .session_proxies
-                .proxy(&format!("mux:{pen_node_id}:{member_gen}"))
+                .proxy(&format!("device:{device_id}"))
                 .is_none_or(|p| p.state.is_active())
             && pool.active_members.get(pen_node_id).copied() == Some(member_gen)
             && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
@@ -174,7 +174,7 @@ impl PenLinks {
             }
             let pairing_gen = self.session_proxies.current_pairing_generation(device_id);
             let proxy = self.register_active_session_proxy(
-                format!("mux:{pen_node_id}:{member_gen}"),
+                format!("device:{device_id}"),
                 device_id,
                 pairing_gen,
             );
@@ -278,12 +278,15 @@ impl PenLinks {
                 tracker.mark_started();
             }
             // the round trip on an open stream keeps its own budget, whatever the dial took
+            let (stopped_away_epoch, stopped_away_since) =
+                self.stopped_away_cursor_with_epoch(device_id);
             let reply = tokio::time::timeout(
                 HOST_STATUS_RPC_TIMEOUT,
                 conn.request_with(
                     PeerMuxRequest {
                         if_status_hash: held_hash.clone(),
-                        stopped_away_since: Some(self.stopped_away_cursor(device_id)),
+                        stopped_away_epoch,
+                        stopped_away_since: Some(stopped_away_since),
                         ..PeerMuxRequest::new(String::new(), PeerMuxOp::HostStatus)
                     },
                     seq,
