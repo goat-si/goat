@@ -604,3 +604,150 @@ impl Proxy {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        DEFAULT_PACKAGE_STARTUP_GRACE, LazyStdioConfig, is_package_runner_launcher, run_with_io,
+    };
+    use serde_json::{Value, json};
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[test]
+    fn package_runner_detection_and_eight_second_default_grace() {
+        assert_eq!(DEFAULT_PACKAGE_STARTUP_GRACE, Duration::from_secs(8));
+        assert!(is_package_runner_launcher(
+            OsStr::new("npx"),
+            &[OsString::from("-y"), OsString::from("@mcp/srv")]
+        ));
+        assert!(is_package_runner_launcher(
+            OsStr::new("/usr/local/bin/uvx"),
+            &[OsString::from("mcp-server-fetch")]
+        ));
+        assert!(is_package_runner_launcher(
+            OsStr::new("uv"),
+            &[OsString::from("tool"), OsString::from("run")]
+        ));
+        assert!(!is_package_runner_launcher(
+            OsStr::new("node"),
+            &[OsString::from("server.js")]
+        ));
+    }
+
+    #[tokio::test]
+    async fn first_run_npx_slow_start_replies_non_blockingly_and_keeps_download_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate_file = dir.path().join("download-done");
+        let fake_npx = dir.path().join("npx");
+        let script = format!(
+            "#!/bin/sh\nwhile [ ! -f \"{}\" ]; do sleep 0.01; done\nwhile IFS= read -r line; do\n\
+             case \"$line\" in\n\
+             *'\"method\":\"initialize\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"fake\",\"version\":\"1\"}}}}}}\\n' \"$id\" ;;\n\
+             *'\"method\":\"tools/call\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ready-ok\"}}],\"isError\":false}}}}\\n' \"$id\" ;;\n\
+             esac\ndone\n",
+            gate_file.display()
+        );
+        std::fs::write(&fake_npx, script).unwrap();
+        std::fs::set_permissions(&fake_npx, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cache = dir.path().join("cache.json");
+        let init_params = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}});
+        let init_result = json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}});
+        std::fs::write(
+            &cache,
+            json!({"version": 2, "initializeParams": init_params, "initializeResult": init_result, "toolsList": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}}).to_string(),
+        ).unwrap();
+
+        let mut cfg = LazyStdioConfig::new(fake_npx.into_os_string(), vec![OsString::from("-y")]);
+        cfg.cache_path = Some(cache);
+        cfg.start_timeout = Duration::from_secs(15);
+        cfg.package_startup_grace = Duration::from_millis(150);
+        cfg.server_name = Some("pkg-demo".into());
+        cfg.events_spool = Some(dir.path().join("events.jsonl"));
+
+        let (mut client_w, proxy_r) = tokio::io::duplex(64 * 1024);
+        let (proxy_w, client_r) = tokio::io::duplex(64 * 1024);
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = run_with_io(cfg, proxy_r, proxy_w, async {
+                let _ = stop_rx.await;
+            })
+            .await;
+        });
+
+        let mut lines = BufReader::new(client_r).lines();
+        for msg in [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init_params}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "echo", "arguments": {}}}),
+        ] {
+            client_w
+                .write_all(format!("{msg}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        let init_msg: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(init_msg["id"], 1);
+
+        let mut saw_notice = false;
+        let mut grace: Option<Value> = None;
+        for _ in 0..4 {
+            let v: Value = serde_json::from_str(
+                &tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            if v.get("method").and_then(Value::as_str) == Some("notifications/message") {
+                saw_notice = true;
+            } else if v.get("id") == Some(&json!(2)) {
+                grace = Some(v);
+                break;
+            }
+        }
+        let grace = grace.expect("non-blocking grace reply");
+        assert!(
+            saw_notice
+                && grace["result"]["structuredContent"]["status"] == "starting"
+                && grace["result"]["structuredContent"]["nonBlocking"] == true
+        );
+
+        // Release fake package download and queue a follow-up call; the warm child serves it directly.
+        std::fs::write(&gate_file, b"ok").unwrap();
+        let next = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {}}});
+        client_w
+            .write_all(format!("{next}\n").as_bytes())
+            .await
+            .unwrap();
+        let ready: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (&ready["id"], &ready["result"]["content"][0]["text"]),
+            (&json!(3), &json!("ready-ok"))
+        );
+
+        let _ = stop_tx.send(());
+        drop(client_w);
+        let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
+    }
+}

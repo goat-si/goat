@@ -447,3 +447,147 @@ pub(super) async fn resolve_upstream_auth(
 
     Ok(first)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use axum::Router;
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use goat2_contracts::{McpOAuthClientKind, McpOAuthState, McpServerConfig};
+    use goat2_host_secrets::mcp_oauth_store::{McpOAuthRecord, McpOAuthTokenStore};
+    use goat2_host_storage::SettingsStore;
+
+    use super::super::super::{McpOAuthBroker, NetGuard, gateway_router, now_ms};
+
+    #[tokio::test]
+    async fn sse_connect_deadline_separates_stream_open_timeout_from_403_step_up() {
+        let hang = Arc::new(AtomicBool::new(true));
+        let hang_srv = hang.clone();
+        let up = Router::new().route(
+            "/mcp",
+            get(move || {
+                let hang = hang_srv.clone();
+                async move {
+                    if hang.load(Ordering::SeqCst) {
+                        futures_util::future::pending::<()>().await;
+                    }
+                    (
+                        StatusCode::FORBIDDEN,
+                        [(
+                            header::WWW_AUTHENTICATE,
+                            r#"Bearer error="insufficient_scope", scope="mcp:stream""#,
+                        )],
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_base = format!("http://{}", up_listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(up_listener, up).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path()));
+        let url = format!("{up_base}/mcp");
+        settings
+            .update(|s| {
+                s.mcp_servers.insert(
+                    "fake".into(),
+                    McpServerConfig::Http {
+                        enabled: true,
+                        url: url.clone(),
+                        headers: BTreeMap::new(),
+                    },
+                );
+            })
+            .unwrap();
+        let store = McpOAuthTokenStore::open(dir.path()).unwrap();
+        store
+            .save(&McpOAuthRecord {
+                server: "fake".into(),
+                account_id: None,
+                account_label: None,
+                server_url: url.clone(),
+                resource: url.clone(),
+                issuer: up_base.clone(),
+                token_endpoint: format!("{up_base}/token"),
+                registration_endpoint: None,
+                revocation_endpoint: None,
+                client_id: "cid".into(),
+                client_secret: None,
+                token_endpoint_auth_method: "none".into(),
+                client_kind: McpOAuthClientKind::Dynamic,
+                access_token: "at-1".into(),
+                refresh_token: None,
+                expires_at_ms: Some(now_ms() + 3_600_000),
+                scopes: vec![],
+                state: McpOAuthState::Connected,
+                last_error: None,
+                updated_at_ms: now_ms(),
+                google_scope_tier: None,
+                google_granted_scopes: Vec::new(),
+            })
+            .unwrap();
+        let broker = Arc::new(McpOAuthBroker::new(
+            store,
+            settings.clone(),
+            NetGuard::system(),
+        ));
+        broker.set_sse_connect_deadline(Duration::from_millis(120));
+        let tok = broker.mint_gateway_token("thr-sse", "fake", &url, &BTreeMap::new());
+        let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw_listener.local_addr().unwrap();
+        let router = gateway_router(broker.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(gw_listener, router).await;
+        });
+
+        let resp = reqwest::Client::new()
+            .get(format!("http://{gw_addr}/mcp/gateway/fake"))
+            .header("authorization", format!("Bearer {tok}"))
+            .header("accept", "text/event-stream")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 504);
+        assert!(
+            resp.text()
+                .await
+                .unwrap()
+                .contains("mcp_gateway_sse_connect_timeout")
+        );
+        assert_eq!(
+            broker.connection(&settings.get(), "fake").state,
+            McpOAuthState::Connected
+        );
+
+        hang.store(false, Ordering::SeqCst);
+        let resp_403 = reqwest::Client::new()
+            .get(format!("http://{gw_addr}/mcp/gateway/fake"))
+            .header("authorization", format!("Bearer {tok}"))
+            .header("accept", "text/event-stream")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_403.status().as_u16(), 401);
+        assert!(
+            resp_403
+                .text()
+                .await
+                .unwrap()
+                .contains("mcp_oauth_insufficient_scope")
+        );
+        assert_eq!(
+            broker.pending_challenge("fake", None).unwrap().scopes,
+            vec!["mcp:stream"]
+        );
+    }
+}

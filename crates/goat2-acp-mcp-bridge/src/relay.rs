@@ -3,8 +3,9 @@
 
 use super::{
     BridgeError, ErrorKind, HttpTimeouts, LISTEN_REQUEST_TIMEOUT, MAX_RESPONSE_BYTES,
-    MAX_SSE_EVENT_SIZE, REQUEST_TIMEOUT_ENV, failed_answer, handoff_wait_timeout,
-    is_subscriptions_listen, parse_env_ms,
+    MAX_SSE_EVENT_SIZE, REQUEST_TIMEOUT_ENV,
+    endpoint_url::Checks,
+    failed_answer, handoff_wait_timeout, is_subscriptions_listen, parse_env_ms,
     session_recovery::{self, RecoveryBreaker},
     tool_preflight::{self, Refusal, ToolIndex},
     transport_error, unknown_outcome,
@@ -211,30 +212,30 @@ impl HttpRelay {
             let state = self.state();
             (state.session.clone(), state.version.clone())
         };
-        let request = self.client.post(&self.endpoint);
         let builder = self
-            .headers_of(request, session.as_deref(), version.as_deref())
+            .headers_of(
+                self.client.post(&self.endpoint),
+                session.as_deref(),
+                version.as_deref(),
+            )
             .header("content-type", "application/json")
             .body(line.to_owned());
         let response = if is_subscriptions_listen(line) {
-            // Dedicated SSE stream-open connect deadline: bounds response-header arrival without
-            // truncating the open event stream body.
-            match tokio::time::timeout(self.connect_timeout, builder.send()).await {
-                Ok(Ok(resp)) => resp,
-                Ok(Err(err)) => return Err(transport_error(err, false)),
-                Err(_) => {
-                    return Err(BridgeError::new(
+            tokio::time::timeout(self.connect_timeout, builder.send())
+                .await
+                .map_err(|_| {
+                    BridgeError::new(
                         ErrorKind::Transport,
                         "Timed out opening SSE stream to GOAT MCP endpoint.",
-                    ));
-                }
-            }
+                    )
+                })?
+                .map_err(|e| transport_error(e, false))?
         } else {
             builder
                 .timeout(self.effective_request_timeout(line))
                 .send()
                 .await
-                .map_err(|err| transport_error(err, false))?
+                .map_err(|e| transport_error(e, false))?
         };
         Ok((response, session))
     }
@@ -530,14 +531,13 @@ impl HttpRelay {
         Fut: Future<Output = Result<(), BridgeError>>,
     {
         let map_err = |e: BridgeError| {
-            if changes
-                && e.kind == ErrorKind::Transport
-                && !e.message.contains("Timed out opening SSE")
+            let mapped = if changes && e.kind == ErrorKind::Transport && !e.message.contains("SSE")
             {
-                End::Source(unknown_outcome(&e.message))
+                unknown_outcome(&e.message)
             } else {
-                End::Source(e)
-            }
+                e
+            };
+            End::Source(mapped)
         };
         let (mut response, mut session) = self.post(line).await.map_err(map_err)?;
         if response.status().as_u16() == 404
@@ -785,9 +785,6 @@ impl HttpRelay {
         Err(error)
     }
 }
-/// Path of the host's gateway to other MCP servers.
-const GATEWAY_PATH: &str = "/mcp/gateway/";
-
 fn session_header(response: &reqwest::Response) -> Option<String> {
     let id = response.headers().get("mcp-session-id")?;
     id.to_str().ok().map(str::to_owned)
@@ -806,36 +803,6 @@ enum End {
     Source(BridgeError),
     /// Whoever takes the answers.
     Consumer(BridgeError),
-}
-
-/// Who holds a call against the schema of its tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Checks {
-    /// The host's gateway, for every rule: it knows the schemas whole, and this bridge the short ones.
-    Gateway,
-    /// GOAT's own endpoint. It also takes older names that its schemas do not list, which a check here would refuse.
-    Goat,
-    /// This bridge, for any other server.
-    Bridge,
-}
-
-impl Checks {
-    fn of(endpoint: &str) -> Self {
-        let Ok(url) = reqwest::Url::parse(endpoint) else {
-            return Self::Bridge;
-        };
-        let host = url.host_str().unwrap_or("");
-        let address = host.trim_start_matches('[').trim_end_matches(']');
-        let local = host == "localhost"
-            || address
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        match url.path() {
-            path if local && path.starts_with(GATEWAY_PATH) => Self::Gateway,
-            "/mcp" if local => Self::Goat,
-            _ => Self::Bridge,
-        }
-    }
 }
 
 /// The messages of a body.
@@ -885,5 +852,124 @@ fn note_recovery(state: &str) {
 }
 
 #[cfg(test)]
-#[path = "relay_tests.rs"]
-mod tests;
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    use super::*;
+
+    fn http_reply(stream: &mut TcpStream, status: &str, headers: &str, body: &str) {
+        let len = body.len();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        );
+        let _ = stream.flush();
+    }
+
+    fn test_relay(endpoint: String) -> HttpRelay {
+        let timeouts = HttpTimeouts {
+            connect: Duration::from_secs(2),
+            request: Duration::from_secs(5),
+        };
+        HttpRelay::with_timeouts(endpoint, "Bearer token", timeouts)
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_id_is_never_replayed_after_404_session_reconnect() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_seen = Arc::clone(&calls);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut seq = 0usize;
+            for _ in 0..6 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let Ok(n) = s.read(&mut buf) else { break };
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                let msg: Value = serde_json::from_str(body.trim()).unwrap_or(Value::Null);
+                let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                match msg.get("method").and_then(Value::as_str).unwrap_or("") {
+                    "initialize" => {
+                        seq += 1;
+                        let r = json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18"}}).to_string();
+                        http_reply(
+                            &mut s,
+                            "200 OK",
+                            &format!(
+                                "Content-Type: application/json\r\nMcp-Session-Id: s{seq}\r\n"
+                            ),
+                            &r,
+                        );
+                    }
+                    "tools/call" => {
+                        calls_seen.fetch_add(1, Ordering::SeqCst);
+                        if raw.to_ascii_lowercase().contains("mcp-session-id: s1") {
+                            http_reply(&mut s, "404 Not Found", "", "");
+                        } else {
+                            let r =
+                                json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}}).to_string();
+                            http_reply(&mut s, "200 OK", "Content-Type: application/json\r\n", &r);
+                            break;
+                        }
+                    }
+                    _ => http_reply(&mut s, "202 Accepted", "", ""),
+                }
+            }
+        });
+        let relay = test_relay(endpoint);
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
+        relay.send_raw(init, |_| {}).await.expect("init");
+        relay.record_cancelled_request_id(&json!(7));
+        assert!(relay.is_request_cancelled(&json!(7)) && !relay.is_request_cancelled(&json!("7")));
+        let c1 = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"write_file"}}"#;
+        let err = relay.send_raw(c1, |_| {}).await.expect_err("cancelled");
+        assert_eq!(
+            (err.kind, calls.load(Ordering::SeqCst)),
+            (ErrorKind::Protocol, 1)
+        );
+        let mut out = Vec::new();
+        let c2 =
+            r#"{"jsonrpc":"2.0","id":"7","method":"tools/call","params":{"name":"read_file"}}"#;
+        relay
+            .send_raw(c2, |v| out.push(v))
+            .await
+            .expect("string id replays");
+        assert_eq!(out[0]["id"], json!("7"));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn streamable_http_post_sse_terminating_without_resumption_token_fails_immediately() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let body = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n";
+            http_reply(
+                &mut s,
+                "200 OK",
+                "Content-Type: text/event-stream\r\n",
+                body,
+            );
+        });
+        let relay = test_relay(endpoint);
+        let req = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"deploy"}}"#;
+        let err = relay.send_raw(req, |_| {}).await.expect_err("sse fail");
+        server.join().unwrap();
+        assert_eq!(err.kind, ErrorKind::UnknownOutcome);
+        assert!(err.rpc_may_have_started && err.message.contains("resumption token"));
+    }
+}

@@ -577,4 +577,164 @@ mod tests {
             base
         );
     }
+
+    #[tokio::test]
+    async fn cimd_fallback_activates_on_non_429_4xx_dcr_refusal_but_never_on_429_or_5xx() {
+        use axum::extract::State;
+        use axum::http::{StatusCode, header};
+        use axum::response::IntoResponse;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use goat2_contracts::{McpOAuthClientKind, McpServerConfig};
+        use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
+        use goat2_host_storage::SettingsStore;
+        use serde_json::json;
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        let dcr_resp: Arc<Mutex<(u16, String, Option<String>)>> = Arc::new(Mutex::new((
+            403,
+            r#"{"error":"access_denied"}"#.into(),
+            None,
+        )));
+        let base_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let app = Router::new()
+            .route(
+                "/mcp",
+                post({
+                    let b = base_holder.clone();
+                    move || async move {
+                        let base = b.lock().unwrap().clone();
+                        let h = format!(
+                            r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource""#
+                        );
+                        (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, h)])
+                    }
+                }),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get({
+                    let b = base_holder.clone();
+                    move || async move {
+                        let base = b.lock().unwrap().clone();
+                        Json(json!({"resource": format!("{base}/mcp"), "authorization_servers": [base]}))
+                    }
+                }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get({
+                    let b = base_holder.clone();
+                    move || async move {
+                        let base = b.lock().unwrap().clone();
+                        Json(json!({
+                            "issuer": base,
+                            "authorization_endpoint": format!("{base}/authorize"),
+                            "token_endpoint": format!("{base}/token"),
+                            "registration_endpoint": format!("{base}/register"),
+                            "code_challenge_methods_supported": ["S256"]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/register",
+                post(|State(d): State<Arc<Mutex<(u16, String, Option<String>)>>>| async move {
+                    let (code, body, ra) = d.lock().unwrap().clone();
+                    let mut resp = (StatusCode::from_u16(code).unwrap(), body).into_response();
+                    if let Some(ra) = ra {
+                        resp.headers_mut()
+                            .insert(header::RETRY_AFTER, header::HeaderValue::from_str(&ra).unwrap());
+                    }
+                    resp
+                }),
+            )
+            .with_state(dcr_resp.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        *base_holder.lock().unwrap() = base.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path()));
+        settings
+            .update(|s| {
+                s.mcp_servers.insert(
+                    "fake".into(),
+                    McpServerConfig::Http {
+                        enabled: true,
+                        url: format!("{base}/mcp"),
+                        headers: BTreeMap::new(),
+                    },
+                );
+            })
+            .unwrap();
+        let broker = McpOAuthBroker::new(
+            McpOAuthTokenStore::open(dir.path()).unwrap(),
+            settings,
+            super::NetGuard::system(),
+        );
+        let req = || McpOAuthLoginRequest {
+            server: "fake".into(),
+            account_id: None,
+            account_label: None,
+            client_id: None,
+            scopes: None,
+            return_to_mobile_app: false,
+            mobile_scheme: None,
+        };
+        let redir = "http://127.0.0.1:8080/cb";
+
+        // Without HTTPS CIMD URL (or with insecure http://), 403 returns DcrForbidden.
+        assert_eq!(
+            broker.begin_login(req(), redir).await.unwrap_err(),
+            McpOAuthErrorCode::DcrForbidden
+        );
+        broker.set_cimd_client_id_url(Some("http://insecure.example/client.json".into()));
+        assert_eq!(
+            broker.begin_login(req(), redir).await.unwrap_err(),
+            McpOAuthErrorCode::DcrForbidden
+        );
+
+        // Verified HTTPS CIMD URL activates on non-429 4xx (400, 403, 404).
+        let cimd = "https://clients.example.com/goat-mcp-client.json";
+        broker.set_cimd_client_id_url(Some(cimd.into()));
+        for code in [400, 403, 404] {
+            *dcr_resp.lock().unwrap() = (
+                code,
+                r#"{"error":"registration_not_supported"}"#.into(),
+                None,
+            );
+            let started = broker.begin_login(req(), redir).await.unwrap();
+            let parsed = url::Url::parse(&started.authorization_url).unwrap();
+            let cid = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "client_id")
+                .map(|(_, v)| v.into_owned());
+            assert_eq!(cid.as_deref(), Some(cimd));
+            let pending = broker.pending.lock().unwrap();
+            assert!(
+                pending
+                    .values()
+                    .any(|p| p.client_kind == McpOAuthClientKind::Cimd)
+            );
+        }
+
+        // 429 and 503 never fall back to CIMD; 429 arms shared per-issuer backoff.
+        *dcr_resp.lock().unwrap() = (429, r#"{"error":"slow_down"}"#.into(), Some("20".into()));
+        assert_eq!(
+            broker.begin_login(req(), redir).await.unwrap_err(),
+            McpOAuthErrorCode::Registration
+        );
+        assert!(broker.issuer_backoff_remaining(&base).is_some());
+        *dcr_resp.lock().unwrap() = (503, "down".into(), None);
+        assert_eq!(
+            broker.begin_login(req(), redir).await.unwrap_err(),
+            McpOAuthErrorCode::Registration
+        );
+    }
 }

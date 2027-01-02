@@ -684,3 +684,277 @@ impl McpOAuthBroker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use axum::extract::State;
+    use axum::http::{StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{get, post};
+    use axum::{Form, Json, Router};
+    use goat2_contracts::{McpOAuthErrorCode, McpOAuthState, McpServerConfig};
+    use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
+    use goat2_host_storage::SettingsStore;
+    use serde_json::json;
+    use tokio::sync::{Notify, oneshot};
+
+    use super::super::{McpOAuthBroker, NetGuard, now_ms};
+
+    #[derive(Default)]
+    struct MockAuth {
+        base: Mutex<String>,
+        refreshes: AtomicUsize,
+        revocations: AtomicUsize,
+        token_seq: AtomicUsize,
+        refresh_entered: Notify,
+        refresh_gate: Mutex<Option<oneshot::Receiver<()>>>,
+        refresh_override: Mutex<Option<(u16, String, Option<String>)>>,
+    }
+
+    async fn spawn_mock_auth() -> Arc<MockAuth> {
+        let s = Arc::new(MockAuth::default());
+        let app =
+            Router::new()
+                .route(
+                    "/.well-known/oauth-authorization-server",
+                    get(|State(s): State<Arc<MockAuth>>| async move {
+                        let b = s.base.lock().unwrap().clone();
+                        Json(json!({
+                            "issuer": b,
+                            "authorization_endpoint": format!("{b}/authorize"),
+                            "token_endpoint": format!("{b}/token"),
+                            "registration_endpoint": format!("{b}/register"),
+                            "revocation_endpoint": format!("{b}/revoke"),
+                            "code_challenge_methods_supported": ["S256"]
+                        }))
+                    }),
+                )
+                .route(
+                    "/token",
+                    post(
+                        |State(s): State<Arc<MockAuth>>,
+                         Form(_f): Form<HashMap<String, String>>| async move {
+                            s.refreshes.fetch_add(1, Ordering::SeqCst);
+                            let gate = s.refresh_gate.lock().unwrap().take();
+                            s.refresh_entered.notify_one();
+                            if let Some(gate) = gate {
+                                let _ = gate.await;
+                            }
+                            if let Some((code, body, ra)) =
+                                s.refresh_override.lock().unwrap().clone()
+                            {
+                                let mut resp =
+                                    (StatusCode::from_u16(code).unwrap(), body).into_response();
+                                if let Some(ra) = ra {
+                                    resp.headers_mut().insert(
+                                        header::RETRY_AFTER,
+                                        header::HeaderValue::from_str(&ra).unwrap(),
+                                    );
+                                }
+                                return resp;
+                            }
+                            let seq = 1 + s.token_seq.fetch_add(1, Ordering::SeqCst);
+                            Json(json!({
+                                "access_token": format!("at-new-{seq}"),
+                                "token_type": "Bearer",
+                                "refresh_token": format!("rt-new-{seq}"),
+                                "expires_in": 3600
+                            }))
+                            .into_response()
+                        },
+                    ),
+                )
+                .route(
+                    "/revoke",
+                    post(|State(s): State<Arc<MockAuth>>| async move {
+                        s.revocations.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }),
+                )
+                .with_state(s.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        *s.base.lock().unwrap() = format!("http://{addr}");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        s
+    }
+
+    fn seed_broker(
+        dir: &std::path::Path,
+        base: &str,
+        servers: &[&str],
+    ) -> (Arc<McpOAuthBroker>, Arc<SettingsStore>, McpOAuthTokenStore) {
+        let settings = Arc::new(SettingsStore::open(dir));
+        let store = McpOAuthTokenStore::open(dir).unwrap();
+        let url = format!("{base}/mcp");
+        settings
+            .update(|s| {
+                for &srv in servers {
+                    s.mcp_servers.insert(
+                        srv.into(),
+                        McpServerConfig::Http {
+                            enabled: true,
+                            url: url.clone(),
+                            headers: BTreeMap::new(),
+                        },
+                    );
+                }
+            })
+            .unwrap();
+        let now = now_ms();
+        for &srv in servers {
+            let rec = goat2_host_secrets::mcp_oauth_store::McpOAuthRecord {
+                server: srv.into(),
+                account_id: None,
+                account_label: None,
+                server_url: url.clone(),
+                resource: url.clone(),
+                issuer: base.into(),
+                token_endpoint: format!("{base}/token"),
+                registration_endpoint: Some(format!("{base}/register")),
+                revocation_endpoint: Some(format!("{base}/revoke")),
+                client_id: "cid-1".into(),
+                client_secret: None,
+                token_endpoint_auth_method: "none".into(),
+                client_kind: goat2_contracts::McpOAuthClientKind::Dynamic,
+                access_token: format!("at-{srv}"),
+                refresh_token: Some(format!("rt-{srv}")),
+                expires_at_ms: Some(now + 3_600_000),
+                scopes: vec!["read".into()],
+                state: McpOAuthState::Connected,
+                last_error: None,
+                updated_at_ms: now,
+                google_scope_tier: None,
+                google_granted_scopes: Vec::new(),
+            };
+            store.save(&rec).unwrap();
+        }
+        let broker = Arc::new(McpOAuthBroker::new(
+            McpOAuthTokenStore::open(dir).unwrap(),
+            settings.clone(),
+            NetGuard::system(),
+        ));
+        (broker, settings, store)
+    }
+
+    #[tokio::test]
+    async fn concurrent_refreshes_coalesce_to_single_flight_for_success_and_transient_error() {
+        let auth = spawn_mock_auth().await;
+        let base = auth.base.lock().unwrap().clone();
+        let dir = tempfile::tempdir().unwrap();
+        let (broker, _, _) = seed_broker(dir.path(), &base, &["fake"]);
+
+        let (release, gate) = oneshot::channel();
+        *auth.refresh_gate.lock().unwrap() = Some(gate);
+        *auth.refresh_override.lock().unwrap() = Some((503, "overloaded".into(), None));
+        let tasks: Vec<_> = (0..8)
+            .map(|_| {
+                let b = broker.clone();
+                tokio::spawn(async move { b.refresh("fake", "at-fake").await })
+            })
+            .collect();
+        tokio::time::timeout(Duration::from_secs(5), auth.refresh_entered.notified())
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        let _ = release.send(());
+        for t in tasks {
+            assert!(t.await.unwrap().is_err());
+        }
+        assert_eq!(auth.refreshes.load(Ordering::SeqCst), 1);
+
+        let (release_ok, gate_ok) = oneshot::channel();
+        *auth.refresh_override.lock().unwrap() = None;
+        *auth.refresh_gate.lock().unwrap() = Some(gate_ok);
+        let ok_tasks: Vec<_> = (0..8)
+            .map(|_| {
+                let b = broker.clone();
+                tokio::spawn(async move { b.refresh("fake", "at-fake").await })
+            })
+            .collect();
+        tokio::time::timeout(Duration::from_secs(5), auth.refresh_entered.notified())
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        let _ = release_ok.send(());
+        let mut tokens = Vec::new();
+        for t in ok_tasks {
+            tokens.push(t.await.unwrap().unwrap());
+        }
+        assert_eq!(auth.refreshes.load(Ordering::SeqCst), 2);
+        assert!(tokens.iter().all(|t| t == &tokens[0]) && tokens[0] != "at-fake");
+    }
+
+    #[tokio::test]
+    async fn in_flight_refresh_is_fenced_and_discarded_after_sign_out() {
+        let auth = spawn_mock_auth().await;
+        let base = auth.base.lock().unwrap().clone();
+        let dir = tempfile::tempdir().unwrap();
+        let (broker, settings, store) = seed_broker(dir.path(), &base, &["fake"]);
+
+        let (release, gate) = oneshot::channel();
+        *auth.refresh_gate.lock().unwrap() = Some(gate);
+        let b1 = broker.clone();
+        let refreshing = tokio::spawn(async move { b1.refresh("fake", "at-fake").await });
+        tokio::time::timeout(Duration::from_secs(5), auth.refresh_entered.notified())
+            .await
+            .unwrap();
+        let b2 = broker.clone();
+        let revoking = tokio::spawn(async move { b2.revoke("fake").await });
+        tokio::task::yield_now().await;
+        let _ = release.send(());
+
+        assert_eq!(
+            refreshing.await.unwrap().unwrap_err(),
+            McpOAuthErrorCode::Refresh
+        );
+        revoking.await.unwrap().unwrap();
+        assert_eq!(
+            broker.connection(&settings.get(), "fake").state,
+            McpOAuthState::SignedOut
+        );
+        assert!(store.load("fake").unwrap().is_none());
+        assert!(auth.revocations.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
+    async fn shared_per_issuer_429_backoff_and_idle_early_renewal() {
+        let auth = spawn_mock_auth().await;
+        let base = auth.base.lock().unwrap().clone();
+        let dir = tempfile::tempdir().unwrap();
+        let (broker, settings, store) = seed_broker(dir.path(), &base, &["fake", "sibling"]);
+
+        *auth.refresh_override.lock().unwrap() =
+            Some((429, r#"{"error":"slow_down"}"#.into(), Some("45".into())));
+        assert!(broker.refresh("fake", "at-fake").await.is_err());
+        assert_eq!(auth.refreshes.load(Ordering::SeqCst), 1);
+
+        // Sibling server on same issuer is immediately paused without hitting /token.
+        *auth.refresh_override.lock().unwrap() = None;
+        assert!(broker.refresh("sibling", "at-sibling").await.is_err());
+        assert_eq!(auth.refreshes.load(Ordering::SeqCst), 1);
+        assert!(broker.clear_issuer_backoff(&base));
+        assert!(broker.refresh("sibling", "at-sibling").await.is_ok());
+        assert_eq!(auth.refreshes.load(Ordering::SeqCst), 2);
+
+        // Idle early renewal skips fresh tokens and renews near-expiry ones.
+        assert_eq!(broker.renew_expiring_records().await, 0);
+        let mut rec = store.load("fake").unwrap().unwrap();
+        rec.updated_at_ms = now_ms() - 3_600_000;
+        rec.expires_at_ms = Some(now_ms() + 120_000);
+        store.save(&rec).unwrap();
+        assert_eq!(broker.renew_expiring_records().await, 1);
+        assert_ne!(store.load("fake").unwrap().unwrap().access_token, "at-fake");
+        assert_eq!(
+            broker.connection(&settings.get(), "fake").state,
+            McpOAuthState::Connected
+        );
+    }
+}

@@ -143,6 +143,39 @@ pub fn canonical_http_url(raw: &str) -> Result<Url, UrlRefusal> {
     Ok(url)
 }
 
+/// Path of the host's gateway to other MCP servers.
+const GATEWAY_PATH: &str = "/mcp/gateway/";
+
+/// Who holds a call against the schema of its tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Checks {
+    /// The host's gateway, for every rule: it knows the schemas whole, and this bridge the short ones.
+    Gateway,
+    /// GOAT's own endpoint. It also takes older names that its schemas do not list, which a check here would refuse.
+    Goat,
+    /// This bridge, for any other server.
+    Bridge,
+}
+
+impl Checks {
+    pub(crate) fn of(endpoint: &str) -> Self {
+        let Ok(url) = reqwest::Url::parse(endpoint) else {
+            return Self::Bridge;
+        };
+        let host = url.host_str().unwrap_or("");
+        let address = host.trim_start_matches('[').trim_end_matches(']');
+        let local = host == "localhost"
+            || address
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        match url.path() {
+            path if local && path.starts_with(GATEWAY_PATH) => Self::Gateway,
+            "/mcp" if local => Self::Goat,
+            _ => Self::Bridge,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
