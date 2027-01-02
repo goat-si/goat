@@ -130,7 +130,8 @@ pub fn has_legacy_dream_pollution(memory_root: &Path) -> bool {
                 continue;
             }
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && !is_clean_taxonomy_slug(stem)
+                && (!is_clean_taxonomy_slug(stem)
+                    || (dir == "sites" && !is_allowed_site_host(stem)))
             {
                 return true;
             }
@@ -281,11 +282,18 @@ pub(super) async fn scan_legacy_cleanup(
         let base_sha256 = sha256_str_hex(&base_content);
         let is_l1 = matches!(path.as_str(), "USER.md" | "MEMORY.md");
 
+        let has_junk_site = path
+            .strip_prefix("sites/")
+            .and_then(|rest| rest.split('/').next())
+            .map(|first| first.strip_suffix(".md").unwrap_or(first))
+            .is_some_and(|host| !is_allowed_site_host(host));
         let has_junk_slug = path
             .rsplit('/')
             .next()
             .and_then(|f| f.strip_suffix(".md"))
-            .is_some_and(|stem| !is_l1 && path != "TAXONOMY.md" && !is_clean_taxonomy_slug(stem));
+            .is_some_and(|stem| {
+                !is_l1 && path != "TAXONOMY.md" && (!is_clean_taxonomy_slug(stem) || has_junk_site)
+            });
         let has_broken_fact = base_content.lines().any(is_broken_dash_fact_marker);
         let has_broken_l1 = path == "USER.md" && has_broken_dream_l1_fragment(&base_content);
 

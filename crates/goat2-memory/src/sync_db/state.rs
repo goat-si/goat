@@ -24,16 +24,7 @@ fn sidecar_path(db_path: &Path, suffix: &str) -> std::path::PathBuf {
 }
 
 fn is_plain_regular_file(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_type().is_file() && (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_file()
-    }
+    meta.file_type().is_file() && !crate::paths::is_symlink_or_reparse_point(meta)
 }
 
 fn quarantine_orphan_sidecars(db: &Path) -> io::Result<()> {
@@ -97,7 +88,7 @@ fn quarantine_sqlite(db: &Path, corrupt: bool) -> io::Result<PathBuf> {
     }
     if !moves.is_empty() {
         for (from, to) in moves {
-            std::fs::rename(&from, &to)?;
+            crate::io::rename_atomic(&from, &to)?;
         }
         #[cfg(unix)]
         if let Some(parent) = db.parent().filter(|p| !p.as_os_str().is_empty()) {

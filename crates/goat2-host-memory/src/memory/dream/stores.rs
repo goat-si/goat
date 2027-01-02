@@ -57,73 +57,18 @@ impl DreamWatermarkStore {
     ) -> Result<(), MemoryError> {
         ensure_dir_no_symlinks(&self.memory_root, Path::new(WATERMARK_DIR))?;
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(WATERMARK_REL_PATH))?;
-        let parent_dir = abs.parent().ok_or_else(|| MemoryError::InvalidPath {
-            path: WATERMARK_REL_PATH.to_owned(),
-            reason: "missing parent directory".to_owned(),
-        })?;
-
         let payload = WatermarkFile {
             version: WATERMARK_SCHEMA_VERSION,
             watermarks: watermarks.clone(),
         };
-        let bytes = serde_json::to_vec_pretty(&payload)?;
-
-        let tmp_path = parent_dir.join(format!(".tmp.{}", Uuid::new_v4().simple()));
-        let write_res = (|| -> std::io::Result<()> {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
-            f.write_all(&bytes)?;
-            f.write_all(b"\n")?;
-            f.sync_all()?;
-            drop(f);
-            fs::rename(&tmp_path, &abs)?;
-            if let Ok(dir_handle) = File::open(parent_dir) {
-                let _ = dir_handle.sync_all();
-            }
-            Ok(())
-        })();
-
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(MemoryError::Io(err));
-        }
-        Ok(())
+        let mut bytes = serde_json::to_vec_pretty(&payload)?;
+        bytes.push(b'\n');
+        goat2_memory::io::atomic_write_abs_no_symlinks(&abs, &bytes)
     }
 }
 
 pub(super) fn ensure_dir_no_symlinks(root: &Path, rel_dir: &Path) -> Result<PathBuf, MemoryError> {
-    let target = resolve_no_symlinks(root, rel_dir)?;
-    if !root.exists() {
-        fs::create_dir_all(root)?;
-    }
-    let mut cur = root.to_path_buf();
-    for comp in rel_dir.components() {
-        if let Component::Normal(part) = comp {
-            cur.push(part);
-            match fs::symlink_metadata(&cur) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        return Err(MemoryError::SymlinkRefused {
-                            path: cur.display().to_string(),
-                        });
-                    }
-                    if !meta.is_dir() {
-                        return Err(MemoryError::InvalidPath {
-                            path: cur.display().to_string(),
-                            reason: "expected directory component".to_owned(),
-                        });
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    fs::create_dir(&cur)?;
-                }
-                Err(e) => return Err(MemoryError::Io(e)),
-            }
-        }
-    }
-    Ok(target)
+    goat2_memory::io::ensure_dir_no_symlinks(root, rel_dir)
 }
 
 /// Pause after this many full sweeps without progress, until new input or a manual run.

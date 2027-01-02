@@ -136,8 +136,22 @@ impl MemoryDreamEngine {
             return Ok(skip(0, "memory_disabled".into()));
         }
 
-        // Single-leader check before acquiring dream slot.
-        let leader = self.leader_status().await;
+        const DREAM_RUN_WATCHDOG_SECS: u64 = 450;
+        const DREAM_REFRESH_TIMEOUT: Duration = Duration::from_secs(25);
+        const DREAM_MAX_AGENTIC_GROUPS_PER_RUN: usize = 4;
+
+        // Single-leader check before acquiring dream slot (bounded & cancel-aware when admitted).
+        let leader = if admitted {
+            tokio::select! {
+                biased;
+                _ = agentic_mcp::wait_cancelled(&self.cancel_flag, &self.cancel_notify) => {
+                    return Ok(cancelled_transactional_result(run_id, &ts_str, 0));
+                }
+                status = self.leader_status_bounded() => status,
+            }
+        } else {
+            self.leader_status_bounded().await
+        };
         if !leader.is_leader {
             // Non-hub devices proactively sync with the elected Home / Pen Hub so local episodic
             // shards reach the leader and consolidated pages flow back without manual intervention.
@@ -332,7 +346,20 @@ impl MemoryDreamEngine {
         let mut digests = Vec::new();
         if !local {
             digests = build_agentic_episodic_digests(&entries, &tombstones);
-            let limit = agentic_batch_len(&digests);
+            let mut limit = agentic_batch_len(&digests);
+            let mut seen_groups: BTreeSet<Option<&str>> = BTreeSet::new();
+            for (idx, digest) in digests.iter().take(limit).enumerate() {
+                let key = (digest.scope == "project")
+                    .then_some(digest.project_key.as_deref())
+                    .flatten();
+                if !seen_groups.contains(&key)
+                    && seen_groups.len() >= DREAM_MAX_AGENTIC_GROUPS_PER_RUN
+                {
+                    limit = idx;
+                    break;
+                }
+                seen_groups.insert(key);
+            }
             if let Some(next) = digests.get(limit)
                 && let Some(pos) = entries.iter().position(|e| e.entry_id == next.entry_id)
             {
@@ -382,13 +409,29 @@ impl MemoryDreamEngine {
                 if !agentic_runner.is_configured() {
                     return Ok(fail("agentic_runner_unconfigured".into()));
                 }
-                pool.refresh_for_memory().await;
+                tokio::select! {
+                    biased;
+                    _ = agentic_mcp::wait_cancelled(&self.cancel_flag, &self.cancel_notify) => {
+                        return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
+                    }
+                    res = tokio::time::timeout(DREAM_REFRESH_TIMEOUT, pool.refresh_for_memory()) => {
+                        if res.is_err() {
+                            tracing::warn!(
+                                target: "goat2_host_memory::memory::dream",
+                                "provider refresh for memory timed out after {}s; continuing with cached inventory",
+                                DREAM_REFRESH_TIMEOUT.as_secs()
+                            );
+                        }
+                    }
+                }
             }
             let Some(svc_arc) = service.upgrade_arc() else {
                 return Ok(fail("memory_service_unavailable".into()));
             };
             let mut pre_run_pending_cleaned = false;
-            let bounds = AgenticDreamBounds::default();
+            let run_deadline =
+                tokio::time::Instant::now() + Duration::from_secs(DREAM_RUN_WATCHDOG_SECS);
+            let base_bounds = AgenticDreamBounds::default();
             for (project, digests) in groups {
                 let cleanup = project.is_none() && needs_cleanup_migration;
                 let compaction_targets = scan_compaction_targets(service, project.as_deref()).await;
@@ -398,6 +441,13 @@ impl MemoryDreamEngine {
                     if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
                         return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                     }
+                    let remaining_run =
+                        run_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining_run < Duration::from_secs(15) {
+                        return Ok(fail("agentic_run_watchdog_timeout".into()));
+                    }
+                    let mut bounds = base_bounds.clone();
+                    bounds.timeout = bounds.timeout.min(remaining_run);
                     let Ok(live) = self.current_consent() else {
                         return Ok(fail("memory_policy_unavailable".into()));
                     };
@@ -459,6 +509,14 @@ impl MemoryDreamEngine {
                             cleanup,
                         ),
                     });
+                    const TEARDOWN_GRACE: Duration = Duration::from_secs(13);
+                    let remaining =
+                        run_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining <= TEARDOWN_GRACE {
+                        return Ok(fail("agentic_run_watchdog_timeout".into()));
+                    }
+                    let mut req_bounds = bounds.clone();
+                    req_bounds.timeout = bounds.timeout.min(remaining - TEARDOWN_GRACE);
                     let req = AgenticDreamRequest {
                         run_id: run_id.clone(),
                         tier: resolution.tier.clone(),
@@ -471,7 +529,7 @@ impl MemoryDreamEngine {
                             None
                         },
                         today: today.clone(),
-                        bounds: bounds.clone(),
+                        bounds: req_bounds.clone(),
                         entries: digests.clone(),
                         user_l1_chars,
                         rules_l1_chars,
@@ -493,12 +551,18 @@ impl MemoryDreamEngine {
                         cancel_notify: Arc::clone(&self.cancel_notify),
                     };
 
-                    // Let the inner session interrupt and shut down before the outer timeout.
-                    let attempt = tokio::time::timeout(
-                        bounds.timeout + Duration::from_secs(15),
-                        agentic_runner.run_agentic_dream(req.clone()),
-                    )
-                    .await;
+                    // Let the inner runner interrupt and shut down cleanly on both timeout and cancel.
+                    let outer_wait = req_bounds.timeout + TEARDOWN_GRACE;
+                    let run_fut = agentic_runner.run_agentic_dream(req.clone());
+                    tokio::pin!(run_fut);
+                    let attempt = tokio::select! {
+                        res = &mut run_fut => Ok(res),
+                        _ = agentic_mcp::wait_cancelled(&self.cancel_flag, &self.cancel_notify) => {
+                            let _ = tokio::time::timeout(TEARDOWN_GRACE, &mut run_fut).await;
+                            return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
+                        }
+                        _ = tokio::time::sleep(outer_wait) => Err(()),
+                    };
                     if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
                         return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                     }
