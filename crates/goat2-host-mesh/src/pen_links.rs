@@ -71,6 +71,7 @@ mod probe_wait;
 mod reconcile;
 mod relay;
 mod relay_uplink;
+mod session_proxies;
 mod tasks;
 mod transport;
 mod usage;
@@ -534,6 +535,8 @@ pub struct PenLinks {
     stopped: AtomicBool,
     /// Every bound machine's live heads (Plane ①), pulled only when a status announces a hash this hub lacks.
     live_heads: live_heads::LiveHeadsHub,
+    /// Active remote session proxies across re-pairing generations and stopped-while-away deltas.
+    session_proxies: goat2_host_peer::pairing_migration::SessionProxyTracker,
     /// Runs once between the relay-lost retire's first read and its lock (relay_uplink_tests).
     #[cfg(test)]
     retire_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -714,6 +717,7 @@ impl PenLinks {
             reconcile_lock: Mutex::new(()),
             stopped: AtomicBool::new(false),
             live_heads: live_heads::LiveHeadsHub::default(),
+            session_proxies: goat2_host_peer::pairing_migration::SessionProxyTracker::new(),
             #[cfg(test)]
             retire_hook: Mutex::new(None),
             #[cfg(test)]

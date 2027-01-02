@@ -648,6 +648,10 @@ pub async fn reconcile_service(
             format!("this host already restarted the {label} service on goat2-pen-rust once; it does so again only after a restart")
         }));
     }
+    let systemd_unit = match installed.kind() {
+        Some(ServiceKind::File(file, _)) if file.manager == Manager::Systemd => Some(file.name),
+        _ => None,
+    };
     let ready = RustReady::new(probe, cx.probe_timeout, old_pid);
     let result = match installed.kind() {
         Some(ServiceKind::File(file, home)) => {
@@ -660,6 +664,17 @@ pub async fn reconcile_service(
     };
     match result {
         Ok(done) => {
+            if let Some(unit) = systemd_unit {
+                let report = cleanup_linux_systemd_units(
+                    cx.commands,
+                    &[unit],
+                    SystemdLifecyclePhase::Upgrade,
+                )
+                .await;
+                if !report.errors.is_empty() {
+                    tracing::warn!(target: "goat2_host::pen_supervisor", service = %label, errors = ?report.errors, "systemd upgrade cleanup reported errors");
+                }
+            }
             tracing::info!(target: "goat2_host::pen_supervisor", service = %label, ?done, "the Pen service runs this host's goat2-pen-rust");
             Ok(ready.take_status().unwrap_or_default())
         }
@@ -689,6 +704,10 @@ pub(super) async fn stop_service(
             return Err("this host does not change the service manager of this Pen node".into());
         }
     }
+    let systemd_unit = match service.kind() {
+        Some(ServiceKind::File(file, _)) if file.manager == Manager::Systemd => Some(file.name),
+        _ => None,
+    };
     let (program, args) = match service.kind() {
         Some(ServiceKind::File(file, _)) => match file.manager {
             Manager::Launchd => {
@@ -702,5 +721,13 @@ pub(super) async fn stop_service(
         }
         Some(ServiceKind::External) | None => unreachable!("refused above"),
     };
-    commands.run(program, args).await.map(|_| ())
+    commands.run(program, args).await.map(|_| ())?;
+    if let Some(unit) = systemd_unit {
+        let report =
+            cleanup_linux_systemd_units(commands, &[unit], SystemdLifecyclePhase::Shutdown).await;
+        if !report.errors.is_empty() {
+            tracing::warn!(target: "goat2_host::pen_supervisor", unit = %unit, errors = ?report.errors, "systemd shutdown cleanup reported errors");
+        }
+    }
+    Ok(())
 }

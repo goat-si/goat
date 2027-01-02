@@ -763,6 +763,10 @@ pub use switch::*;
 mod owner;
 pub use owner::*;
 
+#[path = "pen_node_systemd.rs"]
+mod systemd_cleanup;
+pub use systemd_cleanup::*;
+
 #[cfg(test)]
 #[path = "pen_node_owner_tests.rs"]
 mod owner_tests;

@@ -8,11 +8,13 @@ pub mod desktop_app;
 pub mod identity;
 pub mod label;
 pub mod linux_pressure;
+pub mod linux_systemd;
 pub mod memory;
 pub mod naming;
 pub mod overload_alert;
 pub mod placement;
 pub mod probe;
+pub mod ssh_control_master;
 pub mod usage;
 pub mod work;
 
