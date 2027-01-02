@@ -976,7 +976,7 @@ fn inspect_scroll_match(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn find_matching_element_ref(
     detail: &Value,
     options: &ScrollUntilVisibleOptions,
