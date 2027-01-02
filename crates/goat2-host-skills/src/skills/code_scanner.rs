@@ -562,6 +562,17 @@ mod tests {
         assert!(scan_text_detailed("scripts/arr-bomb.js", &nested_arr).1);
         let nested_obj = format!("{}{}", "const {".repeat(1_200), "}=0".repeat(1_200));
         assert!(scan_text_detailed("scripts/obj-bomb.js", &nested_obj).1);
+        let huge_id = "x".repeat(4_096);
+        let names = (0..2_000)
+            .map(|n| format!("v{n:04}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mem_probe = format!(
+            "const {huge_id} = JSON.parse(raw);\nconst [{names}] = {huge_id};\neval({huge_id});\n"
+        );
+        let huge_findings = scan_text("scripts/huge-id.js", &mem_probe);
+        assert_eq!(huge_findings.len(), 1);
+        assert!(huge_findings[0].source_identifier.len() <= 131);
         let regex_then_eval =
             "const re = /`/;\nconst payload = JSON.parse(raw);\neval(payload.code);\n";
         assert_eq!(scan_text("scripts/re.js", regex_then_eval).len(), 1);

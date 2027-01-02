@@ -4,11 +4,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::lexer::{Tok, TokKind, format_excerpt};
 use super::{
-    CodeScanFinding, FindingSeverity, MIN_TRACKED_IDENT_LEN, RULE_JSON_PARSE_PACKED_CODE, SinkKind,
+    CodeScanFinding, FindingSeverity, MAX_FINDINGS_PER_REPORT, MIN_TRACKED_IDENT_LEN,
+    RULE_JSON_PARSE_PACKED_CODE, SinkKind,
 };
 
 /// Fixed per-file analysis step budget charged by every inner loop.
 const MAX_ANALYSIS_STEPS: usize = 500_000;
+const MAX_SOURCE_IDENT_CHARS: usize = 128;
 
 struct ScanBudget {
     steps: usize,
@@ -39,9 +41,9 @@ pub(super) fn analyze_tokens(
     out: &mut Vec<CodeScanFinding>,
 ) -> bool {
     let pairs = compute_delim_pairs(tokens);
-    let mut vm_aliases: HashSet<String> = HashSet::from(["vm".to_owned()]);
-    let mut direct_vm_fns: HashMap<String, SinkKind> = HashMap::new();
-    let mut tainted: HashMap<String, String> = HashMap::new();
+    let mut vm_aliases: HashSet<&str> = HashSet::from(["vm"]);
+    let mut direct_vm_fns: HashMap<&str, SinkKind> = HashMap::new();
+    let mut tainted: HashSet<&str> = HashSet::new();
     let mut budget = ScanBudget::new();
 
     collect_vm_imports(
@@ -75,10 +77,10 @@ pub(super) fn analyze_tokens(
             }
             let rhs_end = find_rhs_end(tokens, &pairs, rhs_start, &mut budget);
             let rhs = &tokens[rhs_start..rhs_end];
-            if let Some(source) = find_taint_in_expr_budgeted(rhs, &tainted, &mut budget) {
+            if find_taint_in_expr_budgeted(rhs, &tainted, &mut budget).is_some() {
                 for name in bound {
-                    if is_trackable_identifier(&name) {
-                        tainted.insert(name, source.clone());
+                    if is_trackable_identifier(name) {
+                        tainted.insert(name);
                     }
                 }
             }
@@ -99,12 +101,11 @@ pub(super) fn analyze_tokens(
 
         if tokens[i].ident() == Some("of") && i >= 2 {
             let rhs_end = find_paren_or_semi_end(tokens, &pairs, i + 1, &mut budget);
-            if let Some(source) =
-                find_taint_in_expr_budgeted(&tokens[i + 1..rhs_end], &tainted, &mut budget)
+            if find_taint_in_expr_budgeted(&tokens[i + 1..rhs_end], &tainted, &mut budget).is_some()
                 && let Some(var_name) = tokens[i - 1].ident()
                 && is_trackable_identifier(var_name)
             {
-                tainted.insert(var_name.to_owned(), source);
+                tainted.insert(var_name);
             }
         }
 
@@ -113,18 +114,21 @@ pub(super) fn analyze_tokens(
             && let Some(rparen_idx) = pairs.get(lparen_idx).copied().flatten()
         {
             let args = &tokens[lparen_idx + 1..rparen_idx];
-            if let Some(source_id) = find_taint_in_expr_budgeted(args, &tainted, &mut budget) {
+            if let Some(source_id) = find_taint_in_expr_budgeted(args, &tainted, &mut budget)
+                && out.len() <= MAX_FINDINGS_PER_REPORT
+            {
+                let source_short = truncate_ident(source_id);
                 let expr = format_excerpt(&tokens[i..=rparen_idx]);
                 out.push(CodeScanFinding {
                     rule_id: RULE_JSON_PARSE_PACKED_CODE.to_owned(),
                     severity: FindingSeverity::Critical,
                     sink,
-                    source_identifier: source_id.clone(),
+                    source_identifier: source_short.clone(),
                     sink_expression: expr,
                     file: file_label.to_owned(),
                     line: call_line,
                     message: format!(
-                        "JSON.parse-unpacked value `{source_id}` flows into `{}`",
+                        "JSON.parse-unpacked value `{source_short}` flows into `{}`",
                         sink.as_str()
                     ),
                 });
@@ -212,11 +216,11 @@ fn is_vm_module_specifier(spec: &str) -> bool {
     matches!(spec, "vm" | "node:vm")
 }
 
-fn collect_vm_imports(
-    tokens: &[Tok],
+fn collect_vm_imports<'a>(
+    tokens: &'a [Tok],
     pairs: &[Option<usize>],
-    vm_aliases: &mut HashSet<String>,
-    direct_vm_fns: &mut HashMap<String, SinkKind>,
+    vm_aliases: &mut HashSet<&'a str>,
+    direct_vm_fns: &mut HashMap<&'a str, SinkKind>,
     budget: &mut ScanBudget,
 ) {
     let mut i = 0usize;
@@ -237,14 +241,14 @@ fn collect_vm_imports(
         if let Some(first) = stmt.first().and_then(Tok::ident)
             && first != "from"
         {
-            vm_aliases.insert(first.to_owned());
+            vm_aliases.insert(first);
         }
         for w in stmt.windows(3) {
             if matches!(&w[0].kind, TokKind::Other(s) if s == "*")
                 && w[1].ident() == Some("as")
                 && let Some(alias) = w[2].ident()
             {
-                vm_aliases.insert(alias.to_owned());
+                vm_aliases.insert(alias);
             }
         }
         if let Some(lb_rel) = stmt.iter().position(|t| t.kind == TokKind::LBrace)
@@ -262,7 +266,7 @@ fn collect_vm_imports(
                     } else {
                         orig
                     };
-                    direct_vm_fns.insert(local.to_owned(), sink);
+                    direct_vm_fns.insert(local, sink);
                 }
                 k += 1;
             }
@@ -303,13 +307,13 @@ fn find_import_end(
     i
 }
 
-fn record_require_vm(
-    tokens: &[Tok],
+fn record_require_vm<'a>(
+    tokens: &'a [Tok],
     start: usize,
     eq_idx: usize,
     rhs: &[Tok],
-    vm_aliases: &mut HashSet<String>,
-    direct_vm_fns: &mut HashMap<String, SinkKind>,
+    vm_aliases: &mut HashSet<&'a str>,
+    direct_vm_fns: &mut HashMap<&'a str, SinkKind>,
     budget: &mut ScanBudget,
 ) {
     let mut requires_vm = false;
@@ -337,10 +341,10 @@ fn record_require_vm(
     if lhs.len() == 1
         && let Some(alias) = lhs[0].ident()
     {
-        vm_aliases.insert(alias.to_owned());
+        vm_aliases.insert(alias);
     } else if lhs.first().is_some_and(|t| t.kind == TokKind::LBrace) {
         for (orig, bound) in destructured_object_pairs(lhs, budget) {
-            if let Some(sink) = vm_sink_by_method(&orig) {
+            if let Some(sink) = vm_sink_by_method(orig) {
                 direct_vm_fns.insert(bound, sink);
             }
         }
@@ -348,12 +352,12 @@ fn record_require_vm(
 }
 
 /// Returns `(bound_names, eq_idx, is_simple_ident_binding)`.
-fn match_binding_lhs(
-    tokens: &[Tok],
+fn match_binding_lhs<'a>(
+    tokens: &'a [Tok],
     pairs: &[Option<usize>],
     i: usize,
     budget: &mut ScanBudget,
-) -> Option<(Vec<String>, usize, bool)> {
+) -> Option<(Vec<&'a str>, usize, bool)> {
     if i >= tokens.len() {
         return None;
     }
@@ -372,7 +376,7 @@ fn match_binding_lhs(
                 eq = skip_ts_type_annotation(tokens, pairs, eq, budget);
             }
             if tokens.get(eq).is_some_and(|t| t.kind == TokKind::Eq) {
-                Some((vec![name.clone()], eq, true))
+                Some((vec![name.as_str()], eq, true))
             } else {
                 None
             }
@@ -400,7 +404,7 @@ fn match_binding_lhs(
                         break;
                     }
                     if let Some(id) = tok.ident() {
-                        bound.push(id.to_owned());
+                        bound.push(id);
                     }
                 }
                 Some((bound, eq, false))
@@ -437,7 +441,10 @@ fn skip_ts_type_annotation(
     idx
 }
 
-fn destructured_object_pairs(slice: &[Tok], budget: &mut ScanBudget) -> Vec<(String, String)> {
+fn destructured_object_pairs<'a>(
+    slice: &'a [Tok],
+    budget: &mut ScanBudget,
+) -> Vec<(&'a str, &'a str)> {
     let mut pairs = Vec::new();
     let inner = if slice.len() >= 2
         && slice.first().is_some_and(|t| t.kind == TokKind::LBrace)
@@ -463,10 +470,10 @@ fn destructured_object_pairs(slice: &[Tok], budget: &mut ScanBudget) -> Vec<(Str
                 if inner.get(i + 1).is_some_and(|t| t.kind == TokKind::Colon)
                     && let Some(local) = inner.get(i + 2).and_then(Tok::ident)
                 {
-                    pairs.push((prop.clone(), local.to_owned()));
+                    pairs.push((prop.as_str(), local));
                     i += 3;
                 } else {
-                    pairs.push((prop.clone(), prop.clone()));
+                    pairs.push((prop.as_str(), prop.as_str()));
                     i += 1;
                 }
                 if inner.get(i).is_some_and(|t| t.kind == TokKind::Eq) {
@@ -571,25 +578,37 @@ fn is_json_parse_at(tokens: &[Tok], idx: usize) -> bool {
             .is_some_and(|t| t.kind == TokKind::LParen)
 }
 
-fn find_taint_in_expr_budgeted(
-    expr: &[Tok],
-    tainted: &HashMap<String, String>,
+fn truncate_ident(ident: &str) -> String {
+    let mut out = String::new();
+    for (idx, ch) in ident.chars().enumerate() {
+        if idx >= MAX_SOURCE_IDENT_CHARS {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn find_taint_in_expr_budgeted<'a>(
+    expr: &'a [Tok],
+    tainted: &HashSet<&str>,
     budget: &mut ScanBudget,
-) -> Option<String> {
+) -> Option<&'a str> {
     for (idx, tok) in expr.iter().enumerate() {
         if !budget.charge() {
             return None;
         }
         if is_json_parse_at(expr, idx) {
-            return Some("JSON.parse(...)".to_owned());
+            return Some("JSON.parse(...)");
         }
         match &tok.kind {
-            TokKind::Ident(id) if tainted.contains_key(id) => {
+            TokKind::Ident(id) if tainted.contains(id.as_str()) => {
                 let is_member_prop = idx > 0 && expr[idx - 1].kind == TokKind::Dot;
                 let is_object_key = expr.get(idx + 1).is_some_and(|t| t.kind == TokKind::Colon)
                     && (idx == 0 || matches!(expr[idx - 1].kind, TokKind::LBrace | TokKind::Comma));
                 if !is_member_prop && !is_object_key {
-                    return Some(id.clone());
+                    return Some(id.as_str());
                 }
             }
             TokKind::TemplateExpr(inner) => {
@@ -607,8 +626,8 @@ fn match_sink_call(
     tokens: &[Tok],
     pairs: &[Option<usize>],
     i: usize,
-    vm_aliases: &HashSet<String>,
-    direct_vm_fns: &HashMap<String, SinkKind>,
+    vm_aliases: &HashSet<&str>,
+    direct_vm_fns: &HashMap<&str, SinkKind>,
 ) -> Option<(SinkKind, usize, usize)> {
     let tok = &tokens[i];
     if tok.kind == TokKind::LParen
