@@ -240,20 +240,16 @@ mod tests {
     #[tokio::test]
     async fn dropping_or_timing_out_supervisor_aborts_task_and_stops_child() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg =
-            SupervisorConfig::new("/bin/sleep".into(), dir.path().into(), PenChannel::Release);
+        let p = dir.path().to_path_buf();
+        let mut cfg = SupervisorConfig::new("/bin/sleep".into(), p, PenChannel::Release);
         assert!(cfg.graceful_stop_timeout <= Duration::from_millis(4000));
         cfg.extra_args = vec!["30".into()];
         let spawner = Arc::new(RealProcessSpawner::raw());
         for cancel in [false, true] {
             let sup = PenSupervisor::start_with_spawner(cfg.clone(), spawner.clone());
             let mut rx = sup.subscribe();
-            let pid = timeout(Duration::from_secs(2), rx.wait_for(|s| s.pid.is_some()))
-                .await
-                .unwrap()
-                .unwrap()
-                .pid
-                .unwrap();
+            let s = timeout(Duration::from_secs(2), rx.wait_for(|s| s.pid.is_some())).await;
+            let pid = s.unwrap().unwrap().pid.unwrap();
             if cancel {
                 let _ = timeout(Duration::from_millis(1), sup.stop()).await;
             } else {
