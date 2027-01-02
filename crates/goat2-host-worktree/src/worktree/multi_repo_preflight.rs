@@ -90,6 +90,7 @@ impl HostPathSafetyOracle {
 }
 
 /// Known mount container prefixes whose direct children are mount points.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MOUNT_CONTAINERS: &[&str] = &["/Volumes", "/mnt", "/media", "/run/media"];
 
 impl PathSafetyOracle for HostPathSafetyOracle {
@@ -119,6 +120,7 @@ impl PathSafetyOracle for HostPathSafetyOracle {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn is_under_mount_container(path: &Path) -> Option<PathBuf> {
     for container in MOUNT_CONTAINERS {
         let base = Path::new(container);
