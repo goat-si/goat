@@ -9,7 +9,7 @@ import {
 } from "./GuestProtocol.ts";
 import { attempt } from "./ManagerErrors.ts";
 import type { PreviewForwardedShortcut } from "./previewContracts.ts";
-import { isPreviewEditingShortcut } from "./previewEditingShortcut.ts";
+import { isPreviewMenuShortcut } from "./previewMenuShortcut.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { isPreviewHardReloadShortcut } from "./previewHardReload.ts";
 import { isPreviewRefreshShortcut } from "./previewRefresh.ts";
@@ -449,7 +449,7 @@ export const createGuestInput = (deps: {
     if (input.type !== "keyDown" || (!input.meta && !input.control && isImeComposingInput(input))) return;
     applyIgnoreMenuShortcuts(
       contents,
-      !isPreviewEditingShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
+      !isPreviewMenuShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
     );
   };
   const findForwardedShortcut = (keys: Parameters<typeof matchesKeybindingShortcut>[0]) =>

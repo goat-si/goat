@@ -63,6 +63,23 @@ describe("preview guest hard reload chord", () => {
     assert.deepEqual(calls(wc.setIgnoreMenuShortcuts), [[true]]);
     press(ctrl, 0, 1);
   });
+  it("lets only editing keys and Quit, Hide, Hide Others and Minimize of macOS go on to the menu of the app", t => {
+    const ignores = (platform: NodeJS.Platform) => {
+      const { wc, press } = keys(t, platform);
+      const mod = platform === "darwin" ? { meta: true } : { control: true };
+      return (over: Partial<Electron.Input>) => {
+        press({ ...mod, ...over }, 0, 0);
+        return calls(wc.setIgnoreMenuShortcuts).at(-1)?.[0];
+      };
+    };
+    const option = { alt: true, code: "KeyH", key: "˙" };
+    const mac = ignores("darwin");
+    for (const over of [{ key: "c" }, { key: "q" }, { key: "h" }, option, { key: "m" }]) assert.equal(mac(over), false);
+    for (const over of [{ key: "b" }, { key: "M", shift: true }, { key: "q", control: true }, { ...option, code: "KeyQ" }]) assert.equal(mac(over), true);
+    const linux = ignores("linux");
+    assert.equal(linux({ key: "c" }), false);
+    for (const key of ["q", "h", "m"]) assert.equal(linux({ key }), true);
+  });
   // Each keydown specifies consumption and cumulative hard reloads.
   const chord = (name: string, platform: NodeJS.Platform, steps: [Partial<Electron.Input>, number, number][], plain = 0) =>
     it(name, t => {
