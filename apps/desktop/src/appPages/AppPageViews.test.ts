@@ -169,7 +169,7 @@ describe("the pages of apps", () => {
     const sent = [debuggee.sendCommand("Input.dispatchKeyEvent"), debuggee.sendCommand("Input.dispatchMouseEvent")];
     assert.deepEqual(acts, [], "all of this is the agent's");
     press("mouseMove");
-    for (const name of ["Meta", "Shift"]) key("keyDown", name), key("keyUp", name);
+    for (const name of ["Meta", "Shift", "NumLock"]) key("keyDown", name), key("keyUp", name);
     for (const type of ["keyDown", "keyUp"]) now.page.emit("before-input-event", {}, { type, key: "h", code: "KeyH", meta: true });
     assert.deepEqual(acts, [], "they go to another program, or hide GOAT");
     key("keyDown"), press("mouseDown");

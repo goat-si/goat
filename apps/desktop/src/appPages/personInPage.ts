@@ -1,6 +1,7 @@
 // The person in the page of an app: what counts as theirs there, and that they find it again when they come back to GOAT.
 import type { BrowserWindow, WebContents, WebContentsView } from "electron";
 import { appActionOf } from "../preview/appShortcuts.ts";
+import { isModifierOnlyKey } from "../preview/automation/AutomationHandBack.ts";
 import { isInputOverCdp, PERSON_ACTS } from "../preview/cdpInput.ts";
 import type { AgentPage } from "./pagesForAgents.ts";
 
@@ -19,8 +20,9 @@ export const STILL_THERE_MS = 300;
 const ANSWERS_MS = 2_000;
 /** A cursor that somebody left in a text and forgot keeps agents out no longer than this. */
 export const FORGOTTEN_MS = 5 * 60_000;
-/** Alone they are no act in the page. Command-Tab and the other keys of the system begin with one, and the page gets only that. */
-const MODIFIERS = ["Alt", "AltGraph", "CapsLock", "Control", "Meta", "Shift"];
+/** Alone it is no act in the page. Command-Tab and the other keys of the system begin with one, and the page gets only that. A key
+    without a name can be any, so it counts. */
+const isModifier = (key: string) => key !== "" && isModifierOnlyKey(key);
 /** Whether the cursor stands in a text of the document that has the focus. */
 const IS_IN_TEXT = `(() => {
   let at = document.activeElement;
@@ -92,7 +94,7 @@ export function watchPerson(page: PersonPage, { hasLeft, isKept, overtakes }: {
   });
   contents.on("before-input-event", (_event, input) => {
     // macOS shows a key that its input method takes, as every key of a Korean text, only when it goes up.
-    const isKey = input.type === "keyDown" ? !MODIFIERS.includes(input.key) : input.type === "keyUp" && input.key.length === 1 && !input.meta;
+    const isKey = input.type === "keyDown" ? !isModifier(input.key) : input.type === "keyUp" && input.key.length === 1 && !input.meta;
     // Who hides or minimizes GOAT does nothing in the page either. An agent goes on there.
     if (!isKey || isInputOverCdp(contents) || appActionOf(input)) return;
     if (input.type === "keyDown" && input.key === "Tab") page.tabbedAt = Date.now();
