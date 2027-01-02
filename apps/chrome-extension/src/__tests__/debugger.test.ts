@@ -706,12 +706,12 @@ describe("debugger: MV3 recovery against Chrome's debugger state", () => {
     chrome.ours.delete(10); // Chrome dropped it while no listener was running.
 
     await expect(h.dbg.sendCommand(10, "DOM.getDocument")).rejects.toMatchObject({ code: "cdp_error" });
-    expect(h.sentCommands.filter((c) => c.method === "DOM.getDocument")).toHaveLength(1);
+    expect(h.sentCommands.filter((c) => c.method === "DOM.getDocument")).toHaveLength(0);
     expect(h.dbg.isAttached(10)).toBe(false);
     expect(h.dbg.getTabState(10)).toBe("detached_idle");
 
     await expect(h.dbg.sendCommand(10, "DOM.getDocument")).resolves.toEqual({});
-    expect(h.sentCommands.filter((c) => c.method === "DOM.getDocument")).toHaveLength(2);
+    expect(h.sentCommands.filter((c) => c.method === "DOM.getDocument")).toHaveLength(1);
     expect(h.attachSpy).toHaveBeenCalledTimes(2);
   });
 

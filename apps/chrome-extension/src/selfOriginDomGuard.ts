@@ -3,14 +3,14 @@
 
 import { ISOLATED_WORLD_NAME, OWN_BAR } from "./controlBar.ts";
 import type { CommandExecContext } from "./debuggerCommandExec.ts";
-import type { AttachedTabRuntime } from "./debuggerPolicy.ts";
+import { mapCdpCommandError, type AttachedTabRuntime } from "./debuggerPolicy.ts";
 import {
   GOAT_CONTROL_SCHEMES,
   canonicalizeIpLiteral,
   isBuiltInGoatControlHostPort,
   normalizeHostToken,
 } from "./ipHostPolicy.ts";
-import { BridgeOperationError, isRecord, type CommandEffect } from "./protocol.ts";
+import { BridgeOperationError, isRecord, toErrorMessage, type CommandEffect } from "./protocol.ts";
 
 interface SelfOriginRule {
   readonly raw: string;
@@ -180,15 +180,10 @@ export interface SelfOriginDomProbeResult {
   readonly marker: string | null;
   readonly frameUrls: readonly string[];
   readonly locationHref: string | null;
+  readonly incomplete: boolean;
 }
 
-interface VerifiedDomSnapshot {
-  readonly url: string | undefined;
-  readonly loaderId: string | null;
-  readonly navigations: number;
-}
-
-const verifiedDomSnapshots = new WeakMap<AttachedTabRuntime, Map<string, VerifiedDomSnapshot>>();
+const MAX_PROBE_ATTEMPTS = 2;
 
 export function buildSelfOriginDomProbeExpression(): string {
   return `(() => {
@@ -199,6 +194,7 @@ export function buildSelfOriginDomProbeExpression(): string {
     const seenDocs = new Set();
     let frameCount = 0;
     let shadowCount = 0;
+    let incomplete = false;
 
     const findMarkerInRoot = (root) => {
       for (let i = 0; i < markers.length; i += 1) {
@@ -212,7 +208,8 @@ export function buildSelfOriginDomProbeExpression(): string {
     };
 
     const inspectRoot = (root, depth) => {
-      if (!root || depth > 8) return null;
+      if (!root) return null;
+      if (depth > 8) { incomplete = true; return null; }
       const direct = findMarkerInRoot(root);
       if (direct !== null) return direct;
       if (typeof root.querySelectorAll === "function") {
@@ -222,21 +219,21 @@ export function buildSelfOriginDomProbeExpression(): string {
           if (!frame || frame === ownBar) continue;
           const rawSrc = (typeof frame.getAttribute === "function" ? frame.getAttribute("src") : "") || frame.src || "";
           if (rawSrc && frameUrls.length < 128) frameUrls.push(String(rawSrc));
-          if (frameCount < 64) {
-            frameCount += 1;
-            let innerDoc = null;
-            try { innerDoc = frame.contentDocument || null; } catch { innerDoc = null; }
-            if (innerDoc && !seenDocs.has(innerDoc)) {
-              seenDocs.add(innerDoc);
-              const nested = inspectRoot(innerDoc, depth + 1);
-              if (nested !== null) return nested;
-            }
+          if (frameCount >= 64) { incomplete = true; break; }
+          frameCount += 1;
+          let innerDoc = null;
+          try { innerDoc = frame.contentDocument || null; } catch { innerDoc = null; }
+          if (innerDoc && !seenDocs.has(innerDoc)) {
+            seenDocs.add(innerDoc);
+            const nested = inspectRoot(innerDoc, depth + 1);
+            if (nested !== null) return nested;
           }
         }
         const candidates = root.querySelectorAll("[data-host-shell], #root, body > *");
-        for (let i = 0; i < candidates.length && shadowCount < 64; i += 1) {
+        for (let i = 0; i < candidates.length; i += 1) {
           const el = candidates[i];
           if (!el || el === ownBar || !el.shadowRoot) continue;
+          if (shadowCount >= 64) { incomplete = true; break; }
           shadowCount += 1;
           const shadowHit = inspectRoot(el.shadowRoot, depth + 1);
           if (shadowHit !== null) return shadowHit;
@@ -249,7 +246,7 @@ export function buildSelfOriginDomProbeExpression(): string {
     const marker = inspectRoot(document, 0);
     let locationHref = null;
     try { locationHref = typeof document.location?.href === "string" ? document.location.href : null; } catch {}
-    return { isGoatControlUi: marker !== null, marker, frameUrls, locationHref };
+    return { isGoatControlUi: marker !== null, marker, frameUrls, locationHref, incomplete };
   })()`;
 }
 
@@ -264,35 +261,53 @@ export function parseSelfOriginDomProbe(raw: unknown): SelfOriginDomProbeResult 
       ? value["frameUrls"].filter((entry): entry is string => typeof entry === "string")
       : [],
     locationHref: typeof value["locationHref"] === "string" ? value["locationHref"] : null,
+    incomplete: value["incomplete"] === true,
   };
+}
+
+function collectCommittedFrameUrls(node: unknown, out: string[], depth: number): boolean {
+  if (!isRecord(node)) return false;
+  if (depth > 16 || out.length >= 256) return true;
+  const frame = isRecord(node["frame"]) ? node["frame"] : undefined;
+  if (frame) {
+    if (typeof frame["url"] === "string" && frame["url"].length > 0) out.push(frame["url"]);
+    if (typeof frame["securityOrigin"] === "string" && frame["securityOrigin"].length > 0) {
+      out.push(frame["securityOrigin"]);
+    }
+  }
+  const children = Array.isArray(node["childFrames"]) ? node["childFrames"] : [];
+  for (const child of children) {
+    if (collectCommittedFrameUrls(child, out, depth + 1)) return true;
+  }
+  return false;
 }
 
 async function evaluateSelfOriginProbe(
   ctx: CommandExecContext,
   target: ChromeDebuggee,
-  frameId: string | null,
-): Promise<Record<string, unknown> | undefined> {
-  const expression = buildSelfOriginDomProbeExpression();
-  const evalIn = async (id: unknown) => {
-    const world = await ctx.api.sendCommand(target, "Page.createIsolatedWorld", {
-      frameId: id,
-      worldName: ISOLATED_WORLD_NAME,
-      grantUniveralAccess: false,
-    });
-    const contextId = world?.["executionContextId"];
-    if (typeof contextId !== "number") throw new Error("No isolated world for self-origin verification.");
-    return ctx.api.sendCommand(target, "Runtime.evaluate", { contextId, expression, returnByValue: true });
-  };
-  if (frameId !== null && frameId !== "") {
-    try {
-      return await evalIn(frameId);
-    } catch {
-      // Frame id may have rotated on navigation; re-fetch frame tree before failing closed.
-    }
-  }
+): Promise<{
+  readonly raw: Record<string, unknown> | undefined;
+  readonly committedUrls: readonly string[];
+  readonly treeIncomplete: boolean;
+}> {
   const tree = (await ctx.api.sendCommand(target, "Page.getFrameTree", {}))?.["frameTree"];
-  const frame = isRecord(tree) ? tree["frame"] : undefined;
-  return evalIn(isRecord(frame) ? frame["id"] : undefined);
+  const committedUrls: string[] = [];
+  const treeIncomplete = collectCommittedFrameUrls(tree, committedUrls, 0);
+  const frame = isRecord(tree) && isRecord(tree["frame"]) ? tree["frame"] : undefined;
+  const frameId = frame?.["id"];
+  const world = await ctx.api.sendCommand(target, "Page.createIsolatedWorld", {
+    frameId,
+    worldName: ISOLATED_WORLD_NAME,
+    grantUniveralAccess: false,
+  });
+  const contextId = world?.["executionContextId"];
+  if (typeof contextId !== "number") throw new Error("No isolated world for self-origin verification.");
+  const raw = await ctx.api.sendCommand(target, "Runtime.evaluate", {
+    contextId,
+    expression: buildSelfOriginDomProbeExpression(),
+    returnByValue: true,
+  });
+  return { raw, committedUrls, treeIncomplete };
 }
 
 async function detachAndRefuseSelfOrigin(
@@ -304,6 +319,7 @@ async function detachAndRefuseSelfOrigin(
   for (const url of poisonUrls) {
     if (typeof url === "string" && url.trim().length > 0) ctx.urlGuard.addSelfOrigin(url);
   }
+  await ctx.humanYield.removeOverlay(tabId).catch(() => {});
   ctx.purgePerTabMaps(tabId);
   if (ctx.getTabState(tabId) === "attached") ctx.setTabState(tabId, "detached_idle");
   await ctx.api.detach({ tabId }).catch(() => {});
@@ -311,13 +327,20 @@ async function detachAndRefuseSelfOrigin(
   throw new BridgeOperationError({ code: "blocked_host", message, nothingSent: true });
 }
 
-export function clearVerifiedDomSnapshotsIfNav(runtime: AttachedTabRuntime, method: string): void {
-  if (method === "Page.navigate" || method === "Page.navigateToHistoryEntry") {
-    verifiedDomSnapshots.delete(runtime);
+function assertNotTakenOver(
+  ctx: CommandExecContext,
+  tabId: number,
+  method?: string,
+  params?: Record<string, unknown>,
+  effect: CommandEffect = "act",
+): void {
+  if (ctx.userCanceledTabs.has(tabId) || ctx.humanYield.isPaused(tabId)) {
+    throw new BridgeOperationError({ code: "user_in_control", message: `Tab ${tabId} is controlled by the user.`, nothingSent: true });
   }
+  if (method !== undefined) ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
 }
 
-async function checkSingleTargetDom(
+async function verifyTargetDomFresh(
   ctx: CommandExecContext,
   runtime: AttachedTabRuntime,
   tabId: number,
@@ -327,52 +350,75 @@ async function checkSingleTargetDom(
   params?: Record<string, unknown>,
   effect: CommandEffect = "act",
 ): Promise<void> {
-  const byScope = verifiedDomSnapshots.get(runtime);
-  const existing = byScope?.get(scopeKey);
-  if (existing && existing.url === tabUrl && existing.loaderId === runtime.mainLoaderId && existing.navigations === runtime.navigations) {
-    return;
-  }
   const target: ChromeDebuggee = scopeKey.length > 0 ? { tabId, sessionId: scopeKey } : { tabId };
-  const frameId = scopeKey.length === 0 ? runtime.mainFrameId : (runtime.childSessions.get(scopeKey)?.targetId ?? null);
+  for (let attempt = 0; attempt < MAX_PROBE_ATTEMPTS; attempt += 1) {
+    assertNotTakenOver(ctx, tabId, method, params, effect);
+    const beforeLoader = runtime.mainLoaderId;
+    const beforeNavs = runtime.navigations;
 
-  let raw: Record<string, unknown> | undefined;
-  try {
-    raw = await evaluateSelfOriginProbe(ctx, target, frameId);
-  } catch {
-    if (ctx.userCanceledTabs.has(tabId) || ctx.humanYield.isPaused(tabId)) {
-      throw new BridgeOperationError({ code: "user_in_control", message: `Tab ${tabId} is controlled by the user.`, nothingSent: true });
+    let outcome: Awaited<ReturnType<typeof evaluateSelfOriginProbe>>;
+    try {
+      outcome = await evaluateSelfOriginProbe(ctx, target);
+    } catch (err) {
+      assertNotTakenOver(ctx, tabId, method, params, effect);
+      if (scopeKey.length === 0 && /debugger is not attached/iu.test(toErrorMessage(err))) {
+        if (ctx.attachedTabs.get(tabId) === runtime) {
+          ctx.purgePerTabMaps(tabId);
+          if (ctx.getTabState(tabId) === "attached") ctx.setTabState(tabId, "detached_idle");
+          ctx.notifyAttachedChanged();
+        }
+        throw mapCdpCommandError(method ?? "Runtime.evaluate", err);
+      }
+      return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin DOM verification failed; refusing command fail-closed.", []);
     }
-    if (method !== undefined) ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
-    return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin DOM verification failed; refusing command fail-closed.", []);
-  }
 
-  const probe = parseSelfOriginDomProbe(raw);
-  if (probe === null) {
-    return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin DOM verification returned an invalid response; refusing command fail-closed.", []);
-  }
-  if (probe.isGoatControlUi) {
-    return await detachAndRefuseSelfOrigin(
-      ctx,
-      tabId,
-      `Self-origin protection blocked access: GOAT control UI detected via DOM marker (${probe.marker ?? "unknown"}).`,
-      [tabUrl, probe.locationHref],
-    );
-  }
-  if (probe.locationHref !== null && ctx.urlGuard.isSelfOriginUrl(probe.locationHref)) {
-    return await detachAndRefuseSelfOrigin(
-      ctx,
-      tabId,
-      "Self-origin protection blocked access: document location matches a GOAT control UI origin.",
-      [tabUrl, probe.locationHref],
-    );
-  }
-  if (probe.frameUrls.some((url) => ctx.urlGuard.isSelfOriginUrl(url))) {
-    return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin protection blocked access: page embeds a GOAT control UI iframe.", []);
-  }
+    assertNotTakenOver(ctx, tabId, method, params, effect);
+    if (outcome.treeIncomplete) {
+      return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin frame tree exceeded verification depth; refusing command fail-closed.", []);
+    }
+    if (outcome.committedUrls.some((url) => ctx.urlGuard.isSelfOriginUrl(url))) {
+      return await detachAndRefuseSelfOrigin(
+        ctx,
+        tabId,
+        "Self-origin protection blocked access: committed frame URL matches a GOAT control UI origin.",
+        [],
+      );
+    }
 
-  const nextMap = byScope ?? new Map<string, VerifiedDomSnapshot>();
-  if (!byScope) verifiedDomSnapshots.set(runtime, nextMap);
-  nextMap.set(scopeKey, { url: tabUrl, loaderId: runtime.mainLoaderId, navigations: runtime.navigations });
+    const probe = parseSelfOriginDomProbe(outcome.raw);
+    if (probe === null || probe.incomplete) {
+      return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin DOM verification was incomplete or invalid; refusing command fail-closed.", []);
+    }
+    if (probe.isGoatControlUi) {
+      return await detachAndRefuseSelfOrigin(
+        ctx,
+        tabId,
+        `Self-origin protection blocked access: GOAT control UI detected via DOM marker (${probe.marker ?? "unknown"}).`,
+        scopeKey.length === 0 ? [tabUrl, probe.locationHref] : [probe.locationHref],
+      );
+    }
+    if (probe.locationHref !== null && ctx.urlGuard.isSelfOriginUrl(probe.locationHref)) {
+      return await detachAndRefuseSelfOrigin(
+        ctx,
+        tabId,
+        "Self-origin protection blocked access: document location matches a GOAT control UI origin.",
+        scopeKey.length === 0 ? [tabUrl, probe.locationHref] : [probe.locationHref],
+      );
+    }
+    if (probe.frameUrls.some((url) => ctx.urlGuard.isSelfOriginUrl(url))) {
+      return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin protection blocked access: page embeds a GOAT control UI iframe.", []);
+    }
+
+    // Never accept a pre-navigation clean probe if the tab navigated while the probe was in flight.
+    if (ctx.attachedTabs.get(tabId) === runtime && runtime.mainLoaderId === beforeLoader && runtime.navigations === beforeNavs) {
+      return;
+    }
+  }
+  throw new BridgeOperationError({
+    code: "stale_generation",
+    message: "The page navigated during self-origin verification. Observe it again.",
+    nothingSent: true,
+  });
 }
 
 export async function assertNotGoatControlUiDom(
@@ -387,8 +433,13 @@ export async function assertNotGoatControlUiDom(
 ): Promise<void> {
   // Target.getTargetInfo is a browser-process metadata probe and must stay non-blocking on hung renderers.
   if (method === "Target.getTargetInfo") return;
-  await checkSingleTargetDom(ctx, runtime, tabId, tabUrl, "", method, params, effect);
+  await verifyTargetDomFresh(ctx, runtime, tabId, tabUrl, "", method, params, effect);
   if (sessionId !== undefined && sessionId.length > 0) {
-    await checkSingleTargetDom(ctx, runtime, tabId, tabUrl, sessionId, method, params, effect);
+    await verifyTargetDomFresh(ctx, runtime, tabId, tabUrl, sessionId, method, params, effect);
+  } else if (method === "Page.captureScreenshot" || method === "Page.printToPDF") {
+    // Full-tab visual captures include cross-origin OOPIF iframes; verify every admitted child session.
+    for (const childSessionId of runtime.childSessions.keys()) {
+      await verifyTargetDomFresh(ctx, runtime, tabId, tabUrl, childSessionId, method, params, effect);
+    }
   }
 }

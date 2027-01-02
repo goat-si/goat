@@ -8,6 +8,7 @@
   - `apps/chrome-extension/src/ipHostPolicy.ts`
   - `apps/chrome-extension/src/urlGuard.ts`
   - `apps/chrome-extension/src/debuggerCommandExec.ts`
+  - `apps/chrome-extension/src/selfOriginDomGuard.ts` (extracted helper for Layer 1 custom self-origin registry & Layer 2 isolated-world DOM marker verification)
   - `crates/goat2-host-screen/src/chrome_bridge/broker_allowlist.rs`
   - `crates/goat2-host-screen/src/direct_cdp/egress.rs`
 - **Disjointness**: Zero edits to `apps/chrome-extension/src/{background.ts,auth.ts,popup/popup.ts}`, `crates/goat2-host-screen/src/screen/engines/chrome*`, or `crates/goat2-host-core/src/**`.
@@ -28,14 +29,35 @@
    - Preserve exact `IpAddressClass` parity with `network-ranges.json`.
    - Allow user-reachable local/VPN/RFC1918/CGNAT/ULA/internal hosts (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` excl. `100.100.100.200`, `fc00::/7` excl. `fd00:ec2::254`, `.local`, `.ts.net`, `.home.arpa`, `.internal`, `.corp`, `.lan`, `.intranet`, `.vpn`, `.private`, `.localdomain`, single-label intranet names) by default on user-connected browsers.
    - Keep cloud metadata/link-local (`169.254.0.0/16`, `100.100.100.200`, `fe80::/10`, `fd00:ec2::254`, metadata hostnames), unspecified/multicast/reserved/mapped-IPv6 obfuscations, DNS-rebinding of public hostnames, explicit `blockedHosts`, and all GOAT self-origins permanently blocked.
-2. **Layer 2 (`debuggerCommandExec.ts`)**:
-   - Run an isolated-world DOM marker probe (`__goat2SelfOriginDomProbe`) on `attachTabLockedHelper` and before every CDP command (including `Page.captureScreenshot`, reads, and mutations) whenever `(url, mainLoaderId, navigations)` changes, plus on child OOPIF sessions.
-   - Check both DOM markers across main document + same-origin iframes AND `iframe`/`frame` `src` attributes against Layer 1 `isSelfOriginUrl`.
-   - Fail closed on detection or probe error (after checking `user_in_control`), immediately poisoning Layer 1 (`urlGuard.addSelfOrigin`) and detaching.
+2. **Layer 2 (`selfOriginDomGuard.ts`, `debuggerCommandExec.ts`)**:
+   - Run a fresh isolated-world DOM marker probe (`__goat2SelfOriginDomProbe`) on `attachTabLockedHelper`, before every CDP command (including `Page.captureScreenshot`, reads, and mutations), and re-check after navigation races during `Page.captureScreenshot` or `lookAtPage` / `openAgentInputWindow` (binding each probe to pre-probe `(mainLoaderId, navigations)` with no stale cross-command clean cache).
+   - Walk committed CDP `Page.getFrameTree` URLs & `securityOrigin`s, inspect same-origin iframes and shadow roots (failing closed if depth/count caps truncate traversal), and probe all admitted child OOPIF sessions before full-tab captures (`Page.captureScreenshot`, `Page.printToPDF`).
+   - Fail closed on detection or probe error (after checking `user_in_control` and cleanly surfacing Chrome lost-attachment `"Debugger is not attached"` as `cdp_error` without replay), immediately removing any overlay, poisoning Layer 1 (`urlGuard.addSelfOrigin`), and detaching.
 3. **Layer 3 (`broker_allowlist.rs`, `egress.rs`)**:
    - Share canonical GOAT control origin/port/metadata checks from `egress.rs` into `broker_allowlist.rs`.
-   - Enforce host bridge-scope verification in `send_cdp_call`, `follow_navigation` (main + child frames, full `http`/`https` tracking), and `may_emit` (dropping screencast/log/console/network/DOM/AX events from self-origin-tainted tabs), plus dynamic registration of custom/proxied self-origins (`GOAT2_WEB_URL`, `GOAT2_DEV_ALLOWED_ORIGINS`, `register_self_control_origin`, and Layer-2 self-origin feedback).
-   - Keep headless DirectCDP `egress.rs` fail-closed against cloud metadata IPs (including `metadata.azure.internal`), `blob:` inner origins, private IPs, and all GOAT control origins.
+   - Enforce host bridge-scope verification in `send_cdp_call` (before dispatch, before `NO_SCRIPT` fallback retry, and before returning replies), `follow_navigation` (main + child frames, `Target.attachedToTarget`, `Page.navigatedWithinDocument`), and `may_emit` (dropping all CDP events from self-origin/metadata-tainted tabs), plus dynamic registration of custom/proxied self-origins (`GOAT2_WEB_URL`, `GOAT2_DEV_ALLOWED_ORIGINS`, `register_self_control_origin`, and exact-prefix Layer-2 DOM marker refusal feedback).
+   - Keep headless DirectCDP `egress.rs` fail-closed against cloud metadata IPs (including `metadata.azure.internal`), nested `blob:` inner origins (bounded depth), private IPs, and all GOAT control origins.
+
+## C-Gate Security Review History
+- **Round 1 (`thr_c627b36024e615ce1841facf89641b5d`, `gpt-6.3-astra`, reviewed `439b83eb19`)**: Verdict `BLOCKED` (0 P0). Addressed all in-scope P1/P2/P3 findings:
+  - Removed cross-command clean DOM cache, bound probes to pre-probe `(mainLoaderId, navigations)`, and re-checked post-wait/post-screenshot navigation races (`selfOriginDomGuard.ts`, `debuggerCommandExec.ts`).
+  - Verified committed `Page.getFrameTree` URLs/securityOrigins, failed closed on incomplete/truncated DOM traversal, and probed admitted child OOPIF sessions before `Page.captureScreenshot` / `Page.printToPDF` (`selfOriginDomGuard.ts`).
+  - Removed overlay before detach on self-origin refusal and checked `assertNotTakenOver` before and after probe (`selfOriginDomGuard.ts`).
+  - Enforced `isNonReachableSpecialIp` before `allowlistedPrivateHosts` (`ipHostPolicy.ts`, `urlGuard.ts`).
+  - Suppressed all events on tainted tabs in `may_emit`, tracked `Target.attachedToTarget` and `Page.navigatedWithinDocument` in `follow_navigation`, rechecked `verify_bridge_scope` before `NO_SCRIPT` retry and before returning `send_cdp_call` replies, and narrowed `poison_tab_self_origin_from_extension_refusal` to exact DOM-marker prefix (`broker_allowlist.rs`).
+  - Bounded `blob:` recursion in `egress.rs` (`is_allowed_subrequest`) and scrubbed test fixture names (`urlGuardSsrf.test.ts`, `broker_allowlist.rs`).
+  - Disjointness note: findings referencing `broker.rs`, `screen/engines/chrome.rs`, `browserTargets.ts`, `tabLifecycle.ts`, `networkGuard.ts`, `direct_cdp/ops_nav.rs`, and `direct_cdp/ops_fetch.rs` are outside this lane's owned files (`screen/engines/chrome*` explicitly owned by L2-A/B) and are tracked as out-of-scope follow-ups.
 
 ## Verification Proofs
-- Pending build & verification runs (will update with exact commands, exit codes, and head SHA).
+- `pnpm --filter @goat2/chrome-extension test`: PASS (17/17 files, 197/197 tests)
+- `pnpm --filter @goat2/chrome-extension typecheck`: PASS (`tsc --noEmit`, 0 errors)
+- `pnpm --filter @goat2/chrome-extension build`: PASS (`vite build`)
+- `pnpm --filter @goat2/chrome-extension lint:bundle`: PASS (chromium MV3 manifest/CSP/artifact check)
+- `cargo test -p goat2-host-screen --lib direct_cdp::egress`: PASS (7/7)
+- `cargo test -p goat2-host-screen --lib chrome_bridge`: PASS (34/34)
+- `cargo test -p goat2-host-screen --lib direct_cdp::guard`: PASS (9/9)
+- `cargo test -p goat2-host-screen --lib screen::engines::chrome`: PASS (15/15)
+- `cargo clippy -p goat2-host-screen --lib --tests -- -D warnings`: PASS (0 warnings)
+- `rustfmt --edition 2024 --check` on modified `.rs` files: PASS
+- `node scripts/check-discipline.ts`: PASS (0 findings)
+- `NOT RUN:` full `cargo test --workspace` (scoped to Stage 2/3 CI train per landing-speed policy) and live signed-in Chrome browser E2E (unit & harness security tests executed locally).

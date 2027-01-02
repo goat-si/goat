@@ -109,14 +109,14 @@ describe("linked personal browser SSRF & self-origin defense", () => {
       ["http://127.0.0.1:8080/api", "127.0.0.1"],
       ["http://[::1]:5173/", "::1"],
       ["http://dev.localhost:4000/", "127.0.0.1"],
-      ["http://10.0.0.5:8080/jira", "10.0.0.5"],
+      ["http://10.0.0.5:8080/tracker", "10.0.0.5"],
       ["http://172.16.10.20/", "172.16.10.20"],
       ["http://192.168.1.50/", "192.168.1.50"],
       ["http://100.64.12.34:9000/", "100.64.12.34"],
       ["http://[fd12:3456:789a::10]/", "fd12:3456:789a::10"],
-      ["https://grafana.tail1234.ts.net/", "100.64.0.42"],
+      ["https://metrics.tail1234.ts.net/", "100.64.0.42"],
       ["https://wiki.internal/docs", "10.20.30.40"],
-      ["https://jenkins.corp/job/build", "10.20.30.41"],
+      ["https://ci.corp/job/build", "10.20.30.41"],
       ["http://printer.local/", "192.168.1.200"],
       ["http://intranet/hr", "10.0.0.8"],
       ["https://docs.goat.si/getting-started", "93.184.216.34"],
@@ -165,6 +165,11 @@ describe("linked personal browser SSRF & self-origin defense", () => {
       expect(localGuard.isSelfOriginUrl(url), `isSelfOriginUrl: ${url}`).toBe(true);
     }
     expect(localGuard.checkUrl("http://10.0.1.50:9090/metrics").allowed).toBe(true);
+    // Reserved/non-routable special IPs can never be allowlisted either
+    localGuard.setAllowlistedPrivateHosts(["0.0.0.0", "[::]", "224.0.0.1", "[::ffff:127.0.0.1]"]);
+    for (const special of ["http://0.0.0.0/", "http://[::]/", "http://224.0.0.1/", "http://[::ffff:127.0.0.1]/"]) {
+      expect(localGuard.checkUrl(special)).toMatchObject({ allowed: false, code: "blocked_host", nothingSent: true });
+    }
   });
 
   it("detects GOAT boot shell, mounted UI, and framed GOAT UI via isolated-world DOM probe without flagging controlBar", () => {
@@ -175,6 +180,7 @@ describe("linked personal browser SSRF & self-origin defense", () => {
       marker: null,
       frameUrls: [],
       locationHref: "http://localhost:3000/app",
+      incomplete: false,
     });
 
     const bootDoc = makeFakeDocument({
@@ -309,5 +315,107 @@ describe("linked personal browser SSRF & self-origin defense", () => {
 
     expect(parseSelfOriginDomProbe({})).toBeNull();
     expect(parseSelfOriginDomProbe({ result: { value: { wrong: true } } })).toBeNull();
+
+    // Same-document SPA mount: clean at attach, then GOAT React shell mounts without a navigation event.
+    let spaMounted = false;
+    const spaHarness = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://spa-proxy.corp/app")]]),
+      selfOriginProbePassThrough: true,
+      sendCommandImpl: async (_target, method, params) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate" && String(params?.["expression"] ?? "").includes("__goat2SelfOriginDomProbe")) {
+          return {
+            result: {
+              value: {
+                isGoatControlUi: spaMounted,
+                marker: spaMounted ? "[data-goat2-timeline-root]" : null,
+                frameUrls: [],
+                locationHref: "https://spa-proxy.corp/app",
+                incomplete: false,
+              },
+            },
+          };
+        }
+        return { data: "ok" };
+      },
+    });
+    await spaHarness.dbg.attachTab(10);
+    spaMounted = true;
+    await expect(spaHarness.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({
+      code: "blocked_host",
+      nothingSent: true,
+    });
+    expect(spaHarness.sent.filter((c) => c.method === "Page.captureScreenshot")).toHaveLength(0);
+
+    // Committed CDP frameTree child URL matching GOAT control UI fails closed even if DOM frameUrls is empty.
+    const committedTree = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://outer.example/")] ]),
+      selfOriginProbePassThrough: true,
+      sendCommandImpl: async (_target, method, params) => {
+        if (method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: "main", url: "https://outer.example/" },
+              childFrames: [{ frame: { id: "child", url: "https://app.trygoat.ai/embed", securityOrigin: "https://app.trygoat.ai" } }],
+            },
+          };
+        }
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate" && String(params?.["expression"] ?? "").includes("__goat2SelfOriginDomProbe")) {
+          return { result: { value: { isGoatControlUi: false, marker: null, frameUrls: [], locationHref: "https://outer.example/", incomplete: false } } };
+        }
+        return {};
+      },
+    });
+    await expect(committedTree.dbg.attachTab(10)).rejects.toMatchObject({ code: "blocked_host", nothingSent: true });
+
+    // Incomplete DOM probe fails closed.
+    const incompleteProbe = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://deep-frames.example/")]]),
+      selfOriginProbeResult: {
+        isGoatControlUi: false,
+        marker: null,
+        frameUrls: [],
+        locationHref: "https://deep-frames.example/",
+        incomplete: true,
+      } as never,
+    });
+    await expect(incompleteProbe.dbg.attachTab(10)).rejects.toMatchObject({ code: "blocked_host", nothingSent: true });
+
+    // Admitted child OOPIF session is probed before Page.captureScreenshot.
+    const oopifHarness = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://host-app.corp/")]]),
+      selfOriginProbePassThrough: true,
+      sendCommandImpl: async (target, method, params) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: target.sessionId ? "child" : "main" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate" && String(params?.["expression"] ?? "").includes("__goat2SelfOriginDomProbe")) {
+          const isChild = target.sessionId === "child-sess-1";
+          return {
+            result: {
+              value: {
+                isGoatControlUi: isChild,
+                marker: isChild ? "[data-goat2-composer]" : null,
+                frameUrls: [],
+                locationHref: isChild ? "https://proxied-goat.corp/" : "https://host-app.corp/",
+                incomplete: false,
+              },
+            },
+          };
+        }
+        return { data: "ok" };
+      },
+    });
+    await oopifHarness.dbg.attachTab(10);
+    oopifHarness.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "child-sess-1",
+      targetInfo: { type: "iframe", url: "https://proxied-goat.corp/" },
+    });
+    await expect(oopifHarness.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({
+      code: "blocked_host",
+      nothingSent: true,
+    });
+    expect(oopifHarness.sent.filter((c) => c.method === "Page.captureScreenshot")).toHaveLength(0);
   });
 });

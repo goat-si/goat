@@ -445,7 +445,16 @@ pub(crate) fn is_allowed_subrequest(
     target: &str,
     opts: EgressOptions,
 ) -> bool {
-    if !valid(target) || is_goat_control_origin(target) {
+    is_allowed_subrequest_depth(initiator, target, opts, 0)
+}
+
+fn is_allowed_subrequest_depth(
+    initiator: Option<&str>,
+    target: &str,
+    opts: EgressOptions,
+    depth: u8,
+) -> bool {
+    if depth >= 3 || !valid(target) || is_goat_control_origin(target) {
         return false;
     }
     let Ok(u) = Url::parse(target) else {
@@ -456,7 +465,8 @@ pub(crate) fn is_allowed_subrequest(
         if inner.starts_with("null/") {
             return true;
         }
-        return !is_goat_control_origin(inner) && is_allowed_subrequest(initiator, inner, opts);
+        return !is_goat_control_origin(inner)
+            && is_allowed_subrequest_depth(initiator, inner, opts, depth + 1);
     }
     if !matches!(u.scheme(), "http" | "https" | "ws" | "wss") {
         return matches!(u.scheme(), "data" | "about");

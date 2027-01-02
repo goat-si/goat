@@ -453,6 +453,18 @@ export function isUserReachableLocalOrVpnHost(rawHostname: string): boolean {
   return !host.includes(".");
 }
 
+/** True for non-routable special IPs (metadata, link-local, 0.0.0.0/8, ::, multicast, reserved, mapped/NAT64/6to4/Teredo IPv6) that may never be allowlisted. */
+export function isNonReachableSpecialIp(rawHost: string): boolean {
+  const host = normalizeHostToken(rawHost);
+  if (host.length === 0) return true;
+  if (isMetadataHostname(host)) return true;
+  const ipClass = classifyIpAddress(host);
+  if (ipClass === null) return false;
+  if (ipClass === "metadata_or_link_local") return true;
+  if (ipClass === "private_or_loopback") return !isUserReachableLocalOrVpnHost(host);
+  return false;
+}
+
 /**
  * Layer 1 built-in GOAT control UI self-origin check (hostname + effective port).
  * Matches official GOAT control hosts on any port, and dedicated GOAT host/UI/bridge

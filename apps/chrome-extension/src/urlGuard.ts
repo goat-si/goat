@@ -10,6 +10,7 @@ import {
   extractRawHttpHost,
   isBuiltInGoatControlHostPort,
   isMetadataHostname,
+  isNonReachableSpecialIp,
   isStrictDottedQuad,
   isUserReachableLocalOrVpnHost,
   isWindowsUncPath,
@@ -298,6 +299,9 @@ export class UrlGuard {
       if (classifyHostname(rule.host) === "metadata_or_link_local") {
         continue;
       }
+      if (isNonReachableSpecialIp(rule.host)) {
+        continue;
+      }
       if (this.isSelfOriginHost(rule.host, rule.port ?? "")) {
         continue;
       }
@@ -358,6 +362,10 @@ export class UrlGuard {
     const isTargetIp = canonicalIp !== null;
 
     if (this.isSelfOriginHost(targetHost, effectivePort)) {
+      return false;
+    }
+
+    if (isNonReachableSpecialIp(targetHost)) {
       return false;
     }
 
@@ -450,6 +458,12 @@ export class UrlGuard {
       return reject("restricted_url", "Browser extension store pages are restricted.");
     }
 
+    const hostDecision = this.checkHttpHostnamePolicy(trimmed, parsed, scheme);
+    if (hostDecision !== null) return hostDecision;
+    return { allowed: true, normalizedOrigin: parsed.origin };
+  }
+
+  private checkHttpHostnamePolicy(trimmed: string, parsed: URL, scheme: string): UrlGuardDecision | null {
     const rawHostname = normalizeHostToken(parsed.hostname);
     const canonicalIp = canonicalizeIpLiteral(rawHostname);
     const targetHost = canonicalIp ?? rawHostname;
@@ -458,9 +472,7 @@ export class UrlGuard {
 
     if (isTargetIp) {
       const rawAuthHost = extractRawHttpHost(trimmed);
-      if (rawAuthHost === null) {
-        return reject("blocked_host", "Malformed HTTP(S) IP authority rejected.");
-      }
+      if (rawAuthHost === null) return reject("blocked_host", "Malformed HTTP(S) IP authority rejected.");
       if (parseIpv4Octets(rawHostname) !== null) {
         if (!isStrictDottedQuad(rawAuthHost)) {
           return reject("blocked_host", "Obfuscated or non-ASCII IPv4 hostnames are blocked.");
@@ -474,34 +486,30 @@ export class UrlGuard {
     if (hostClass === "metadata_or_link_local") {
       return reject("blocked_host", `Blocked SSRF/metadata host "${rawHostname}".`);
     }
-
     if (this.isSelfOriginHost(targetHost, effectivePort)) {
       return reject(
         "blocked_host",
         `GOAT control UI origin "${rawHostname}" is protected by self-origin guard and cannot be opened, read, or controlled by agents.`,
       );
     }
-
+    if (isNonReachableSpecialIp(targetHost)) {
+      return reject("blocked_host", `Blocked non-routable or special-use IP "${rawHostname}".`);
+    }
     if (this.quarantinedHosts.has(rawHostname) || this.quarantinedHosts.has(targetHost)) {
       return reject(
         "blocked_host",
         `Host "${rawHostname}" is quarantined after resolving to an internal/private IP (DNS rebinding defense).`,
       );
     }
-
     for (const rule of this.parsedBlockedRules) {
       if (matchesParsedRule(targetHost, isTargetIp, effectivePort, rule, true)) {
         return reject("blocked_host", `Host "${rawHostname}" is blocked by policy.`);
       }
     }
-
-    if (hostClass === "private_or_loopback") {
-      if (!this.isRequestHostAllowlistedForPrivate(rawHostname, effectivePort)) {
-        return reject("blocked_host", privateHostGuidance(rawHostname));
-      }
+    if (hostClass === "private_or_loopback" && !this.isRequestHostAllowlistedForPrivate(rawHostname, effectivePort)) {
+      return reject("blocked_host", privateHostGuidance(rawHostname));
     }
-
-    return { allowed: true, normalizedOrigin: parsed.origin };
+    return null;
   }
 
   checkTab(

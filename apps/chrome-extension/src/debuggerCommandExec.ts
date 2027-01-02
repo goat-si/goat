@@ -21,7 +21,7 @@ import {
 import type { HumanYieldManager } from "./humanYield.ts";
 import { BridgeOperationError, toErrorMessage, isRecord, type CallTerms, type CommandEffect } from "./protocol.ts";
 import type { ClockAdapter } from "./nativePort.ts";
-import { assertNotGoatControlUiDom, clearVerifiedDomSnapshotsIfNav } from "./selfOriginDomGuard.ts";
+import { assertNotGoatControlUiDom } from "./selfOriginDomGuard.ts";
 import type { AssertWanted } from "./tabCommandQueue.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import {
@@ -331,6 +331,33 @@ async function sendToPage(ctx: CommandExecContext, target: ChromeDebuggee, tabId
   return result;
 }
 
+async function dispatchGuardedScreenshot(
+  ctx: CommandExecContext,
+  runtime: AttachedTabRuntime,
+  tab: chrome.tabs.Tab,
+  tabId: number,
+  params: Record<string, unknown> | undefined,
+  sessionId: string | undefined,
+  effectiveBudgetMs: number | undefined,
+  effect: CommandEffect,
+): Promise<Record<string, unknown>> {
+  const shotNavs = runtime.navigations;
+  const shot = await executeCaptureScreenshotHelper(ctx.sessionContext(), tab, params, sessionId, effectiveBudgetMs, effect);
+  if (runtime.navigations !== shotNavs) {
+    await assertNotGoatControlUiDom(ctx, runtime, tabId, tab.url, sessionId, "Page.captureScreenshot", params, effect);
+  }
+  return shot;
+}
+
+function handleDetachedSendError(ctx: CommandExecContext, runtime: AttachedTabRuntime, tabId: number, method: string, err: unknown): never {
+  if (/debugger is not attached/iu.test(toErrorMessage(err)) && ctx.attachedTabs.get(tabId) === runtime) {
+    ctx.purgePerTabMaps(tabId);
+    if (ctx.getTabState(tabId) === "attached") ctx.setTabState(tabId, "detached_idle");
+    ctx.notifyAttachedChanged();
+  }
+  throw mapCdpCommandError(method, err);
+}
+
 export async function executeSendCommandLocked(
   ctx: CommandExecContext,
   tabId: number,
@@ -497,59 +524,39 @@ export async function executeSendCommandLocked(
   if (method === "Page.bringToFront") return {};
 
   if (method === "Page.captureScreenshot") {
-    return executeCaptureScreenshotHelper(
-      ctx.sessionContext(),
-      tab,
-      params,
-      sessionId,
-      effectiveBudgetMs,
-      effect,
-    );
+    return dispatchGuardedScreenshot(ctx, runtime, tab, tabId, params, sessionId, effectiveBudgetMs, effect);
   }
 
   const target: ChromeDebuggee =
     sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
 
+  const preSendNavs = runtime.navigations;
+  const preSendLoader = runtime.mainLoaderId;
   const lookAtPage = guardPage(ctx, runtime, tab.url, target, { method, params, effect, loaderId });
   // Before the page is told to expect the agent's press: one that never comes would hide a person's.
   await lookAtPage();
   const isInputMethod = method.startsWith("Input.");
-  if (isInputMethod) {
-    await ctx.humanYield.openAgentInputWindow(tabId, method, params);
-  }
+  if (isInputMethod) await ctx.humanYield.openAgentInputWindow(tabId, method, params);
 
   try {
     // Everything above may have waited for the page while the person took the tab, and so may another look.
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     await lookAtPage();
-    await assertNotGoatControlUiDom(ctx, runtime, tabId, tab.url, sessionId, method, params, effect);
+    if (runtime.navigations !== preSendNavs || runtime.mainLoaderId !== preSendLoader) {
+      await assertNotGoatControlUiDom(ctx, runtime, tabId, tab.url, sessionId, method, params, effect);
+    }
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     const result = await sendToPage(ctx, target, tabId, method, params, effect);
-    clearVerifiedDomSnapshotsIfNav(runtime, method);
-    if (method === "Network.enable") {
-      runtime.hostEnabledNetwork = true;
-    }
+    if (method === "Network.enable") runtime.hostEnabledNetwork = true;
     if (!sessionId && result?.["exceptionDetails"] === undefined) {
       ctx.humanYield.recordObservationCompleted(tabId, method, effect);
     }
     if (method === "Page.getNavigationHistory") return withoutTitles(result);
     return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
   } catch (err) {
-    if (
-      /debugger is not attached/iu.test(toErrorMessage(err)) &&
-      ctx.attachedTabs.get(tabId) === runtime
-    ) {
-      ctx.purgePerTabMaps(tabId);
-      if (ctx.getTabState(tabId) === "attached") {
-        ctx.setTabState(tabId, "detached_idle");
-      }
-      ctx.notifyAttachedChanged();
-    }
-    throw mapCdpCommandError(method, err);
+    return handleDetachedSendError(ctx, runtime, tabId, method, err);
   } finally {
-    if (isInputMethod) {
-      await ctx.humanYield.closeAgentInputWindow(tabId);
-    }
+    if (isInputMethod) await ctx.humanYield.closeAgentInputWindow(tabId);
   }
 }

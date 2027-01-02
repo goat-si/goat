@@ -287,6 +287,11 @@ async fn headless_direct_cdp_blocks_cloud_metadata_and_goat_control_origins() {
         "blob:https://app.trygoat.ai/uuid",
         yes
     ));
+    assert!(!is_allowed_subrequest(
+        Some("https://example.org"),
+        "blob:blob:blob:https://example.org/uuid",
+        yes
+    ));
 
     // SOCKS resolution also refuses GOAT control hosts & ports before any DNS lookup.
     let never: &Lookup = &|_, _| Box::pin(async { panic!("must not resolve blocked self-origin") });
