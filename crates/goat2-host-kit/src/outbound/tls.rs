@@ -109,13 +109,24 @@ pub fn classify_error_chain(err: &(dyn StdError + 'static)) -> TlsHandshakeFailu
     }
 }
 
-/// Classifies a `reqwest::Error` when it represents a connection/TLS handshake failure.
-/// Returns `None` for non-connect errors such as HTTP status errors or response body timeouts.
+/// Classifies a `reqwest::Error` when its underlying cause chain represents a TLS handshake failure.
+/// Walks `err.source()` directly so URL query/path tokens in `reqwest::Error::Display` never affect classification.
 pub fn classify_reqwest_tls_error(err: &reqwest::Error) -> Option<TlsHandshakeFailureKind> {
-    if !err.is_connect() && !mentions_tls_in_chain(err) {
+    let source = err.source()?;
+    if !mentions_tls_in_chain(source) {
+        if err.is_connect()
+            && err
+                .url()
+                .is_some_and(|u| u.scheme().eq_ignore_ascii_case("https"))
+        {
+            let kind = classify_error_chain(source);
+            if kind != TlsHandshakeFailureKind::Other {
+                return Some(kind);
+            }
+        }
         return None;
     }
-    Some(classify_error_chain(err))
+    Some(classify_error_chain(source))
 }
 
 fn mentions_tls_in_chain(err: &(dyn StdError + 'static)) -> bool {
@@ -127,6 +138,12 @@ fn mentions_tls_in_chain(err: &(dyn StdError + 'static)) -> bool {
             || lower.contains("handshake")
             || lower.contains("certificate")
             || lower.contains("protocol version")
+            || lower.contains("protocolversion")
+            || lower.contains("unknownca")
+            || lower.contains("unknown ca")
+            || lower.contains("unknown issuer")
+            || lower.contains("peer is incompatible")
+            || lower.contains("peerincompatible")
             || lower.contains("rustls")
         {
             return true;
@@ -140,8 +157,12 @@ fn classify_error_text(raw: &str) -> TlsHandshakeFailureKind {
     let text = raw.to_ascii_lowercase();
     if text.contains("protocol version")
         || text.contains("protocol_version")
+        || text.contains("protocolversion")
         || text.contains("unsupported protocol")
         || text.contains("inappropriate fallback")
+        || text.contains("inappropriatefallback")
+        || text.contains("insufficient security")
+        || text.contains("insufficientsecurity")
         || text.contains("tls 1.0")
         || text.contains("tls 1.1")
         || text.contains("tls v1.0")
@@ -159,12 +180,15 @@ fn classify_error_text(raw: &str) -> TlsHandshakeFailureKind {
     }
     if text.contains("certificate")
         || text.contains("unknown issuer")
+        || text.contains("unknownissuer")
         || text.contains("unknown ca")
+        || text.contains("unknownca")
         || text.contains("self-signed")
         || text.contains("self signed")
         || text.contains("not valid for name")
         || text.contains("expired")
         || text.contains("badcert")
+        || text.contains("badcertificate")
     {
         return TlsHandshakeFailureKind::Certificate;
     }
@@ -173,7 +197,6 @@ fn classify_error_text(raw: &str) -> TlsHandshakeFailureKind {
         || text.contains("handshake eof")
         || text.contains("connection reset")
         || text.contains("early eof")
-        || text.contains("corrupt message")
     {
         return TlsHandshakeFailureKind::ClosedBeforeHandshake;
     }

@@ -1,6 +1,6 @@
 //! Pure-Rust async SOCKS4, SOCKS4a, SOCKS5 (RFC 1928 + RFC 1929), and SOCKS5h tunnel dialer.
 //!
-//! DNS locality matches curl / standard proxy semantics:
+//! DNS locality follows standard proxy scheme semantics:
 //! - `socks4` and `socks5` resolve hostnames locally before connecting through the proxy.
 //! - `socks4a` and `socks5h` forward the hostname to the proxy so DNS stays inside the tunnel.
 
@@ -241,6 +241,12 @@ where
             format!("socks5 invalid reply version 0x{:02x}", header[0]),
         ));
     }
+    if header[2] != 0x00 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("socks5 reply reserved byte nonzero 0x{:02x}", header[2]),
+        ));
+    }
     if header[1] != 0x00 {
         return Err(io::Error::new(
             socks5_reply_error_kind(header[1]),
@@ -280,6 +286,12 @@ where
 {
     let user = creds.username.as_bytes();
     let pass = creds.password.as_bytes();
+    if user.is_empty() || pass.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "socks5 RFC 1929 requires non-empty username and password",
+        ));
+    }
     let ulen = u8::try_from(user.len()).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,

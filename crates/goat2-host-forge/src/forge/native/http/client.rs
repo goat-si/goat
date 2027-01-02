@@ -60,6 +60,9 @@ pub struct ForgeHttpClient {
     client: reqwest::Client,
     /// Fenced writes need a fresh connector check, so never use the idle pool (rule 6).
     unpooled: reqwest::Client,
+    /// HTTP/1.1 clients selected whenever the persistent H2->H1 fallback table latches this origin.
+    h1_client: reqwest::Client,
+    h1_unpooled: reqwest::Client,
     config: Arc<ForgeHttpConfig>,
     etags: Arc<Mutex<ConditionalCache>>,
     quota: Option<Arc<QuotaGuard>>,
@@ -108,7 +111,7 @@ impl ForgeHttpClient {
         {
             return Err(ForgeHttpError::InvalidRequest);
         }
-        let client = |pooled: bool| {
+        let client = |pooled: bool, force_h1: bool| {
             let mut builder = goat2_host_kit::outbound::hardened_client_builder_for(&parsed, None)
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
@@ -120,6 +123,9 @@ impl ForgeHttpClient {
             if !pooled {
                 builder = builder.pool_max_idle_per_host(0);
             }
+            if force_h1 {
+                builder = builder.http1_only();
+            }
             if !config.system_proxy {
                 builder = builder.no_proxy();
             }
@@ -129,8 +135,10 @@ impl ForgeHttpClient {
         };
         Ok(Self {
             origin: parsed.origin().ascii_serialization(),
-            client: client(true)?,
-            unpooled: client(false)?,
+            client: client(true, false)?,
+            unpooled: client(false, false)?,
+            h1_client: client(true, true)?,
+            h1_unpooled: client(false, true)?,
             etags: Arc::new(Mutex::new(ConditionalCache::new(
                 config.conditional_entries,
                 config.conditional_bytes,
@@ -196,11 +204,7 @@ impl ForgeHttpClient {
             .transpose()?;
         let mutation = !request.method.is_read();
         let fence = request.fence.clone().or_else(fence::ambient);
-        let transport = if fence.is_some() && mutation {
-            &self.unpooled
-        } else {
-            &self.client
-        };
+        let use_unpooled = fence.is_some() && mutation;
         // A mutation makes every cached read of its credential suspect, before and after it runs.
         let _invalidate = mutation.then(|| {
             let guard = InvalidateOnDrop {
@@ -237,6 +241,14 @@ impl ForgeHttpClient {
                 }
                 _ => (None, 0),
             };
+            let prefer_h1 =
+                goat2_host_kit::outbound::shared_h2_fallback_store().prefers_http1(&request.url);
+            let transport = match (use_unpooled, prefer_h1) {
+                (true, true) => &self.h1_unpooled,
+                (true, false) => &self.unpooled,
+                (false, true) => &self.h1_client,
+                (false, false) => &self.client,
+            };
             let mut builder = transport.request(request.method.as_reqwest(), request.url.clone());
             if let Some(value) = &auth
                 && let Some(auth) = &request.auth
@@ -268,6 +280,8 @@ impl ForgeHttpClient {
                 Ok(response) => response,
                 Err(error) => {
                     drop(permit);
+                    let _ =
+                        goat2_host_kit::outbound::observe_reqwest_error(&request.url, &error, None);
                     // The connector dropped the new connection unused: nothing was written.
                     if let Some(kind) = fence::refused(&error) {
                         return Err(ForgeHttpError::Fenced(kind));

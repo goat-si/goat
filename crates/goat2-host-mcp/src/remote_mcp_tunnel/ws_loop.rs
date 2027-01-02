@@ -221,7 +221,14 @@ pub(super) async fn run_tunnel_loop(
                 );
             }
             Ok(Err(err)) => {
-                if let Ok(parsed) = url::Url::parse(&ws_url) {
+                if let Ok(parsed) = url::Url::parse(&ws_url)
+                    && parsed.scheme().eq_ignore_ascii_case("wss")
+                    && matches!(
+                        err,
+                        tokio_tungstenite::tungstenite::Error::Tls(_)
+                            | tokio_tungstenite::tungstenite::Error::Io(_)
+                    )
+                {
                     let endpoint = goat2_host_kit::outbound::endpoint_key_from_url(&parsed);
                     let _ = goat2_host_kit::outbound::shared_tls_log_limiter()
                         .log_error_chain(&endpoint, &err);

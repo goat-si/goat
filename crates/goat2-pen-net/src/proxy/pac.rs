@@ -95,11 +95,48 @@ impl Default for PacLatchConfig {
     }
 }
 
+/// Default maximum concurrent blocking OS PAC evaluations before failing open.
+const MAX_CONCURRENT_PAC_EVALS: usize = 2;
+
+/// Default on-disk latch-off file path for production OS PAC evaluation.
+/// Returns `None` in unit tests unless configured explicitly via [`PacLatchConfig`].
+pub fn default_pac_latch_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    if let Ok(dir) = std::env::var("GOAT2_DATA_DIR")
+        && !dir.trim().is_empty()
+    {
+        return Some(PathBuf::from(dir).join("pac-latch.json"));
+    }
+    if let Ok(dir) = std::env::var("XDG_CACHE_HOME")
+        && !dir.trim().is_empty()
+    {
+        return Some(PathBuf::from(dir).join("goat2").join("pac-latch.json"));
+    }
+    #[cfg(windows)]
+    if let Ok(dir) = std::env::var("LOCALAPPDATA")
+        && !dir.trim().is_empty()
+    {
+        return Some(PathBuf::from(dir).join("goat2").join("pac-latch.json"));
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .map(|h| {
+            PathBuf::from(h)
+                .join(".cache")
+                .join("goat2")
+                .join("pac-latch.json")
+        })
+}
+
 /// Evaluates OS PAC/WPAD routes with a bounded failure counter and persistent on-disk latch-off.
 pub struct PacResolver {
     evaluator: Arc<dyn PacEvaluator>,
     config: PacLatchConfig,
     state: Mutex<PacLatchState>,
+    in_flight: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::fmt::Debug for PacResolver {
@@ -123,6 +160,7 @@ impl PacResolver {
             evaluator,
             config,
             state: Mutex::new(initial),
+            in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PAC_EVALS)),
         }
     }
 
@@ -193,10 +231,17 @@ impl PacResolver {
         if self.is_latched_off() {
             return vec![ProxyRoute::Direct];
         }
+        // Bound concurrent blocking PAC calls so stalled OS scripts cannot exhaust the blocking pool.
+        let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
+            self.record_failure(&PacError::Timeout);
+            return vec![ProxyRoute::Direct];
+        };
         let this = Arc::clone(self);
         let timeout = self.config.eval_timeout;
-        let eval_task =
-            tokio::task::spawn_blocking(move || this.evaluator.evaluate(&target_url, timeout));
+        let eval_task = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            this.evaluator.evaluate(&target_url, timeout)
+        });
         match tokio::time::timeout(timeout, eval_task).await {
             Ok(Ok(Ok(Some(answer)))) => {
                 self.record_success();

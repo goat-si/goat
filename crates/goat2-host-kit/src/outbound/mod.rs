@@ -7,7 +7,9 @@ pub mod tls;
 
 pub use h2_fallback::{
     DEFAULT_H2_FALLBACK_MAX_ENTRIES, DEFAULT_H2_FALLBACK_TTL, H2FallbackEntry, H2FallbackStore,
-    is_h2_error_message, is_h2_protocol_error, send_with_h2_fallback, shared_h2_fallback_store,
+    classify_h2_error, classify_h2_reason_label, classify_h2_reqwest_error,
+    default_h2_fallback_path, is_h2_error_message, is_h2_protocol_error, send_with_h2_fallback,
+    shared_h2_fallback_store,
 };
 pub use tls::{
     DEFAULT_TLS_LOG_MAX_KEYS, DEFAULT_TLS_LOG_WINDOW, LogDecision, MIN_TLS_VERSION, NowFn,

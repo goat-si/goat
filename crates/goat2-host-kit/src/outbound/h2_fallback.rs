@@ -52,6 +52,7 @@ pub struct H2FallbackStore {
     max_entries: usize,
     ttl: Duration,
     state: Mutex<H2FallbackFile>,
+    io_lock: Mutex<()>,
 }
 
 impl std::fmt::Debug for H2FallbackStore {
@@ -62,6 +63,39 @@ impl std::fmt::Debug for H2FallbackStore {
             .field("ttl", &self.ttl)
             .finish_non_exhaustive()
     }
+}
+
+/// Default on-disk H2->H1 fallback file path for production host processes.
+/// Returns `None` in unit tests unless configured explicitly via [`H2FallbackStore::new`].
+pub fn default_h2_fallback_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    if let Ok(dir) = std::env::var("GOAT2_DATA_DIR")
+        && !dir.trim().is_empty()
+    {
+        return Some(PathBuf::from(dir).join("h2-fallback.json"));
+    }
+    if let Ok(dir) = std::env::var("XDG_STATE_HOME")
+        && !dir.trim().is_empty()
+    {
+        return Some(PathBuf::from(dir).join("goat2").join("h2-fallback.json"));
+    }
+    #[cfg(windows)]
+    if let Ok(dir) = std::env::var("LOCALAPPDATA")
+        && !dir.trim().is_empty()
+    {
+        return Some(PathBuf::from(dir).join("goat2").join("h2-fallback.json"));
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .map(|h| {
+            PathBuf::from(h)
+                .join(".cache")
+                .join("goat2")
+                .join("h2-fallback.json")
+        })
 }
 
 impl H2FallbackStore {
@@ -86,6 +120,7 @@ impl H2FallbackStore {
             max_entries: max_entries.max(1),
             ttl,
             state: Mutex::new(initial),
+            io_lock: Mutex::new(()),
         }
     }
 
@@ -107,21 +142,26 @@ impl H2FallbackStore {
         true
     }
 
-    /// Records an HTTP/2 protocol failure for `url`'s endpoint and persists the fallback to disk.
+    /// Records an HTTP/2 protocol failure for `url`'s endpoint and persists the fallback atomically.
+    /// The persisted `reason` is normalized to a fixed low-cardinality label so no URLs or queries leak.
     pub fn record_h2_failure(&self, url: &Url, reason: &str) {
         let key = origin_key(url);
         let now = now_unix_secs();
+        let label = classify_h2_reason_label(reason).unwrap_or("h2_protocol_error");
+        let _io_guard = self
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let snapshot = {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             prune_expired(&mut guard.entries, now, self.ttl);
-            let sanitized_reason = truncate_reason(reason);
             if let Some(existing) = guard.entries.get_mut(&key) {
                 existing.recorded_at_unix_secs = now;
                 existing.hits = existing.hits.saturating_add(1);
-                existing.reason = sanitized_reason;
+                existing.reason = label.to_owned();
             } else {
                 while guard.entries.len() >= self.max_entries {
                     let Some(oldest) = guard
@@ -137,7 +177,7 @@ impl H2FallbackStore {
                 guard.entries.insert(
                     key.clone(),
                     H2FallbackEntry {
-                        reason: sanitized_reason,
+                        reason: label.to_owned(),
                         recorded_at_unix_secs: now,
                         hits: 1,
                     },
@@ -149,6 +189,7 @@ impl H2FallbackStore {
         tracing::warn!(
             target: "goat2_host_kit::outbound::h2_fallback",
             endpoint = %key,
+            reason = label,
             "latched endpoint to HTTP/1.1 after HTTP/2 protocol error"
         );
 
@@ -163,12 +204,13 @@ impl H2FallbackStore {
         }
     }
 
-    /// Inspects `err`; if it is an HTTP/2 protocol error, records the endpoint for HTTP/1.1 fallback.
+    /// Inspects `err`'s cause chain (excluding the URL-bearing outer `reqwest::Error` display);
+    /// if it is an HTTP/2 protocol error, records the endpoint with a fixed label.
     pub fn record_if_h2_error(&self, url: &Url, err: &reqwest::Error) -> bool {
-        if !is_h2_protocol_error(err) {
+        let Some(label) = classify_h2_reqwest_error(err) else {
             return false;
-        }
-        self.record_h2_failure(url, &extract_h2_reason(err));
+        };
+        self.record_h2_failure(url, label);
         true
     }
 
@@ -186,9 +228,13 @@ impl H2FallbackStore {
         }
     }
 
-    /// Removes one endpoint from the fallback table and updates disk.
+    /// Removes one endpoint from the fallback table and updates disk atomically.
     pub fn clear_endpoint(&self, url: &Url) {
         let key = origin_key(url);
+        let _io_guard = self
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let snapshot = {
             let mut guard = self
                 .state
@@ -215,45 +261,87 @@ impl H2FallbackStore {
     }
 }
 
-/// Process-wide in-memory H2->H1 fallback store used when a caller has not passed a dedicated store.
+/// Process-wide persistent H2->H1 fallback store backed by [`default_h2_fallback_path`].
 pub fn shared_h2_fallback_store() -> &'static H2FallbackStore {
     static STORE: OnceLock<H2FallbackStore> = OnceLock::new();
-    STORE.get_or_init(|| H2FallbackStore::new(None))
+    STORE.get_or_init(|| H2FallbackStore::new(default_h2_fallback_path()))
 }
 
-/// Returns `true` when `err`'s error chain indicates an HTTP/2 framing, stream, or proxy incompatibility error.
-pub fn is_h2_protocol_error(err: &(dyn StdError + 'static)) -> bool {
+/// Classifies a `reqwest::Error`'s underlying source chain (skipping the outer URL-bearing display)
+/// into a fixed low-cardinality HTTP/2 error label.
+pub fn classify_h2_reqwest_error(err: &reqwest::Error) -> Option<&'static str> {
+    let source = err.source()?;
+    classify_h2_error(source)
+}
+
+/// Walks an error cause chain and returns a fixed low-cardinality label for HTTP/2 protocol errors.
+pub fn classify_h2_error(err: &(dyn StdError + 'static)) -> Option<&'static str> {
     let mut current: Option<&(dyn StdError + 'static)> = Some(err);
     while let Some(node) = current {
-        let msg = node.to_string().to_ascii_lowercase();
-        if is_h2_error_message(&msg) {
-            return true;
+        if let Some(label) = classify_h2_reason_label(&node.to_string()) {
+            return Some(label);
         }
         current = node.source();
     }
-    false
+    None
+}
+
+/// Returns `true` when `err`'s cause chain indicates an HTTP/2 framing, stream, or proxy incompatibility error.
+pub fn is_h2_protocol_error(err: &(dyn StdError + 'static)) -> bool {
+    classify_h2_error(err).is_some()
+}
+
+/// Classifies an error text into a fixed low-cardinality HTTP/2 failure label.
+pub fn classify_h2_reason_label(raw: &str) -> Option<&'static str> {
+    let lower = raw.to_ascii_lowercase();
+    if lower == "h2_http_1_1_required" || lower.contains("http_1_1_required") {
+        return Some("h2_http_1_1_required");
+    }
+    if lower == "h2_enhance_your_calm" || lower.contains("enhance_your_calm") {
+        return Some("h2_enhance_your_calm");
+    }
+    if lower == "h2_refused_stream" || lower.contains("refused_stream") {
+        return Some("h2_refused_stream");
+    }
+    if lower == "h2_frame_size_error" || lower.contains("frame_size_error") {
+        return Some("h2_frame_size_error");
+    }
+    if lower == "h2_compression_error" || lower.contains("compression_error") {
+        return Some("h2_compression_error");
+    }
+    if lower == "h2_connect_error" || lower.contains("connect_error") {
+        return Some("h2_connect_error");
+    }
+    if lower == "h2_goaway" || lower.contains("goaway") {
+        return Some("h2_goaway");
+    }
+    if lower == "h2_protocol_error"
+        || lower.contains("protocol_error")
+        || lower.contains("invalid http/2")
+        || lower.contains("http2 general error")
+    {
+        return Some("h2_protocol_error");
+    }
+    if lower == "h2_stream_error" || (lower.contains("http2") && lower.contains("stream error")) {
+        return Some("h2_stream_error");
+    }
+    if lower == "h2_connection_error"
+        || (lower.contains("http2")
+            && (lower.contains("connection error")
+                || lower.contains("protocol error")
+                || lower.contains("internal error")
+                || lower.contains("frame")))
+        || lower.contains("http2 error")
+        || lower.contains("http/2 error")
+    {
+        return Some("h2_connection_error");
+    }
+    None
 }
 
 /// Classifies a lowercased error message for HTTP/2 protocol/framing failure signatures.
 pub fn is_h2_error_message(lower: &str) -> bool {
-    lower.contains("http2 error")
-        || lower.contains("http/2 error")
-        || lower.contains("http_1_1_required")
-        || lower.contains("enhance_your_calm")
-        || lower.contains("refused_stream")
-        || lower.contains("frame_size_error")
-        || lower.contains("compression_error")
-        || lower.contains("connect_error")
-        || lower.contains("goaway")
-        || lower.contains("protocol_error")
-        || lower.contains("invalid http/2")
-        || lower.contains("http2 general error")
-        || (lower.contains("http2")
-            && (lower.contains("protocol error")
-                || lower.contains("internal error")
-                || lower.contains("stream error")
-                || lower.contains("connection error")
-                || lower.contains("frame")))
+    classify_h2_reason_label(lower).is_some()
 }
 
 /// Sends a request using `store`: if the endpoint is already latched to HTTP/1.1, uses HTTP/1.1 directly;
@@ -296,27 +384,6 @@ fn origin_key(url: &Url) -> String {
         url.scheme().to_ascii_lowercase(),
         endpoint_key_from_url(url)
     )
-}
-
-fn extract_h2_reason(err: &(dyn StdError + 'static)) -> String {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
-    while let Some(node) = current {
-        let msg = node.to_string();
-        if is_h2_error_message(&msg.to_ascii_lowercase()) {
-            return truncate_reason(&msg);
-        }
-        current = node.source();
-    }
-    truncate_reason(&err.to_string())
-}
-
-fn truncate_reason(raw: &str) -> String {
-    let clean: String = raw.chars().filter(|c| !c.is_control()).take(160).collect();
-    if clean.is_empty() {
-        "http2 protocol error".to_owned()
-    } else {
-        clean
-    }
 }
 
 fn now_unix_secs() -> u64 {
@@ -423,7 +490,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store_path = dir.path().join("h2-fallback.json");
         let store = H2FallbackStore::new(Some(store_path.clone()));
-        let url = Url::parse(&format!("https://127.0.0.1:{}/v1/data", addr.port())).expect("url");
+        let url = Url::parse(&format!(
+            "https://127.0.0.1:{}/v1/data?sig=do-not-persist",
+            addr.port()
+        ))
+        .expect("url");
         let reqwest_cert = reqwest::Certificate::from_der(cert_der.as_ref()).expect("reqwest cert");
 
         let build_client = |http1_only: bool| {
@@ -446,6 +517,9 @@ mod tests {
         assert_eq!(h1_attempts.load(Ordering::SeqCst), 1);
         assert!(store.prefers_http1(&url));
         assert!(store_path.exists());
+        let persisted = fs::read_to_string(&store_path).expect("read persisted fallback");
+        assert!(!persisted.contains("do-not-persist"));
+        assert!(persisted.contains("\"h2_"));
 
         let restarted = H2FallbackStore::new(Some(store_path));
         assert!(restarted.prefers_http1(&url));

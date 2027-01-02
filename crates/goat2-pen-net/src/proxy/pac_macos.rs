@@ -181,6 +181,32 @@ fn format_host_port(host: &str, port: u16) -> String {
     }
 }
 
+fn directive_from_proxy_dict(dict: CF) -> Option<String> {
+    if dict.is_null() {
+        return None;
+    }
+    let kind = unsafe { CFDictionaryGetValue(dict, kCFProxyTypeKey) };
+    if kind.is_null() {
+        return None;
+    }
+    let is_eq = |expected: CF| unsafe { CFEqual(kind, expected) != 0 };
+    if is_eq(unsafe { kCFProxyTypeNone }) {
+        return Some("DIRECT".to_owned());
+    }
+    let host = read_cf_string(unsafe { CFDictionaryGetValue(dict, kCFProxyHostNameKey) })?;
+    let port = read_cf_port(unsafe { CFDictionaryGetValue(dict, kCFProxyPortNumberKey) })?;
+    let hp = format_host_port(&host, port);
+    if is_eq(unsafe { kCFProxyTypeHTTP }) {
+        Some(format!("PROXY {hp}"))
+    } else if is_eq(unsafe { kCFProxyTypeHTTPS }) {
+        Some(format!("HTTPS {hp}"))
+    } else if is_eq(unsafe { kCFProxyTypeSOCKS }) {
+        Some(format!("SOCKS5 {hp}"))
+    } else {
+        None
+    }
+}
+
 fn directives_from_proxy_array(array: CF) -> Vec<String> {
     if array.is_null() {
         return Vec::new();
@@ -190,30 +216,8 @@ fn directives_from_proxy_array(array: CF) -> Vec<String> {
     let mut out = Vec::new();
     for idx in 0..count {
         let dict = unsafe { CFArrayGetValueAtIndex(array, idx) };
-        if dict.is_null() {
-            continue;
-        }
-        let kind = unsafe { CFDictionaryGetValue(dict, kCFProxyTypeKey) };
-        if kind.is_null() {
-            continue;
-        }
-        let is_eq = |expected: CF| unsafe { CFEqual(kind, expected) != 0 };
-        if is_eq(unsafe { kCFProxyTypeNone }) {
-            out.push("DIRECT".to_owned());
-            continue;
-        }
-        let host = read_cf_string(unsafe { CFDictionaryGetValue(dict, kCFProxyHostNameKey) });
-        let port = read_cf_port(unsafe { CFDictionaryGetValue(dict, kCFProxyPortNumberKey) });
-        let (Some(host), Some(port)) = (host, port) else {
-            continue;
-        };
-        let hp = format_host_port(&host, port);
-        if is_eq(unsafe { kCFProxyTypeHTTP }) {
-            out.push(format!("PROXY {hp}"));
-        } else if is_eq(unsafe { kCFProxyTypeHTTPS }) {
-            out.push(format!("HTTPS {hp}"));
-        } else if is_eq(unsafe { kCFProxyTypeSOCKS }) {
-            out.push(format!("SOCKS5 {hp}"));
+        if let Some(directive) = directive_from_proxy_dict(dict) {
+            out.push(directive);
         }
     }
     out
@@ -398,10 +402,8 @@ pub(super) fn evaluate_os_pac(
             }
             let list = Owned(list_raw);
             directives.extend(directives_from_proxy_array(list.0));
-        } else {
-            let single = directives_from_proxy_array(proxies.0);
-            directives.extend(single);
-            break;
+        } else if let Some(directive) = directive_from_proxy_dict(dict) {
+            directives.push(directive);
         }
     }
     if directives.is_empty() {

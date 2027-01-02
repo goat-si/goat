@@ -127,6 +127,8 @@ pub(super) struct RuntimeSlot {
 pub struct RemoteMcpController {
     data_dir: PathBuf,
     http: Result<reqwest::Client, String>,
+    http_h1: Result<reqwest::Client, String>,
+    h2_fallback: goat2_host_kit::outbound::H2FallbackStore,
     runtime: Arc<Mutex<RuntimeSlot>>,
     overrides: Arc<Mutex<RemoteMcpTestOverrides>>,
     config_op_mu: tokio::sync::Mutex<()>,
@@ -135,7 +137,15 @@ pub struct RemoteMcpController {
 impl RemoteMcpController {
     pub fn new(data_dir: PathBuf) -> Self {
         let config = load_config_from_disk(&data_dir).unwrap_or_default();
+        let h2_fallback =
+            goat2_host_kit::outbound::H2FallbackStore::new(Some(data_dir.join("h2_fallback.json")));
         let http = goat2_host_kit::outbound::hardened_client_builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(AUTH_PROXY_TIMEOUT)
+            .build()
+            .map_err(|error| error.to_string());
+        let http_h1 = goat2_host_kit::outbound::hardened_client_builder()
+            .http1_only()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(AUTH_PROXY_TIMEOUT)
             .build()
@@ -143,6 +153,8 @@ impl RemoteMcpController {
         Self {
             data_dir,
             http,
+            http_h1,
+            h2_fallback,
             runtime: Arc::new(Mutex::new(RuntimeSlot {
                 config,
                 state: RemoteMcpTunnelState::Off,
@@ -460,14 +472,22 @@ impl RemoteMcpController {
             req_payload["confirmAutonomous"] = json!(true);
         }
 
+        let endpoint_url = Url::parse(&endpoint).ok();
         let resp = self
-            .http_client()?
+            .http_client_for(endpoint_url.as_ref())?
             .post(&endpoint)
             .bearer_auth(&token)
             .json(&req_payload)
             .send()
             .await
             .map_err(|err| {
+                if let Some(u) = &endpoint_url {
+                    let _ = goat2_host_kit::outbound::observe_reqwest_error(
+                        u,
+                        &err,
+                        Some(&self.h2_fallback),
+                    );
+                }
                 RemoteMcpHttpError::unavailable(
                     "auth_service_unreachable",
                     sanitize_upstream_message(
@@ -530,14 +550,22 @@ impl RemoteMcpController {
         let auth_url = self.resolve_auth_url();
         let endpoint = format!("{auth_url}/v1/mcp/grants/{grant_id}/revoke");
 
+        let endpoint_url = Url::parse(&endpoint).ok();
         let resp = self
-            .http_client()?
+            .http_client_for(endpoint_url.as_ref())?
             .post(&endpoint)
             .bearer_auth(&token)
             .json(&json!({}))
             .send()
             .await
             .map_err(|err| {
+                if let Some(u) = &endpoint_url {
+                    let _ = goat2_host_kit::outbound::observe_reqwest_error(
+                        u,
+                        &err,
+                        Some(&self.h2_fallback),
+                    );
+                }
                 RemoteMcpHttpError::unavailable(
                     "auth_service_unreachable",
                     sanitize_upstream_message(
@@ -590,14 +618,22 @@ impl RemoteMcpController {
 
         let auth_url = self.resolve_auth_url();
         let endpoint = format!("{auth_url}/v1/mcp/grants/revoke-all");
+        let endpoint_url = Url::parse(&endpoint).ok();
         let resp = self
-            .http_client()?
+            .http_client_for(endpoint_url.as_ref())?
             .post(&endpoint)
             .bearer_auth(&token)
             .json(&json!({ "nodeId": node_id }))
             .send()
             .await
             .map_err(|err| {
+                if let Some(u) = &endpoint_url {
+                    let _ = goat2_host_kit::outbound::observe_reqwest_error(
+                        u,
+                        &err,
+                        Some(&self.h2_fallback),
+                    );
+                }
                 RemoteMcpHttpError::unavailable(
                     "auth_service_unreachable",
                     sanitize_upstream_message(
@@ -625,8 +661,13 @@ impl RemoteMcpController {
         }))
     }
 
-    fn http_client(&self) -> Result<&reqwest::Client, RemoteMcpHttpError> {
-        self.http.as_ref().map_err(|error| {
+    fn http_client_for(&self, url: Option<&Url>) -> Result<&reqwest::Client, RemoteMcpHttpError> {
+        let slot = if url.is_some_and(|u| self.h2_fallback.prefers_http1(u)) {
+            &self.http_h1
+        } else {
+            &self.http
+        };
+        slot.as_ref().map_err(|error| {
             RemoteMcpHttpError::unavailable(
                 "auth_service_unreachable",
                 format!("Failed to initialize auth service client: {error}"),
@@ -640,11 +681,26 @@ impl RemoteMcpController {
             return Vec::new();
         };
         url.query_pairs_mut().append_pair("nodeId", node_id);
-        let Ok(http) = self.http_client() else {
+        let was_h1 = self.h2_fallback.prefers_http1(&url);
+        let Ok(http) = self.http_client_for(Some(&url)) else {
             return Vec::new();
         };
-        let Ok(resp) = http.get(url).bearer_auth(token).send().await else {
-            return Vec::new();
+        let resp = match http.get(url.clone()).bearer_auth(token).send().await {
+            Ok(resp) => resp,
+            Err(err) => {
+                let latched = self.h2_fallback.record_if_h2_error(&url, &err);
+                let _ = goat2_host_kit::outbound::shared_tls_log_limiter()
+                    .log_reqwest_error(&url, &err);
+                if !was_h1
+                    && latched
+                    && let Ok(h1) = self.http_h1.as_ref()
+                    && let Ok(retry_resp) = h1.get(url.clone()).bearer_auth(token).send().await
+                {
+                    retry_resp
+                } else {
+                    return Vec::new();
+                }
+            }
         };
         if !resp.status().is_success() {
             return Vec::new();

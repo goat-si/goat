@@ -116,7 +116,8 @@ pub(super) fn evaluate_os_pac(
         lpszAutoConfigUrl: std::ptr::null(),
         lpvReserved: std::ptr::null_mut(),
         dwReserved: 0,
-        fAutoLogonIfChallenged: 1,
+        // Keep domain auto-logon off by default so untrusted WPAD responders cannot elicit credentials.
+        fAutoLogonIfChallenged: 0,
     };
     if auto_detect {
         opts.dwFlags |= WINHTTP_AUTOPROXY_AUTO_DETECT;
@@ -136,6 +137,18 @@ pub(super) fn evaluate_os_pac(
 
     if ok == 0 {
         let code = unsafe { GetLastError() };
+        // On non-WPAD networks with no explicit PAC URL, absence of WPAD is normal: fall back to static proxy or DIRECT.
+        if code == ERROR_WINHTTP_AUTODETECTION_FAILED && !has_pac_url {
+            if let Some(proxy_list) = static_proxy.to_string_opt() {
+                let bypass = static_bypass.to_string_opt();
+                return Ok(winhttp_proxy_list_to_pac_answer(
+                    target_url,
+                    &proxy_list,
+                    bypass.as_deref(),
+                ));
+            }
+            return Ok(None);
+        }
         return Err(match code {
             ERROR_WINHTTP_TIMEOUT => PacError::Timeout,
             ERROR_WINHTTP_AUTODETECTION_FAILED => {

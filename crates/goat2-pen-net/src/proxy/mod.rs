@@ -12,11 +12,11 @@ pub mod socks;
 use crate::tls::{TlsFailureLogLimiter, default_tls};
 use crate::ws::BoxIo;
 use base64::Engine as _;
-use pac::{PacLatchConfig, PacResolver};
+use pac::{PacLatchConfig, PacResolver, default_pac_latch_path};
 use socks::{SocksAuth, SocksProtocol};
 use std::io;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -87,7 +87,9 @@ impl ProxyEndpoint {
             .trim_start_matches('[')
             .trim_end_matches(']')
             .to_owned();
-        let port = u.port().unwrap_or_else(|| scheme.default_port());
+        let port = u
+            .port_or_known_default()
+            .unwrap_or_else(|| scheme.default_port());
         let auth = if !u.username().is_empty() || u.password().is_some() {
             Some(SocksAuth {
                 username: percent_decode(u.username()),
@@ -198,6 +200,15 @@ impl ProxyConfig {
         }
     }
 
+    /// Process-default system proxy configuration: environment proxies + OS PAC/WPAD with a
+    /// persistent on-disk latch-off file (`default_pac_latch_path()`).
+    pub fn system_default() -> Self {
+        Self::system_with_pac(PacLatchConfig {
+            latch_file: default_pac_latch_path(),
+            ..PacLatchConfig::default()
+        })
+    }
+
     /// Resolves ordered route candidates for `target_url`.
     pub async fn resolve_routes(&self, target_url: &str) -> Vec<ProxyRoute> {
         let Ok(parsed) = url::Url::parse(target_url) else {
@@ -215,6 +226,10 @@ impl ProxyConfig {
         }
         if let Some(ep) = &self.explicit {
             return vec![ProxyRoute::Proxy(ep.clone())];
+        }
+        // System/env proxies bypass loopback targets so local relay/dev servers stay direct.
+        if is_loopback_host(host) {
+            return vec![ProxyRoute::Direct];
         }
         if self.use_env
             && let Some(ep) = env_proxy_for_scheme(parsed.scheme())
@@ -249,6 +264,20 @@ impl ProxyConfig {
         }
         false
     }
+}
+
+/// Process-wide system proxy config (env + OS PAC with persistent latch-off) shared across `NetEnv::system()`.
+pub fn shared_system_proxy() -> Arc<ProxyConfig> {
+    static SHARED: OnceLock<Arc<ProxyConfig>> = OnceLock::new();
+    Arc::clone(SHARED.get_or_init(|| Arc::new(ProxyConfig::system_default())))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    lower.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Dials a TCP stream to `(target_host, target_port)` through `route`.
@@ -415,16 +444,24 @@ async fn http_connect(
     }
     let head_text = String::from_utf8_lossy(&head);
     let status_line = head_text.lines().next().unwrap_or_default();
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "malformed HTTP CONNECT status line",
-            )
-        })?;
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next().unwrap_or_default();
+    let status_token = parts.next().unwrap_or_default();
+    if !(version == "HTTP/1.0" || version == "HTTP/1.1")
+        || status_token.len() != 3
+        || !status_token.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "malformed HTTP CONNECT status line",
+        ));
+    }
+    let status_code = status_token.parse::<u16>().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "malformed HTTP CONNECT status code",
+        )
+    })?;
     if !(200..300).contains(&status_code) {
         return Err(io::Error::new(
             io::ErrorKind::ConnectionRefused,
@@ -570,6 +607,10 @@ mod tests {
         assert!(!rendered.contains("s3cr3t"));
         assert!(!rendered.contains("alice"));
         assert!(rendered.contains("socks5h://proxy.corp:1080"));
+        assert_eq!(
+            ProxyEndpoint::parse("http://proxy.corp:80").unwrap().port,
+            80
+        );
     }
 
     #[tokio::test]

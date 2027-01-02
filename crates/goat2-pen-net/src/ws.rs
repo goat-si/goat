@@ -77,7 +77,7 @@ impl Default for NetEnv {
 }
 
 impl NetEnv {
-    /// The system clock, the webpki roots (TLS 1.2 and 1.3 on ring) and the process random source.
+    /// The system clock, webpki roots (TLS 1.2+ on ring), system proxy/PAC resolution, and process jitter.
     pub fn system() -> Self {
         let clock = system_clock();
         Self {
@@ -89,7 +89,7 @@ impl NetEnv {
             clock,
             tls: default_tls(),
             jitter: random_jitter(),
-            proxy: None,
+            proxy: Some(crate::proxy::shared_system_proxy()),
         }
     }
 
@@ -114,6 +114,12 @@ impl NetEnv {
     /// This environment with outbound proxy routing for relay/tunnel/uplink dials.
     pub fn with_proxy(mut self, proxy: Arc<ProxyConfig>) -> Self {
         self.proxy = Some(proxy);
+        self
+    }
+
+    /// Disables outbound proxy routing on this environment.
+    pub fn without_proxy(mut self) -> Self {
+        self.proxy = None;
         self
     }
 

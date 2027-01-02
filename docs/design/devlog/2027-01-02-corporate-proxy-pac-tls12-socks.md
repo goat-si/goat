@@ -27,7 +27,7 @@ Work Class: C3 (shared networking, TLS, proxy, and outbound HTTP/MCP transport h
    - `crates/goat2-pen-net/src/{tls.rs,proxy/{mod,socks,pac,pac_macos,pac_windows}.rs}` owns Pen's explicit TLS 1.2+ config + handshake failure classifier + `SharedClock` rate-limited logger, pure-Rust SOCKS4/4a/5/5h + HTTP/HTTPS CONNECT tunnel dialer, and OS PAC/WPAD evaluation (macOS SystemConfiguration/CFNetwork, Windows WinHTTP) with bounded failure counter and persistent on-disk latch-off. Wired into `ws::dial_ws` (relay dials only; `dial_direct` stays strictly proxy-free).
    - `crates/goat2-host-kit/src/outbound/{mod,tls,h2_fallback}.rs` owns the `reqwest` outbound TLS 1.2+ floor (`min_tls_version(Version::TLS_1_2)`), structured error-chain handshake classifier + per-key rate-limited logger, and persistent per-endpoint H2->H1 fallback store (`durable_fs::write_file_atomic`) + execution helper.
    - Wired into `crates/goat2-host-mcp/src/{oauth/net_guard.rs,oauth/fetch.rs,oauth/gateway/upstream.rs,remote_mcp_tunnel.rs,remote_mcp_tunnel/ws_loop.rs}`, `crates/goat2-host-kit/src/pinned_fetch.rs`, `crates/goat2-host-cloud/src/cloud/net.rs`, `crates/goat2-host-forge/src/forge/native/http/client.rs`, `crates/goat2-host-connectors/src/declarative/net.rs`, and `crates/goat2-host-gateway/src/gateway/outbound_webhooks/dispatcher.rs`.
-   - Cost: Zero new workspace crates, zero `Cargo.lock` changes, zero layer violations, zero `goat2-host-core/src` edits.
+   - Cost: Zero new workspace crates, zero new external crates/versions (`Cargo.lock` gains only 7 workspace member dependency edges to already-locked crates), zero layer violations, zero `goat2-host-core/src` edits.
 2. **Option B (Rejected) — New Layer 0 Transport Crate (`crates/goat2-net-proxy`)**:
    - Single shared crate below L1/L2, but introduces a new workspace crate outside owned-files scope and triggers root `Cargo.toml`/`Cargo.lock` CI escalation.
 
@@ -39,6 +39,14 @@ Work Class: C3 (shared networking, TLS, proxy, and outbound HTTP/MCP transport h
 ## Pre-Build Audit (Phase A)
 - Write scope: `crates/goat2-pen-net/` (excluding `src/direct/session.rs`), `crates/goat2-host-kit/src/{lib.rs,pinned_fetch.rs,outbound/}`, `crates/goat2-host-mcp/src/{oauth/net_guard.rs,oauth/fetch.rs,oauth/gateway/upstream.rs,remote_mcp_tunnel.rs,remote_mcp_tunnel/ws_loop.rs}`, `crates/goat2-host-cloud/src/cloud/net.rs`, `crates/goat2-host-forge/src/forge/native/http/client.rs`, `crates/goat2-host-connectors/src/declarative/net.rs`, `crates/goat2-host-gateway/src/gateway/outbound_webhooks/dispatcher.rs`.
 - Ratchet guards: `goat2-host-core/src` untouched (+0 net); all new/edited files < 1000 lines; zero production `.unwrap()`/`.expect(`; zero non-Unix `File::open(dir)?.sync_all()`; zero child process spawns; proxy credentials stripped from all logs and error texts.
+
+## C-Gate Review Log
+- **Round 1** (`codex` / `gpt-6.3-astra`, `thr_fb8d558aeb709b5d67936e787a8154e8`, `CHANGES_REQUESTED`):
+  - Fixed P1-1: Wired `shared_system_proxy()` (env + OS PAC with `default_pac_latch_path()`) into `NetEnv::system()` by default, bypassing loopback targets unless an explicit proxy is configured.
+  - Fixed P1-2: Backed `shared_h2_fallback_store()` with `default_h2_fallback_path()`, added per-request H1 reselection + error observation to `ForgeHttpClient` and `RemoteMcpController` (with `<data_dir>/h2_fallback.json`).
+  - Fixed P1-3: Disabled `fAutoLogonIfChallenged` (`0`) in `pac_windows.rs` so untrusted WPAD responders cannot elicit domain credentials.
+  - Fixed P1-4: Started H2 and TLS error classification at `reqwest::Error::source()` (skipping URL-bearing outer Display) and normalized persisted H2 fallback reasons to fixed low-cardinality labels.
+  - Fixed P2/P3 findings: Bounded concurrent blocking PAC evaluations (`Semaphore(2)`), fixed macOS non-PAC proxy array loop, fell back to static proxy/DIRECT on `ERROR_WINHTTP_AUTODETECTION_FAILED` without explicit PAC URL, serialized `H2FallbackStore` disk writes under `io_lock`, scoped `ws_loop.rs` TLS failure logging to `wss://` `Tls`/`Io` errors, fixed `ProxyEndpoint::parse` default/explicit port 80 handling, validated SOCKS5 reply `RSV == 0` and non-empty RFC 1929 auth fields, tightened HTTP `CONNECT` status-line check, and removed third-party tool name from `socks.rs`.
 
 ## Verification Log
 - `cargo test --locked -p goat2-pen-net`: PASS (58 lib + 72 integration = 130 passed, 0 failed; includes PAC persistent latch-off across restart/reset/timeout, PAC & WinHTTP parser + credential redaction, TLS <1.2 refusal + classification, closed-before-handshake + untrusted cert classification, per-key rate-limited logger, SOCKS4/4a/5/5h tunneling, HTTP CONNECT with Basic auth + post-header byte preservation).
