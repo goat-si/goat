@@ -555,57 +555,48 @@ mod project_override_tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = SettingsStore::open(dir.path());
         let store = McpServerStore::open(dir.path()).unwrap();
+        let hdr = McpSecretInput::Value {
+            value: "Bearer ${ENV_TOKEN}".into(),
+        };
         let bad = McpServerInput::Http {
             enabled: true,
             url: "http://127.0.0.1:9999/mcp".into(),
-            headers: BTreeMap::from([(
-                "Authorization".into(),
-                McpSecretInput::Value {
-                    value: "Bearer ${ENV_TOKEN}".into(),
-                },
-            )]),
+            headers: BTreeMap::from([("Authorization".into(), hdr)]),
         };
         assert!(store.upsert(&settings, "bad-hdr", bad).is_err());
+        let mk = |u: &str| McpServerConfig::Http {
+            enabled: true,
+            url: u.into(),
+            headers: BTreeMap::new(),
+        };
         settings
             .update(|s| {
-                s.mcp_servers.insert(
-                    "inherited".into(),
-                    McpServerConfig::Http {
-                        enabled: true,
-                        url: "http://127.0.0.1:9999/mcp".into(),
-                        headers: BTreeMap::new(),
-                    },
-                );
-                s.mcp_servers.insert(
-                    "bad-url".into(),
-                    McpServerConfig::Http {
-                        enabled: true,
-                        url: "http://127.0.0.1:9999/${TOKEN}/mcp".into(),
-                        headers: BTreeMap::new(),
-                    },
-                );
+                s.mcp_servers
+                    .insert("inherited".into(), mk("http://127.0.0.1:9999/mcp"));
+                s.mcp_servers
+                    .insert("bad-url".into(), mk("http://127.0.0.1:9999/${TOKEN}/mcp"));
             })
             .unwrap();
-        let bundle = store
+        let ov = BTreeMap::from([("inherited".into(), ProjectMcpServerEntry::Disabled)]);
+        let av = Arc::new(ApprovalValues::default());
+        let b = store
             .resolve_for_driver_kind_with_project_overrides(
                 "codex",
                 &settings.get(),
-                &BTreeMap::from([("inherited".into(), ProjectMcpServerEntry::Disabled)]),
+                &ov,
                 None,
-                &Arc::new(ApprovalValues::default()),
+                &av,
                 &BTreeSet::new(),
                 &ResolveCallerContext::default(),
             )
             .await;
         assert!(
-            bundle
-                .servers
+            b.servers
                 .iter()
                 .all(|s| s.name != "inherited" && s.name != "bad-url")
         );
         assert!(
-            bundle
-                .skipped
+            b.skipped
                 .iter()
                 .any(|s| s.name == "bad-url" && s.reason == SkipReason::InvalidConfig)
         );
