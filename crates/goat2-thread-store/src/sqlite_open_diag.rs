@@ -309,6 +309,8 @@ fn probe_statfs(path: &Path) -> StatfsInfo {
 }
 
 #[cfg(target_os = "linux")]
+// discipline-allow: suppression-reason Linux statvfs/statfs field widths vary across 32-bit and 64-bit architectures
+#[allow(clippy::unnecessary_cast)]
 fn probe_statfs(path: &Path) -> StatfsInfo {
     let Some(c_path) = path_to_cstring(path) else {
         return StatfsInfo::default();
@@ -319,22 +321,14 @@ fn probe_statfs(path: &Path) -> StatfsInfo {
     let (available_bytes, total_bytes, read_only_mount) =
         if unsafe { libc::statvfs(c_path.as_ptr(), &mut vfs) } == 0 {
             let frsize = if vfs.f_frsize > 0 {
-                u64::try_from(vfs.f_frsize).ok()
+                vfs.f_frsize as u64
             } else {
-                u64::try_from(vfs.f_bsize).ok()
+                vfs.f_bsize as u64
             };
-            let avail = frsize.and_then(|f| {
-                u64::try_from(vfs.f_bavail)
-                    .ok()
-                    .map(|a| a.saturating_mul(f))
-            });
-            let total = frsize.and_then(|f| {
-                u64::try_from(vfs.f_blocks)
-                    .ok()
-                    .map(|t| t.saturating_mul(f))
-            });
+            let avail = (vfs.f_bavail as u64).saturating_mul(frsize);
+            let total = (vfs.f_blocks as u64).saturating_mul(frsize);
             let ro = (vfs.f_flag & libc::ST_RDONLY) != 0;
-            (avail, total, Some(ro))
+            (Some(avail), Some(total), Some(ro))
         } else {
             (None, None, None)
         };
@@ -342,8 +336,6 @@ fn probe_statfs(path: &Path) -> StatfsInfo {
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `c_path` is NUL-terminated and `st` is writable storage for `statfs`.
     let filesystem_type = if unsafe { libc::statfs(c_path.as_ptr(), &mut st) } == 0 {
-        // discipline-allow: suppression-reason Linux statfs f_type width varies across architectures
-        #[allow(clippy::unnecessary_cast)]
         Some(linux_fs_name(st.f_type as i64))
     } else {
         None
