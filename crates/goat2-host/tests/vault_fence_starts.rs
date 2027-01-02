@@ -59,6 +59,7 @@ const STARTS: &[(&str, usize, Why)] = &[
     ),
     ("goat2-engine-acp/src/agents/grok_skills.rs", 1, Asks),
     ("goat2-engine-acp/src/probe_support/exec.rs", 1, Asks),
+    ("goat2-engine-api/src/macos_asks.rs", 1, System),
     ("goat2-engine-api/src/open_paths.rs", 1, System),
     ("goat2-engine-api/src/spawn_guard.rs", 1, System),
     ("goat2-engine-acp/src/process.rs", 2, Asks),
