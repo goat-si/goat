@@ -28,6 +28,7 @@ pub mod cli_credentials;
 pub mod credentials;
 mod fenced_starts;
 pub mod git_actions;
+pub mod git_show_guard;
 pub mod gitea_credentials;
 pub mod github_app;
 pub mod host;
