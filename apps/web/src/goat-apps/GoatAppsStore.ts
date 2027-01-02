@@ -86,6 +86,9 @@ const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
   agreed: new Map(),
 });
 
+/** The list is one read of a small database. A host that needs longer does not answer any more. */
+const LIST_PATIENCE_MS = 10_000;
+
 class GoatAppsStore {
   private owner = 0;
   private pending: unknown[] = [];
@@ -103,6 +106,8 @@ class GoatAppsStore {
   private snapshot: GoatAppsStoreSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   private loadingPromise: Promise<void> | null = null;
+  /** Whether the list was asked for again while it was on its way, because the connection came back for example. */
+  private isAskedAgain = false;
 
   constructor() {
     subscribeAppComposerChips(() => this.reconcileSelectionChips());
@@ -141,11 +146,18 @@ class GoatAppsStore {
   }
 
   async refresh(transport?: AppsHttpTransport | null): Promise<void> {
-    if (this.loadingPromise) return this.loadingPromise;
+    if (this.loadingPromise) {
+      this.isAskedAgain = true;
+      return this.loadingPromise;
+    }
     const generation = this.owner;
     this.changed.clear();
+    this.isAskedAgain = false;
     this.set({ loading: true, error: null });
-    this.loadingPromise = listGoatApps(transport)
+    const patience = new AbortController();
+    const timer = setTimeout(() => { patience.abort(new Error("The GOAT host did not answer in time.")); }, LIST_PATIENCE_MS);
+    let isToRepeat = false;
+    this.loadingPromise = listGoatApps(transport, patience.signal)
       .then((res) => {
         if (generation !== this.owner) return;
         if (res.ok) {
@@ -159,14 +171,16 @@ class GoatAppsStore {
           }
           this.listed = revision ?? 0;
           this.set({ loaded: true, loading: false, error: null, hostKnowsThreads: threads, installed: [...merged.values()] });
-        } else {
-          this.set({ loaded: true, loading: false, error: res.message });
-        }
+        } else if (this.isAskedAgain) isToRepeat = true;
+        else this.set({ loaded: true, loading: false, error: res.message });
       })
       .finally(() => {
+        clearTimeout(timer);
         if (generation !== this.owner) return;
         this.loadingPromise = null;
         this.changed.clear();
+        // What waits for the list goes on waiting.
+        if (isToRepeat) return this.refresh(transport);
         for (const frame of this.pending.splice(0)) this.hostEvent(frame);
       });
     return this.loadingPromise;

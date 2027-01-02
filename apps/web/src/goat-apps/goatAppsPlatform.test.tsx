@@ -540,6 +540,36 @@ it("shows the latest state of the host, whatever the order in which its answers 
   expect(shown()).toEqual([5]);
 });
 
+it("asks again for the apps when a host that comes back never answered the first time", async () => {
+  vi.useFakeTimers();
+  const answerPage = vi.fn();
+  goatAppsStore.onPageRequest = answerPage;
+  cleanups.push(() => { vi.useRealTimers(); goatAppsStore.onPageRequest = null; });
+  const { manifest } = OFFICIAL_APPS_CATALOG[0];
+  const app = { revision: 1, manifest, bundleId: "canvas", permissions: manifest.permissions, source: { kind: "local_dir" } };
+  let asked = 0;
+  let isStuck = true;
+  setAppsHttpTransportForTest({ base: "https://host.test", token: null, fetcher: (_url, init) => {
+    asked += 1;
+    if (!isStuck) return Promise.resolve(Response.json({ revision: 1, apps: [app] }));
+    return new Promise((_answer, fail) => { init?.signal?.addEventListener("abort", () => { fail(init.signal!.reason as Error); }); });
+  } });
+  void goatAppsStore.refresh();
+  // The connection is back, and an agent needs a page while the first request still waits.
+  isStuck = false;
+  void goatAppsStore.refresh();
+  goatAppsStore.hostEvent({ type: "goat_apps.page", appId: manifest.id, request: "r", threadId: "t", open: true, show: false });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(goatAppsStore.getSnapshot()).toMatchObject({ loading: false, error: null, installed: [{ revision: 1 }] });
+  expect([asked, answerPage.mock.calls.length]).toEqual([2, 1]);
+  // Nobody asked again. The person sees that the host does not answer, and the apps stay.
+  isStuck = true;
+  void goatAppsStore.refresh();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(goatAppsStore.getSnapshot()).toMatchObject({ loading: false, error: "The GOAT host did not answer in time.", installed: [{ revision: 1 }] });
+  expect(asked).toBe(3);
+});
+
 it("never reflects a sidecar refusal body in the import result or store", async () => {
   const sidecar = SIDECAR;
   const denied = "private-refusal-canary";
