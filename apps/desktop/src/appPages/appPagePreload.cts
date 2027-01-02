@@ -13,7 +13,8 @@ window.addEventListener("message", (event) => {
   ipcRenderer.postMessage(APP_PAGE_HELLO, { bridges }, event.ports.slice(0, 2));
 });
 
-ipcRenderer.on(APP_PAGE_SCHEME, (_event, dark: boolean) => { document.documentElement.style.colorScheme = dark ? "dark" : "light"; });
+// The app in the frame is light or dark as the element around it, like in an iframe of GOAT's window.
+ipcRenderer.on(APP_PAGE_SCHEME, (_event, scheme: "light" | "dark") => { document.documentElement.style.colorScheme = scheme; });
 
 // The two elements beside the frame are where Tab enters and leaves the app.
 let entering = false;

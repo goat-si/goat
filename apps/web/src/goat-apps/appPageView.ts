@@ -2,6 +2,7 @@
 // place of the page. The slot says when nothing of GOAT lies over it, and shows a still picture while something does.
 
 import { AGENT_STEP, PAGE_FINISHES, type AgentStep } from "./appBridge.ts";
+import { getRenderedAppearance, subscribeRenderedAppearance } from "../hooks/useTheme.ts";
 import { observeResize } from "../lib/observeResize.ts";
 import { visibleInterval } from "../lib/visibleInterval.ts";
 
@@ -38,19 +39,6 @@ function frameOf(slot: HTMLElement) {
   const source = new MessageChannel().port1;
   const frame = Object.defineProperties(new EventTarget(), { contentWindow: { value: source }, isConnected: { get: () => slot.isConnected } });
   return { frame: frame as unknown as HTMLIFrameElement, source };
-}
-
-/** Light or dark as GOAT is, which an iframe takes from the document around it. */
-const isDark = (slot: HTMLElement) => getComputedStyle(slot).colorScheme === "dark";
-function watchScheme(slot: HTMLElement, tell: (dark: boolean) => void) {
-  let told = isDark(slot);
-  const changes = new MutationObserver(() => {
-    if (isDark(slot) === told) return;
-    told = !told;
-    tell(told);
-  });
-  changes.observe(document.documentElement, { attributeFilter: ["class", "data-theme", "style"] });
-  return () => changes.disconnect();
 }
 
 /** Hands the port of the app, which main sends to this window, to the bridge as an iframe would. */
@@ -157,6 +145,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   frame.addEventListener(PAGE_FINISHES, (event) => views.finish(page, (event as CustomEvent<boolean>).detail));
   let free = false;
   let ended = false;
+  let scheme = getRenderedAppearance();
   const moves = focusMoves(slot);
   const isOpening = () => moves.wantKeyboard(performance.now() - OPENS_MS);
   /** Asked once, until the page is free again. */
@@ -174,7 +163,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     asked = keyboard;
     const back = goesBack && free && document.activeElement === slot;
     if (free) goesBack = false;
-    views.place({ page, rect: { x, y, width, height }, free, keyboard, back });
+    views.place({ page, rect: { x, y, width, height }, free, keyboard, back, scheme });
     // The page that went away under the person leaves them nowhere. An iframe would lose the focus, which GOAT notices by itself.
     if (keyboard && slot.closest("[inert]")) askForPlaceToType();
     if (back) watchMoves();
@@ -271,10 +260,13 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     if (document.activeElement?.closest(POPUP)) place(true);
     else if (free) place();
   } });
+  const stopScheme = subscribeRenderedAppearance(() => {
+    scheme = getRenderedAppearance();
+    place();
+  });
   // Main hears nothing when the process of the app dies. Its bridge closes with it.
-  const stopScheme = watchScheme(slot, (dark) => views.scheme(page, dark));
   const stopPort = takePort(page, source, () => { if (!ended) failed(); });
-  void views.open({ ...request, dark: isDark(slot) }).catch(() => false).then((isOpen) => {
+  void views.open({ ...request, scheme }).catch(() => false).then((isOpen) => {
     if (ended) return;
     if (isOpen) seen.observe(inside);
     else failed();

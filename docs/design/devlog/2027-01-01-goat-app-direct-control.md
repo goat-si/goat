@@ -45,7 +45,7 @@ In the real GOAT window (Electron on Linux, Xvfb) with a real host and goat-canv
 person types. `goat-apps-threads.real.spec.ts` runs its nine cases with the views as well (`GOAT2_E2E_VIEWS=1`). The cases about the
 keyboard use real keys and presses there. The results on the last head are in the PR.
 
-NOT RUN: macOS. NOT RUN: Windows. NOT RUN: composition with a Korean or Japanese input method, a screen reader, zoom, full screen,
+Not run up to here: macOS (see "The checks on macOS" below), Windows, composition with a Korean or Japanese input method, a screen reader, zoom, full screen,
 two displays, sleep.
 
 Two agents never work on one page. A worker has a thread of its own, and so a page of its own. One thread runs one batch at a time, so
@@ -152,12 +152,12 @@ The look at that, at `2d41fd1887`, found no P0, P1 or P2 and two P3. A step was 
 target. It is a minute now. The other one is open below.
 
 **The checks on macOS.** The Core lane ran all cases and the list for trying by hand at `518d34e5477`. Two views beside each other, hundreds
-of letters beside an agent, dialogs, shortcuts and both windows passed. Four faults came out. Core fixed the first three on a trial
-branch, which is merged here with its commits.
+of letters beside an agent, dialogs, shortcuts and both windows passed. Four faults came out. Core fixed them on a trial
+branch up to `40347042e49`, which is merged here with its commits. The changes that the review asked for came after it.
 
 - An agent went on while the person typed Korean in the app. macOS shows a key that an input method takes only when it goes up. Such a key
   counts now. The person also keeps the page while their cursor stands in a text, however long they think, because an agent's press would
-  take it away. That ends after five minutes without a key or a press, so that a forgotten cursor does not keep agents out for a night.
+  take it away. That ends after five minutes without a key, a press or a return to the page, so that a forgotten cursor does not keep agents out for a night.
   Only the direct way into the page waits for it. The app's tools and other threads do not.
 - After a look at another program the next words were lost, because Electron gives the focus to GOAT's own document. The page that had it
   last gets it back now, unless the person comes back with a press into GOAT or something of GOAT wants the keyboard.
@@ -203,7 +203,7 @@ out of sight, and 0.89 to 1.02 s in a view out of sight.
 
 ## Checks on macOS, for whoever runs them
 
-NOT RUN. The keys and presses for macOS (`apps/web/e2e/support/realInput.swift`) were written on Linux and never compiled or used on a Mac.
+Done once at `518d34e5477` and, with the fixes of the trial branch, at `40347042e49`. NOT RUN on the head of this branch.
 
 Use a Mac that nobody works on, never the owner's. The screen has to be unlocked, and nobody may touch the keyboard or the mouse
 meanwhile, because the tests send real keys to the window in front. The program that starts them (the terminal, or GOAT) needs the

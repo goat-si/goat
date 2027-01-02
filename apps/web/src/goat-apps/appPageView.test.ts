@@ -2,6 +2,7 @@
 // discipline-allow: test-bloat-ratio The slot decides when the page of an app may cover GOAT's window, and who gets the keyboard.
 // The slot of an app's page: when it says that its place is free, and how Tab goes through it.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setAppearanceMode } from "../hooks/useTheme.ts";
 import { attachAppPageView, type AppPageViews } from "./appPageView.ts";
 
 const desktop = vi.hoisted(() => {
@@ -33,7 +34,7 @@ beforeEach(async () => {
     disconnect() {}
   });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  views = { open: vi.fn(async () => true), close: vi.fn(), place: vi.fn(), finish: vi.fn(), scheme: vi.fn(), tabIn: vi.fn(), tabOn: vi.fn(), onEvent: vi.fn((listener) => { hears = listener; return () => undefined; }) };
+  views = { open: vi.fn(async () => true), close: vi.fn(), place: vi.fn(), finish: vi.fn(), tabIn: vi.fn(), tabOn: vi.fn(), onEvent: vi.fn((listener) => { hears = listener; return () => undefined; }) };
   slot = document.createElement("div");
   slot.tabIndex = 0;
   document.body.append(slot);
@@ -91,15 +92,13 @@ it("passes on an agent's steps to the page's bridge, and to main that the page o
   expect(views.finish.mock.calls).toEqual([["p", true], ["p", false]]);
 });
 
-it("says whether GOAT is dark, when the page opens and when that changes", async () => {
-  expect(views.open).toHaveBeenCalledWith({ ...PAGE, dark: false });
-  slot.style.colorScheme = "dark";
-  for (const name of ["dark", "another"]) {
-    document.documentElement.classList.add(name);
-    await vi.advanceTimersByTimeAsync(0);
-  }
-  expect(views.scheme.mock.calls).toEqual([["p", true]]);
-  document.documentElement.removeAttribute("class");
+it("says whether GOAT is light or dark, also while something lies over it", () => {
+  expect(views.open.mock.calls[0]?.[0].scheme).toBe("light");
+  sees({ isVisible: false, intersectionRatio: 1 });
+  setAppearanceMode("dark");
+  expect(views.place.mock.calls.at(-1)?.[0]).toMatchObject({ free: false, scheme: "dark" });
+  setAppearanceMode("light");
+  expect(views.place.mock.calls.at(-1)?.[0].scheme).toBe("light");
 });
 
 it("asks for the keyboard when something of GOAT opened while the window was hidden", async () => {

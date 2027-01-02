@@ -963,8 +963,8 @@ export const createTabLife = (deps: {
     zoomIn: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "in")),
     zoomOut: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "out")),
     resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
-    /** "exact" is for the zoom of GOAT's window, which has steps of its own. */
-    setZoomFactor: (tabId: string, zoomFactor: number, steps?: "exact") => applyZoom(tabId, () => (steps === "exact" ? zoomFactor : normalizeZoomFactor(zoomFactor))),
+    /** Exact for a page of GOAT, because GOAT's window has other steps than a browser tab. */
+    setZoomFactor: (tabId: string, zoomFactor: number, isExact = false) => applyZoom(tabId, () => isExact ? zoomFactor : normalizeZoomFactor(zoomFactor)),
     setAudioMuted, setColorScheme,
     answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.answer(id, answer) : false; },
     giveDialogsBack: (tabId: string): void => { const id = dialogWcId(tabId); if (id != null) jsDialogs.giveToPerson(id); },

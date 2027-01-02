@@ -29,6 +29,7 @@ interface Page extends PersonPage {
   readonly contentsId: number;
   readonly request: AppPageRequest;
   readonly shell: string;
+  scheme: AppPagePlace["scheme"];
   lease: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -113,10 +114,6 @@ function listen({ ipcMain, trustedInvoke }: AppPageViewsDeps, pages: Pages) {
   ipcMain.on(APP_PAGE_FINISH, (event: IpcMainEvent, id: string, finishing: boolean) => {
     const page = trustedInvoke(event) ? pages.pageOf(event.sender, id) : undefined;
     if (page) pages.finish(page, finishing === true);
-  });
-  ipcMain.on(APP_PAGE_SCHEME, (event: IpcMainEvent, id: string, dark: boolean) => {
-    const page = trustedInvoke(event) ? pages.pageOf(event.sender, id) : undefined;
-    page?.view.webContents.send(APP_PAGE_SCHEME, dark === true);
   });
   /** The page that a message came from, if GOAT's own document around the app sent it. */
   const shellOf = (event: IpcMainEvent): Page | undefined => {
@@ -222,7 +219,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     const url = appAddress(request.app);
     const mask = addressMask([shellOrigin + "/app-page", new URL(request.url).origin + "/"], url);
     const guest = appPageContents(contents, { owner, url, title: request.name, mask });
-    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, finishing: false, isAgents: false, tabbedAt: 0, actedAt: 0, lease: undefined };
+    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), scheme: request.scheme, tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, finishing: false, isAgents: false, tabbedAt: 0, actedAt: 0, lease: undefined };
     pages.set(key, page);
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
@@ -251,10 +248,14 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     return isOpen();
   };
 
-  const place = (owner: WebContents, { page: id, rect, free, keyboard, back }: AppPagePlace) => {
+  const place = (owner: WebContents, { page: id, rect, free, keyboard, back, scheme }: AppPagePlace) => {
     const page = pages.get(keyOf(owner, id));
     const win = deps.windowOf(owner);
     if (!page || !win) return;
+    if (page.loaded && page.scheme !== scheme) {
+      page.scheme = scheme;
+      page.view.webContents.send(APP_PAGE_SCHEME, scheme);
+    }
     // It also gets the keyboard of a person who is in another program now, once they are back.
     if (keyboard) returns.forget(owner);
     const bounds = clipToWindow(rect, owner.getZoomFactor(), win.contentView.getBounds());
@@ -268,7 +269,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     // A command of GOAT that the person gave here opened something that waits for what they type.
     if (keyboard && hasKeyboard(deps, page)) page.owner.focus();
     page.view.setBounds(bounds);
-    zoomAs(page, owner.getZoomFactor(), (tabId, zoom) => agents.setZoomFactor(tabId, zoom, "exact").catch(failed("zooming")));
+    zoomAs(page, owner.getZoomFactor(), (tabId, zoom) => agents.setZoomFactor(tabId, zoom, true).catch(failed("zooming")));
     clearTimeout(page.lease);
     page.lease = setTimeout(() => hide(page), FREE_FOR_MS);
     if (!page.shown) page.view.setVisible(true);

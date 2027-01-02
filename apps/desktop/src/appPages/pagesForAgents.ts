@@ -51,7 +51,7 @@ export function pagesForAgents<Page extends AgentPage>({ agents, pages, windowOf
     try {
       await agents.createTab(tabId);
       // All pages of apps have one zoom, as pages of one site have. A rounded one would be seen in the page on screen.
-      await agents.setZoomFactor(tabId, page.owner.getZoomFactor(), "exact");
+      await agents.setZoomFactor(tabId, page.owner.getZoomFactor(), true);
       await agents.registerWebview(tabId, page.guest.id);
     } catch (error) {
       failed("opening a page for agents")(error);

@@ -15,7 +15,7 @@ import { namesApp, servedOp } from "./appPageRelay.ts";
 import { joinAutomation } from "./joinAutomation.ts";
 
 const URL_OF_APP = "http://127.0.0.1:4100/api/artifacts/render/abc";
-const REQUEST = { page: "goat-app:goat2-local:thr_1:notes", app: "notes", name: "Notes", thread: "goat2-local:thr_1", url: URL_OF_APP, allowForms: false, dark: true };
+const REQUEST = { page: "goat-app:goat2-local:thr_1:notes", app: "notes", name: "Notes", thread: "goat2-local:thr_1", url: URL_OF_APP, allowForms: false, scheme: "dark" };
 const RECT = { x: 10, y: 20, width: 300, height: 200 };
 
 class Contents extends EventEmitter {
@@ -51,7 +51,7 @@ async function setup() {
   owner.focused = true;
   const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; if (!on) page.focused = false; }, setBounds: mock.fn() };
   const win = Object.assign(new EventEmitter(), { isFocused: () => win.focused as boolean, focused: true, contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } });
-  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), subscribeStateChanges: mock.fn((_listener: (tabId: string, state: { controller: string }) => void) => () => {}), passShortcut: mock.fn(), setZoomFactor: mock.fn(async (_tab: string, _zoom: number, _steps?: string) => {}) };
+  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), subscribeStateChanges: mock.fn((_listener: (tabId: string, state: { controller: string }) => void) => () => {}), passShortcut: mock.fn(), setZoomFactor: mock.fn(async (_tab: string, _zoom: number, _isExact?: boolean) => {}) };
   const { stepStarts } = createAppPageViews({
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
@@ -62,7 +62,7 @@ async function setup() {
     await new Promise(setImmediate);
     return isOpen;
   };
-  const place = (free: boolean, sender = owner, keyboard = false) => ipcMain.emit(APP_PAGE_PLACE, { sender }, { page: REQUEST.page, rect: RECT, free, keyboard });
+  const place = (free: boolean, sender = owner, keyboard = false, scheme = "dark") => ipcMain.emit(APP_PAGE_PLACE, { sender }, { page: REQUEST.page, rect: RECT, free, keyboard, scheme });
   const loads = (details: object) => {
     let cancelled: unknown;
     session.webRequest.onBeforeRequest.mock.calls[0]!.arguments[0]({ webContentsId: page.id, ...details }, (answer: { cancel: boolean }) => { cancelled = answer.cancel; });
@@ -283,21 +283,23 @@ describe("the pages of apps", () => {
     assert.equal(now.page.focus.mock.callCount(), 1, "a dialog that opened meanwhile waits for the keyboard");
   });
 
-  it("are light or dark as GOAT is", async () => {
+  it("are light or dark as GOAT, from the first moment and after every change", async () => {
     await now.open(now.owner);
-    const shell = now.session.protocol.handle.mock.calls[0]!.arguments[1] as (request: { url: string }) => Response;
-    assert.match(await shell({ url: now.page.url }).text(), /^<!doctype html><html style="color-scheme:dark">/);
-    now.ipcMain.emit(APP_PAGE_SCHEME, { sender: now.page }, REQUEST.page, false);
-    assert.equal(now.page.send.mock.callCount(), 0, "only GOAT's window says so");
-    now.ipcMain.emit(APP_PAGE_SCHEME, { sender: now.owner }, REQUEST.page, false);
-    assert.deepEqual(now.page.send.mock.calls.map((call) => call.arguments), [[APP_PAGE_SCHEME, false]]);
+    const shell: Response = now.session.protocol.handle.mock.calls[0]!.arguments[1]({ url: now.page.url });
+    assert.match(await shell.text(), /:root\{color-scheme:dark\}/);
+    const told = () => now.page.send.mock.calls.filter(({ arguments: [channel] }) => channel === APP_PAGE_SCHEME).map((call) => call.arguments[1]);
+    now.place(true);
+    assert.deepEqual(told(), [], "it is dark already");
+    // The menu that switches it can lie over the page.
+    for (const scheme of ["light", "light", "dark"]) now.place(false, now.owner, false, scheme);
+    assert.deepEqual(told(), ["light", "dark"]);
   });
 
   it("have exactly the zoom of GOAT's window", async () => {
     await now.open(now.owner);
     now.owner.zoom = 1.2;
     now.place(true);
-    assert.deepEqual(now.manage.setZoomFactor.mock.calls.at(-1)!.arguments.slice(1), [1.2, "exact"]);
+    assert.deepEqual(now.manage.setZoomFactor.mock.calls.at(-1)!.arguments.slice(1), [1.2, true]);
     assert.equal(now.page.zoom, 1.2, "also when another page changed it behind the back of the code for agents");
   });
 
@@ -322,7 +324,7 @@ describe("the pages of apps", () => {
     assert.equal(now.owner.focus.mock.callCount(), 1, "the person goes on in the page that is free");
     now.place(true, now.owner, true);
     assert.equal(now.owner.focus.mock.callCount(), 2, "until a command of GOAT wants the keyboard");
-    const goBack = () => now.ipcMain.emit(APP_PAGE_PLACE, { sender: now.owner }, { page: REQUEST.page, rect: RECT, free: true, keyboard: false, back: true });
+    const goBack = () => now.ipcMain.emit(APP_PAGE_PLACE, { sender: now.owner }, { page: REQUEST.page, rect: RECT, free: true, keyboard: false, scheme: "dark", back: true });
     now.page.focused = now.owner.focused = false;
     goBack();
     assert.equal(now.page.focused, false, "not out of another place");

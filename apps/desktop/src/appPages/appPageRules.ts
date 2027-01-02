@@ -18,9 +18,8 @@ export function isAppPageUrl(value: string): boolean {
   }
 }
 
-/** An app asks for light or dark and gets that of the document around it, as in an iframe of GOAT. */
-const shellPage = ({ url, allowForms, dark }: AppPageRequest) =>
-  '<!doctype html><html style="color-scheme:' + (dark ? "dark" : "light") + '"><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}body{overflow:hidden}i{position:fixed;outline:0}</style><i id="start" tabindex="0"></i><iframe sandbox="allow-scripts' + (allowForms ? " allow-forms" : "") + '" referrerpolicy="no-referrer" src="' + url.replaceAll("&", "&amp;").replaceAll('"', "&quot;") + '"></iframe><i id="end" tabindex="0"></i>';
+const shellPage = ({ url, allowForms, scheme }: AppPageRequest) =>
+  '<!doctype html><meta charset="utf-8"><style>:root{color-scheme:' + (scheme === "dark" ? "dark" : "light") + '}html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}body{overflow:hidden}i{position:fixed;outline:0}</style><i id="start" tabindex="0"></i><iframe sandbox="allow-scripts' + (allowForms ? " allow-forms" : "") + '" referrerpolicy="no-referrer" src="' + url.replaceAll("&", "&amp;").replaceAll('"', "&quot;") + '"></iframe><i id="end" tabindex="0"></i>';
 
 export function guardSession(session: Session, scheme: string, pageOf: (webContentsId: number) => GuardedPage | undefined, pages: () => Iterable<GuardedPage>): void {
   session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
