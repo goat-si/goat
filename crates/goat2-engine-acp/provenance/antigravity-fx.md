@@ -1,5 +1,7 @@
 # Antigravity and fx (v1 916b5ccc1b2)
 
+Status (2027-01-02): a record of the original port. Later work moved files and closed some of the gaps listed here; the code decides what is true now.
+
 Slice `antigravity-fx` of lane P2-B. One row per GOAT 2 file; line ranges are v1 at `916b5ccc1b2`.
 
 | GOAT 2 path | v1 path@916b5ccc1b2 (lines) | Method |

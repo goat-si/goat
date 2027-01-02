@@ -11,7 +11,7 @@ through. Only user messages turn it off (`CHAT_USER_MARKDOWN_REMARK_PLUGINS`, `:
 **GOAT 2.** Both assistant lists end with `[remarkGfm, { singleTilde: false }]`, which reconfigures their `remark-gfm`
 entry the same way v1's user list does. `~~double~~` still strikes; a single `~` is text.
 
-**Where.** `apps/web/src/lib/markdownPipeline.ts` re-exports the byte-identical lifted pipeline
+**Where.** `apps/web/src/lib/markdownPipeline.ts` re-exports GOAT 1's lifted pipeline
 and replaces the two lists (and, for line breaks, `shouldPreserveAssistantLineBreaks`, see
 [answer-line-breaks.md](answer-line-breaks.md)); the lifted files import it by path
 (`~/lib/markdownPipeline.ts`) where GOAT 1 imports `@goat/shared/markdownPipeline`. Find excerpts (`threadFindText.ts`, relative import) keep v1's lists.

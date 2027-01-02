@@ -1,6 +1,8 @@
 # Forge: pull request search across repositories (L5)
 
-Status: design, 2026-12-07. Lane L5 (`goat2_forge_cross_repo_search`), base `ddb7dce3885`.
+Status: shipped 2026-12-08 (#4229). Lane L5 (`goat2_forge_cross_repo_search`), base `ddb7dce3885`.
+Since 2026-12-11 (Forge Track B Step 6B) the Node forge helper (`apps/forge-helper`) is gone: the search runs in
+`crates/goat2-host-forge/src/forge/native/providers/github/search.rs`, and the helper paths below resolve at `82fda87602`.
 Benchmark row: [forge-benchmark.md](./forge-benchmark.md) "List / Search across repositories".
 
 ## Goal
@@ -43,52 +45,7 @@ is:pr [is:open | is:closed is:unmerged | is:merged] [involves:<viewer> | author:
 - **Bounded**: `relation = all` requires at least one repository or organization; GitHub-wide "every PR" is refused
   (`bad_request`).
 - `repositories`: 1-25 `owner/name` (T3 `SEARCH_REPOSITORY` regex). `organizations`: 1-10 logins
-  (`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})# Forge: pull request search across repositories (L5)
-
-Status: design, 2026-12-07. Lane L5 (`goat2_forge_cross_repo_search`), base `ddb7dce3885`.
-Benchmark row: [forge-benchmark.md](./forge-benchmark.md) "List / Search across repositories".
-
-## Goal
-
-A person on the full-screen Pull requests list, or an agent through `pull_request.list`, can find pull
-requests across every GitHub repository they can see, not only the repositories of the workspace's
-projects: "everything that involves me", "waiting for my review", "mine", "assigned to me", narrowed by
-free text and by repositories or organizations. Results page with a stable cursor, never ask GitHub for
-more than one bounded page per call, honour GitHub's rate limits, and repeat reads within half a minute
-come from a credential-scoped cache.
-
-## Port sources (owner rule 2026-12-07: port, do not re-derive)
-
-| What | Source (pinned) | Treatment |
-|---|---|---|
-| Search query builder (`is:pr`, state, involvement, quoted phrase, `updated:<=` cursor, `sort:updated-desc`, `repo:` list) | T3 Code `packages/source-control-github/src/server/GitHubPullRequestApi.ts:1007-1036` @ `1516df5c74d` (same code as GOAT 1 `gitHubPullRequestSearch.ts:99-121`, vendored at `apps/forge-helper/v1` pin `25cd07b7`) | adapted: adds `involves:@me`, `assignee:@me`, `org:` and explicit `(a OR b)` scope groups |
-| Search pagination (`updatedBefore` + `seenAt[{repository, number}]`, read past the seen rows, short-page stop) | T3 `GitHubPullRequestApi.ts:2134-2185` | adapted into `apps/forge-helper/src/drivers/github-search.ts` |
-| Search coverage (an unindexed or renamed repository answers with silence; one cached probe per silent repository, 1 h TTL, 4 at a time) | T3 `GitHubPullRequestProvider.ts:246-336` | adapted: plain Map keyed by credential fingerprint + host + repository |
-| Error classification (`rate-limited` with `retryAt`, `forbidden`, `unauthenticated`) | T3 / GOAT 1 `GitHubPullRequestProvider.ts` `gitHubProviderFailure` | copied |
-| Row decoding, page collector, GraphQL `PullRequestSearch` document | vendored GOAT 1 (`gitHubPullRequestJson.ts` `LenientPullRequestSearch`, `toPullRequestRows`, `pageRows`; `gitHubPullRequestPageCollector.ts`) | imported unchanged (vendored files are hash-locked by `apps/forge-helper/scripts/check-v1.ts`) |
-
-T3 and GOAT 1 use this search only over the workspace's own repositories (`listChangeRequestsAcross`,
-T3 `apps/server/src/pullRequest/PullRequestService.ts:1859-1950`). L5 keeps their query, cursor and
-coverage semantics and widens the scope to viewer-relative and organization searches. Batching the
-workspace list itself through search (T3's `readTogether`) is a follow-up, recorded under "Not in this slice".
-
-## Query
-
-Built by `crossRepositorySearchQuery` in `github-search.ts`; every user value is validated or quoted, so
-no input can add a qualifier:
-
-```text
-is:pr [is:open | is:closed is:unmerged | is:merged] [involves:<viewer> | author:<viewer> | review-requested:<viewer> | assignee:<viewer>]
-["free text phrase"] [updated:<=<cursor.updatedBefore>] sort:updated-desc [repo:a/b repo:c/d ...] [org:x org:y ...]
-```
-
-- `relation`: `all` | `involved` | `authored` | `review-requested` | `assigned`. `<viewer>` is the login of the pinned
-  credential, read with the vendored `getViewer` (cached 10 min per credential, as T3/GOAT 1 do). `@me` is not used: checked
-  2026-12-07 with an app installation token, `involves:@me` matched 1.4 M unrelated pull requests.
-- **Bounded**: `relation = all` requires at least one repository or organization; GitHub-wide "every PR" is refused
-  (`bad_request`).
-- `repositories`: 1-25 `owner/name` (T3 `SEARCH_REPOSITORY` regex). `organizations`: 1-10 logins
-). Repeated `repo:`/`org:` qualifiers are a union (T3/GOAT 1 form). Checked
+  (`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`). Repeated `repo:`/`org:` qualifiers are a union (T3/GOAT 1 form). Checked
   2026-12-07 with read-only `gh api graphql` search counts: `repo:cli/cli` 4,896 + `repo:pingdotgg/t3code` 32,902 = both
   37,798; `org:pingdotgg` 34,225 + `org:cli` 5,369 = both 39,594; `repo:cli/cli org:pingdotgg` 39,121 = 4,896 + 34,225. So
   repositories and organizations together mean "in any of these repositories or organizations".

@@ -314,6 +314,9 @@ struct ComposerModelStageView: View {
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
                         }
+                        if model.capabilities.hasVisibleMetadata {
+                            capabilityStrip(model.capabilities, selected: selected)
+                        }
                     }
                     .padding(.vertical, 4)
                     Spacer(minLength: 0)
@@ -327,6 +330,7 @@ struct ComposerModelStageView: View {
                 [
                     model.displayName,
                     model.subtitle,
+                    capabilityAccessibilitySummary(model.capabilities),
                     account?.fullLabel ?? model.providerLabel,
                     state.isDefaultModel(model) ? ComposerPickerL10n.defaultTag(copyLocale) : nil,
                     model.isLegacy ? ComposerPickerL10n.legacyTag(copyLocale) : nil,
@@ -365,6 +369,62 @@ struct ComposerModelStageView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(selected ? palette.rowSelected.color : Color.clear)
         )
+    }
+
+    @ViewBuilder
+    private func capabilityStrip(_ caps: ComposerModelCapabilities, selected: Bool) -> some View {
+        let items = capabilityTokens(caps)
+        let lifecycle = capabilityLifecycleLabel(caps)
+        if !items.isEmpty || lifecycle != nil {
+            HStack(spacing: 6) {
+                if let lifecycle {
+                    Text(lifecycle)
+                        .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: copyLocale)))
+                        .foregroundStyle(caps.isRetiring ? palette.attention.color : (selected ? palette.foregroundMuted.color : palette.iconMuted.color))
+                        .lineLimit(1)
+                }
+                if !items.isEmpty {
+                    Text(items.joined(separator: " \u{00B7} "))
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(selected ? palette.foregroundMuted.color : palette.iconMuted.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+    }
+
+    private func capabilityTokens(_ caps: ComposerModelCapabilities) -> [String] {
+        var tokens: [String] = []
+        if let ctx = caps.contextLabel { tokens.append(ctx) }
+        if let out = caps.maxOutputLabel { tokens.append(ComposerPickerL10n.capMaxOutput(out, copyLocale)) }
+        if caps.hasImage { tokens.append(ComposerPickerL10n.capImage(copyLocale)) }
+        if caps.hasVideo { tokens.append(ComposerPickerL10n.capVideo(copyLocale)) }
+        if caps.hasAudio { tokens.append(ComposerPickerL10n.capAudio(copyLocale)) }
+        if caps.hasPdf { tokens.append(ComposerPickerL10n.capPdf(copyLocale)) }
+        if caps.hasReasoning { tokens.append(ComposerPickerL10n.capReasoning(copyLocale)) }
+        if caps.hasFast { tokens.append(ComposerPickerL10n.capFast(copyLocale)) }
+        if caps.hasWebSearch { tokens.append(ComposerPickerL10n.capWebSearch(copyLocale)) }
+        if caps.hasMultiAgent { tokens.append(ComposerPickerL10n.capMultiAgent(copyLocale)) }
+        return tokens
+    }
+
+    private func capabilityLifecycleLabel(_ caps: ComposerModelCapabilities) -> String? {
+        if caps.isRetiring {
+            if let target = caps.upgradeTargetSlug {
+                return ComposerPickerL10n.capRetiringUpgrade(target, copyLocale)
+            }
+            return ComposerPickerL10n.capRetiring(copyLocale)
+        }
+        if let target = caps.upgradeTargetSlug {
+            return ComposerPickerL10n.capUpgrade(target, copyLocale)
+        }
+        return nil
+    }
+
+    private func capabilityAccessibilitySummary(_ caps: ComposerModelCapabilities) -> String? {
+        let parts = [capabilityLifecycleLabel(caps)].compactMap { $0 } + capabilityTokens(caps)
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     private var deck: some View {

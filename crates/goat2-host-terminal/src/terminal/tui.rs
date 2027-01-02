@@ -142,6 +142,33 @@ where
     }
 }
 
+const DEFAULT_COLORTERM: &str = "truecolor";
+pub(crate) const STRIPPED_TERMINAL_ENV_KEYS: [&str; 4] = [
+    "NO_COLOR",
+    "COLORFGBG",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+];
+
+fn is_env_key(name: &OsStr, expected: &str) -> bool {
+    if cfg!(windows) {
+        name.to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(expected))
+    } else {
+        name == expected
+    }
+}
+
+pub(crate) fn is_stripped_terminal_env(name: &OsStr) -> bool {
+    STRIPPED_TERMINAL_ENV_KEYS
+        .into_iter()
+        .any(|key| is_env_key(name, key))
+}
+
+pub(crate) fn is_colorterm_key(name: &OsStr) -> bool {
+    is_env_key(name, "COLORTERM")
+}
+
 fn is_launch_socket_var(name: &OsStr) -> bool {
     name.to_str()
         .is_some_and(|s| s.eq_ignore_ascii_case(LAUNCH_SOCKET))
@@ -153,16 +180,11 @@ fn terminal_variable(name: &OsStr) -> bool {
             s.len() >= 3 && s[..3].eq_ignore_ascii_case("HC_")
                 || s.eq_ignore_ascii_case("TERM")
                 || s.eq_ignore_ascii_case("COLORTERM")
-                || s.eq_ignore_ascii_case("TERM_PROGRAM")
-                || s.eq_ignore_ascii_case("TERM_PROGRAM_VERSION")
                 || s.eq_ignore_ascii_case("PWD")
         })
     } else {
         name.as_encoded_bytes().starts_with(b"HC_")
-            || matches!(
-                name.to_str(),
-                Some("TERM" | "COLORTERM" | "TERM_PROGRAM" | "TERM_PROGRAM_VERSION" | "PWD")
-            )
+            || matches!(name.to_str(), Some("TERM" | "COLORTERM" | "PWD"))
     }
 }
 
@@ -182,16 +204,33 @@ fn cli_command(
     } = payload;
     let env: Vec<(OsString, OsString)> = env
         .into_iter()
-        .filter(|(name, _)| !is_launch_socket_var(name))
+        .filter(|(name, value)| {
+            !(is_launch_socket_var(name)
+                || is_stripped_terminal_env(name)
+                || (is_colorterm_key(name) && value.is_empty()))
+        })
         .collect();
+    let payload_has_colorterm = env
+        .iter()
+        .any(|(name, value)| is_colorterm_key(name) && !value.is_empty());
+    let terminal: Vec<(OsString, OsString)> = terminal
+        .filter(|(name, value)| {
+            !(is_launch_socket_var(name)
+                || is_stripped_terminal_env(name)
+                || (is_colorterm_key(name) && (value.is_empty() || payload_has_colorterm)))
+        })
+        .collect();
+    let has_colorterm = payload_has_colorterm
+        || terminal
+            .iter()
+            .any(|(name, value)| is_colorterm_key(name) && !value.is_empty());
     let (args, _) =
         inspector::strip_inspector_args_decided(program, &args, &env, false, None, keep_inspector);
     let mut command = std::process::Command::new(program);
-    command
-        .args(args)
-        .env_clear()
-        .envs(env)
-        .envs(terminal.filter(|(name, _)| !is_launch_socket_var(name)));
+    command.args(args).env_clear().envs(env).envs(terminal);
+    if !has_colorterm {
+        command.env("COLORTERM", DEFAULT_COLORTERM);
+    }
     inspector::remove_inspector_node_options_decided(&mut command, false, keep_inspector);
     command
 }
@@ -878,5 +917,48 @@ mod tests {
         let parsed =
             read_payload_bounded(io::Cursor::new(valid), Duration::from_secs(1), || {}).unwrap();
         assert_eq!(parsed.args.len(), 4);
+    }
+
+    #[test]
+    fn cli_command_strips_no_color_colorfgbg_and_fake_term_program_and_defaults_colorterm() {
+        for k in ["TERM", "COLORTERM", "HC_SESSION"] {
+            assert!(terminal_variable(OsStr::new(k)));
+        }
+        for k in STRIPPED_TERMINAL_ENV_KEYS {
+            assert!(!terminal_variable(OsStr::new(k)));
+        }
+        let pairs = |v: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+            v.iter().map(|(k, val)| (k.into(), val.into())).collect()
+        };
+        let envs_of = |env: &[(&str, &str)], term: &[(&str, &str)]| -> BTreeMap<_, _> {
+            let p = Payload {
+                args: vec![],
+                env: pairs(env),
+                keep_inspector: false,
+            };
+            cli_command(OsStr::new("codex"), p, pairs(term).into_iter())
+                .get_envs()
+                .filter_map(|(k, v)| Some((k.to_os_string(), v?.to_os_string())))
+                .collect()
+        };
+        let dropped: Vec<_> = STRIPPED_TERMINAL_ENV_KEYS
+            .into_iter()
+            .map(|k| (k, "1"))
+            .collect();
+        let envs = envs_of(
+            &dropped,
+            &[
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", "fake"),
+                ("NO_COLOR", "1"),
+            ],
+        );
+        for k in STRIPPED_TERMINAL_ENV_KEYS {
+            assert!(!envs.contains_key(OsStr::new(k)));
+        }
+        assert_eq!(envs[OsStr::new("COLORTERM")], "truecolor");
+        assert_eq!(envs[OsStr::new("TERM")], "xterm-256color");
+        let kept = envs_of(&[("COLORTERM", "24bit")], &[("COLORTERM", "truecolor")]);
+        assert_eq!(kept[OsStr::new("COLORTERM")], "24bit");
     }
 }

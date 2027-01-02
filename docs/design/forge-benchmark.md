@@ -1,5 +1,9 @@
 # Forge benchmark: GOAT 2 vs T3 Code, Orca and GOAT 1 (lane F)
 
+> Snapshot of 2026-12-07; its gaps are not the current ones. gh account choice (#4224), glab login (#4200), failed job logs
+> (#4188) and the lanes named below landed after the pins. The Node forge helper in its paths was retired on 2026-12-11; they
+> resolve at `82fda87602`.
+
 Status: 2026-12-07. Bar set by the owner: GOAT 2's forge at T3 Code level or above.
 
 Pins: GOAT 2 origin/goat2 48779df28aa (later rows updated for #4148, landed 0bcc5bdc38e); T3 Code 1516df5c74d (github.com/pingdotgg/t3code);

@@ -294,9 +294,15 @@ pub(super) fn core_command(
             command
         }
     };
-    // The embedded VT does not implement VTE quirks. Per-terminal overrides
-    // arrive later in terminal.run, after the core inherits this environment.
-    command.env_remove("VTE_VERSION");
+    // The embedded VT does not implement VTE quirks and interactive PTYs should
+    // not inherit host NO_COLOR, misleading COLORFGBG, or outer TERM_PROGRAM
+    // identities. Per-terminal overrides arrive later in terminal.run.
+    command
+        .env_remove("VTE_VERSION")
+        .env_remove("NO_COLOR")
+        .env_remove("COLORFGBG")
+        .env_remove("TERM_PROGRAM")
+        .env_remove("TERM_PROGRAM_VERSION");
     command
 }
 

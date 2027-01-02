@@ -1,6 +1,6 @@
 # Forge: GitHub App device sign-in with token refresh (lane L2)
 
-Status: built, 2026-12-07 (plan review r1 FAIL; its three P1s and the P2s are folded in below). Verification: docs/design/devlog/2026-12-07-forge-github-app.md. Base: origin/goat2 ddb7dce3885. Benchmark row: docs/design/forge-benchmark.md
+Status: built, 2026-12-07 (plan review r1 FAIL; its three P1s and the P2s are folded in below). Verification, in the retired devlog: `git show 1ad71be510c:docs/design/devlog/2026-12-07-forge-github-app.md`. Base: origin/goat2 ddb7dce3885. Benchmark row: docs/design/forge-benchmark.md
 "GitHub App device sign-in + refresh". Port source: T3 Code (github.com/pingdotgg/t3code, MIT) @ 1516df5c74d,
 packages/source-control-github/src/server/GitHubAppSignIn.ts:1-468 (session shape :30-36, token grant
 schemas :44-63, refresh :182-247, token :249-296, poll :308-376, start :378-443, cancel :455-465).
@@ -24,8 +24,9 @@ configured. The card lists each allowed host (github.com by default) with its st
   (https://<host>/settings/apps/authorizations).
 - Not configured: the card shows one muted line, "GitHub App sign-in is not set up on this machine" with the
   reason ("no GitHub App client ID is configured"), and no button.
-- Remote scope (Settings pointed at another machine): the card says sign-in is available on this machine only,
-  like the forge providers card does today.
+- Remote scope (Settings pointed at another machine): that machine runs the sign-in and keeps the token; only the
+  states, the user code and the verification URL come back (`ui_remote_settings.source_control/1`). A home host without
+  `remoteSourceControl` shows a notice instead.
 
 ## Configuration (no secrets in code)
 
@@ -164,8 +165,8 @@ answered by `command_result` with `forgeGithubApp`:
 `{configured, unavailableReason?, appName?, installUrl?, hosts: [{host, state: signedOut|pending|signedIn,
 account?, accessExpiresAt?, prompt?: {userCode, verificationUri, expiresAt}, lastResult?:
 {outcome: signedIn|expired|denied|cancelled|failed|replaced, message}}]}`.
-Local machine only, enforced by the host (r1 P2): the phone router refuses it, the peer and remote panel
-routers do not forward it (not in ALLOWED_PANEL_TYPES, no machine field), and tests cover each refusal.
+The phone router refuses it. With `machine` it runs on that machine under `ManageSettings`, as a remote settings
+frame; the remote panel router does not forward it.
 It runs outside the command lock like the other forge reads and PR writes, deduped by clientRequestId. No token, device_code or refresh token appears in any frame,
 log, error or Debug.
 

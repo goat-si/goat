@@ -1,5 +1,7 @@
 # Automatic Fleet Hub and continuity of Bot Home
 
+Status (2027-01-02): design record. The automatic Hub is in `crates/goat2-host-bot/src/bot/auto_hub`; "What currently happens" and the file references describe the baseline commit, and `apps/mobile` is gone.
+
 Design for review, 14 December 2026. Baseline `b84fd89571f313db934613b5202f4dee31fba213`.
 
 A person opens GOAT on another computer and sees their latest conversation and the same bots. No setup action, pairing reset, environment variable or restart after linking is required. Changing Hub is an optional operation that moves the service and its data. A machine that cannot prove it has the right history and authority must wait and explain what is missing.

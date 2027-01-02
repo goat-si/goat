@@ -330,7 +330,7 @@ test("a refused message's row stays on one line in a narrow chat column: Retry, 
   expect((await row.boundingBox())!.height).toBeLessThan(20);
 });
 
-test("an answer's single newlines render as line breaks, in the thread view and the bot chat (owner 2026-11-30, GOAT 2 delta to v1's Insight-only breaks)", async ({ page }) => {
+test("an answer's single newlines render as line breaks in the thread view (owner 2026-11-30), and in the bot chat only in an Insight block (owner 2027-01-02)", async ({ page }) => {
   await open(page, "1NEM-1");
   const lines = Array.from({ length: 12 }, (_, i) => String(i + 1)).join("\n");
   await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null,
@@ -356,7 +356,7 @@ test("an answer's single newlines render as line breaks, in the thread view and 
   await open(page, "2R-1");
   await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
     item: item("t-reviewer", "run-r9", "it-bot-lines", T0, { type: "assistant_message", messageId: "m-bot-lines", text: "one\ntwo\nthree", streaming: false }) });
-  await expect(page.locator("[data-bot-timeline] .chat-markdown p", { hasText: "three" }).last().locator("br")).toHaveCount(2);
+  await expect(page.locator("[data-bot-timeline] .chat-markdown p", { hasText: "three" }).last().locator("br")).toHaveCount(0);
 });
 
 test("an answer's single tildes stay literal, ~~double~~ still strikes, in the thread view and the bot chat (owner 2026-11-30, GOAT 2 delta to v1's GFM default)", async ({ page }) => {

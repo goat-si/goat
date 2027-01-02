@@ -161,6 +161,7 @@ async fn relay_discards_inherited_vte_and_keeps_an_override() {
     configured.push("-configured");
     for value in [inherited, Some(configured.clone())] {
         let mut cli = launch();
+        cli.env.insert("NO_COLOR".into(), "1".into());
         if let Some(value) = value {
             cli.env.insert(key.into(), value);
         }
@@ -172,4 +173,6 @@ async fn relay_discards_inherited_vte_and_keeps_an_override() {
     let runs = core.tui_runs();
     assert!(!runs[0].env.contains_key(key));
     assert_eq!(runs[1].env[key], configured);
+    assert!(!runs[0].env.contains_key(std::ffi::OsStr::new("NO_COLOR")));
+    assert_eq!(runs[0].env[std::ffi::OsStr::new("COLORTERM")], "truecolor");
 }

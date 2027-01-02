@@ -164,7 +164,7 @@ If an element-resolution failure happens after the input already started, the br
   - `invalid_image`, `invalid_binding`: the engine returned a reply the host does not accept; bind and observe again, and report it when it repeats.
 - **Another machine's phone (`screen.phone({ host })`)**:
   - `live_access_off`, `live_access_view_only`, `live_access_revoked`, `remote_physical_phone_refused`, `remote_phone_refused`, `skill_disabled`: that machine does not allow this; its person decides in Remote access.
-  - `remote_phone_unsupported`, `secret_fill_remote_refused`, `remote_phone_unknown_arg`, `remote_phone_args_too_large`, `remote_phone_bad_device`, `remote_phone_bad_limits`: this call or argument does not run across machines (gestures, `phone.openUrl`, `phone.waitAuth`, secrets, `holdMs`, `coordSpace`).
+  - `remote_phone_unsupported`, `secret_fill_remote_refused`, `remote_phone_unknown_arg`, `remote_phone_args_too_large`, `remote_phone_bad_device`, `remote_phone_bad_limits`: this call or argument does not run across machines (`phone.scrollUntilVisible`, `phone.pinch`, `phone.rotate`, `phone.openUrl`, `phone.clipboard`, `phone.record`, `phone.files`, `phone.waitAuth`, secrets, `holdMs`, `coordSpace`).
   - `control_not_held`: call `await phone.claimControl()` on that phone first.
   - `remote_phone_unavailable`, `remote_outdated`, `peer_unreachable`, `brain_fenced`: that machine cannot be reached, is too old, or this bot may not write to it now.
   - `remote_phone_failed`: no answer came back; after input it may have landed (`taint_abort`), so observe.
@@ -187,6 +187,5 @@ For app reads (`app.observe()`, `app.screenshot()`):
   - `read:filtered`: filtered by the driver, so text under filtered elements was not searched.
   - `read:incomplete_search`: a `query` could not search the whole tree.
   - `read:degraded`: the accessibility read degraded.
-  - `read:image_omitted`: the screenshot was not returned.
 
 A read receipt never counts as a possible write (`possibleCommit: false`), and an incomplete read cannot prove that an omitted item is absent. A tab read is `confirmed` even when its tree is truncated, so for tabs inspect the observation's `truncated`, `omitted`, and `warnings` instead of relying on the receipt alone.

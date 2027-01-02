@@ -12,7 +12,7 @@ import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { setRefusedSwitch, workspaceRefusalOfError } from "../workspace-transfer/workspaceRefusal.ts";
 import { resolveModelShortName } from "@goat2/client/model-short-name";
 import { driverNamedByInstance } from "@goat2/client/subagents";
-import { modelSelectionsEqual } from "./modelTraits.ts";
+import { modelSelectionsEqual } from "@goat2/client";
 import { useProviderEntries, useProvidersMachine } from "./context.tsx";
 import { iconOf, title, titleParts } from "./view.ts";
 import { driverLabel } from "./catalogMeta.ts";

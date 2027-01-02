@@ -2,6 +2,18 @@
 <resources>
     <string name="b30_account_change">アカウントを切り替え</string>
     <string name="b30_picker_favorites">お気に入り</string>
+    <string name="b30_cap_image">画像</string>
+    <string name="b30_cap_video">動画</string>
+    <string name="b30_cap_audio">音声</string>
+    <string name="b30_cap_pdf">PDF</string>
+    <string name="b30_cap_reasoning">推論</string>
+    <string name="b30_cap_fast">高速</string>
+    <string name="b30_cap_web">Web</string>
+    <string name="b30_cap_multi">マルチ</string>
+    <string name="b30_cap_max_output">出力 %1$s</string>
+    <string name="b30_cap_retiring">終了予定</string>
+    <string name="b30_cap_retiring_upgrade">終了予定 · %1$s</string>
+    <string name="b30_cap_upgrade">新世代 · %1$s</string>
     <string name="b30_picker_default">デフォルト</string>
     <string name="b30_picker_legacy">旧モデル</string>
     <string name="b30_picker_hidden">非表示</string>
