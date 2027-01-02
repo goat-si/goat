@@ -19,6 +19,27 @@ pub(super) fn invalid_arg(message: &str, next_step: &str) -> Value {
     refused("invalid_argument", message, next_step)
 }
 
+/// Replaces the generic `unavailable` desktop hint on `dom_settle` with actionable dialog guidance
+/// (an open JS dialog pauses page scripts so the settle probe cannot run until the dialog is answered).
+pub(super) fn explain_settle_refusal(body: &mut Value) {
+    if let Some(error) = body.get_mut("error").and_then(Value::as_object_mut)
+        && error.get("code").and_then(Value::as_str) == Some("unavailable")
+        && error
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.starts_with("The desktop refused the tab request"))
+    {
+        error.insert(
+            "message".into(),
+            json!("The page did not answer the settle check."),
+        );
+        error.insert(
+            "nextStep".into(),
+            json!("Call tab.observe(): when it shows a dialog, answer it with tab.dialog(\"accept\") or tab.dialog(\"dismiss\"), then go on."),
+        );
+    }
+}
+
 pub(super) fn possibly_landed(code: &str, message: &str, next_step: &str) -> Value {
     json!({"error":{"code":code,"message":message,"nextStep":next_step,"effectStarted":true,"safety":{"possibleCommit":true}}})
 }
