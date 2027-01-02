@@ -196,43 +196,25 @@ fn mid_stream_http_400_limit_fails_over_and_reopens_after_fresh_login() {
             .insert("codex".into(), vec!["work".into(), "home".into()]);
     });
     let now = goat2_engine_api::now_ms();
+    let rec = |id, status, msg: &str| {
+        let sig = AccountSignal::from_error(Some(status), &[msg], None, now).unwrap();
+        let v = classify("codex", None, &sig, now).unwrap();
+        let info = (v.reason.clone(), v.terminal);
+        f.providers.locked().health.record("codex", id, v, now);
+        info
+    };
     let rfc = goat2_engine_api::rfc3339_ms(now + 3_600_000);
-    let sig = AccountSignal::from_error(
-        Some(400),
-        &[&format!("Usage limit reached; resets at {rfc}")],
-        None,
-        now,
-    )
-    .unwrap();
-    let v = classify("codex", None, &sig, now).unwrap();
-    assert_eq!(v.reason, goat2_contracts::AccountClosedReason::RateLimited);
-    f.providers
-        .state
-        .lock()
-        .unwrap()
-        .health
-        .record("codex", "codex", v, now);
-    assert_eq!(f.next(&[]).as_deref(), Some("work"));
-
-    let spend =
-        AccountSignal::from_error(Some(429), &["enforced_spend_limit_reached"], None, now).unwrap();
-    let sv = classify("codex", None, &spend, now).unwrap();
-    assert!(sv.terminal);
-    f.providers
-        .state
-        .lock()
-        .unwrap()
-        .health
-        .record("codex", "work", sv, now);
-    assert_eq!(f.next(&[]).as_deref(), Some("home"));
-
-    assert!(
-        f.providers
-            .state
-            .lock()
-            .unwrap()
-            .health
-            .clear_cooldowns_on_login("work")
+    let msg = format!("Usage limit reached; resets at {rfc}");
+    assert_eq!(
+        rec("codex", 400, &msg),
+        (goat2_contracts::AccountClosedReason::RateLimited, false)
     );
+    assert_eq!(f.next(&[]).as_deref(), Some("work"));
+    assert_eq!(
+        rec("work", 429, "enforced_spend_limit_reached"),
+        (goat2_contracts::AccountClosedReason::BillingRefused, true)
+    );
+    assert_eq!(f.next(&[]).as_deref(), Some("home"));
+    assert!(f.providers.locked().health.clear_cooldowns_on_login("work"));
     assert_eq!(f.next(&[]).as_deref(), Some("work"));
 }

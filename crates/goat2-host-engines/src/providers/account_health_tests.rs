@@ -449,7 +449,13 @@ fn a_new_sign_in_ends_only_its_own_cooldowns() {
     assert_eq!((&spend.reason, spend.terminal), (&R::BillingRefused, true));
     let future = NOW + 2 * HOUR;
     let rfc = goat2_engine_api::rfc3339_ms(future);
-    let promoted = verdict("claudeAgent", None, Some(400), &format!("resets at {rfc}")).unwrap();
+    let promoted = verdict(
+        "claudeAgent",
+        None,
+        Some(400),
+        &format!("usage limit resets at {rfc}"),
+    )
+    .unwrap();
     assert_eq!(
         (&promoted.reason, promoted.terminal, promoted.reset_at_ms),
         (&R::RateLimited, false, future)

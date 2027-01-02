@@ -224,10 +224,17 @@ impl AccountSignal {
             .retry_delay_ms
             .or(facts.quota_reset_delay_ms)
             .or_else(|| stated_wait_ms(&lower));
+        let (abs_reset_ms, dedicated_limit_reset) = match facts.reset_at_ms {
+            Some(pair) => (Some(pair.0), pair.1),
+            None => match stated_reset_at_ms(&all, &lower, now_ms) {
+                Some((ms, dedicated)) => (Some(ms), dedicated),
+                None => (None, false),
+            },
+        };
         let reset_at_ms = wait
             .map(|ms| now_ms.saturating_add(ms.min(MAX_STATED_WAIT_MS)))
-            .or(facts.reset_at_ms)
-            .or_else(|| stated_reset_at_ms(&all, &lower, now_ms));
+            .or(abs_reset_ms);
+        let has_limit_evidence = dedicated_limit_reset || has_usage_limit_evidence(&lower);
         let status = http_status.or(facts.status).or_else(|| {
             if refusals_in_text {
                 stated_http_status(&lower)
@@ -237,7 +244,10 @@ impl AccountSignal {
                     .find(|&s| has_stated_status_lower(&lower, s))
             }
             .or_else(|| {
-                (reset_at_ms.is_some() && has_stated_status_lower(&lower, 400)).then_some(400)
+                (abs_reset_ms.is_some()
+                    && has_limit_evidence
+                    && has_stated_status_lower(&lower, 400))
+                .then_some(400)
             })
         });
         let refused = matches!(status, Some(401 | 403)) || word(&lower, "permission_denied");
@@ -258,11 +268,12 @@ impl AccountSignal {
         {
             code = Some(C::SubscriptionSharing);
         }
-        // HTTP 400 responses carrying a future usage-limit reset timestamp are promoted to
-        // RateLimit unless a higher-priority billing/auth/terminal error already matched.
+        // Promote HTTP 400 responses to RateLimit only when an absolute future reset timestamp is
+        // paired with usage/rate-limit evidence (or a dedicated usage-limit reset field), never on
+        // generic validation errors or relative waits, and never demoting billing/auth codes.
         if status == Some(400)
-            && reset_at_ms.is_some()
-            && matches!(code, None | Some(C::UsageLimit))
+            && abs_reset_ms.is_some()
+            && (code == Some(C::UsageLimit) || (code.is_none() && has_limit_evidence))
         {
             code = Some(C::RateLimit);
         }
@@ -328,7 +339,8 @@ struct JsonFacts {
     status: Option<u16>,
     retry_delay_ms: Option<i64>,
     quota_reset_delay_ms: Option<i64>,
-    reset_at_ms: Option<i64>,
+    /// `(reset_at_ms, dedicated_limit_key)`.
+    reset_at_ms: Option<(i64, bool)>,
 }
 
 impl JsonFacts {
@@ -370,17 +382,22 @@ impl JsonFacts {
                         {
                             self.quota_reset_delay_ms = json_wait_ms(value);
                         }
-                        "reset_at"
-                        | "resets_at"
-                        | "resetAt"
-                        | "resetsAt"
-                        | "quota_reset_time"
+                        "quota_reset_time"
                         | "quotaResetTime"
                         | "usage_limit_reset_at"
                         | "usageLimitResetAt"
+                            if !self.reset_at_ms.is_some_and(|(_, dedicated)| dedicated) =>
+                        {
+                            if let Some(ms) = json_reset_at_ms(value, now_ms) {
+                                self.reset_at_ms = Some((ms, true));
+                            }
+                        }
+                        "reset_at" | "resets_at" | "resetAt" | "resetsAt"
                             if self.reset_at_ms.is_none() =>
                         {
-                            self.reset_at_ms = json_reset_at_ms(value, now_ms);
+                            if let Some(ms) = json_reset_at_ms(value, now_ms) {
+                                self.reset_at_ms = Some((ms, false));
+                            }
                         }
                         _ => {}
                     }
@@ -436,22 +453,41 @@ fn json_reset_at_ms(value: &Value, now_ms: i64) -> Option<i64> {
     }
 }
 
-/// An explicit absolute reset timestamp in error text: `"resets at 2027-01-02T15:00:00Z"`,
-/// `"resets_at": "2027-01-02T15:00:00Z"`, `"resetsAt": 1800000000`.
-fn stated_reset_at_ms(original: &str, lower: &str, now_ms: i64) -> Option<i64> {
-    const LEADS: &[&str] = &[
-        "resets at ",
-        "reset at ",
-        "resets_at",
-        "reset_at",
-        "resetsat",
-        "resetat",
-        "quota_reset_time",
-        "quotaresettime",
-        "usage_limit_reset_at",
-        "usagelimitresetat",
+/// Whether `lower` carries explicit usage/rate/quota limit evidence justifying HTTP 400 promotion.
+fn has_usage_limit_evidence(lower: &str) -> bool {
+    const CUES: &[&str] = &[
+        "usage limit",
+        "usage_limit",
+        "usagelimit",
+        "rate limit",
+        "rate_limit",
+        "ratelimit",
+        "session limit",
+        "weekly limit",
+        "extra usage",
+        "quota",
+        "too many requests",
+        "resource_exhausted",
     ];
-    for lead in LEADS {
+    CUES.iter().any(|cue| word(lower, cue))
+}
+
+/// An explicit absolute reset timestamp in error text: `"resets at 2027-01-02T15:00:00Z"`,
+/// `"resets_at": "2027-01-02T15:00:00Z"`, `"resetsAt": 1800000000`. Returns `(ms, dedicated_key)`.
+fn stated_reset_at_ms(original: &str, lower: &str, now_ms: i64) -> Option<(i64, bool)> {
+    const LEADS: &[(&str, bool)] = &[
+        ("quota_reset_time", true),
+        ("quotaresettime", true),
+        ("usage_limit_reset_at", true),
+        ("usagelimitresetat", true),
+        ("resets at ", false),
+        ("reset at ", false),
+        ("resets_at", false),
+        ("reset_at", false),
+        ("resetsat", false),
+        ("resetat", false),
+    ];
+    for (lead, dedicated) in LEADS {
         for (at, _) in lower.match_indices(lead) {
             if at > 0
                 && lower[..at]
@@ -472,7 +508,7 @@ fn stated_reset_at_ms(original: &str, lower: &str, now_ms: i64) -> Option<i64> {
                 })
                 .unwrap_or(rest.len());
             if let Some(ms) = parse_reset_token(&rest[..end], now_ms) {
-                return Some(ms);
+                return Some((ms, *dedicated));
             }
         }
     }

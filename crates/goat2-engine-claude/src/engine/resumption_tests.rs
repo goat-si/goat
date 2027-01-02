@@ -31,6 +31,8 @@ for line in sys.stdin:
     with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
         log.write(json.dumps(msg["message"]["content"]) + "\n")
     step = plan[len(seen) - 1] if len(seen) <= len(plan) else "final"
+    if step == "exit-before-start":
+        sys.exit(0)
     out({"type": "command_lifecycle", "command_uuid": uuid, "state": "queued"})
     out({"type": "command_lifecycle", "command_uuid": uuid, "state": "started"})
     if step == "headers":
@@ -46,23 +48,39 @@ for line in sys.stdin:
         part = "t%d-" % len(seen)
         step_stream(uuid, part, None)
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "server_timeout", "api_error_status": 504, "errors": ["server_timeout"], "user_message_uuids": [uuid]})
+    elif step == "delta-timeout":
+        idx = len(seen)
+        part = "dt%d-" % idx
+        out({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_%d" % idx}}})
+        out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": part}}})
+        out({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "server_timeout", "api_error_status": 504, "errors": ["server_timeout"], "user_message_uuids": [uuid]})
+    elif step == "pause-server-tool":
+        idx = len(seen)
+        out({"type": "assistant", "message": {"id": "msg_%d" % idx, "model": "claude-opus-5-6", "content": [{"type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": {"query": "goat"}}], "stop_reason": "pause_turn"}})
+        out({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "pause_turn", "user_message_uuids": [uuid]})
+    elif step == "finish-server-tool":
+        idx = len(seen)
+        out({"type": "assistant", "message": {"id": "msg_%d" % idx, "model": "claude-opus-5-6", "content": [{"type": "web_search_tool_result", "tool_use_id": "srv_1", "content": {"ok": True}}, {"type": "text", "text": "found"}], "stop_reason": "end_turn"}})
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "found", "stop_reason": "end_turn", "user_message_uuids": [uuid]})
+    elif step == "exit-before-start":
+        sys.exit(0)
     else:
         part = "end%d" % len(seen)
         step_stream(uuid, part, "end_turn")
         out({"type": "result", "subtype": "success", "is_error": False, "result": part, "stop_reason": "end_turn", "user_message_uuids": [uuid]})
 "#;
 
-async fn run_plan(
-    plan: &str,
-    enabled: bool,
-    extra_env: &[(&str, &str)],
-) -> (
-    TurnOutcome,
-    Vec<String>,
-    BTreeSet<String>,
-    Vec<String>,
-    usize,
-) {
+struct PlanResult {
+    outcome: TurnOutcome,
+    texts: Vec<String>,
+    phases: Vec<Option<AssistantMessagePhase>>,
+    delta_ids: BTreeSet<String>,
+    notices: Vec<String>,
+    ordinals: Vec<(&'static str, u32)>,
+    prompts: usize,
+}
+
+async fn run_plan(plan: &str, enabled: bool, extra_env: &[(&str, &str)]) -> PlanResult {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("prompts.jsonl");
     let mut options = ClaudeEngineOptions {
@@ -120,7 +138,13 @@ async fn run_plan(
         session.start_turn(input, &settings).await,
         TurnStartResult::Accepted { .. }
     ));
-    let (mut texts, mut delta_ids, mut notices) = (Vec::new(), BTreeSet::new(), Vec::new());
+    let (mut texts, mut phases, mut delta_ids, mut notices, mut ordinals) = (
+        Vec::new(),
+        Vec::new(),
+        BTreeSet::new(),
+        Vec::new(),
+        Vec::new(),
+    );
     let outcome = loop {
         let ev = tokio::time::timeout(Duration::from_secs(15), events.recv())
             .await
@@ -131,8 +155,15 @@ async fn run_plan(
                 delta_ids.insert(item_id.to_string());
             }
             EngineEvent::ItemCompleted { item, .. } => match item.body {
-                TurnItemBody::AssistantMessage { text, .. } => texts.push(text),
-                TurnItemBody::SystemNotice { message, .. } => notices.push(message),
+                TurnItemBody::AssistantMessage { text, phase, .. } => {
+                    texts.push(text);
+                    phases.push(phase);
+                    ordinals.push(("msg", item.ordinal));
+                }
+                TurnItemBody::SystemNotice { message, .. } => {
+                    notices.push(message);
+                    ordinals.push(("notice", item.ordinal));
+                }
                 _ => {}
             },
             EngineEvent::TurnFinished { outcome, .. } => break outcome,
@@ -144,7 +175,15 @@ async fn run_plan(
         .unwrap_or_default()
         .lines()
         .count();
-    (outcome, texts, delta_ids, notices, prompts)
+    PlanResult {
+        outcome,
+        texts,
+        phases,
+        delta_ids,
+        notices,
+        ordinals,
+        prompts,
+    }
 }
 
 #[test]
@@ -153,24 +192,26 @@ fn resumption_beta_header_merges_without_clobbering_or_duplicating() {
         merge_resumption_beta_headers(None),
         format!("anthropic-beta: {RESUMPTION_BETA}")
     );
-    let merged = merge_resumption_beta_headers(Some("X-Custom: 1\nAnthropic-Beta: a-1, b-2"));
+    let merged = merge_resumption_beta_headers(Some(
+        "X-Custom: 1\nAnthropic-Beta: a-1, b-2\nanthropic-beta: b-2, c-3",
+    ));
     assert_eq!(
         merged,
-        format!("X-Custom: 1\nanthropic-beta: a-1,b-2,{RESUMPTION_BETA}")
+        format!("X-Custom: 1\nanthropic-beta: a-1,b-2,c-3,{RESUMPTION_BETA}")
     );
     assert_eq!(merge_resumption_beta_headers(Some(&merged)), merged);
 }
 
 #[tokio::test]
 async fn opt_in_gate_controls_beta_header_and_pause_turn_continuation() {
-    let (_, off_headers, _, _, _) = run_plan("headers", false, &[]).await;
-    assert_eq!(off_headers, ["NONE"]);
-    let (off_out, off_texts, _, _, off_prompts) = run_plan("pause,final", false, &[]).await;
+    let off_headers = run_plan("headers", false, &[]).await;
+    assert_eq!(off_headers.texts, ["NONE"]);
+    let off = run_plan("pause,final", false, &[]).await;
     assert_eq!(
-        (off_out, off_texts, off_prompts),
+        (off.outcome, off.texts, off.prompts),
         (TurnOutcome::Done, vec!["p1-".into()], 1)
     );
-    let (_, on_headers, _, _, _) = run_plan(
+    let on = run_plan(
         "headers",
         true,
         &[(
@@ -180,7 +221,7 @@ async fn opt_in_gate_controls_beta_header_and_pause_turn_continuation() {
     )
     .await;
     assert_eq!(
-        on_headers,
+        on.texts,
         [format!(
             "X-Trace: 1\nanthropic-beta: base-1,{RESUMPTION_BETA}"
         )]
@@ -189,22 +230,38 @@ async fn opt_in_gate_controls_beta_header_and_pause_turn_continuation() {
 
 #[tokio::test]
 async fn pause_turn_max_tokens_timeout_stitch_and_cap_at_three_continuations() {
-    let (outcome, texts, delta_ids, notices, prompts) =
-        run_plan("pause,max_tokens,timeout,final", true, &[]).await;
-    assert_eq!(outcome, TurnOutcome::Done);
-    assert_eq!(texts, ["p1-m2-t3-end4"]);
+    // Delta-only timeouts (first & middle segments, zero assistant snapshot) + max_tokens stitch cleanly.
+    let res = run_plan("delta-timeout,max_tokens,delta-timeout,final", true, &[]).await;
+    assert_eq!(res.outcome, TurnOutcome::Done);
+    assert_eq!(res.texts, ["dt1-m2-dt3-end4"]);
     assert_eq!(
-        delta_ids.len(),
+        res.delta_ids.len(),
         1,
-        "deltas stitched into one item: {delta_ids:?}"
+        "deltas stitched into one item: {:?}",
+        res.delta_ids
     );
-    assert!(notices.is_empty());
-    assert_eq!(prompts, 4);
+    assert!(res.notices.is_empty());
+    assert_eq!(res.prompts, 4);
 
-    let (capped_out, capped_texts, _, capped_notices, capped_prompts) =
-        run_plan("pause,pause,pause,pause,final", true, &[]).await;
-    assert_eq!(capped_out, TurnOutcome::Done);
-    assert_eq!(capped_texts, ["p1-p2-p3-p4-"]);
-    assert_eq!(capped_notices.len(), 1);
-    assert_eq!(capped_prompts, MAX_SAME_TURN_CONTINUATIONS + 1);
+    // pause_turn with open server_tool_use continues and completes the server tool cleanly.
+    let srv = run_plan("pause-server-tool,finish-server-tool", true, &[]).await;
+    assert_eq!(
+        (srv.outcome, srv.texts, srv.prompts),
+        (TurnOutcome::Done, vec!["found".into()], 2)
+    );
+
+    // EOF before continuation starts settles as FinalAnswer (not Commentary).
+    let eof = run_plan("pause,exit-before-start", true, &[]).await;
+    assert_eq!(eof.outcome, TurnOutcome::Done);
+    assert_eq!(eof.texts, ["p1-"]);
+    assert_eq!(eof.phases, [Some(AssistantMessagePhase::FinalAnswer)]);
+
+    // 4 consecutive pause_turn stops hit cap 3, with the warning notice ordered AFTER the answer.
+    let capped = run_plan("pause,pause,pause,pause,final", true, &[]).await;
+    assert_eq!(capped.outcome, TurnOutcome::Done);
+    assert_eq!(capped.texts, ["p1-p2-p3-p4-"]);
+    assert_eq!(capped.notices.len(), 1);
+    assert_eq!(capped.prompts, MAX_SAME_TURN_CONTINUATIONS + 1);
+    assert_eq!(capped.ordinals.first().map(|(k, _)| *k), Some("msg"));
+    assert_eq!(capped.ordinals.last().map(|(k, _)| *k), Some("notice"));
 }

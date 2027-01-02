@@ -4,6 +4,10 @@ use super::*;
 
 const BILLING_GUIDANCE: &str = "Claude API billing blocked this request. Check your configured provider's balance and billing settings, then try again. If you connect directly to Anthropic, check your API credits in the Anthropic Console under Plans & Billing.";
 
+pub(super) fn billing_guidance() -> &'static str {
+    BILLING_GUIDANCE
+}
+
 const SCHEMA_ENFORCEMENT_FAILED: &str = "schema_enforcement_failed";
 
 /// Whether a stop reason, if there is one, says that the content policy ended the answer.
@@ -22,13 +26,15 @@ impl Turn {
         }
     }
 
-    /// Real model output resumed after an earlier retryable limit notice: clear sticky limit
+    /// Real model output resumed after an earlier retryable error/limit notice: clear sticky error
     /// latches so a later mid-stream usage limit still emits `AccountSignal` and `UsageLimited`
-    /// for pool failover (mirroring host `waits.rs`), and a non-limit failure is not misclassed.
-    pub(super) fn clear_recovered_usage_limit(&mut self) {
+    /// for pool failover (mirroring host `waits.rs`), and a later failure is not misclassified.
+    pub(super) fn clear_recovered_errors(&mut self) {
         self.usage_limit = false;
         self.usage_limit_emitted = false;
         self.usage_limit_reset_at = None;
+        self.billing_failure = false;
+        self.billing_spend_limit = false;
     }
 }
 
@@ -65,15 +71,18 @@ pub(super) fn is_billing_failure(message: &Value, assistant_billing_error: bool)
     if message.get("is_error").and_then(Value::as_bool) != Some(true) {
         return false;
     }
-    if assistant_billing_error || has_enforced_spend_limit(message) {
+    if assistant_billing_error {
         return true;
     }
-    match message.get("api_error_status").and_then(Value::as_u64) {
+    let status = message.get("api_error_status").and_then(Value::as_u64);
+    let result_text = message.get("result").and_then(Value::as_str).unwrap_or("");
+    let is_api_error = status.is_some() || result_text.starts_with("API Error");
+    if is_api_error && has_enforced_spend_limit(message) {
+        return true;
+    }
+    match status {
         Some(402) => true,
-        Some(400) | None => message
-            .get("result")
-            .and_then(Value::as_str)
-            .is_some_and(is_credit_balance_error),
+        Some(400) | None => is_credit_balance_error(result_text),
         _ => false,
     }
 }
@@ -231,10 +240,8 @@ pub(super) fn account_signal(
         .and_then(|s| u16::try_from(s).ok());
     let text = message.get("result").and_then(Value::as_str).unwrap_or("");
     let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
-    let api_failure = status.is_some()
-        || auth_failure
-        || billing_failure
-        || (is_error && text.starts_with("API Error"));
+    let api_failure =
+        status.is_some() || auth_failure || (is_error && text.starts_with("API Error"));
     let read = api_failure
         .then(|| {
             let mut texts = vec![text];
@@ -553,6 +560,13 @@ mod tests {
         assert!(events.iter().any(|e| matches!(
             e, EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. } if reason.contains("billing")
         )));
+        // A non-API error that merely quotes `enforced_spend_limit_reached` must not block the account.
+        let non_api = json!({"type": "result", "subtype": "success", "is_error": true, "result": "log mentioned enforced_spend_limit_reached"});
+        assert!(!is_billing_failure(&non_api, false));
+        assert_eq!(
+            account_signal(&non_api, false, false, 1_900_000_000_000),
+            None
+        );
     }
 
     #[test]

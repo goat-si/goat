@@ -11,11 +11,17 @@ impl Inner {
         results::LastText::observe(&mut turn.last_text, &body);
         // Claude's own error frames ("<synthetic>" model with an `error`) are not model output.
         if let Some(error) = message.get("error").and_then(Value::as_str) {
-            if error == "billing_error"
-                || goat2_engine_api::is_enforced_spend_limit(error)
-                || results::synthetic_has_billing_text(&body)
-            {
+            let spend = goat2_engine_api::is_enforced_spend_limit(error)
+                || body
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .any(goat2_engine_api::is_enforced_spend_limit);
+            if error == "billing_error" || spend || results::synthetic_has_billing_text(&body) {
                 turn.billing_failure = true;
+                turn.billing_spend_limit |= spend;
             }
             if error == "authentication_failed" {
                 turn.auth_failure = true;
@@ -62,16 +68,17 @@ impl Inner {
                     if text.trim().is_empty() {
                         continue;
                     }
-                    let stitched = state
-                        .turn
-                        .as_mut()
-                        .and_then(|t| t.resumption.take_stitch_for_text(text));
+                    let stitched = state.turn.as_mut().and_then(|t| {
+                        let started = t.prompt_started;
+                        t.resumption.take_stitch_for_text(text, started)
+                    });
                     if stitched.is_none() {
                         self.flush_text(state, AssistantMessagePhase::Commentary);
                     }
                     if let Some(turn) = state.turn.as_mut() {
+                        turn.resumption.clear_streamed_text();
                         if turn.stream_message.as_deref() != Some(message_id.as_str()) {
-                            turn.clear_recovered_usage_limit();
+                            turn.clear_recovered_errors();
                         }
                         turn.held_text = stitched.or_else(|| Some((id, text.to_string())));
                         turn.saw_text = true;
@@ -94,7 +101,7 @@ impl Inner {
                     );
                     self.complete(state, &turn_id, item, Some(&id));
                 }
-                Some("tool_use") | Some("server_tool_use") | Some("mcp_tool_use") => {
+                Some(kind @ ("tool_use" | "server_tool_use" | "mcp_tool_use")) => {
                     let (Some(tool_id), Some(name)) = (
                         block.get("id").and_then(Value::as_str),
                         block.get("name").and_then(Value::as_str),
@@ -103,7 +110,7 @@ impl Inner {
                     };
                     if let Some(turn) = state.turn.as_mut() {
                         turn.resumption.restore_stitch(&mut turn.held_text);
-                        turn.clear_recovered_usage_limit();
+                        turn.clear_recovered_errors();
                     }
                     self.flush_text(state, AssistantMessagePhase::Commentary);
                     let input = block.get("input").cloned().unwrap_or(json!({}));
@@ -143,6 +150,7 @@ impl Inner {
                             ToolCall {
                                 name: name.to_string(),
                                 input,
+                                is_server_tool: kind == "server_tool_use",
                                 started,
                             },
                         );
@@ -735,6 +743,7 @@ impl Inner {
         if steer_abort || hold {
             turn.held_result = Some(message.clone());
             turn.absorbed_result = true;
+            turn.resumption.restore_stitch(&mut turn.held_text);
             self.flush_text(state, AssistantMessagePhase::Commentary);
             return;
         }
@@ -914,6 +923,13 @@ impl Inner {
             }
         } else {
             self.flush_text(state, AssistantMessagePhase::Commentary);
+        }
+        if state
+            .turn
+            .as_mut()
+            .is_some_and(|t| t.resumption.take_cap_reached())
+        {
+            self.note_resumption_cap(state, &turn_id);
         }
         if refused && let TurnOutcome::Failed { reason } = &outcome {
             let failure = goat2_engine_api::policy_refusal_failure(reason.clone());

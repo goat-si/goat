@@ -402,8 +402,8 @@ impl CooldownBook {
     }
 
     /// The account completed a fresh login: clear all blocked, active, and expired cooldowns
-    /// immediately and bump the credential generation so stale signals from older sessions cannot
-    /// re-apply. Returns whether any cooldown entry was removed.
+    /// immediately and bump its persisted credential generation (callers also advance
+    /// `usage_epochs` to fence in-flight signals from older sessions).
     pub fn clear_cooldowns_on_login(&mut self, instance_id: &str) -> bool {
         let had_entries = self
             .entries

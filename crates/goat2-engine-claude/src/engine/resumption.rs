@@ -5,6 +5,11 @@
 //! or `--settings {"sameTurnResumption": true}`), the session advertises the
 //! `resumption-2026-10-08` beta via `ANTHROPIC_CUSTOM_HEADERS` and stitches up to
 //! [MAX_SAME_TURN_CONTINUATIONS] automatic continuations into one logical assistant turn.
+//!
+//! Note: Claude Code's `--input-format stream-json` stdin protocol only starts a continuation turn
+//! in response to an incoming `user` frame (unlike direct HTTP Messages API calls), so each
+//! in-turn continuation writes an ungated continuation user frame and stitches the resulting
+//! deltas and assistant snapshot onto the original item id.
 
 use std::ffi::OsString;
 
@@ -53,6 +58,11 @@ pub(super) struct SameTurnResumption {
     result: Option<Value>,
     /// Prefix text carried from the previous segment so continuation output stitches into one item.
     stitch: Option<StitchAnchor>,
+    /// Streamed text accumulated in the current segment before an `assistant` snapshot arrives
+    /// (preserves partial text across mid-stream timeouts that never emit a snapshot).
+    streamed_text: Option<(String, String)>,
+    /// Set when the 3-continuation cap is reached so `finish()` emits the warning after the answer.
+    cap_reached: bool,
 }
 
 impl SameTurnResumption {
@@ -74,36 +84,82 @@ impl SameTurnResumption {
         self.earlier.len()
     }
 
-    /// Maps a live `text_delta` onto the stitched item id when continuing an existing text block.
-    pub(super) fn stream_item_id(&mut self, message_id: &str, index: u64) -> String {
-        if let Some(anchor) = self.stitch.as_mut() {
+    pub(super) fn take_cap_reached(&mut self) -> bool {
+        std::mem::take(&mut self.cap_reached)
+    }
+
+    /// Maps a live `text_delta` onto the stitched item id when continuing an existing text block,
+    /// and accumulates the streamed text so a mid-stream timeout without a snapshot is still stitched.
+    pub(super) fn on_stream_text_delta(
+        &mut self,
+        message_id: &str,
+        index: u64,
+        text: &str,
+        prompt_started: bool,
+    ) -> String {
+        let item_id = if prompt_started && let Some(anchor) = self.stitch.as_mut() {
             match &anchor.bound_stream {
                 None => {
                     anchor.bound_stream = Some((message_id.to_owned(), index));
-                    return anchor.item_id.clone();
+                    anchor.item_id.clone()
                 }
                 Some((bound_msg, bound_idx)) if bound_msg == message_id && *bound_idx == index => {
-                    return anchor.item_id.clone();
+                    anchor.item_id.clone()
                 }
-                Some(_) => {}
+                Some(_) => format!("{message_id}:{index}"),
+            }
+        } else {
+            format!("{message_id}:{index}")
+        };
+        if prompt_started && !text.is_empty() {
+            match self.streamed_text.as_mut() {
+                Some((id, buf)) if *id == item_id => buf.push_str(text),
+                _ => self.streamed_text = Some((item_id.clone(), text.to_owned())),
             }
         }
-        format!("{message_id}:{index}")
+        item_id
     }
 
-    /// Stitches continuation text onto the carried anchor when present.
-    pub(super) fn take_stitch_for_text(&mut self, text: &str) -> Option<(String, String)> {
+    /// Stitches continuation text onto the carried anchor when present (only for the turn's own
+    /// started prompt, never for an unrelated background wake).
+    pub(super) fn take_stitch_for_text(
+        &mut self,
+        text: &str,
+        prompt_started: bool,
+    ) -> Option<(String, String)> {
+        if !prompt_started {
+            return None;
+        }
+        self.streamed_text = None;
         let mut anchor = self.stitch.take()?;
         anchor.prefix.push_str(text);
         Some((anchor.item_id, anchor.prefix))
     }
 
-    /// Restores any carried prefix text back to `held_text` before flushing or finishing.
+    /// Drops delta accumulation once an authoritative assistant snapshot or tool call arrives.
+    pub(super) fn clear_streamed_text(&mut self) {
+        self.streamed_text = None;
+    }
+
+    /// Restores any carried prefix (plus any delta-only trailing text from a timed-out segment)
+    /// back to `held_text` before flushing or finishing.
     pub(super) fn restore_stitch(&mut self, held_text: &mut Option<(String, String)>) {
-        if held_text.is_none()
-            && let Some(anchor) = self.stitch.take()
-        {
-            *held_text = Some((anchor.item_id, anchor.prefix));
+        let trailing = self.streamed_text.take();
+        if held_text.is_none() {
+            if let Some(mut anchor) = self.stitch.take() {
+                if let Some((stream_id, delta)) = trailing
+                    && stream_id == anchor.item_id
+                {
+                    anchor.prefix.push_str(&delta);
+                }
+                *held_text = Some((anchor.item_id, anchor.prefix));
+            } else if let Some((stream_id, delta)) = trailing
+                && !delta.trim().is_empty()
+            {
+                *held_text = Some((stream_id, delta));
+            }
+        } else {
+            self.stitch = None;
         }
     }
 }
@@ -117,11 +173,13 @@ fn parse_bool_env(raw: &str) -> Option<bool> {
 }
 
 /// Merges `anthropic-beta: ...,resumption-2026-10-08` into an existing `ANTHROPIC_CUSTOM_HEADERS`
-/// value, preserving all other headers and deduplicating beta tokens case-insensitively.
+/// value, preserving all other headers, coalescing duplicate `anthropic-beta` lines, and
+/// deduplicating beta tokens case-insensitively.
 pub(crate) fn merge_resumption_beta_headers(existing: Option<&str>) -> String {
     let beta_header = goat2_engine_api::ANTHROPIC_BETA_HEADER;
     let mut lines: Vec<String> = Vec::new();
-    let mut merged_beta = false;
+    let mut beta_tokens: Vec<String> = Vec::new();
+    let mut beta_slot: Option<usize> = None;
     for raw_line in existing.unwrap_or_default().lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
@@ -130,33 +188,38 @@ pub(crate) fn merge_resumption_beta_headers(existing: Option<&str>) -> String {
         if let Some((name, value)) = trimmed.split_once(':')
             && name.trim().eq_ignore_ascii_case(beta_header)
         {
-            let combined = append_beta_token(value, RESUMPTION_BETA);
-            lines.push(format!("{beta_header}: {combined}"));
-            merged_beta = true;
+            if beta_slot.is_none() {
+                beta_slot = Some(lines.len());
+                lines.push(String::new());
+            }
+            for part in value.split(',') {
+                let part = part.trim();
+                if !part.is_empty() && !beta_tokens.iter().any(|t| t.eq_ignore_ascii_case(part)) {
+                    beta_tokens.push(part.to_owned());
+                }
+            }
         } else {
             lines.push(trimmed.to_owned());
         }
     }
-    if !merged_beta {
-        lines.push(format!("{beta_header}: {RESUMPTION_BETA}"));
+    if !beta_tokens
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(RESUMPTION_BETA))
+    {
+        beta_tokens.push(RESUMPTION_BETA.to_owned());
+    }
+    let header_line = format!("{beta_header}: {}", beta_tokens.join(","));
+    match beta_slot {
+        Some(idx) => lines[idx] = header_line,
+        None => lines.push(header_line),
     }
     lines.join("\n")
 }
 
-fn append_beta_token(existing: &str, token: &str) -> String {
-    let mut names: Vec<&str> = Vec::new();
-    for part in existing.split(',').chain([token]) {
-        let part = part.trim();
-        if !part.is_empty() && !names.iter().any(|seen| seen.eq_ignore_ascii_case(part)) {
-            names.push(part);
-        }
-    }
-    names.join(",")
-}
-
-/// Applies the `resumption-2026-10-08` beta header to `launch.env_set` when enabled.
+/// Applies the `resumption-2026-10-08` beta header to `launch.env_set` when enabled. Updates the
+/// last matching `ANTHROPIC_CUSTOM_HEADERS` entry (matching child-process last-wins semantics).
 pub(super) fn apply_beta_header(launch: &mut crate::process::Launch) {
-    let existing_pos = launch.env_set.iter().position(|(key, _)| {
+    let existing_pos = launch.env_set.iter().rposition(|(key, _)| {
         key.to_str()
             .is_some_and(|k| goat2_engine_api::process::env_name_matches(k, CUSTOM_HEADERS_ENV))
     });
@@ -289,21 +352,29 @@ impl Inner {
         let Some(turn) = state.turn.as_mut() else {
             return false;
         };
-        let eligible = turn.prompt_started
-            && !turn.interrupted
-            && !turn.steered
-            && !turn.empty.stop_asked
-            && turn.tools.is_empty();
+        let eligible =
+            turn.prompt_started && !turn.interrupted && !turn.steered && !turn.empty.stop_asked;
         let Some(trigger) = eligible.then(|| trigger_for(turn, result)).flatten() else {
             return false;
         };
+        // `pause_turn` may stop while server-side tools (`server_tool_use`) are still awaiting
+        // results; keep those rows open across the continuation, while disallowing open client tools.
+        let tools_ok = match trigger {
+            ResumptionTrigger::PauseTurn => turn.tools.values().all(|call| call.is_server_tool),
+            ResumptionTrigger::MaxTokens | ResumptionTrigger::ServerTimeout => {
+                turn.tools.is_empty()
+            }
+        };
+        if !tools_ok {
+            return false;
+        }
         let Some(prompt) = turn.prompt_uuid.clone() else {
             return false;
         };
         let turn_id = turn.id.clone();
         if turn.resumption.earlier.len() >= MAX_SAME_TURN_CONTINUATIONS {
             turn.resumption.restore_stitch(&mut turn.held_text);
-            self.note_resumption_cap(state, &turn_id);
+            turn.resumption.cap_reached = true;
             return false;
         }
         let uuid = util::uuid();
@@ -320,16 +391,31 @@ impl Inner {
             ?trigger,
             "Claude stopped mid-turn; requesting same-turn continuation"
         );
-        // Carry any held assistant text into the stitch anchor so the resumed segment stitches into
-        // the same logical assistant message item instead of splitting into separate bubbles.
+        // Carry held assistant text OR delta-only streamed text (mid-stream timeout before an
+        // assistant snapshot) into the stitch anchor, resetting `bound_stream` for the next segment.
+        let streamed = turn.resumption.streamed_text.take();
         if let Some((item_id, prefix)) = turn.held_text.take() {
             turn.resumption.stitch = Some(StitchAnchor {
                 item_id,
                 prefix,
                 bound_stream: None,
             });
-        } else if turn.resumption.stitch.is_none()
-            && result.get("is_error").and_then(Value::as_bool) != Some(true)
+        } else if let Some((stream_id, delta)) = streamed {
+            if let Some(anchor) = turn.resumption.stitch.as_mut() {
+                if stream_id == anchor.item_id {
+                    anchor.prefix.push_str(&delta);
+                }
+                anchor.bound_stream = None;
+            } else if !delta.trim().is_empty() {
+                turn.resumption.stitch = Some(StitchAnchor {
+                    item_id: stream_id,
+                    prefix: delta,
+                    bound_stream: None,
+                });
+            }
+        } else if let Some(anchor) = turn.resumption.stitch.as_mut() {
+            anchor.bound_stream = None;
+        } else if result.get("is_error").and_then(Value::as_bool) != Some(true)
             && let Some(text) = result
                 .get("result")
                 .and_then(Value::as_str)
@@ -381,7 +467,7 @@ impl Inner {
     }
 
     /// Claude exited before starting a pending same-turn continuation: restore stitched text and
-    /// settle cleanly with the held result.
+    /// settle cleanly with the held result (preserving `FinalAnswer` phase before exit flush).
     pub(super) fn end_unstarted_resumption(&self, state: &mut State) {
         if let Some(turn) = state.turn.as_mut()
             && !turn.prompt_started
@@ -394,7 +480,7 @@ impl Inner {
         }
     }
 
-    fn note_resumption_cap(&self, state: &mut State, turn_id: &str) {
+    pub(super) fn note_resumption_cap(&self, state: &mut State, turn_id: &str) {
         let id = format!("{turn_id}:same-turn-resumption-cap");
         let item = self.item(
             state,

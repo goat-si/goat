@@ -840,15 +840,15 @@ impl Inner {
         if let Some(wake) = state.wake.take() {
             self.emit(EngineEvent::ContinuationWithdrawn { key: wake.key });
         }
-        if let Some(turn) = state.turn.as_mut() {
-            turn.resumption.restore_stitch(&mut turn.held_text);
-        }
-        self.flush_text(&mut state, AssistantMessagePhase::Commentary);
         let stopping = state.stopping || state.shutting_down;
         if !stopping {
             self.end_unstarted_resumption(&mut state);
             self.end_unstarted_follow_up(&mut state);
         }
+        if let Some(turn) = state.turn.as_mut() {
+            turn.resumption.restore_stitch(&mut turn.held_text);
+        }
+        self.flush_text(&mut state, AssistantMessagePhase::Commentary);
         if let Some(mut turn) = state.turn.take() {
             let tools_status = if turn.interrupted || stopping {
                 TurnItemStatus::Interrupted
@@ -861,8 +861,20 @@ impl Inner {
             if turn.confirmed {
                 let outcome = if turn.interrupted || stopping {
                     TurnOutcome::Interrupted
+                } else if turn.billing_failure {
+                    let code = if turn.billing_spend_limit {
+                        goat2_engine_api::AccountErrorCode::SpendLimit
+                    } else {
+                        goat2_engine_api::AccountErrorCode::BillingRequired
+                    };
+                    self.emit(EngineEvent::AccountSignal {
+                        signal: goat2_engine_api::AccountSignal::of(code),
+                    });
+                    TurnOutcome::Failed {
+                        reason: results::billing_guidance().to_owned(),
+                    }
                 } else {
-                    if !turn.billing_failure && turn.usage_limit && !turn.usage_limit_emitted {
+                    if turn.usage_limit && !turn.usage_limit_emitted {
                         let reset_at = turn
                             .usage_limit_reset_at
                             .clone()

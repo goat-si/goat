@@ -79,6 +79,7 @@ impl Inner {
                     && failure.retryable == Some(false);
                 if is_billing && let Some(turn) = state.turn.as_mut() {
                     turn.billing_failure = true;
+                    turn.billing_spend_limit |= results::has_enforced_spend_limit(message);
                 }
                 let is_usage_limit = !is_billing
                     && failure.class == goat2_contracts::ProviderFailureClass::UsageLimit;
@@ -648,10 +649,13 @@ impl Inner {
                     return;
                 };
                 if !text.is_empty() {
-                    turn.clear_recovered_usage_limit();
+                    turn.clear_recovered_errors();
                 }
                 turn.thinking.guard.output_text(text);
-                let item_id = turn.resumption.stream_item_id(&message_id, index);
+                let started = turn.prompt_started;
+                let item_id =
+                    turn.resumption
+                        .on_stream_text_delta(&message_id, index, text, started);
                 self.emit_delta_item(turn, item_id, kind, text);
             }
             // A thinking block can start with text already (v1 :6799-6808).
@@ -661,7 +665,7 @@ impl Inner {
                 let index = event.get("index").and_then(Value::as_u64);
                 turn.thinking.block_started(index, kind.unwrap_or_default());
                 if matches!(kind, Some("tool_use" | "server_tool_use" | "mcp_tool_use")) {
-                    turn.clear_recovered_usage_limit();
+                    turn.clear_recovered_errors();
                 }
                 if kind != Some("thinking") {
                     return;
@@ -726,13 +730,14 @@ impl Inner {
             .or_else(|| err_obj.get("status"))
             .and_then(Value::as_u64)
             .and_then(|n| u16::try_from(n).ok());
-        let is_billing = err_type == "billing_error"
-            || goat2_engine_api::is_enforced_spend_limit(err_type)
-            || goat2_engine_api::is_enforced_spend_limit(err_msg)
-            || results::is_credit_balance_error(err_msg);
+        let is_spend = goat2_engine_api::is_enforced_spend_limit(err_type)
+            || goat2_engine_api::is_enforced_spend_limit(err_msg);
+        let is_billing =
+            err_type == "billing_error" || is_spend || results::is_credit_balance_error(err_msg);
         if is_billing {
             if let Some(turn) = state.turn.as_mut() {
                 turn.billing_failure = true;
+                turn.billing_spend_limit |= is_spend;
             }
             return;
         }
@@ -821,7 +826,7 @@ mod tests {
             json!({"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 429, "error": "rate_limit_error"}),
             json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_mid"}}}),
             json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "partial"}}}),
-            json!({"type": "stream_event", "event": {"type": "error", "status": 400, "error": {"type": "invalid_request_error", "message": format!("Limit resets at {future_rfc}")}}}),
+            json!({"type": "stream_event", "event": {"type": "error", "status": 400, "error": {"type": "invalid_request_error", "message": format!("Usage limit resets at {future_rfc}")}}}),
             json!({"type": "result", "subtype": "success", "is_error": true, "api_error_status": 429, "result": "API Error: 429 rate_limit_error"}),
         ] {
             inner.on_message(&mut state, &frame);

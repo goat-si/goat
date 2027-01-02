@@ -187,6 +187,9 @@ struct Steer {
 struct ToolCall {
     name: String,
     input: Value,
+    /// True for Anthropic server-side tools (`server_tool_use`), which may remain open across a
+    /// `pause_turn` continuation until their server result arrives.
+    is_server_tool: bool,
     /// Set once the call went out as a running item (`ItemStarted`): its ordinal and start time,
     /// which the completion keeps.
     started: Option<(u32, String)>,
@@ -238,6 +241,7 @@ struct Turn {
     last_text: Option<results::LastText>,
     auth_failure: bool,
     billing_failure: bool,
+    billing_spend_limit: bool,
     usage_limit: bool,
     usage_limit_reset_at: Option<String>,
     usage_limit_emitted: bool,
@@ -308,6 +312,7 @@ impl Turn {
             last_text: None,
             auth_failure: false,
             billing_failure: false,
+            billing_spend_limit: false,
             usage_limit: false,
             usage_limit_reset_at: None,
             usage_limit_emitted: false,
