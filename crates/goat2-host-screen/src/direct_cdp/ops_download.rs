@@ -51,6 +51,124 @@ pub(crate) fn is_blocked_program(filename: &str) -> bool {
     })
 }
 
+/// Failure reason when verifying and hashing a completed download file on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DownloadVerifyError {
+    TooLarge,
+    UnsafeFile,
+    Io,
+}
+
+/// Opens a regular download file without following symlinks (where supported by the OS),
+/// enforces [`MAX_DOWNLOAD_BYTES`], and streams its SHA-256 digest in 64 KiB chunks.
+/// Returns `(verified_bytes, lowercase_hex_sha256)`.
+pub(crate) fn verify_and_hash_download_file(
+    path: &Path,
+) -> Result<(u64, String), DownloadVerifyError> {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Read as _;
+
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|err| {
+                if err.raw_os_error() == Some(libc::ELOOP) {
+                    DownloadVerifyError::UnsafeFile
+                } else {
+                    DownloadVerifyError::Io
+                }
+            })?
+    };
+    #[cfg(not(unix))]
+    let mut file = {
+        let link_meta = std::fs::symlink_metadata(path).map_err(|_| DownloadVerifyError::Io)?;
+        if !link_meta.is_file() {
+            return Err(DownloadVerifyError::UnsafeFile);
+        }
+        std::fs::File::open(path).map_err(|_| DownloadVerifyError::Io)?
+    };
+
+    let meta = file.metadata().map_err(|_| DownloadVerifyError::Io)?;
+    if !meta.is_file() {
+        return Err(DownloadVerifyError::UnsafeFile);
+    }
+    if meta.len() > MAX_DOWNLOAD_BYTES {
+        return Err(DownloadVerifyError::TooLarge);
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|_| DownloadVerifyError::Io)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_DOWNLOAD_BYTES {
+            return Err(DownloadVerifyError::TooLarge);
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok((total, hex))
+}
+
+/// Computes the lowercase hex SHA-256 digest of a regular, symlink-free file up to
+/// [`MAX_DOWNLOAD_BYTES`].
+pub(crate) fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
+    verify_and_hash_download_file(path)
+        .map(|(_, sha)| sha)
+        .map_err(|err| {
+            let kind = match err {
+                DownloadVerifyError::TooLarge => std::io::ErrorKind::InvalidData,
+                DownloadVerifyError::UnsafeFile => std::io::ErrorKind::InvalidInput,
+                DownloadVerifyError::Io => std::io::ErrorKind::Other,
+            };
+            std::io::Error::new(kind, "download file verification failed")
+        })
+}
+
+/// Case-insensitive download filename matcher: `*`/`?` patterns match as a linear-time full glob;
+/// plain strings match as a substring for compatibility with `waitFor({ download: { filename } })`.
+pub(crate) fn matches_download_filename(filename: &str, pattern: &str) -> bool {
+    let text: Vec<char> = filename.to_lowercase().chars().collect();
+    let pat: Vec<char> = pattern.to_lowercase().chars().collect();
+    if !pat.iter().any(|c| matches!(c, '*' | '?')) {
+        return filename.to_lowercase().contains(&pattern.to_lowercase());
+    }
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None, 0usize);
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == text[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < pat.len() && pat[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == '*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
 /// The system's temporary folder. The browser takes an ordinary path, not a Windows verbatim one.
 pub(super) fn temp_dir() -> std::io::Result<PathBuf> {
     let temp = std::fs::canonicalize(std::env::temp_dir())?;
@@ -127,6 +245,7 @@ struct Download {
     state: DownloadState,
     bytes: u64,
     path: Option<PathBuf>,
+    sha256: Option<String>,
     /// The folder that holds only this file.
     folder: Option<PathBuf>,
     started: Instant,
@@ -196,10 +315,8 @@ impl Download {
     /// Whether the filters of a wait pick this download. They see what a reply shows, so a miss never
     /// tells anything about a hidden value.
     fn is_wanted(&self, filename: Option<&str>, url: Option<&str>, mask: &ReplyMask) -> bool {
-        filename.is_none_or(|wanted| {
-            let shown = self.shown_name(mask).to_lowercase();
-            shown.contains(&wanted.to_lowercase())
-        }) && url.is_none_or(|wanted| mask.text(&self.url).contains(wanted))
+        filename.is_none_or(|wanted| matches_download_filename(&self.shown_name(mask), wanted))
+            && url.is_none_or(|wanted| mask.text(&self.url).contains(wanted))
     }
 }
 
@@ -323,6 +440,7 @@ pub(crate) fn on_begin(browser: &Arc<Browser>, params: &Value) {
                     state: refused.unwrap_or(DownloadState::Running),
                     bytes: 0,
                     path: None,
+                    sha256: None,
                     folder: None,
                     started: Instant::now(),
                     answered: false,
@@ -412,7 +530,7 @@ fn store(
     tab: &TabFolder,
     id: &str,
     filename: &str,
-) -> Result<(PathBuf, PathBuf, u64), DownloadState> {
+) -> Result<(PathBuf, PathBuf, u64, String), DownloadState> {
     let lost = |_| DownloadState::Interrupted;
     let meta = std::fs::symlink_metadata(from).map_err(lost)?;
     if !meta.is_file() {
@@ -421,11 +539,12 @@ fn store(
     if meta.len() > MAX_DOWNLOAD_BYTES {
         return Err(DownloadState::TooLarge);
     }
+    let sha256 = compute_file_sha256(from).map_err(lost)?;
     // A folder that stays empty goes with the tab.
     tab.take(from, id, filename).map_err(lost)?;
     let folder = tab.path().join(id);
     let path = folder.join(filename);
-    Ok((folder, path, meta.len()))
+    Ok((folder, path, meta.len(), sha256))
 }
 
 async fn keep(
@@ -466,10 +585,11 @@ async fn keep(
     browser.with_tab(&tab_id, |t| {
         if let Some(download) = t.downloads.get_mut(&id) {
             match stored {
-                Ok((folder, path, bytes)) => {
+                Ok((folder, path, bytes, sha256)) => {
                     download.state = DownloadState::Completed;
                     download.folder = Some(folder);
                     download.path = Some(path);
+                    download.sha256 = Some(sha256);
                     download.bytes = bytes;
                 }
                 Err(state) => download.state = state,
@@ -546,6 +666,7 @@ pub(crate) fn observe_external(
             state,
             bytes,
             path,
+            sha256: None,
             folder: None,
             started: Instant::now(),
             answered: false,
@@ -678,19 +799,63 @@ async fn answer(handle: &TabHandle, download: Download, mask: &ReplyMask) -> Opt
     } else if shown_name != download.filename {
         path = None;
     }
-    let path = path.map(|p| p.to_string_lossy().into_owned());
+    let mut blocked_reason = match download.state {
+        DownloadState::BlockedExecutable => Some("blocked_executable"),
+        DownloadState::TooLarge => Some("too_large"),
+        _ => None,
+    };
+    let mut state_wire = download.state.wire();
+    let mut bytes = download.bytes;
+    let (path, sha256) = if blocked_reason.is_some() || download.state != DownloadState::Completed {
+        (String::new(), String::new())
+    } else if let Some(sha) = download.sha256 {
+        (
+            path.map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            sha,
+        )
+    } else if let Some(p) = path.clone() {
+        let p_for_hash = p.clone();
+        match tokio::task::spawn_blocking(move || verify_and_hash_download_file(&p_for_hash)).await
+        {
+            Ok(Ok((disk_bytes, sha))) => {
+                bytes = bytes.max(disk_bytes);
+                (p.to_string_lossy().into_owned(), sha)
+            }
+            Ok(Err(DownloadVerifyError::TooLarge)) => {
+                blocked_reason = Some("too_large");
+                state_wire = DownloadState::TooLarge.wire();
+                (String::new(), String::new())
+            }
+            _ => {
+                blocked_reason = Some("verification_failed");
+                state_wire = DownloadState::Interrupted.wire();
+                (String::new(), String::new())
+            }
+        }
+    } else {
+        blocked_reason = Some("verification_failed");
+        state_wire = DownloadState::Interrupted.wire();
+        (String::new(), String::new())
+    };
+    let mut dl = json!({
+        "filename": shown_name,
+        "suggestedFilename": shown_name,
+        "path": path,
+        "bytes": bytes,
+        "mimeType": mask.text(&download.mime),
+        "sha256": sha256,
+        "state": state_wire,
+        "url": mask.text(&download.url),
+    });
+    if let Some(reason) = blocked_reason {
+        dl["blockedReason"] = json!(reason);
+    }
     Some(ok_value(
         json!({
             "status": "met",
             "met": true,
-            "download": {
-                "filename": shown_name,
-                "path": path.unwrap_or_default(),
-                "bytes": download.bytes,
-                "mimeType": mask.text(&download.mime),
-                "state": download.state.wire(),
-                "url": mask.text(&download.url),
-            },
+            "download": dl,
         }),
         false,
     ))

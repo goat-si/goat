@@ -39,6 +39,7 @@ use {
 mod helpers;
 mod open;
 mod state;
+mod state_handoff;
 mod tab_port;
 
 use state::RouteState;
@@ -87,6 +88,38 @@ pub trait ExternalTabEngine: Send + Sync {
     fn tab_profile(&self, _tab_id: &str) -> Option<String> {
         None
     }
+    /// Trusted host-owned registry of browser state handoff consents, when supported.
+    fn state_consents(
+        &self,
+    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
+        None
+    }
+    /// AEAD sealing key for browser state handoff, when supported.
+    fn state_seal_key(&self) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+        None
+    }
+    /// Consent-gated AEAD state export on a tab owned by this external engine.
+    async fn export_browser_state(
+        &self,
+        _thread_key: &ScreenRelayThreadKey,
+        _tab_ref: ScreenTabRef,
+        _consent_id: &str,
+        _deadline: Instant,
+    ) -> TabSend {
+        TabSend::Unavailable
+    }
+    /// Consent-gated AEAD state import on a tab owned by this external engine.
+    async fn import_browser_state(
+        &self,
+        _thread_key: &ScreenRelayThreadKey,
+        _tab_ref: ScreenTabRef,
+        _consent_id: &str,
+        _sealed_state: goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
+        _navigate_url: Option<&str>,
+        _deadline: Instant,
+    ) -> TabSend {
+        TabSend::Unavailable
+    }
 }
 
 /// Routes agent tabs across Aside, Chrome, Ego and GOAT browser (PRD part3/engines.md & part6).
@@ -101,6 +134,8 @@ pub struct RoutingTabPort {
     policy_source: OnceLock<Arc<dyn BrowserPolicySource>>,
     sent_policy: tokio::sync::Mutex<Option<ScreenBrowserPolicy>>,
     chrome_authorizer: Mutex<Option<Arc<dyn ChromeExecutionAuthorizer>>>,
+    state_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry,
+    sealed_handles: crate::screen::state_handoff::SealedStateHandleStore,
 }
 
 impl std::fmt::Debug for RoutingTabPort {
@@ -132,6 +167,8 @@ impl RoutingTabPort {
             policy_source: OnceLock::new(),
             sent_policy: tokio::sync::Mutex::new(None),
             chrome_authorizer: Mutex::new(None),
+            state_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry::new(),
+            sealed_handles: crate::screen::state_handoff::SealedStateHandleStore::default(),
         }
     }
 

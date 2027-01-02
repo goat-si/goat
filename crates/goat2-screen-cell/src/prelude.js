@@ -574,6 +574,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
       throw new ScreenError('invalid_argument', 'waitForFunction takes an expression string (not a function); nothing was sent.', true);
     return call('tab_wait_for_function', { expression, ...(typeof options === 'number' ? { timeoutMs: options } : __only('waitForFunction options', options, ['timeoutMs', 'pollingMs'])) });
   }),
+  waitForDownload: (options) => __waitForDownload(tab, call, options),
   domSettle: (options = {}) => __tabOnly(tab, 'domSettle is', () => call('tab_dom_settle', __only('domSettle options', options, ['quietMs', 'noisyCeilingMs', 'timeoutMs']))),
   pdf: (options = {}) => __tabOnly(tab, 'PDF printing is', () => call('tab_pdf', __only('pdf options', options, ['landscape', 'printBackground', 'scale', 'paper', 'pageRanges']))),
   exportHar: (options = {}) => __tabOnly(tab, 'HAR export is', () => call('tab_export_har', __only('exportHar options', options, ['url', 'limit']))),
@@ -589,10 +590,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
       throw new ScreenError('invalid_argument', 'unroute takes the pattern of a route, or nothing to remove every route; nothing was sent.', true);
     return call('tab_unroute', pattern === undefined ? {} : { pattern });
   },
-  readSiteNote: (origin) => {
-    if (!tab) throw new ScreenError('unsupported', 'Site notes are only available on tabs.', true);
-    return call('read_site_note', __siteNoteOrigin(origin));
-  },
+  readSiteNote: (origin) => __tabOnly(tab, 'Site notes are', () => call('read_site_note', __siteNoteOrigin(origin))),
   writeSiteNote: (text, origin) => {
     if (!tab) throw new ScreenError('unsupported', 'Site notes are only available on tabs.', true);
     if (typeof text !== 'string')

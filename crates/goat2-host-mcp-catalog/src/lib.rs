@@ -211,15 +211,15 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
 /// (`<= 2,400 B`), preventing Antigravity's 8 KiB outbound tool-result truncation while retaining
 /// every interface, `RefusedResult`, and method signature. Detailed prose is split by `topic`
 /// (`"tab"`, `"app"`, `"phone"`, `"errors"`, `"all"`).
-pub const SCREEN_TARGET_API_CORE: &str = r#"// screen-target/36. Await calls (max 4 open); return JSON
+pub const SCREEN_TARGET_API_CORE: &str = r#"// screen-target/36. Await(<=4); return JSON
 type ElementHandle={elementHandle:string};
 type Target=ElementHandle|number|string|{window:[number,number]}|[number,number]|{role?:string;name:string}|{id:string};
 type Done={ok:true;verdict:"confirmed"|"unverifiable"|"suspected_noop";note?;warnings?};
 type RefusedResult={ok:false;verdict:"refused";recoverable:true;effectStarted:boolean;nothingSent:boolean;code:string;refusalCode:string;recoveryAction:"retry"|"use_different_tool";reason:string;nextStep:string;nextCall?;playbook?;retryAfterMs?;warnings?;result?};
-type Shot={imageRef:string;pixelWidth:number;pixelHeight:number};
-// Tier 2/unknown: RefusedResult ({throwOnRefusal:true} throws);Tier 1:ScreenError
+type Shot={imageRef:string;pixelWidth;pixelHeight};
+// Tier 2:RefusedResult({throwOnRefusal:true});Tier 1:ScreenError
 interface TargetBase{kind:"app"|"tab";identity;capabilities;note?;observe(o?);screenshot(o?):Promise<Shot>;click(t,o?);hover(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c);fillSecret(t,r);fillLogin(r,t?,p?)}
-interface Tab extends TargetBase{status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);paste(s,t?,o?);read():Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
+interface Tab extends TargetBase{status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);paste(s,t?,o?);read():Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);waitForDownload(o?);pdf(o?);route(p,s);unroute(p?)}
 interface App extends TargetBase{menu(path:string[],o?);batch(s,o?);launch();bringToFront();endForeground();selectText(t,s,o?);selectOption(t,s,o?);findText(s,o?);windowId?;launched}
 interface Phone{kind:"phone";deviceId?;describe();observe(o?);tap(t,o?);type(t,text);swipe(a,b,o?);scrollUntilVisible(o);pinch(c,s,o?);rotate(c,a,o?);press(b);pressKey(k);listApps(o?);openApp(a);openUrl(u,o?);clipboard(o);syslog(o);record(o);dnd(o?);voiceover(o?);files(o);assert(c);batch(s,o?);fillSecret(h,m?,t?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop(o?)}
 declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover():Promise<{}>;contactSheet(s);state:object;values:object;debug:boolean;cursor:{state();setEnabled(b)}};
@@ -227,7 +227,7 @@ declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launc
 // Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"phone"|"errors"|"all"}"#;
 
 /// Detailed browser / `Tab` topic notes for `goat_describe { path: "screen.run", topic: "tab" }`.
-pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract screen-target/36): browser tabs via screen.tab() / screen.openTab(), the first choice for web pages; screen.app() also operates a browser window, without an extension. Reuse a matching tab (screen.discover() / screen.listTabs()) before opening one.
+pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract screen-target/36): browser tabs via screen.tab()/openTab() (first choice for web; screen.app() operates browser windows without extension). Reuse matching tab (discover()/listTabs()) first.
 // screen.tab({ tabId } | { url } | { mentionId } | { identity } | listTabs() entry); _blank / window.open popups list as :popup:<n>.
 // openTab({ url, engine?: "builtin"|"chrome"|"aside", profile?, profileId? | incognito? }): http(s) only (local via http://127.0.0.1); failed connect throws & closes. engine "chrome"|"aside" uses the GOAT extension (never builtin; "aside" falls back to CLI if enabled).
 // User tabs: listTabs() marks owner "unclaimed" (id, site, title); screen.claimTab({ engine: "builtin" | "chrome" | "aside", tabId, profile?, expectedOrigin?, expectedUrl? }) binds/borrows until turn end. Chrome listTabs({ engine: "chrome", profile? }): non-incognito, no untrusted titles. Refusals: unclaimed_tab, user_in_control, restricted_url, user_owned_tab, stale_tab_mention, extension_not_connected, profile_selection_required, version_mismatch, tab_discarded, file_access_not_enabled, unsupported_oopif_upload.
@@ -248,7 +248,7 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // Tab.fillSecret(target | { selector }, secretRef): observed elements/names first, else CSS. Tab.logs({ since }): inclusive ISO 8601. Tab.close(): agent-opened tabs.
 // Tab.emulate({ viewport?: { width, height (100..4096), deviceScaleFactor? (0.5..4), isMobile?, hasTouch? }, colorScheme?, reducedMotion?, javaScriptEnabled?, offline?, latencyMs? (0..10000) } | { reset: true }): per-cell; emulate, act & screenshot in one cell.
 // Tab.network({ url?, method?, status?, resourceType?, failedOnly?, limit? (1..200) }) -> { entries, cursor }; waitForResponse({ after, url?, method?, status?, timeoutMs? }) -> { met, response?, cursor }; Tab.wsFrames({ url?, direction?, limit? }); Tab.analyze(). Refused (redaction_refused) after secret fill.
-// waitForFunction(expr) read-only; annotatedScreenshot() marks [n]; pdf() -> { path } (refused on secret/cross-site frame); exportHar() redacted; route(pattern, spec) / unroute() per-cell, never sign-in/payment hosts. More: browser skill references/sites.md."#;
+// waitForFunction(expr) read-only; waitForDownload({ timeoutMs?, filenameGlob? }) -> { path, suggestedFilename, bytes, mimeType, sha256, blockedReason? } (no executables, <=100 MiB); annotatedScreenshot() marks [n]; pdf() -> { path } (refused on secret/cross-site frame); exportHar() redacted; route(pattern, spec)/unroute() per-cell, never sign-in/payment hosts. More: browser skill references/sites.md."#;
 
 /// Detailed desktop / `App` topic notes for `goat_describe { path: "screen.run", topic: "app" }`.
 pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps, installed web apps & browser windows via screen.app(); for web pages try screen.tab() first.

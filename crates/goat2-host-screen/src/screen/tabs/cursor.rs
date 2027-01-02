@@ -15,6 +15,7 @@ pub(super) fn tab_call_action(method: TabMethod) -> Option<AgentCursorAction> {
         | TabMethod::Analyze
         | TabMethod::WaitFor
         | TabMethod::WaitForFunction
+        | TabMethod::WaitForDownload
         | TabMethod::DomSettle
         | TabMethod::VerifyState
         | TabMethod::Status

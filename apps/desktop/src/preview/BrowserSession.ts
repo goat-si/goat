@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir as fsMkdir, readFile as fsReadFile, rename as fsRename, rm as fsRm, writeFile as fsWriteFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AsyncLock } from "./asyncLock.ts";
+import { createSessionStateMethods, type BrowserSessionStorageAdapter, type BrowserStateConsentScope, type BrowserStateImportReceipt, type BrowserStatePayload } from "./StateHandoff.ts";
 import type { GuestCookieDetailInput } from "./guestCookiePolicy.ts";
 import { GOAT2_BROWSER_PARTITION } from "./previewContracts.ts";
 
@@ -12,20 +13,9 @@ export const GOAT2_BROWSER_PROFILE_PARTITION_PREFIX = "persist:goat2-browser-pro
 export const GOAT2_BROWSER_EPHEMERAL_PARTITION_PREFIX = "goat2-browser-ephemeral-";
 export const CERTIFICATE_APPROVALS_FILE = "goat-certificate-approvals.json";
 
-export type ClearableStorageType =
-  | "cookies"
-  | "localstorage"
-  | "indexdb"
-  | "serviceworkers"
-  | "cachestorage";
+export type ClearableStorageType = "cookies" | "localstorage" | "indexdb" | "serviceworkers" | "cachestorage";
 
-export const CLEARABLE_STORAGE_TYPES: ReadonlyArray<ClearableStorageType> = [
-  "cookies",
-  "localstorage",
-  "indexdb",
-  "serviceworkers",
-  "cachestorage",
-];
+export const CLEARABLE_STORAGE_TYPES: ReadonlyArray<ClearableStorageType> = ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage"];
 
 export const OVERRIDABLE_CERTIFICATE_ERRORS: ReadonlyMap<string, string> = new Map([
   ["net::ERR_CERT_AUTHORITY_INVALID", DESKTOP_TEXT_EN.certAuthority],
@@ -48,17 +38,9 @@ export interface BrowserSessionScopeInput {
 }
 
 export interface BrowserSessionCookiesLike {
-  set?(details: {
-    readonly url: string;
-    readonly name?: string;
-    readonly value?: string;
-    readonly domain?: string;
-    readonly path?: string;
-    readonly secure?: boolean;
-    readonly httpOnly?: boolean;
-    readonly expirationDate?: number;
-    readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict";
-  }): Promise<void>;
+  get?(filter: { readonly url?: string; readonly name?: string; readonly domain?: string; readonly path?: string; readonly secure?: boolean; readonly session?: boolean }): Promise<ReadonlyArray<{ readonly name: string; readonly value: string; readonly domain?: string; readonly path?: string; readonly secure?: boolean; readonly httpOnly?: boolean; readonly expirationDate?: number; readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict" }>>;
+  set?(details: { readonly url: string; readonly name?: string; readonly value?: string; readonly domain?: string; readonly path?: string; readonly secure?: boolean; readonly httpOnly?: boolean; readonly expirationDate?: number; readonly sameSite?: "unspecified" | "no_restriction" | "lax" | "strict" }): Promise<void>;
+  remove?(url: string, name: string): Promise<void>;
   flushStore?(): Promise<void>;
 }
 
@@ -155,6 +137,8 @@ export interface BrowserSessionManager<TSession extends BrowserSessionLike = Bro
   readonly clearCookies: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly setCookies: (partition: string, cookies: ReadonlyArray<GuestCookieDetailInput>) => Promise<void>;
   readonly flushCookies: (partition: string) => Promise<void>;
+  readonly exportState: (partition: string, consent: BrowserStateConsentScope, storageAdapter?: BrowserSessionStorageAdapter) => Promise<BrowserStatePayload>;
+  readonly importState: (partition: string, consent: BrowserStateConsentScope, payload: BrowserStatePayload, storageAdapter?: BrowserSessionStorageAdapter, beforeStorageNavigate?: () => Promise<string | undefined>) => Promise<BrowserStateImportReceipt>;
   readonly cookiesCleared: (session: TSession) => Promise<void>;
   readonly clearCache: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly listCertificateApprovals: () => Promise<ReadonlyArray<TrustedCertificateRecord>>;
@@ -817,9 +801,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
   };
 
   const flushCookies = async (partition: string): Promise<void> => {
-    const entry = sessions.get(partition);
-    if (!entry || typeof entry.session.cookies?.flushStore !== "function") return;
-    await entry.session.cookies.flushStore();
+    await sessions.get(partition)?.session.cookies?.flushStore?.();
   };
 
   return {
@@ -842,6 +824,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     clearCookies,
     setCookies,
     flushCookies,
+    ...createSessionStateMethods(sessions, isBrowserPartition, deps.now),
     cookiesCleared,
     clearCache,
     listCertificateApprovals,

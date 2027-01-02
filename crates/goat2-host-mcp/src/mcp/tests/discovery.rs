@@ -456,6 +456,7 @@ async fn goat_screen_run_metadata_and_screen_target_api_parity() {
         "wsFrames",
         "analyze",
         "waitForFunction",
+        "waitForDownload",
         "pdf",
         "exportHar",
         "route",

@@ -202,9 +202,9 @@ interface ActiveGuardWindow {
 
 interface TrackedDownload {
   readonly tabId: number;
-  readonly filename: string;
-  readonly mime: string | undefined;
-  readonly totalBytes: number | undefined;
+  filename: string;
+  mime: string | undefined;
+  totalBytes: number | undefined;
 }
 
 export class DownloadGuardManager {
@@ -453,15 +453,25 @@ export class DownloadGuardManager {
     const tracked = this.trackedDownloads.get(delta.id);
     if (!tracked) return;
 
+    if (delta.filename?.current !== undefined) {
+      tracked.filename = delta.filename.current;
+    }
+    if (delta.mime?.current !== undefined) {
+      tracked.mime = delta.mime.current;
+    }
+    if (delta.totalBytes?.current !== undefined && delta.totalBytes.current >= 0) {
+      tracked.totalBytes = delta.totalBytes.current;
+    }
+
     const currentState = delta.state?.current;
     if (currentState !== "complete" && currentState !== "interrupted") {
       return;
     }
 
     this.trackedDownloads.delete(delta.id);
-    const filename = delta.filename?.current ?? tracked.filename;
-    const mime = delta.mime?.current ?? tracked.mime;
-    const totalBytes = delta.totalBytes?.current ?? tracked.totalBytes;
+    const filename = tracked.filename;
+    const mime = tracked.mime;
+    const totalBytes = tracked.totalBytes;
 
     this.emitDownloadEvent({
       v: PROTOCOL_VERSION,

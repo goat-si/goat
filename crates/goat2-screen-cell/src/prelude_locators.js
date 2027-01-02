@@ -470,3 +470,11 @@ const __CHAIN_TARGETS = Object.assign(Object.create(null), {
   setValue: (loc, [, value, options]) => loc.fill(value, options),
   select: (loc, [, value]) => loc.select(value),
 });
+// Waits for the next non-executable download started by this tab and returns a sanitized receipt.
+const __waitForDownload = (tab, call, options = {}) => {
+  if (!tab) throw new ScreenError('unsupported', 'waitForDownload is only available on tabs.', true);
+  const opts = typeof options === 'number'
+    ? { timeoutMs: options }
+    : __only('waitForDownload options', options, ['timeoutMs', 'filenameGlob', 'filename', 'urlIncludes', 'url']);
+  return call('tab_wait_for_download', opts);
+};

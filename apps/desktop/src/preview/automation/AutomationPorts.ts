@@ -11,6 +11,7 @@ import { createAutomationActions } from "./AutomationActions.ts";
 import { createAgentScopeKeeper, type AgentScopeFields } from "./AutomationAgentScope.ts";
 import { createInspectActions } from "./AutomationInspectActions.ts";
 import { agentProfileRefusal, createLeapfrogActions, rendererProfileId } from "./AutomationLeapfrogActions.ts";
+import { preflightNavigateTarget, runGuardedNavigation } from "./AutomationStateHandoff.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, endLeaseFocusEmulation, focusEmulationClaim, endKeptFocusEmulationOf, keepFocusEmulationOnlyFor } from "./AutomationFocusEmulation.ts";
 import { maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, receiptBehindDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
@@ -484,28 +485,14 @@ export function createAutomationPorts(deps: {
       async navigate(requestId, ref, url, options) {
         const checked = live(ref);
         if ("kind" in checked) return checked;
-        const checkedUrl = checkAgentUrlSync(url, deps.egress);
+        const checkedUrl = await preflightNavigateTarget(url, deps.egress, needsDnsCheck);
         if ("kind" in checkedUrl) return checkedUrl;
-        if (needsDnsCheck) { const dnsBad = await checkAgentUrlDns(checkedUrl.normalized, deps.egress); if (dnsBad) return dnsBad; }
         const deadlineAt = options?.deadlineAt;
         return effect(
           requestId,
           `navigate|${ref.tabId}|${url}`,
           ref,
-          async () => {
-            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
-            // A cancel or the deadline can land while the document is read: check again before the tab moves.
-            if (relayDeadlinePassed(requestId, deadlineAt) || !held(ref)()) throw new DispatchExpiredError();
-            const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
-            checked.tab.authorizedLoopbackOrigin = loopbackOrigin;
-            checked.tab.inFlightAgentNavOrigin = loopbackOrigin;
-            try {
-              await deps.tabs.navigate(ref.tabId, url, deadlineAt, held(ref));
-            } finally {
-              if (checked.tab.inFlightAgentNavOrigin === loopbackOrigin) checked.tab.inFlightAgentNavOrigin = null;
-              if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
-            }
-          },
+          () => runGuardedNavigation({ tabs: deps.tabs, fence, readDoc, held: held(ref) }, ref, checked.tab, url, checkedUrl.normalized, requestId, deadlineAt),
           deadlineAt,
         );
       },
@@ -812,7 +799,7 @@ export function createAutomationPorts(deps: {
           return agentTabs.get(id)?.logs?.entries.filter((e) => e.kind === "console.error" || e.kind === "exception").length ?? 0;
         },
       }),
-      ...createLeapfrogActions({ threadKey, tabs: deps.tabs, sessions, fence, effect, live, agentTabs, routes: emulation.routes, now, startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); } }),
+      ...createLeapfrogActions({ threadKey, tabs: deps.tabs, sessions, fence, effect, live, agentTabs, routes: emulation.routes, now, navigateGuard: { preflight: (url) => preflightNavigateTarget(url, deps.egress, needsDnsCheck), run: (ref, tab, url, norm, reqId, dl) => runGuardedNavigation({ tabs: deps.tabs, fence, readDoc, held: held(ref) }, ref, tab, url, norm, reqId, dl) }, startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); } }),
       ...personTabs.actions(threadKey, () => disposed || destroyed, createAutomationPopupActions({
         threadKey, isDisposed: () => disposed || destroyed, agentTabs, sessions, refOf,
         ...(deps.tabs.listPopups ? { listPopups: deps.tabs.listPopups } : {}),

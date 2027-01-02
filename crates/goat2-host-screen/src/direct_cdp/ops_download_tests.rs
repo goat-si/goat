@@ -41,7 +41,8 @@ fn storing_moves_one_regular_file_into_its_own_folder() {
     let (context, tab) = (incoming().unwrap(), TabFolder::create().unwrap());
     let from = context.path().join("id-1");
     std::fs::write(&from, b"a,b").unwrap();
-    let (folder, path, bytes) = store(&from, &tab, "id-1", "report.csv").unwrap();
+    let (folder, path, bytes, sha256) = store(&from, &tab, "id-1", "report.csv").unwrap();
+    assert_eq!(sha256.len(), 64);
     assert_eq!((bytes, folder.parent()), (3, Some(tab.path())));
     assert_eq!(std::fs::read(&path).unwrap(), b"a,b");
     assert!(!from.exists());
@@ -302,4 +303,32 @@ async fn a_wait_answers_the_download_the_last_click_started() {
     ok_parts(send(&port, json!({"op": "close", "tabRef": tab})).await);
     assert!(!path.exists(), "the file goes with its tab");
     port.shutdown().await;
+}
+
+#[test]
+fn download_filename_glob_and_sha256_enforce_matching_and_file_safety() {
+    use sha2::{Digest as _, Sha256};
+
+    assert!(matches_download_filename("Q4-Report.csv", "*.csv"));
+    assert!(matches_download_filename("Q4-Report.csv", "q4-*.CSV"));
+    assert!(!matches_download_filename("Q4-Report.csv.exe", "*.csv"));
+    assert!(matches_download_filename("data-7.json", "data-?.json"));
+    assert!(!matches_download_filename("data-77.json", "data-?.json"));
+    assert!(matches_download_filename("monthly-report.csv", ".csv"));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("safe.txt");
+    std::fs::write(&file, b"hello download").expect("write");
+    let expected = format!("{:x}", Sha256::digest(b"hello download"));
+    assert_eq!(compute_file_sha256(&file).unwrap(), expected);
+
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("sym.txt");
+        std::os::unix::fs::symlink(&file, &link).expect("symlink");
+        assert!(
+            compute_file_sha256(&link).is_err(),
+            "symlinks must be refused fail-closed"
+        );
+    }
 }
