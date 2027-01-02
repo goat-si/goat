@@ -255,7 +255,8 @@ export function createMainQuit(ctx: MainQuitContext): {
     showWindows();
     showWindows = () => {};
     // An update that had its answers quits this way too.
-    for (const going of ["quit", "update"] as const) staysInPopups(going);
+    staysInPopups("quit");
+    staysInPopups("update");
   };
   const inst = ctx.isInstalled, sup = ctx.supervisor;
   const cleanupCrashpad = () => cleanupCrashpadOf(ctx, platform);

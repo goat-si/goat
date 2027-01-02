@@ -11,9 +11,8 @@ const FORM = `<!doctype html><title>Form</title><textarea></textarea><script>
 </script>`;
 const TEXT = 'document.querySelector("textarea").value';
 
-test.skip(process.env.GOAT2_E2E_WINDOW !== "electron", "only the desktop app has popups of websites");
-
-test("a website popup with unsaved input is asked about before GOAT stops anything, and Cancel leaves everything as it was", async ({ page, rig }) => {
+// Only the desktop app has popups of websites.
+if (process.env.GOAT2_E2E_WINDOW === "electron") test("a website popup with unsaved input is asked about before GOAT stops anything, and Cancel leaves everything as it was", async ({ page, rig }) => {
   const site = createServer((_, answer) => { answer.setHeader("content-type", "text/html").end(FORM); });
   await new Promise<void>((done) => { site.listen(0, "127.0.0.1", done); });
   const url = "http://127.0.0.1:" + (site.address() as AddressInfo).port + "/", notes = join(rig.dir, "asked");
