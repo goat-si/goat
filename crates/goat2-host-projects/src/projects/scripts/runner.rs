@@ -125,7 +125,7 @@ pub async fn run_shell_script(
 /// with identical environment scrubbing, scratch-dir provisioning, and project secret injection.
 #[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)] // reason: shell, command, project paths and secrets are separate inputs
-async fn prepare_shell_command(
+fn prepare_shell_command(
     shell: &Path,
     command: &str,
     project_root: &Path,
@@ -159,14 +159,12 @@ async fn prepare_shell_command(
     }
     let env_opts = crate::worktree::setup_script::SetupScriptEnvOptions {
         scratch_dir: scratch_dir.as_deref(),
-        home: home.as_deref(),
     };
-    let vars = crate::worktree::setup_script::setup_script_env_off_runtime(
+    let vars = crate::worktree::setup_script::setup_script_env_with_options(
         project_root,
         worktree,
         &env_opts,
-    )
-    .await?;
+    );
     for (k, v) in vars {
         cmd.env(k, v);
     }
@@ -217,8 +215,7 @@ pub async fn run_shell_script_with_env(
         cwd,
         data_dir,
         &secret_env,
-    )
-    .await?;
+    )?;
     let _live_secrets = secret_env.register_live();
     drop(secret_env);
     let (mut child, mut group_guard, mut reader) = if let Some(request) = request {
@@ -392,8 +389,7 @@ pub async fn run_shell_script_with_env(
         cwd,
         data_dir,
         &secret_env,
-    )
-    .await?;
+    )?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

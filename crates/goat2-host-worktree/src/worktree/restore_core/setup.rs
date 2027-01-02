@@ -42,7 +42,6 @@ pub async fn run_restore_setup(
     });
     let opts = SetupScriptEnvOptions {
         scratch_dir: scratch.as_deref(),
-        home: home.as_deref(),
     };
     run_setup_script_guarded_with_started(
         shell,
