@@ -104,9 +104,13 @@ it("takes the page and the keyboard away while an update holds GOAT, and shows t
   document.documentElement.setAttribute("inert", "");
   await Promise.resolve();
   expect(views.place.mock.calls.at(-1)?.[0]).toMatchObject({ free: false, keyboard: true });
+  hears({ page: PAGE.page, type: "picture", picture: "data:image/png;base64,AA" } as Event);
+  expect(slot.style.backgroundImage).toContain("data:image/png");
   document.documentElement.removeAttribute("inert");
   await Promise.resolve();
   expect(views.place.mock.calls.at(-1)?.[0]).toMatchObject({ free: true, keyboard: false });
+  vi.advanceTimersByTime(300);
+  expect(slot.style.backgroundImage).toBe("");
 });
 
 it("says whether GOAT is light or dark, also while something lies over it", () => {

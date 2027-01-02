@@ -238,8 +238,10 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
       focus.move();
       views.tabOn(page, event.backward);
     }
-    if (event.type === "picture" && !free) show(slot, event.picture);
+    if (event.type === "picture" && !isFree()) show(slot, event.picture);
   });
+  /** Once the page itself had time to appear over it. */
+  const dropPicture = () => setTimeout(() => { if (isFree()) slot.style.backgroundImage = ""; }, 250);
   // Chromium says "visible" only when it can guarantee that nothing lies over the slot, whatever drew it. Anything it
   // does not know counts as covered, and so does no answer.
   const seen = new IntersectionObserver((entries) => {
@@ -247,7 +249,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     free = last?.isVisible === true && last.intersectionRatio === 1;
     slot.dataset.free = String(free);
     place();
-    if (free) setTimeout(() => { if (free) slot.style.backgroundImage = ""; }, 250);
+    if (free) dropPicture();
   }, { threshold: [0, 1], trackVisibility: true, delay: 100 } as IntersectionObserverInit);
   // With a zoom the edges of the slot lie between two pixels. Chromium then sees it end outside the window, or a neighbour over it.
   const inside = document.createElement("div");
@@ -255,7 +257,11 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   slot.append(inside);
   const stopMoves = observeResize(slot, () => { if (free) place(); });
   // GOAT lays the page over its panel by this style, so it can move without a new size.
-  const moved = new MutationObserver(() => { if (free) place(); });
+  const moved = new MutationObserver(() => {
+    if (!free) return;
+    place();
+    dropPicture();
+  });
   const body = slot.closest(".goat-app-page");
   if (body) moved.observe(body, { attributeFilter: ["style"] });
   moved.observe(document.documentElement, { attributeFilter: ["inert"] });

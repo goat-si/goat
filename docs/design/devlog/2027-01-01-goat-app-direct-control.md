@@ -220,6 +220,7 @@ Ctrl/Cmd+L belong to the app.
 - A desktop that joins a host which runs already can disagree with it about the switch. Agents are then refused, or hear of a way into
   the page that does not work.
 - Whether pages of different apps share a process, so that the crash of one ends the other. Two apps with views were not open at once.
+- After an update that was cancelled, a person who was in an app has to press into it again before they can type there.
 - Touch and pen are untested. Main looks for the mouse and the keys of the person only.
 - With a web server for development (`GOAT2_WEB_URL`) the views do not load.
 - Whether a select box or a file field that an agent presses opens a menu of the system, which could take the keyboard.
