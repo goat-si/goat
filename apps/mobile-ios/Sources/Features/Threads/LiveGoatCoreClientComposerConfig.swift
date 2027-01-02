@@ -245,8 +245,20 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
         return nil
     }
 
+    static func parseOptionDescriptors(fromModel rawModel: [String: Any]) -> [ProviderOptionDescriptor] {
+        let caps = rawModel["capabilities"] as? [String: Any]
+        let rawList = (caps?["optionDescriptors"] as? [[String: Any]])
+            ?? (rawModel["optionDescriptors"] as? [[String: Any]])
+            ?? (rawModel["options"] as? [[String: Any]])
+        return parseOptionDescriptors(fromArray: rawList)
+    }
+
     static func parseOptionDescriptors(from capabilities: [String: Any]?) -> [ProviderOptionDescriptor] {
-        guard let rawList = capabilities?["optionDescriptors"] as? [[String: Any]] else { return [] }
+        parseOptionDescriptors(fromArray: capabilities?["optionDescriptors"] as? [[String: Any]])
+    }
+
+    private static func parseOptionDescriptors(fromArray rawList: [[String: Any]]?) -> [ProviderOptionDescriptor] {
+        guard let rawList else { return [] }
         return rawList.compactMap { entry -> ProviderOptionDescriptor? in
             guard let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                   let label = (entry["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,

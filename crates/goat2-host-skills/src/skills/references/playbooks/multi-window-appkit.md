@@ -9,7 +9,7 @@ Use this playbook for multi-window macOS AppKit applications such as KakaoTalk, 
 - For windowless running macOS apps (`TextEdit`, `Preview`, `Finder`), `await app.menu(["File", "New"])` (or `["File", "New Finder Window"]` in Finder) opens a document window cleanly.
 
 ## 2. Opening secondary windows & focus handoff
-- **KakaoTalk chat rows**: open a chat by double-clicking its list row by number or handle (`await app.click(row, { count: 2 })`). Enter is refused except as a confirmed send, and point clicks are refused in chat lists. Remember opening a chat marks messages read for the sender.
+- **KakaoTalk chat rows**: open a chat by double-clicking its list row by number or handle (`await app.click(row, { count: 2 })`). Never use Enter or a point click for that: Enter can send a message, and strict input guards refuse both (Enter except as a confirmed send). Remember opening a chat marks messages read for the sender.
 - After any action that opens a window (double-click, `app.menu(["Window", ...])`, or shortcut), inspect:
   1. The input result's `note` (`windows opened [...]`)
   2. The cell outcome's `windowsOpened`

@@ -1755,7 +1755,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
           'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action, waitForSettle; nothing was sent.',
           true,
         );
-      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action', 'waitForSettle'])]);
+      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked', 'holdMs'] : ['action', 'waitForSettle'])]);
+      __checkHold(tab, options);
       if (['send', 'verify', 'checked', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and checked must be booleans; nothing was sent.', true);
       if (options.button !== undefined && options.button !== 'left' && options.button !== 'right')
@@ -1770,6 +1771,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...aim(target),
           ...(options.count !== undefined ? { count: options.count } : {}),
           ...(tab && options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          ...(options.holdMs !== undefined ? { holdMs: options.holdMs } : {}),
           ...(tab && options.checked !== undefined ? { checked: options.checked } : {}),
           ...(!tab && options.send === true ? { send: true } : {}),
           ...(!tab && options.action !== undefined ? { action: options.action } : {}),
@@ -1835,10 +1837,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         throw new ScreenError('invalid_argument', 'Pass either delivery_mode or deliveryMode, not conflicting values; nothing was sent.', true);
       if (['send', 'destructive', 'verify', 'throwOnRefusal'].some((field) => actualOpts[field] !== undefined && typeof actualOpts[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, destructive, verify and throwOnRefusal must be booleans; nothing was sent.', true);
-      if (actualOpts.holdMs !== undefined && (!Number.isInteger(actualOpts.holdMs) || actualOpts.holdMs < 0 || actualOpts.holdMs > 30000))
-        throw new ScreenError('invalid_argument', 'holdMs must be an integer from 0 to 30000; nothing was sent.', true);
-      if (tab && actualOpts.holdMs !== undefined)
-        throw new ScreenError('unsupported', 'Held keys are unavailable for tabs; nothing was sent.', true, { nextStep: 'Use an app target for held keys.' });
+      __checkHold(tab, actualOpts);
       if (deliveryMode !== undefined && deliveryMode !== 'background' && deliveryMode !== 'foreground')
         throw new ScreenError('invalid_argument', 'delivery_mode is "background" or "foreground"; nothing was sent.', true);
       if (deliveryMode === 'foreground' && actualOpts.send === true)
@@ -1855,7 +1854,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         // Like send, destructive applies only to apps and only when the person asked.
         ...(!tab && actualOpts.destructive === true ? { destructive: true } : {}),
         ...(!tab && actualOpts && actualOpts.verify === true ? { verify: true } : {}),
-        ...(!tab && actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
+        ...(actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
         ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
@@ -2097,18 +2096,15 @@ const __target = (binding, note, owner, extraProps = {}) => {
     },
     // One screenshot call, whatever its options (no observation snapshot is taken for it);
     // element numbers retire so they wait for the next observe().
-    screenshot: async (arg = {}) => {
+    screenshot: __withShotTarget(locate, async (arg) => {
       const opts = __shotOptions(arg, 'screenshot options', [...__shotKeys, 'fullPage', 'path', 'includeImage']);
       const image = await call('screenshot', opts);
       seen.observation = undefined;
       observationScope = undefined;
-      if (opts.fullPage || opts.includeImage === false) {
-        retire();
-      } else if (image && typeof image === 'object') {
-        holdShot(image);
-      }
+      if (opts.fullPage || opts.includeImage === false) retire();
+      else if (image && typeof image === 'object') holdShot(image);
       return __shownShot(image);
-    },
+    }),
     batch: async (steps, opts = {}) => {
       if (!Array.isArray(steps) || steps.length < 1 || steps.length > 25)
         throw new ScreenError('invalid_argument', 'tab.batch(steps, opts?) requires an array of 1 to 25 steps; nothing was sent.', true);
@@ -2440,7 +2436,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     return out;
   };
-  Object.assign(locatorPage.own, { paste: surface.paste, select: surface.select });
+  Object.assign(locatorPage.own, { paste: surface.paste, select: surface.select, screenshot: surface.screenshot });
   // Each method's arguments are checked before normalizing could drop anything; a handle only fills a target slot.
   const targetSlots = { click: [0], hover: [0], type: [1], paste: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], selectOption: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
   for (const key of Object.keys(surface)) {

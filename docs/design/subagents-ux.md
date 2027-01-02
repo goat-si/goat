@@ -13,7 +13,7 @@
 > 7. Fleet view of subagents stays v1 `fleet/FleetSubagents.tsx`.
 
 
-Status: owner spec, 2026-11-30. Implementer: lane P3-A, after its 6 bug-fix slices, in small slices (light check + screenshot each).
+Status 2027-01-02: shipped with differences. The list, the agent view with its composer and Full View, the sidebar row and the provider-native bar exist (`apps/web/src/agents/`, `components/sidebar/SidebarOpenSubagent.tsx`, `components/chat/ProviderSubagentBar.tsx`). The right panel has one Agents surface with the selected agent, not one tab per agent (`rightPanel/V1ThreadRightPanel.tsx`), and GOAT 1's background work banner replaced `AgentRunningChip` instead of the composer strip of section 1. Section 0 describes the screens before this work. Owner spec of 2026-11-30, lane P3-A.
 Scope: the parent thread timeline, the right panel, the agent view, stop controls. Data model stays `apps/web/src/agents/model.ts` (`AgentEntry`).
 
 Source tags used below: **[ChatGPT]** = ChatGPT/Codex desktop 26.1120.50957 (`/Users/jun/Developer/codex/chatgpt-app-deobf/app/webview/assets/async/<file>:<line>`, beautified), **[AG]** = Antigravity (owner-observed live app + `codex/005_subagents-collab/05_ag_subagent.md`), **[G1]** = GOAT 1 @ `916b5ccc1b2`.
@@ -118,7 +118,7 @@ row of its transcript ("Working for …", "Thinking") follow that one status, so
   reports with `send_message` and goes idle. GOAT's ACP driver therefore watches each running Antigravity child whose
   session is known: every 5 s it checks the children quiet on the wire for 3 s and completes one when the latest step of
   its `transcript.jsonl` is a `PLANNER_RESPONSE` with `status: DONE` and no tool calls
-  (`crates/goat2-engine-acp/src/engine/shared_subagent_idle.rs`, `agents/antigravity_transcript.rs` `child_idle`). The
+  (`crates/goat2-engine-acp/src/engine/shared_subagent_idle.rs`, `subagents/idle.rs` `child_idle`). The
   child's `send_message` to its caller (the root session) is the result; else that last answer is. The parent's turn
   ending stays the fallback for a child whose session or record GOAT cannot read.
 - **No orphan live rows.** The native transcript (`apps/web/src/agents/AgentTranscript.tsx` `nativeLines`) writes

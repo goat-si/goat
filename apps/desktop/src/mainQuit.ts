@@ -8,7 +8,6 @@ import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import type { MacTccQuitClassification } from "./macTccQuitFilter.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
-import { finishWindows } from "./finishWindows.ts";
 
 const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 const CRASHPAD_PS_TIMEOUT_MS = 500;
@@ -180,6 +179,7 @@ export interface MainQuitContext {
   readonly dataDir?: string;
   /** The main window first. */
   readonly appWindows: () => readonly BrowserWindow[];
+  readonly putWindowsAway: typeof import("./finishWindows.ts").putWindowsAway;
   readonly powerGuard: DesktopPowerGuard;
   readonly backgroundThrottling: { releaseAll(): void };
   readonly updater: () => {
@@ -217,13 +217,18 @@ function cleanupCrashpadOf(ctx: MainQuitContext, platform: NodeJS.Platform): voi
 }
 
 function showBoxOf(ctx: MainQuitContext, opts: Electron.MessageBoxOptions) {
-  const [win] = ctx.appWindows();
+  // A question on a window that is out of sight would be out of sight too.
+  const win = ctx.appWindows().find((one) => one.isVisible());
   return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
 }
 
 export function createMainQuit(ctx: MainQuitContext): {
   finishWillQuit(event: Electron.Event): void;
   registerBeforeQuit(): void;
+  /** The windows had their time, and end with the app now. */
+  hasWaited(): boolean;
+  /** For a quit that was stopped after that. Otherwise every window would be put away for good. */
+  bringBack(): void;
 } {
   const platform = ctx.platform ?? process.platform;
   const onSig = ctx.onSignal ?? ((s: "SIGINT" | "SIGTERM" | "SIGHUP", fn: () => void) => { process.on(s, fn); });
@@ -231,6 +236,11 @@ export function createMainQuit(ctx: MainQuitContext): {
   let quitting = false, awaitingConfirm = false, gen = 0;
   let keepHost = false, skipInstall = false, fromSignal = false, fromTcc = false;
   let activeTrace: QuitTrace | null = null;
+  let showWindows = () => {};
+  const bringBack = () => {
+    showWindows();
+    showWindows = () => {};
+  };
   const inst = ctx.isInstalled, sup = ctx.supervisor;
   const cleanupCrashpad = () => cleanupCrashpadOf(ctx, platform);
   const ensureTrace = (trigger: QuitTraceTrigger): QuitTrace =>
@@ -241,6 +251,7 @@ export function createMainQuit(ctx: MainQuitContext): {
     quitting = awaitingConfirm = fromSignal = fromTcc = skipInstall = false;
     activeTrace = null;
     ctx.onQuittingChange?.(false);
+    bringBack();
   };
 
   async function confirmQuit(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
@@ -368,11 +379,12 @@ export function createMainQuit(ctx: MainQuitContext): {
           return;
         }
         // macOS starts GOAT again after a permission change and does not wait for it.
-        if (!fromTcc) await finishWindows(ctx.appWindows().map((win) => win.webContents));
+        if (!fromTcc) showWindows = await ctx.putWindowsAway(ctx.appWindows);
         if (myGen !== gen) return;
         if (answer === "keep" && !(await sup.detachAndRelease())) {
           if (myGen !== gen) return;
           ctx.log("quit: the host did not detach; nothing stopped");
+          bringBack();
           await showBoxOf(ctx, { type: "warning", message: desktopText("backgroundFailure"), detail: desktopText("backgroundFailureDetail"), buttons: [desktopText("ok")] });
           if (myGen !== gen) return;
           reset();
@@ -381,12 +393,12 @@ export function createMainQuit(ctx: MainQuitContext): {
         }
         if (myGen !== gen) return;
         await stopHostAndQuit(trace);
-      })();
+      })().catch((error: unknown) => { ctx.log("quit: failed, GOAT stays open: " + String(error)); reset(); });
     });
     const quitNow = () => { fromSignal = true; ctx.app.quit(); };
     for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) onSig(s, quitNow);
     if (platform === "win32") (ctx.app as MainQuitApp).on("session-end", quitNow);
   }
 
-  return { finishWillQuit, registerBeforeQuit };
+  return { finishWillQuit, registerBeforeQuit, hasWaited: () => hostStopped, bringBack };
 }

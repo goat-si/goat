@@ -22,11 +22,11 @@ in this guide, open a pull request, and we will take it from there.
 
 - Agents: follow the [pull request guide](.agents/skills/goat2/references/pull-requests.md).
   Upload UI evidence with `scripts/pr-evidence-upload.sh`; never commit PR-only screenshots.
-- **Both owner and contributor PRs run fast-only by default** in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml): `Repo Hygiene`, `Detect changed areas`, `PR Fast Gate`, path-filtered `Fast TypeScript checks` (`pnpm -r typecheck`, `pnpm check:ratchets`), and changed-crate-scoped `Fast Rust check` (`cargo fmt --check`, `cargo check --locked --all-targets` on affected crates + workspace reverse dependents via `scripts/ci-select-rust-crates.py`; falls back to `--workspace` when root `Cargo.toml`/`Cargo.lock`/`rust-toolchain.toml`/`.cargo/` changes).
+- **Both owner and contributor PRs run fast-only by default** in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml): `Repo Hygiene`, `Detect changed areas`, `Repo Ratchets & Bloat Gate`, `PR Fast Gate`, path-filtered `Fast TypeScript checks` (typecheck, oxlint and parity checks), and changed-crate-scoped `Fast Rust check` (`cargo fmt --check`, `cargo check --lib --bins` on affected crates + workspace reverse dependents via `scripts/ci-select-rust-crates.py`; falls back to `--workspace` when root `Cargo.toml`/`Cargo.lock`/`rust-toolchain.toml`/`.cargo/` changes). Changes to Windows or platform code, or to Rust manifests, also get a Windows cross-check. Most Rust tests do not run on a PR, so run the affected ones locally.
 - **Open WIP work as a Draft PR:** Draft PRs skip expensive TS/Rust compiles (running only `Repo Hygiene`, `Detect changed areas`, and `PR Fast Gate`) so iterative pushes stay fast and avoid wasting runner minutes. When you mark the PR **Ready for review**, scoped fast checks start automatically.
-- **Fork PR runners & warm cache:** contributor fork PRs run on GitHub-hosted `ubuntu-latest` (never on self-hosted `lidge` runners) and restore the warm `shared-key: fast-check` Rust dependency cache maintained from `goat2`, while scoping `cargo check` to only the affected crates instead of all 48 crates.
-- **Docs/Rust-free skipping & v1 packages:** docs/governance-only PRs skip both fast code checks; Rust-free web/mobile/desktop-src PRs skip `Fast Rust check`. [`.github/workflows/client-packages.yml`](./.github/workflows/client-packages.yml) runs on Ready PRs (and pushes) touching `packages/{contracts,shared,pen-protocol}/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, or root pnpm/TS manifests.
-- **Selective PR slices & batched squash integration:** maintainers can opt any Draft or Ready PR into a targeted slice via labels (`ci:run`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:full`). Approved PRs are squash-merged into `goat2` in batches (preserving contributor authorship / `Co-authored-by:`), and the full matrix (`Rust` lint + 6 test shards, `Cross-platform` Windows and macOS, `Web & Desktop`, `Web browser`, `Mobile`) runs via manual `workflow_dispatch` on the `goat2` batch tip (`scripts/ci-full.sh <sha>`).
+- **Fork PR runners & warm cache:** contributor fork PRs run on GitHub-hosted `ubuntu-latest` (never on self-hosted `lidge` runners) and restore the warm `shared-key: fast-check` Rust dependency cache maintained from `goat2`, while scoping `cargo check` to only the affected crates instead of the whole workspace.
+- **Docs/Rust-free skipping & v1 packages:** docs/governance-only PRs skip both fast code checks; Rust-free web/mobile/desktop-src PRs skip `Fast Rust check`. [`.github/workflows/client-packages.yml`](./.github/workflows/client-packages.yml) runs on Ready PRs (and pushes) touching `packages/{contracts,shared,pen-protocol}/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, `@goat2/client`, or root pnpm/TS manifests.
+- **Selective PR slices & batched squash integration:** maintainers can opt any Draft or Ready PR into a targeted slice via labels (`ci:run`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:macos`, `ci:mobile`, `ci:full`). A maintainer batches approved PRs into one train PR, whose `ci:train` label runs the tests of the changed areas, and squash-merges it into `goat2` (preserving contributor authorship / `Co-authored-by:`). Your own PR is then closed, not merged. The full matrix (`Rust`, `Cross-platform` Windows and macOS, `Web & Desktop`, `Web browser`) runs via manual `workflow_dispatch` on the `goat2` tip before a release (`scripts/ci-full.sh <sha>`). The steps are in [`docs/operations/landing-speed.md`](./docs/operations/landing-speed.md).
 - **Never** add macOS/Windows `pull_request` jobs or full-suite `push` triggers to CI workflows. PRs that reverse this policy will be closed.
 
 ## Pull request contract
@@ -36,7 +36,7 @@ Opening a PR for a bug you hit does not require prior permission. Opening an iss
 - Fill every section of [`.github/PULL_REQUEST_TEMPLATE.md`](./.github/PULL_REQUEST_TEMPLATE.md) (`Summary`, `Verification`, `Checklist`).
 - **Evidence, not assertions:** list the exact commands you ran and their results. Claims like `"tested"` or `"CI passes"` without commands and outcomes are not evidence. Never report an unrun suite as passing.
 - **Focused regression coverage:** behavior changes in `crates/`, `apps/`, `packages/`, or `pen/` should include focused regression tests near the changed subsystem.
-- **Screenshots:** if a PR changes UI in `apps/web/`, `apps/desktop/`, `apps/mobile-ios/`, or `apps/mobile-android/`, drag screenshots into the PR description — never commit screenshot images to the branch.
+- **Screenshots:** if a PR changes UI in `apps/web/` or `apps/desktop/`, drag screenshots into the PR description. Changes to `apps/mobile-ios/` or `apps/mobile-android/` need an upload with `scripts/pr-evidence-upload.sh` ([Local validation](#local-validation)). Never commit screenshot images to the branch.
 - **Security-boundary surfaces:** changes touching authentication, credential/secret handling, sandboxing/permissions, Pen 2 crypto/mesh, GitHub Actions workflows, or release automation require explicit maintainer security review before merge.
 - **Linked issues:** include `Closes #<number>` when the PR resolves an issue.
 
@@ -44,7 +44,7 @@ Opening a PR for a bug you hit does not require prior permission. Opening an iss
 
 GOAT 2 preserves contributor authorship and commit credit:
 
-- Ordinary pull requests merge with your git authorship intact.
+- Pull requests that merge on their own keep your git authorship. One that lands in a train gets a `Co-authored-by:` trailer for you in the squash commit.
 - If a maintainer carries, rebases, supersedes, or fixes forward your pull request (for example when a fork cannot be edited by maintainers or needs rebase/review fixes to land cleanly), the landing commit **must** preserve your commits or carry a literal, GitHub-account-linked `Co-authored-by: <Name> <<id>+<login>@users.noreply.github.com>` trailer in the final commit/squash message so your work appears on GitHub's contributor graph and your profile.
 - Prose credit alone is not sufficient, and authorship credit in git history, tags, and release notes is never rewritten or stripped. If a landing ever drops attribution on a published/protected branch, open an issue so maintainers can record forward attribution in `CREDITS.md` and a forward attribution commit.
 - Note: GOAT 2's default runtime mode is `full-access` across all engines (`docs/DECISIONS.md`); PRs must not silently change default runtime-mode semantics without an explicit owner decision.
@@ -77,7 +77,7 @@ pnpm --filter @goat2/web test
 
 On Linux with glibc older than 2.38 (Ubuntu 22.04, Debian 12), add `--features goat2-host/semantic-onnx-dynamic` to the
 cargo commands above that build goat2-host (`cargo check --workspace`, `cargo test -p goat2-host`); the README's
-"Build & test" section explains why and how to run the ONNX inference tests there.
+"Development" section explains why and how to run the ONNX inference tests there.
 
 If running the full workspace suite (`cargo test --workspace --locked`) is impractical locally due to resource constraints, run at least the focused regression tests exercising your change plus `cargo check`, `pnpm -r typecheck`, `python3 scripts/check-layers.py --manifests`, and `pnpm check:ratchets`, and record the exact commands, results, and unrun coverage in the PR's `Verification` section.
 

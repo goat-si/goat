@@ -1,5 +1,7 @@
 // Release held input when a lease ends mid-gesture to avoid stuck buttons and keys.
 // Follow GOAT 1 resetPressedInput in apps/server/src/preview/actionChannel.ts:113-128.
+import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPortsContract.ts";
+import { onRelayRequestCancelled } from "./relayDeadline.ts";
 
 type HeldButton = { readonly button: string; readonly x: number; readonly y: number };
 type HeldKey = { readonly key: string; readonly code?: string; readonly vk?: number };
@@ -35,7 +37,7 @@ export function mergeHeldInput(snapshots: ReadonlyArray<HeldInputSnapshot | null
 
 export interface HeldAgentInput {
   /** Records an input step whose receipt is dispatched or unknown (an unknown press may have landed). */
-  note(method: string, params: Record<string, unknown>, receipt: "dispatched" | "unknown"): void;
+  note(method: string, params: Record<string, unknown>, receipt: "dispatched" | "unknown" | "unsent"): void;
   /** An intercepted HTML5 drop ended Chromium's drag, which consumed the press: nothing to release. */
   consumeButtons(): void;
   /** Puts back buttons a drop refused before sending took (the drag is still on). */
@@ -50,6 +52,7 @@ export function createHeldAgentInput(): HeldAgentInput {
   const keys = new Map<string, HeldKey>();
   return {
     note(method, params, receipt) {
+      if (receipt === "unsent") return;
       const type = params["type"];
       if (method === "Input.dispatchMouseEvent") {
         const button = typeof params["button"] === "string" ? params["button"] : "left";
@@ -121,6 +124,25 @@ export async function releaseHeldAgentInput(
 }
 
 
+/** Waits while an input is down. A cancelled request, a dialog and the end of the lease end the hold. */
+export async function waitWhileHeld(
+  ms: number, tabId: string, tabs: Pick<AutomationTabSource, "waitForDialogOpen">, requestId: string, leaseOffs: Array<() => void>, leaseLive: () => boolean,
+): Promise<void> {
+  if (!leaseLive()) return;
+  const dialog = tabs.waitForDialogOpen?.(tabId);
+  let off = () => undefined as void;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+    leaseOffs.push(resolve);
+    void dialog?.promise.then(() => resolve());
+    off = onRelayRequestCancelled(requestId, resolve);
+  });
+  clearTimeout(timer);
+  dialog?.cancel();
+  off();
+}
+
 /** An agent input send on its way to the page; outlived once a new lease stopped waiting for it. */
 export type InputFlight = { readonly done: Promise<void>; outlived: boolean };
 
@@ -140,7 +162,7 @@ export function createHeldInputTracker(waitMs: number = HELD_RELEASE_WAIT_MS) {
       if (timer !== undefined) clearTimeout(timer);
     }
   };
-  return {
+  const tracker = {
     openLease(tabId: string): () => void {
       liveLeases.set(tabId, (liveLeases.get(tabId) ?? 0) + 1);
       let open = true;
@@ -195,5 +217,39 @@ export function createHeldInputTracker(waitMs: number = HELD_RELEASE_WAIT_MS) {
       deferred.delete(tabId);
       return taken;
     },
+    /** What a lease lets go of with. A page that is gone has nothing down. */
+    releaser(
+      tabId: string, tabs: Pick<AutomationTabSource, "dispatchDirectInput" | "withAgentInputInjection" | "hasOpenDialog" | "waitForDialogClosed">,
+      session: Pick<AutomationCdpSession, "send">, pageGone: () => boolean,
+    ) {
+      const release = (snapshot: HeldInputSnapshot | null, outlived = false): Promise<void> | null => {
+        if (snapshot === null || pageGone()) return null;
+        // Outlived press landed after a newer lease started: defer so we don't release the newer lease's button.
+        if (outlived && tracker.hasLiveLease(tabId)) {
+          tracker.defer(tabId, snapshot);
+          return null;
+        }
+        // The page takes no input behind a dialog. A lease that is live when it closes releases this at its end.
+        if (tabs.hasOpenDialog?.(tabId) === true && tabs.waitForDialogClosed) {
+          tracker.defer(tabId, snapshot);
+          void tabs.waitForDialogClosed(tabId).promise.then(() => {
+            if (!tracker.hasLiveLease(tabId)) release(mergeHeldInput(tracker.takeDeferred(tabId)));
+          });
+          return null;
+        }
+        const direct = tabs.dispatchDirectInput;
+        const fence = { stale: false };
+        // Route key releases through direct input because unfocused webviews drop root CDP key events.
+        const run = () =>
+          releaseHeldAgentInput(snapshot, async (method, params) =>
+            fence.stale ? {} : method === "Input.dispatchKeyEvent" && direct && (await direct(tabId, method, params)) ? {} : fence.stale ? {} : session.send(method, params));
+        const inject = tabs.withAgentInputInjection;
+        const sent = (inject ? inject(tabId, run, { kind: "any" }).then(() => undefined).catch(() => run()) : run()).catch(() => undefined);
+        tracker.trackRelease(tabId, fence, sent);
+        return sent;
+      };
+      return release;
+    },
   };
+  return tracker;
 }

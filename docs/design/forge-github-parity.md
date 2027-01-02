@@ -1,5 +1,9 @@
 # GitHub forge parity: GOAT 2 vs T3 Code, Orca and GOAT 1 (lane GH)
 
+> The comparison tables are a snapshot of 2026-12-07 at the pins below, before the slices. What landed since is in
+> [Slice status](#slice-status). The Node forge helper in their paths was retired on 2026-12-11; those paths resolve at
+> `82fda87602`.
+
 Status: 2026-12-07. Owner request: strengthen GOAT 2's GitHub forge by porting actively from T3 Code and Orca
 (both MIT; LICENSES and NOTICE credit them, ports are listed in docs/PROVENANCE.md "T3 Code and Orca ports").
 This table goes wider than lane F's [forge-benchmark.md](./forge-benchmark.md), which stays lane F's.

@@ -176,6 +176,38 @@ Crawling a site (twelfth pull request):
 - A result stays below 60,000 bytes of the 64 KB that a cell returns. A continued crawl returns only its new pages and the addresses of
   the earlier ones. A page that does not fit any more is left for the next call.
 
+Picture of one element (thirteenth pull request):
+
+- `tab.screenshot({ target })` and `locator.screenshot()` are a crop. The locator script says where the element lies, after it scrolled it into view
+  when needed. So all browsers can do it, and the whole window is masked before it is cut. The `target` field of the screenshot request stays
+  unused, since no host reads it.
+- An element number is refused. Its place is the one of the last observation, and after a scroll the picture would show something else.
+- The box of an element says nothing about what shows there. In a list that scrolls, the box of a hidden row lies over whatever comes after the
+  list. So the script cuts the box with every container that cuts its content, and scrolls when a part is missing.
+- In a page without a doctype the html element is as high as the page. The size of the window comes from `visualViewport`, which also holds
+  in a page that is zoomed with two fingers.
+- The locator script had grown to 332 characters under what Desktop takes. It is now sent without comments and indentation, and the
+  part for a picture (`element_box.js`) goes along only when it is needed.
+
+Holding a key or a button (fourteenth pull request):
+
+- `holdMs` of a tab's `press` and `click` is a hold inside one call, as apps and phones have it. Desktop ends each call with the release of everything
+  the call pressed, and the check for clipboard keys looks at one call. A key that stays down between calls would weaken both. So the page cannot
+  be observed during a hold.
+- On the direct path a call that was cancelled left the key down in the page, in theory also without a hold. What an input pressed is now noted
+  before it goes out, and is let go outside the call when the call could not do it.
+- A person who takes the tab waits for the running call, for three seconds at most. A hold ends as soon as they ask.
+- A dialog that opens during a hold ends it, and the release reaches the page after the dialog. The review found that both hosts dropped
+  a release that met an open dialog and counted it as sent, also for a click without a hold. Desktop now keeps it until the dialog closes.
+  On the direct path the release waits for that before its own two seconds start, because the extension gives up behind a dialog.
+- Stop and a takeover end a hold on Desktop at once. Closing the tab ends one on the direct path as well.
+- An older desktop ignores the new field and would only tap, so the host refuses a hold there (`browser_holds`).
+- In a person's own Chrome the extension refused the host's release once the person had the tab, and detached. It now notes what it pressed
+  and lets go of it before it detaches, and waits half a second for the page at most (fifteenth pull request). A drag
+  that is on is cancelled: without that, Chrome gave the page none of the person's own mouse input after a takeover. A new page or a
+  finished drop clears the notes. The release is still lost when Chrome detaches first (its own Cancel, the page's DevTools), when the extension
+  restarts during a hold, and when a dialog is open at the takeover, because Chrome holds input back behind one.
+
 Collecting rows (tenth pull request):
 
 - `tab.collect` repeats the read of extract while it scrolls. The page script says how far the last row lies below the edge, and the scroll

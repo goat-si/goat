@@ -1,7 +1,10 @@
 //! Tool calls on a [CuaDriver]: typed calls, raw calls, envelopes and the reply they build.
 
 use super::*;
-use crate::cua::windows_hosted::{windows_of_call, windows_stay_bound};
+use crate::cua::windows_hosted::{
+    CORE_WINDOW_REATTACH_TIMEOUT, check_windows_for_tool,
+    verify_restored_frame_windows_cancellable, windows_of_call, windows_stay_bound,
+};
 
 /// The refusal for a frame window that no longer shows the app it was bound as. Nothing of it is returned.
 fn frame_window_changed() -> EnvelopeReply {
@@ -105,9 +108,9 @@ impl CuaDriver {
         if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
-        if !windows_stay_bound(&windows_of_call(&args)) {
+        let Ok(restoring_frames) = check_windows_for_tool(tool, &windows_of_call(&args)) else {
             return Err(CuaError::NotAllowed { tool: tool.into() });
-        }
+        };
         let Value::Object(mut arguments) = args else {
             return Err(CuaError::Invalid {
                 tool: tool.into(),
@@ -121,7 +124,7 @@ impl CuaDriver {
             arguments.insert("full_output".to_owned(), Value::Bool(false));
         }
         let arguments = tool_names::wire_args(self.tool_set(), tool, arguments);
-        match &self.backend {
+        let reply = match &self.backend {
             DriverBackend::McpStdio(client) => {
                 let params =
                     CallToolRequestParams::new(wire_tool.to_owned()).with_arguments(arguments);
@@ -203,7 +206,31 @@ impl CuaDriver {
                 let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
                 reply_from_parts(tool, content, structured, is_error)
             }
+        }?;
+        let restore_succeeded = reply.structured.as_ref().is_none_or(|structured| {
+            structured.get("effect").and_then(Value::as_str) != Some("refused")
+                && structured.get("status").and_then(Value::as_str) != Some("refused")
+        });
+        if !restoring_frames.is_empty() && restore_succeeded {
+            let mut abort_rx = self.abort_rx.clone();
+            match verify_restored_frame_windows_cancellable(
+                &restoring_frames,
+                tokio::time::Instant::now() + CORE_WINDOW_REATTACH_TIMEOUT,
+                &mut abort_rx,
+            )
+            .await
+            {
+                Some(true) => {}
+                Some(false) => return Err(CuaError::NotAllowed { tool: tool.into() }),
+                None => {
+                    return Err(CuaError::Unverifiable {
+                        tool: tool.into(),
+                        reason: "driver stopped".into(),
+                    });
+                }
+            }
         }
+        Ok(reply)
     }
 }
 
@@ -463,9 +490,9 @@ impl CuaDriver {
             }
         }
         // Last, because the wait above is long enough for Windows to give the window to another app.
-        if !windows_stay_bound(&named_windows) {
+        let Ok(restoring_frames) = check_windows_for_tool(tool, &named_windows) else {
             return frame_window_changed();
-        }
+        };
 
         let (content, structured_content, is_error) = match &self.backend {
             DriverBackend::McpStdio(client) => {
@@ -687,11 +714,11 @@ impl CuaDriver {
         let mut body = serde_json::Map::new();
         body.insert("content".into(), Value::Array(texts));
         if let Some(mut structured) = structured_content {
+            // Before mark_unverified: its possibleCommit mark is sticky.
+            normalize_reply(&mut structured);
             if let Some(map) = structured.as_object_mut() {
                 crate::cua::desktop::windows_confine::strip_silent_foreground_promotion(map);
             }
-            // Before mark_unverified: its possibleCommit mark is sticky.
-            normalize_reply(&mut structured);
             body.insert("structuredContent".into(), structured);
         }
         body.insert("isError".into(), Value::Bool(is_error));
@@ -719,6 +746,29 @@ impl CuaDriver {
         });
         type_automation_refusal(&mut envelope, holder, arg_bundle);
         type_manifest_refusal(&mut envelope);
+        let restore_succeeded = !is_error
+            && envelope.get("status").and_then(Value::as_str) == Some("settled")
+            && envelope
+                .pointer("/result/structuredContent/effect")
+                .and_then(Value::as_str)
+                != Some("refused")
+            && envelope
+                .pointer("/result/structuredContent/status")
+                .and_then(Value::as_str)
+                != Some("refused");
+        if !restoring_frames.is_empty() && restore_succeeded {
+            match verify_restored_frame_windows_cancellable(
+                &restoring_frames,
+                deadline,
+                &mut abort_rx,
+            )
+            .await
+            {
+                Some(true) => {}
+                Some(false) => return frame_window_changed(),
+                None => return lost(format!("{tool}: stopped by person"), true, false),
+            }
+        }
         EnvelopeReply { envelope, images }
     }
 }

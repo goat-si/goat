@@ -45,6 +45,8 @@ const EDITABLE_AT_POINT_FN: &str = "(function (x, y) { var element = document.el
 pub(crate) struct LiveState {
     /// The person holds the tab: agent ops wait.
     pub(crate) active: bool,
+    /// A person asked for the tab, and waits until then for the running call to end.
+    pub(crate) wanted_until: Option<tokio::time::Instant>,
     /// Frames timed up to then ([cast::now_micros]) may show the tab in a person's hands.
     held_until: u64,
     /// Pre-paint blanking admission floor (microseconds): screencast frames older than this drop.
@@ -59,6 +61,11 @@ pub(crate) struct LiveState {
 }
 
 impl LiveState {
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.wanted_until
+            .is_some_and(|until| tokio::time::Instant::now() < until)
+    }
+
     /// Record `blankSince` (`max(paintedTimestamp) / 1000` in Unix epoch seconds) for screencast admission.
     pub(crate) fn push_blank_since_secs(&mut self, blank_since_secs: f64) {
         self.blank_holds = self.blank_holds.saturating_add(1);

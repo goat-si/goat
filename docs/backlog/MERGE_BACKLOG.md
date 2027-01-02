@@ -1,5 +1,7 @@
 # GOAT 2 Fleet Storage Sweep & Merge Backlog (2026-12-04)
 
+> **Status 2027-01-02:** historical snapshot of 2026-12-04; do not sweep or land from it. Open work is in the [backlog index](README.md) and [GitHub pull requests](https://github.com/goat-si/goat/pulls).
+
 > **Audit & cleanup window:** `2026-12-04 18:15–19:07 KST`  
 > **Authoritative `origin/goat2` watermark:** `5b08122567b` (initial read-only sweep started at `3e3508b7877`; live cleanup verification fetched `eacdf2c16d3` / `b60342b6853` / `5b08122567b`)  
 > **Scope:** All 18 Pen-linked machines reported by `host.status` (16 online audited/cleaned, 2 offline recorded as `NOT RUN`).  

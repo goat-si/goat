@@ -10,7 +10,7 @@ Child-completion wakes waiting behind an active run take priority over human fol
 
 Child wakes are read-only: edit, cancel, promotion and reorder cannot mutate or move them in either direction (including implicit moves across human messages). Ordinary messages may be reordered among themselves without moving or crossing a child wake; edits consisting only of whitespace are refused. The queue UI identifies human messages waiting for child results and does not expose mutation controls on child rows.
 
-Promotion to steer fails closed when the run is stopping, resend is pending, no steerable active provider turn exists, or the queued item is a child wake: return `steer_refused`, leave the queue unchanged and write no `input.changed` for the attempted promotion. A refusal presents an explicit “Send on next turn” action; the UI never resumes the queue automatically on refusal. Covered by `crates/goat2-host/src/core/queue_policy.rs`, `crates/goat2-host/tests/orch_v2_queue_and_receipts.rs`, and `apps/web/src/threads/QueuedMessages.test.tsx`.
+Promotion to steer fails closed when the run is stopping, resend is pending, no steerable active provider turn exists, or the queued item is a child wake: return `steer_refused`, leave the queue unchanged and write no `input.changed` for the attempted promotion. A refusal presents an explicit “Send on next turn” action; the UI never resumes the queue automatically on refusal. Covered by `crates/goat2-host-ports/src/core/queue_policy.rs`, `crates/goat2-host/tests/orch_v2_queue_and_receipts.rs`, and `apps/web/src/threads/QueuedMessages.test.tsx`.
 
 ## Rules
 
@@ -63,14 +63,14 @@ Promotion to steer fails closed when the run is stopping, resend is pending, no 
 
 ## GOAT 2 mapping
 
-**OBSERVED** v1 rules are cited above; **INFERRED** GOAT 2 projections are planned, not runtime proof. The target has 15 events: 14 contract variants plus `input.changed`, pending lane C. UI commands own edit/cancel/reorder/promote; MCP `queue.*` is deferred. `goat2-design/prd-src/decisions.md:69-73`, `goat2/crates/goat2-contracts/src/log.rs:1-260`.
+**OBSERVED** v1 rules are cited above; **INFERRED** GOAT 2 projections are planned, not runtime proof. `input.changed` has since joined the contract, and both the UI commands and the MCP `queue.*` tools can edit, cancel, reorder and promote. `goat2-design/prd-src/decisions.md:69-73`, `goat2/crates/goat2-contracts/src/log.rs:1-260`.
 
 | v1 rule | v1 observable | Part 1 status (same / deliberate difference / deferred / pending) | GOAT 2 evidence (log event or command/MCP reply) | coverage (scenario name or "source-only") |
 |---|---|---|---|---|
-| R1, R3–R6 | queue admission, ordering, drain and settlement | pending | `input.accepted`, `run.started`, `run.finished` | queued_turn_after_active |
-| R2, R8, R15 | MCP queue listing, editing restriction and receipts | deferred | MCP `queue.*` unavailable in Part 1 | source-only |
-| R7, R9–R10, R16 | edit, cancel and reorder | pending | UI command reply, `input.changed` text/cancelled/position | edit_reorder_and_cancel, queued_cancelled_while_active |
-| R11–R13, R16 | promotion and refusal | pending | UI command reply, `input.changed` mode steer, `input.delivered` | promote_success, promote_and_stop_race |
+| R1, R3–R6 | queue admission, ordering, drain and settlement | implemented (queue policy above) | `input.accepted`, `run.started`, `run.finished` | queued_turn_after_active |
+| R2, R8, R15 | MCP queue listing, editing restriction and receipts | listing and editing implemented; R8's restriction not checked | MCP `queue.*` reply (`crates/goat2-host-mcp-dispatch/src/mcp/extra_dispatch.rs`) | source-only |
+| R7, R9–R10, R16 | edit, cancel and reorder | implemented | UI command reply, `input.changed` text/cancelled/position | edit_reorder_and_cancel, queued_cancelled_while_active |
+| R11–R13, R16 | promotion and refusal | implemented (queue policy above) | UI command reply, `input.changed` mode steer, `input.delivered` | promote_success, promote_and_stop_race |
 | R14 | tagged post-admission decline queues same id | same semantic target | same-ID redispatch; queue observation and eventual `run.started` pending, especially for held queues | source-only |
 | R17 | unaccepted inputs re-held on restart | same target: unaccepted inputs remain queued | held-state observation and recovery command evidence pending | source-only |
 
@@ -78,9 +78,9 @@ Admission refusal fails closed. A start onto an unowned native Codex turn steers
 
 ## Parity scenarios
 
-The traces below are **INFERRED** planned projections, not executed replays. They omit incidental events and use `T` for one thread. Queue-change operations refer to semantic state transitions, not Part 1 event names. The v1 MCP operations in these scenarios map to UI commands in GOAT 2; MCP `queue.*` is deferred. The `input.changed` projection is pending lane C. `goat2-design/prd-src/decisions.md:73`.
+The traces below are **INFERRED** planned projections, not executed replays. They omit incidental events and use `T` for one thread. Queue-change operations refer to semantic state transitions, not Part 1 event names. The v1 MCP operations in these scenarios map to UI commands in GOAT 2, whose parity runner does not drive MCP steps yet. `goat2-design/prd-src/decisions.md:73`.
 
-Target-specific expectations. The traces are the **v1** expectations. Trace fields are semantic, not GOAT 2 wire values: `mode:queue`, `from:agent`, `inputs` and `thread` cannot be copied as written; translate against the contract, with unestablished mappings pending (`goat2/crates/goat2-contracts/src/log.rs:184-218`, `goat2/crates/goat2-contracts/src/log.rs:259-266`). For the **GOAT 2** target: (1) each `tool.result {path: queue.*}` becomes the UI command reply, `command_result {reqId, ok, error?}` correlated by `reqId` (`goat2/docs/structure/30_wire.md:25`), because MCP `queue.*` is deferred; (2) `queue.changed op:edited|cancelled|reordered|promoted` comes from `input.changed` (pending lane C); (3) `queue.changed op:enqueued` has no GOAT 2 evidence yet: `input.accepted.mode` records the requested mode (`goat2/crates/goat2-contracts/src/log.rs:217`), not an observed queued state, so that event is pending for GOAT 2 and is left out of its expectation.
+Target-specific expectations. The traces are the **v1** expectations. Trace fields are semantic, not GOAT 2 wire values: `mode:queue`, `from:agent`, `inputs` and `thread` cannot be copied as written; translate against the contract, with unestablished mappings pending (`goat2/crates/goat2-contracts/src/log.rs:184-218`, `goat2/crates/goat2-contracts/src/log.rs:259-266`). For the **GOAT 2** target: (1) each `tool.result {path: queue.*}` becomes the UI command reply, `command_result {reqId, ok, error?}` correlated by `reqId` (`goat2/docs/structure/30_wire.md:25`), because the GOAT 2 runner does not drive MCP steps; (2) `queue.changed op:edited|cancelled|reordered|promoted` comes from `input.changed`; (3) `queue.changed op:enqueued` has no GOAT 2 evidence yet: `input.accepted.mode` records the requested mode (`goat2/crates/goat2-contracts/src/log.rs:217`), not an observed queued state, so that event is pending for GOAT 2 and is left out of its expectation.
 
 ### queued_turn_after_active
 - Setup: live Codex run; queue a second user message explicitly.
@@ -114,8 +114,8 @@ Target-specific expectations. The traces are the **v1** expectations. Trace fiel
 
 ## Open questions
 
-- How is held state observed across replay and concurrent mutations? The owner chose `input.changed` for edit, cancel, reorder and promotion: `goat2-design/prd-src/decisions.md:73`.
-- Is a user-visible resume operation in scope for held unaccepted work? The owner decided such inputs stay queued: `goat2-design/prd-src/decisions.md:69`.
+- How is held state observed across replay and concurrent mutations? The GOAT 2 card now carries `queueHeld`. The owner chose `input.changed` for edit, cancel, reorder and promotion: `goat2-design/prd-src/decisions.md:73`.
+- Is a user-visible resume operation in scope for held unaccepted work? GOAT 2 has `resume_queue`. The owner decided such inputs stay queued: `goat2-design/prd-src/decisions.md:69`.
 - Does the parity driver have a deterministic way to replay the proposed multiple-admission and promotion scenarios with the existing Codex transcript? No such compatibility was verified here.
 
 NOT RUN: tests, servers, installs, paid-model calls, live provider execution.

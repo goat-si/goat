@@ -25,6 +25,7 @@ import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { guardBackgroundPointer, isBackgroundWindow } from "./preview/backgroundPointerGuard.ts";
+import { leavesPage } from "./preview/leaveQuestion.ts";
 import {
   PREVIEW_AGENT_TAB_READY_CHANNEL,
   PREVIEW_PERMISSION_REQUEST_CHANNEL,
@@ -75,6 +76,8 @@ export interface DesktopSubsystemInstallDeps {
   readonly getAvailableEditors: () => Promise<unknown>;
   readonly dataDir: string;
   readonly popupPreload: string;
+  /** Whether the person leaves the page of a website that asked. It gives the answer back. */
+  readonly onUnloadAnswered: (leaves: boolean) => boolean;
 }
 
 const guestWindowInBackground = (contents: Electron.WebContents): boolean =>
@@ -217,21 +220,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
           .then((res) => answer({ accept: res.response === 0, promptText: info.defaultPromptText }))
           .catch(() => answer({ accept: false }));
       },
-      // Electron needs the answer before will-prevent-unload returns. Default to Cancel to protect unsaved work.
-      onBeforeUnload: () => {
-        const win = mainWindow();
-        const parent = win && !win.isDestroyed() ? win : undefined;
-        const opts = {
-          type: "question" as const,
-          buttons: [desktopText("beforeUnloadLeave"), desktopText("cancel")],
-          defaultId: 1,
-          cancelId: 1,
-          noLink: true,
-          message: desktopText("beforeUnloadTitle"),
-          detail: desktopText("beforeUnloadDetail"),
-        };
-        return (parent ? dialog.showMessageBoxSync(parent, opts) : dialog.showMessageBoxSync(opts)) === 0;
-      },
+      onBeforeUnload: () => deps.onUnloadAnswered(leavesPage(mainWindow())),
       artifacts: {
         directory: join(app.getPath("userData"), "browser-artifacts"),
         makeDirectory: async (directory) => {
