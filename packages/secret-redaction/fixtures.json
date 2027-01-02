@@ -1765,6 +1765,46 @@
       "output": "{\"pem\":\"[REDACTED]\"}"
     },
     {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: by \"Alice\", 2020\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\r\nComment: \"main\": prod\r\nComment: \"main\"-key\r\n\r\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\r\nshort==\r\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nComment: {\"a\"}\nComment: [\"a\"]\nComment: ----- x -----\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nshort==\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\\nComment: the \"main\"\\n\\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\\n-----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
       "input": "{\"max_tokens\": 4096, \"min_tokens\": 16, \"max_new_tokens\": 256, \"max_tokens_to_sample\": 512, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"text_tokens\": 300, \"context_window_tokens\": 128000, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}",
       "output": "{\"max_tokens\": 4096, \"min_tokens\": 16, \"max_new_tokens\": 256, \"max_tokens_to_sample\": 512, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"text_tokens\": 300, \"context_window_tokens\": 128000, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}"
     },
