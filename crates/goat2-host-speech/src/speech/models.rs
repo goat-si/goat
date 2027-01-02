@@ -478,9 +478,7 @@ pub async fn verify_file_sha256(
     Ok(actual_hex)
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    goat2_host_kit::primitives::sha256_hex(bytes)
-}
+pub use goat2_host_kit::primitives::sha256_hex;
 
 async fn atomic_promote(part_path: &Path, final_path: &Path) -> Result<(), ModelDownloadError> {
     reject_if_symlink(part_path).await?;

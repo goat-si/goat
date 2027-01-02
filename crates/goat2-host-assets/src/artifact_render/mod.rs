@@ -72,11 +72,7 @@ pub const MAX_STORAGE_BODY: usize = 2 * 1024 * 1024;
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 fn system_clock() -> Clock {
-    Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-    })
+    Arc::new(goat2_host_kit::primitives::now_ms)
 }
 
 /// The UI connection that opened a render: its handles stop working once it is gone.
@@ -335,17 +331,6 @@ pub struct ArtifactRenderService {
     relay: relay::ToolRelay,
 }
 
-fn random_token() -> String {
-    rand::random::<[u8; 32]>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn plain_token(token: &str) -> bool {
-    token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 impl ArtifactRenderService {
     pub fn new(store: ArtifactStore, allow_dev_origins: bool) -> Self {
         Self::with_clock(store, allow_dev_origins, system_clock())
@@ -474,7 +459,7 @@ impl ArtifactRenderService {
                 {
                     state.handles.remove(&oldest);
                 }
-                let token = random_token();
+                let token = goat2_host_kit::primitives::random_hex(32);
                 state.handles.insert(
                     token.clone(),
                     Handle {
@@ -531,7 +516,7 @@ impl ArtifactRenderService {
                 state.claims.remove(&oldest);
             }
         }
-        let token = random_token();
+        let token = goat2_host_kit::primitives::random_hex(32);
         state.claims.insert(
             token.clone(),
             Claim {
@@ -580,7 +565,7 @@ impl ArtifactRenderService {
         slug: &str,
         as_text: bool,
     ) -> Result<(String, FrameAncestor), RenderError> {
-        if !plain_token(token) || slug != RENDER_SLUG {
+        if !goat2_host_kit::primitives::is_sha256_hex(token) || slug != RENDER_SLUG {
             return Err(RenderError::NotFound);
         }
         let now = self.now();
@@ -639,7 +624,7 @@ impl ArtifactRenderService {
         let now = self.now();
         let state = self.state();
         let handle = bearer
-            .filter(|t| plain_token(t))
+            .filter(|t| goat2_host_kit::primitives::is_sha256_hex(t))
             .and_then(|t| state.handles.get(t))
             .filter(|h| h.expires_at_ms > now && h.owner.is_alive())
             .cloned()
