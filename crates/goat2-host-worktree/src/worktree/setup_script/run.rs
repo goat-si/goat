@@ -159,20 +159,17 @@ pub async fn run_setup_script_guarded_with_started(
     if let Some(scratch) = opts.scratch_dir {
         std::fs::create_dir_all(scratch)?;
     }
-    let started = Instant::now();
-    let request = {
-        let asked = goat2_host_kit::fenced_start::work_request(worktree);
-        tokio::select! {
-            biased;
-            () = cancelled(&mut cancel) => Err(setup_stopped()),
-            asked = asked => asked,
-        }
+    let asked = async {
+        let request = goat2_host_kit::fenced_start::work_request(worktree).await?;
+        let env = setup_script_env_off_runtime(project_root, Some(worktree), opts).await?;
+        Ok((request, env))
     };
-    let env = match &request {
-        Ok(_) => setup_script_env_off_runtime(project_root, Some(worktree), opts).await,
-        Err(_) => Ok(Vec::new()),
+    let asked = tokio::select! {
+        biased;
+        () = cancelled(&mut cancel) => Err(setup_stopped()),
+        asked = asked => asked,
     };
-    let (request, env) = match request.and_then(|request| Ok((request, env?))) {
+    let (request, env) = match asked {
         Ok(ready) => ready,
         Err(error) => return Err(did_not_start(started_tx, error)),
     };
@@ -217,6 +214,7 @@ pub async fn run_setup_script_guarded_with_started(
             .ok_or_else(|| std::io::Error::other("the setup script has no output pipe"))?;
         return follow(child, guard, output, on_line, cancel, started).await;
     }
+    let started = Instant::now();
     let mut cmd = Command::new(shell);
     // Keep this host's own runtime wiring (data dir, port, owner id, helpers, tokens) out of
     // project setup scripts before applying the script's own GOAT_PROJECT_ROOT/GOAT_SCRATCH env.

@@ -25,7 +25,8 @@ use goat2_host_testkit as _;
 use goat2_host_worktree::handles::find_open_handles;
 use goat2_host_worktree::restore_core::run_restore_setup;
 use goat2_host_worktree::setup_script::{
-    ProjectScriptSpec, SetupScriptEnvOptions, run_setup_script_with_options, shared_pnpm_store_dir,
+    ProjectScriptSpec, SetupScriptEnvOptions, run_setup_script_with_options,
+    setup_script_env_off_runtime,
 };
 
 const HOME: &str = "VAULT_FENCE_COMMANDS_TEST_HOME";
@@ -374,7 +375,10 @@ fn planted_programs_do_not_run_without_the_fence() {
     assert_eq!(handles.holders.is_empty(), is_plain);
 
     // This one runs behind the fence, because agents can change where it lies.
-    assert_eq!(shared_pnpm_store_dir(None), Some("/store".into()));
+    let options = SetupScriptEnvOptions::default();
+    let asked = setup_script_env_off_runtime(&host.0, None, &options);
+    let env = runtime.block_on(asked).unwrap();
+    assert!(env.contains(&("PNPM_STORE_DIR".into(), "/store".into())));
     let expected = if is_plain {
         format!("{CANARY}ran\n")
     } else {

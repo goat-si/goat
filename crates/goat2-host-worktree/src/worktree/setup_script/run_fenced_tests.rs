@@ -170,3 +170,93 @@ async fn without_a_fence_a_setup_script_starts_as_it_did_before() {
     let facts = facts.replace("\n2\n", "\n1\n2\n");
     assert_eq!(lines, facts.lines().collect::<Vec<_>>());
 }
+
+/// The pnpm of the test below. It notes each question, and answers once there is a file "answer".
+const SLOW_PNPM: &str = "#!/bin/sh
+echo $$ >> asked
+for _ in $(seq 1200); do [ -e answer ] && echo /store && exit; sleep 0.05; done
+";
+
+/// Wait for a sign of another process. Tokio's paused clock stands still meanwhile, so no limit of GOAT runs out.
+async fn until(sign: &'static str, is_there: impl Fn() -> bool + Send + 'static) {
+    let waiting = tokio::task::spawn_blocking(move || {
+        for _ in 0..2000 {
+            if is_there() {
+                return;
+            }
+            // discipline-allow: test-fixed-sleep pause between two looks at another process, bounded by their number
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("{sign}");
+    });
+    waiting.await.unwrap();
+}
+
+/// It runs in a process of its own, because PATH and the answer of pnpm belong to the whole process.
+#[tokio::test(start_paused = true)]
+async fn a_slow_pnpm_holds_up_neither_a_script_nor_its_stop() {
+    const MODE: &str = "GOAT2_TEST_SLOW_PNPM";
+    let Ok(mode) = std::env::var(MODE) else {
+        for mode in ["answers late", "never answers"] {
+            let dir = tempfile::tempdir().unwrap();
+            let pnpm = dir.path().join("pnpm");
+            std::fs::write(&pnpm, SLOW_PNPM).unwrap();
+            let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&pnpm, runs).unwrap();
+            let name = module_path!().split_once("::").unwrap().1.to_owned()
+                + "::a_slow_pnpm_holds_up_neither_a_script_nor_its_stop";
+            let output = std::process::Command::new(goat2_host_testkit::test_self_exe())
+                .args(["--exact", &name, "--nocapture"])
+                .current_dir(dir.path())
+                .env(MODE, mode)
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .env_remove("npm_config_store_dir")
+                .env_remove("PNPM_STORE_DIR")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(text.contains("1 passed"), "{mode}:\n{text}\n{errors}");
+        }
+        return;
+    };
+    let dir = std::env::current_dir().unwrap();
+    let asked = || std::fs::read_to_string("asked").unwrap_or_default();
+    // The store folder that the next script gets.
+    let next = async || {
+        let _ = std::fs::remove_file("store");
+        let command = "echo \"${PNPM_STORE_DIR-none}\" > store";
+        let (done, ..) = run(command, &dir, Default::default()).await;
+        assert_eq!(done.unwrap().exit_code, Some(0));
+        std::fs::read_to_string("store").unwrap()
+    };
+
+    let (stop, cancel) = tokio::sync::watch::channel(false);
+    let guard = SetupScriptGuardOptions {
+        cancel: Some(cancel),
+        ..Default::default()
+    };
+    let stopping = async {
+        until("pnpm is asked", move || asked().ends_with('\n')).await;
+        stop.send(true).unwrap();
+    };
+    let ((done, _, started), ()) = tokio::join!(run("true", &dir, guard), stopping);
+    assert_eq!(done.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    assert!(started.is_err(), "the stop came before the script");
+
+    assert_eq!(next().await, "none\n");
+    let pnpm = asked().trim().parse().unwrap();
+    let is_running = move || goat2_engine_api::spawn_guard::process_exists(pnpm);
+    assert!(is_running(), "nobody cuts it off");
+
+    if mode == "answers late" {
+        std::fs::write("answer", "").unwrap();
+        let known = until("its answer", || shared_pnpm_store_dir(None).is_some());
+        assert_eq!(tokio::join!(next(), known).0, "/store\n");
+    } else {
+        tokio::time::advance(PNPM_ANSWER_LIMIT).await;
+        until("its end", move || !is_running()).await;
+        assert_eq!(next().await, "none\n");
+    }
+    assert_eq!(asked(), format!("{pnpm}\n"), "one question is enough");
+}

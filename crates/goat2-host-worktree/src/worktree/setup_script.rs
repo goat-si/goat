@@ -12,12 +12,12 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goat2_engine_api::vault_fence::{FenceScope, FencedCommand};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::OnceCell;
 
 mod approval;
 mod approval_store;
@@ -329,35 +329,29 @@ pub struct SetupScriptGuardOptions<'a> {
     pub started_tx: Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>,
 }
 
-static PROBED_PNPM_STORE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+/// How long a script waits for pnpm to say where its store folder is. It then starts without the folder, and pnpm uses its own.
+const PNPM_STORE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long pnpm has for its answer. A launcher that downloads pnpm first can need minutes, and when it is cut off, what it has
+/// loaded stays behind in the person's home folder.
+const PNPM_ANSWER_LIMIT: Duration = Duration::from_secs(300);
+
+/// What pnpm said about its store folder, None when it had no answer.
+static PROBED_PNPM_STORE_DIR: OnceCell<Option<PathBuf>> = OnceCell::const_new();
 
 /// The answer of a pnpm behind the Vault fence. It is kept apart, because agents can change that pnpm, and what it says must
 /// not reach a script that runs without the fence later.
-static FENCED_PNPM_STORE_DIR: OnceLock<PathBuf> = OnceLock::new();
+static FENCED_PNPM_STORE_DIR: OnceCell<PathBuf> = OnceCell::const_new();
 
-fn probe_pnpm_store_path() -> Option<PathBuf> {
-    let pnpm =
-        goat2_engine_api::vault_fence::program::find("pnpm", None, Some(FenceScope::Startup));
-    let output = pnpm.and_then(|pnpm| match pnpm.fence {
-        Some(request) => FencedCommand::new(request, pnpm.path)
-            .args(["store", "path"])
-            .spawn_std()?
-            .confirm_blocking()?
-            .wait_with_output(),
-        None => {
-            let mut pnpm = std::process::Command::new(pnpm.path);
-            use goat2_engine_api::spawn_guard::NoConsoleWindow;
-            pnpm.no_console_window();
-            pnpm.args(["store", "path"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
-            // the wait runs outside it.
-            goat2_engine_api::spawn_guard::spawn_locked(|| pnpm.spawn())
-                .and_then(std::process::Child::wait_with_output)
-        }
-    });
+async fn probe_pnpm_store_path() -> Option<PathBuf> {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let mut pnpm = tokio::process::Command::new("pnpm");
+    pnpm.no_console_window();
+    pnpm.args(["store", "path"]).stdin(Stdio::null());
+    let asked = goat2_host_kit::fenced_start::output_behind_fence(&mut pnpm);
+    let output = tokio::time::timeout(PNPM_ANSWER_LIMIT, asked)
+        .await
+        .unwrap_or_else(|late| Err(late.into()));
     // Without a store folder a script runs all the same and pnpm uses its own.
     let output = output
         .inspect_err(|error| goat2_host_kit::fenced_start::log_refusal("pnpm store path", error))
@@ -370,6 +364,19 @@ fn probe_pnpm_store_path() -> Option<PathBuf> {
         None
     } else {
         Some(PathBuf::from(trimmed))
+    }
+}
+
+/// Ask pnpm for its store folder, unless its answer is known. Scripts that start meanwhile wait for the same answer.
+async fn ask_pnpm_for_its_store() {
+    if goat2_engine_api::vault_fence::installed().is_none() {
+        PROBED_PNPM_STORE_DIR
+            .get_or_init(probe_pnpm_store_path)
+            .await;
+    } else {
+        // A failure is not kept, because the fence can be the reason and may work next time.
+        let ask = async || probe_pnpm_store_path().await.ok_or(());
+        let _ = FENCED_PNPM_STORE_DIR.get_or_try_init(ask).await;
     }
 }
 
@@ -399,53 +406,36 @@ where
 /// Returns the single machine-shared `pnpm` store directory.
 ///
 /// Preserves `npm_config_store_dir` or `PNPM_STORE_DIR` when already set in the environment;
-/// otherwise probes `pnpm store path` once and caches the result. Returns `None` when `pnpm`
-/// is unavailable instead of guessing a store path.
+/// otherwise gives what pnpm said when [setup_script_env_off_runtime] asked it. Returns `None`
+/// while there is no answer instead of guessing a store path.
 pub fn shared_pnpm_store_dir(_home: Option<&Path>) -> Option<PathBuf> {
     let env_npm = std::env::var("npm_config_store_dir").ok();
     let env_pnpm = std::env::var("PNPM_STORE_DIR").ok();
     resolve_pnpm_store_dir_from_env_or_probe(env_npm.as_deref(), env_pnpm.as_deref(), || {
         if goat2_engine_api::vault_fence::installed().is_some() {
-            // A failure is not kept, because the fence can be the reason and may work next time.
-            let known = FENCED_PNPM_STORE_DIR.get().cloned();
-            return known.or_else(|| {
-                let found = probe_pnpm_store_path()?;
-                Some(FENCED_PNPM_STORE_DIR.get_or_init(|| found).clone())
-            });
+            return FENCED_PNPM_STORE_DIR.get().cloned();
         }
-        PROBED_PNPM_STORE_DIR
-            .get_or_init(probe_pnpm_store_path)
-            .clone()
+        PROBED_PNPM_STORE_DIR.get().cloned().flatten()
     })
 }
 
-/// [setup_script_env_with_options] for async code. With a fence the question for the store folder can wait for the launcher.
+/// [setup_script_env_with_options] for a script that is about to start. If nobody knows pnpm's store folder yet, pnpm is asked
+/// first. That question goes on when the wait for it ends, also when this future is dropped, and its answer serves later scripts.
 pub async fn setup_script_env_off_runtime(
     project_root: &Path,
     worktree: Option<&Path>,
     opts: &SetupScriptEnvOptions<'_>,
 ) -> std::io::Result<Vec<(String, String)>> {
-    if goat2_engine_api::vault_fence::installed().is_none() {
-        return Ok(setup_script_env_with_options(project_root, worktree, opts));
+    if shared_pnpm_store_dir(opts.home).is_none() {
+        let asked = tokio::spawn(ask_pnpm_for_its_store());
+        if tokio::time::timeout(PNPM_STORE_WAIT, asked).await.is_err() {
+            tracing::warn!("pnpm has not said yet where its store is, a script starts without it");
+        }
     }
-    let (root, worktree) = (project_root.to_path_buf(), worktree.map(Path::to_path_buf));
-    let scratch = opts.scratch_dir.map(Path::to_path_buf);
-    let home = opts.home.map(Path::to_path_buf);
-    goat2_host_kit::fenced_start::off_the_runtime(move || {
-        let opts = SetupScriptEnvOptions {
-            scratch_dir: scratch.as_deref(),
-            home: home.as_deref(),
-        };
-        Ok(setup_script_env_with_options(
-            &root,
-            worktree.as_deref(),
-            &opts,
-        ))
-    })
-    .await
+    Ok(setup_script_env_with_options(project_root, worktree, opts))
 }
 
-/// Builds the full setup script environment including `GOAT_SCRATCH` and the shared `pnpm` store.
+/// Builds the full setup script environment including `GOAT_SCRATCH` and the shared `pnpm` store, as far as it is known.
 pub fn setup_script_env_with_options(
     project_root: &Path,
     worktree: Option<&Path>,
