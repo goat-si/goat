@@ -82,9 +82,12 @@ pub(super) async fn flush_managed_discord(
             else {
                 break;
             };
-            if let Err(hold) =
-                check_channel_egress("discord", &c.connection_id, &entry.outbox_id, &entry.text)
-            {
+            if let Err(hold) = check_channel_egress(
+                "discord",
+                &c.connection_id,
+                &entry.idempotency_key,
+                &entry.text,
+            ) {
                 if let Some((pi, mut claim)) = held.take() {
                     claim.refused();
                     deps.discord_interactions.remove_for_outbox(
@@ -275,7 +278,8 @@ pub(super) async fn flush_byob_discord(
         let Some((entry, mut held)) = claim_next(deps, sink, cid, lease_seq).await else {
             break;
         };
-        if let Err(hold) = check_channel_egress("discord", cid, &entry.outbox_id, &entry.text) {
+        if let Err(hold) = check_channel_egress("discord", cid, &entry.idempotency_key, &entry.text)
+        {
             if let Some((pi, mut claim)) = held.take() {
                 claim.refused();
                 deps.discord_interactions.remove_for_outbox(

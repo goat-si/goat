@@ -367,10 +367,14 @@ async fn post_shared_channel_approval_to_dm(
     .await
     {
         Ok(channel_id) => channel_id,
+        Err(SlackTransportError::RateLimited { retry_after_ms, .. }) => {
+            return CardPost::NotSent { retry_after_ms };
+        }
         Err(
             SlackTransportError::NotSent(_)
             | SlackTransportError::Unavailable(_)
-            | SlackTransportError::Refused(_),
+            | SlackTransportError::Refused(_)
+            | SlackTransportError::Timeout(_),
         ) => {
             return CardPost::NotSent {
                 retry_after_ms: None,

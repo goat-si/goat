@@ -140,7 +140,7 @@ impl SlackChannelManager {
             let delivery = match crate::unified_runtime::check_channel_egress(
                 "slack",
                 connection_id,
-                &entry.outbox_id,
+                &entry.idempotency_key,
                 &entry.text,
             ) {
                 Ok(()) => deliver(&entry),

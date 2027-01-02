@@ -318,7 +318,9 @@ impl ManagedSecretsVault {
             dir_lock,
             clock,
         };
-        if !vault.core.is_locked() {
+        if !vault.core.is_locked()
+            && !crate::outbound_egress_guard::is_vault_dir_hydrated(&vault.dir)
+        {
             vault.hydrate_live_fingerprints();
         }
         Ok(vault)

@@ -97,6 +97,7 @@ pub(super) async fn dispatch(deps: &RuntimeDeps, source: Replies<'_>, tid: &Thre
     for (index, text) in queue {
         // Scan the full un-split reply before queueing any remainder or chunks so a broken stream
         // prefix or multi-chunk boundary can never release the tail of a secret.
+        let reply_key = format!("reply:{tid_str}:{}", keys[index]);
         if let Err(hold) = super::check_channel_egress(
             "slack",
             &conv.connection_id,
@@ -106,6 +107,52 @@ pub(super) async fn dispatch(deps: &RuntimeDeps, source: Replies<'_>, tid: &Thre
             if let Replies::Local(sink) = source {
                 sink.on_egress_secret_held(&hold);
             }
+            let (deps_r, cid_r, addr_r, key_r, text_r) = (
+                deps.clone(),
+                conv.connection_id.clone(),
+                conv.reply_address.clone(),
+                reply_key,
+                text,
+            );
+            goat2_host_secrets::attach_egress_hold_replay(
+                &hold.hold_id,
+                Box::new(move || {
+                    if let Some(lease) = ensure_slack_lease(&deps_r, &cid_r) {
+                        goat2_host_secrets::grant_approved_egress_once(
+                            "slack",
+                            &format!("{cid_r}/{key_r}"),
+                            text_r.as_bytes(),
+                        );
+                        for (idx, chunk) in crate::slack_native::format::chunk_slack_message(
+                            &text_r,
+                            crate::slack_native::format::DEFAULT_SLACK_CHUNK_CHARS,
+                        )
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let ck = match idx {
+                                0 => key_r.clone(),
+                                i => format!("{key_r}#{i}"),
+                            };
+                            goat2_host_secrets::grant_approved_egress_once(
+                                "slack",
+                                &format!("{cid_r}/{ck}"),
+                                chunk.as_bytes(),
+                            );
+                        }
+                        let _ = deps_r.slack.enqueue_reply(
+                            &cid_r,
+                            &deps_r.holder_id,
+                            lease,
+                            key_r,
+                            addr_r,
+                            text_r,
+                            now_ms(),
+                        );
+                        deps_r.managed_outbox_notify.notify_one();
+                    }
+                }),
+            );
             continue;
         }
         if deps
@@ -114,7 +161,7 @@ pub(super) async fn dispatch(deps: &RuntimeDeps, source: Replies<'_>, tid: &Thre
                 &conv.connection_id,
                 &deps.holder_id,
                 lease_seq,
-                format!("reply:{tid_str}:{}", keys[index]),
+                reply_key,
                 conv.reply_address.clone(),
                 text,
                 now,

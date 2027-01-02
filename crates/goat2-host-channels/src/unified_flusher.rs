@@ -28,21 +28,136 @@ pub(crate) fn filter_whole_replies(
     connection_id: &str,
     thread_id: &str,
     replies: Vec<(u64, String)>,
-    mut on_hold: impl FnMut(&OutboundEgressHold),
+    mut on_hold: impl FnMut(u64, String, &OutboundEgressHold),
 ) -> Vec<(u64, String)> {
-    replies
-        .into_iter()
-        .filter(|(seq, text)| {
-            match check_channel_egress(platform, connection_id, &format!("{thread_id}:{seq}"), text)
-            {
-                Ok(()) => true,
-                Err(hold) => {
-                    on_hold(&hold);
-                    false
+    let mut allowed = Vec::with_capacity(replies.len());
+    for (seq, text) in replies {
+        match check_channel_egress(
+            platform,
+            connection_id,
+            &format!("{thread_id}:{seq}"),
+            &text,
+        ) {
+            Ok(()) => allowed.push((seq, text)),
+            Err(hold) => on_hold(seq, text, &hold),
+        }
+    }
+    allowed
+}
+
+/// Attaches a one-shot replay callback for a held Discord reply so explicit human approval in GOAT
+/// grants chunk-level receipts, enqueues the chunks, and wakes the outbox flusher.
+pub(super) fn attach_discord_egress_replay(
+    deps: &super::RuntimeDeps,
+    conv: &crate::discord::config_store::DiscordConversation,
+    tid_str: &str,
+    managed: bool,
+    seq: u64,
+    text: String,
+    hold_id: &str,
+) {
+    let (deps_r, conv_r, tid_r) = (deps.clone(), conv.clone(), tid_str.to_owned());
+    goat2_host_secrets::attach_egress_hold_replay(
+        hold_id,
+        Box::new(move || {
+            if let Some(lease) = super::ensure_discord_lease(&deps_r, &conv_r.connection_id) {
+                let chunks = crate::discord::format::format_and_chunk_discord_message(
+                    &text,
+                    crate::discord::format::DISCORD_MAX_MESSAGE_CHARS,
+                );
+                let (now, total) = (super::now_ms(), chunks.len());
+                for (idx, chunk) in chunks.into_iter().enumerate() {
+                    let key = format!("reply:{tid_r}:{seq}#{idx}");
+                    goat2_host_secrets::grant_approved_egress_once(
+                        "discord",
+                        &format!("{}/{key}", conv_r.connection_id),
+                        chunk.as_bytes(),
+                    );
+                    let ts = now.saturating_sub((total - 1 - idx) as u64);
+                    let req = crate::discord::config_store::DiscordOutboxEnqueueRequest {
+                        connection_id: conv_r.connection_id.clone(),
+                        idempotency_key: key,
+                        lease_seq: lease,
+                        channel_id: conv_r.channel_id.clone(),
+                        discord_thread_id: conv_r.discord_thread_id.clone(),
+                        reply_to_message_id: None,
+                        target_external_user_id: None,
+                        text: chunk,
+                        max_attempts: None,
+                    };
+                    let _ = deps_r
+                        .discord
+                        .enqueue_outbox_reply(req, &deps_r.holder_id, ts);
+                }
+                if managed {
+                    deps_r.managed_outbox_notify.notify_one();
+                } else {
+                    deps_r.outbox_notify.notify_waiters();
                 }
             }
-        })
-        .collect()
+        }),
+    );
+}
+
+/// Attaches a one-shot replay callback for a held Telegram reply so explicit human approval in
+/// GOAT grants raw+HTML chunk receipts, enqueues the chunks, and wakes the outbox flusher.
+pub(super) fn attach_telegram_egress_replay(
+    deps: &super::RuntimeDeps,
+    conv: &crate::telegram::config_store::TelegramConversation,
+    tid_str: &str,
+    managed: bool,
+    seq: u64,
+    text: String,
+    hold_id: &str,
+) {
+    let (deps_r, conv_r, tid_r) = (deps.clone(), conv.clone(), tid_str.to_owned());
+    goat2_host_secrets::attach_egress_hold_replay(
+        hold_id,
+        Box::new(move || {
+            if let Some(lease) = super::ensure_telegram_lease(&deps_r, &conv_r.connection_id) {
+                let chunks = crate::telegram::format::chunk_telegram_html_safe(&text);
+                let (now, total) = (super::now_ms(), chunks.len());
+                for (idx, chunk) in chunks.into_iter().enumerate() {
+                    let key = format!("reply:{tid_r}:{seq}#{idx}");
+                    let target = format!("{}/{key}", conv_r.connection_id);
+                    let html = crate::telegram::format::markdown_to_telegram_html(&chunk);
+                    goat2_host_secrets::grant_approved_egress_once(
+                        "telegram",
+                        &target,
+                        chunk.as_bytes(),
+                    );
+                    goat2_host_secrets::grant_approved_egress_once(
+                        "telegram",
+                        &target,
+                        html.as_bytes(),
+                    );
+                    let ts = now.saturating_sub((total - 1 - idx) as u64);
+                    let req = crate::telegram::config_store::TelegramOutboxEnqueueRequest {
+                        connection_id: conv_r.connection_id.clone(),
+                        idempotency_key: key,
+                        lease_seq: lease,
+                        chat_id: conv_r.chat_id.clone(),
+                        message_thread_id: conv_r.message_thread_id,
+                        reply_to_message_id: None,
+                        target_external_user_id: None,
+                        text: chunk,
+                        parse_mode: Some("HTML".into()),
+                        max_attempts: None,
+                    };
+                    if managed {
+                        let _ = deps_r.telegram.store().enqueue_outbox(req, ts);
+                    } else {
+                        let _ = deps_r.telegram.enqueue_reply(req, ts);
+                    }
+                }
+                if managed {
+                    deps_r.managed_outbox_notify.notify_one();
+                } else {
+                    deps_r.outbox_notify.notify_waiters();
+                }
+            }
+        }),
+    );
 }
 
 /// Longest time between two looks at an outbox nobody woke the worker for.
@@ -243,7 +358,7 @@ mod tests {
             "c1",
             "thr_1",
             vec![(1, big_key), (2, "all clear".into())],
-            |_| held += 1,
+            |_, _, _| held += 1,
         );
         assert_eq!(held, 1);
         assert_eq!(allowed, vec![(2, "all clear".into())]);

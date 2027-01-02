@@ -125,7 +125,8 @@ impl<'a> Upstream<'a> {
         }
         if !self.body.is_empty() {
             let surface = format!("mcp:{}", self.grant.server);
-            goat2_host_secrets::scan_outbound_egress(&surface, &self.grant.thread_id, self.body)
+            let canonical = goat2_host_secrets::canonical_jsonrpc_egress_payload(self.body);
+            goat2_host_secrets::scan_outbound_egress(&surface, &self.grant.thread_id, &canonical)
                 .map_err(|hold| {
                     refusal(StatusCode::FORBIDDEN, hold.code, hold.confirmation_prompt)
                 })?;

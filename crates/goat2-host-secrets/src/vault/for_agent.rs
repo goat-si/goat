@@ -59,27 +59,52 @@ fn find_listed_by_name_pos(entries: &[ManagedSecretEntry], name: &str) -> Option
 impl ManagedSecretsVault {
     pub(super) fn hydrate_live_fingerprints(&self) {
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let Ok(index) = self.read_index() else {
-            return;
+        let index = match self.read_index() {
+            Ok(index) => index,
+            Err(err) => {
+                tracing::warn!(
+                    kind = err.kind(),
+                    "failed to read vault index while hydrating live egress fingerprints"
+                );
+                return;
+            }
         };
+        let mut failed_entries = 0usize;
         for entry in &index.entries {
             let record = managed_record(entry);
             if self.core.is_item(&record).unwrap_or(false) {
-                if let Ok(item) = self.read_item(entry) {
-                    let vals = item.fingerprint_values();
-                    crate::outbound_egress_guard::sync_vault_entry_fingerprints(
-                        &self.dir, &entry.id, &vals,
-                    );
+                match self.read_item(entry) {
+                    Ok(item) => {
+                        let vals = item.fingerprint_values();
+                        crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                            &self.dir, &entry.id, &vals,
+                        );
+                    }
+                    Err(_) => failed_entries += 1,
                 }
-            } else if let Ok(Some(raw)) = self.core.open_record(&record)
-                && let Ok(text) = std::str::from_utf8(raw.expose())
-            {
-                crate::outbound_egress_guard::sync_vault_entry_fingerprints(
-                    &self.dir,
-                    &entry.id,
-                    &[text.trim()],
-                );
+            } else {
+                match self.core.open_record(&record) {
+                    Ok(Some(raw)) => {
+                        if let Ok(text) = std::str::from_utf8(raw.expose()) {
+                            crate::outbound_egress_guard::sync_vault_entry_fingerprints(
+                                &self.dir,
+                                &entry.id,
+                                &[text.trim()],
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => failed_entries += 1,
+                }
             }
+        }
+        if failed_entries > 0 {
+            tracing::warn!(
+                failed_entries,
+                "some vault entries could not be decrypted while hydrating live egress fingerprints"
+            );
+        } else {
+            crate::outbound_egress_guard::mark_vault_dir_hydrated(&self.dir);
         }
     }
 

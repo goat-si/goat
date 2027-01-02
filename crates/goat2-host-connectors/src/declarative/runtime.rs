@@ -208,16 +208,14 @@ impl DeclarativeRuntime {
         };
         if access == Access::Agent {
             let surface = format!("connector:{}", connector.definition.id);
-            if let Ok(raw_args) = serde_json::to_vec(&args) {
-                goat2_host_secrets::scan_outbound_egress(&surface, &tool.name, &raw_args)
-                    .map_err(|hold| hold.confirmation_prompt)?;
-            }
-            goat2_host_secrets::scan_outbound_egress(&surface, &tool.name, url.as_str().as_bytes())
+            let combined = serde_json::to_vec(&json!({
+                "args": &args,
+                "url": url.as_str(),
+                "body": body.as_deref().map(|b| String::from_utf8_lossy(b)),
+            }))
+            .unwrap_or_else(|_| url.as_str().as_bytes().to_vec());
+            goat2_host_secrets::scan_outbound_egress(&surface, &tool.name, &combined)
                 .map_err(|hold| hold.confirmation_prompt)?;
-            if let Some(bytes) = body.as_deref() {
-                goat2_host_secrets::scan_outbound_egress(&surface, &tool.name, bytes)
-                    .map_err(|hold| hold.confirmation_prompt)?;
-            }
         }
         let headers = build_headers(connector, credentials, body.as_deref(), content_type)?;
         let outgoing = self

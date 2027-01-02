@@ -15,7 +15,8 @@
 //!   (preventing unredacted age/PuTTY key leakage) and use a process-random keyed HMAC-SHA256
 //!   instead of an unsalted hash.
 
-use std::collections::{HashMap, VecDeque};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -115,10 +116,15 @@ struct ConfirmationReceipt {
     expires_at: Instant,
 }
 
+/// In-memory one-shot replay callback invoked when a person explicitly approves a held outbound
+/// delivery (dropped without executing on discard or TTL eviction; never persisted in plaintext).
+pub type EgressReplayCallback = Box<dyn FnOnce() + Send + 'static>;
+
 #[derive(Default)]
 struct HoldLedger {
     recent: VecDeque<OutboundEgressHold>,
     receipts: VecDeque<ConfirmationReceipt>,
+    replays: HashMap<String, EgressReplayCallback>,
 }
 
 type EgressHoldObserver = Arc<dyn Fn(&OutboundEgressHold) + Send + Sync>;
@@ -132,6 +138,8 @@ static HOLD_OBSERVERS: LazyLock<Mutex<Vec<(u64, EgressHoldObserver)>>> =
 static NEXT_OBSERVER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static VAULT_LIVE_FINGERPRINTS: LazyLock<Mutex<VaultFingerprintMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static VAULT_HYDRATED_DIRS: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// Guard that unregisters an egress hold observer when dropped.
 pub struct EgressHoldObserverGuard(u64);
@@ -213,10 +221,34 @@ pub fn remove_vault_entry_fingerprint(dir: &Path, entry_id: &str) {
     }
 }
 
+/// Returns whether `dir` has already been hydrated into the process-wide Vault fingerprint
+/// registry since process start or last lock.
+pub fn is_vault_dir_hydrated(dir: &Path) -> bool {
+    let key = canonical_vault_dir(dir);
+    VAULT_HYDRATED_DIRS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&key)
+}
+
+/// Marks `dir` as hydrated in the process-wide Vault fingerprint registry so subsequent short-lived
+/// `ManagedSecretsVault::open` handles avoid redundantly decrypting every record.
+pub fn mark_vault_dir_hydrated(dir: &Path) {
+    let key = canonical_vault_dir(dir);
+    VAULT_HYDRATED_DIRS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key);
+}
+
 /// Clears all active fingerprints for a Vault directory (on lock).
 pub fn clear_vault_dir_fingerprints(dir: &Path) {
     let key = canonical_vault_dir(dir);
     VAULT_LIVE_FINGERPRINTS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&key);
+    VAULT_HYDRATED_DIRS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(&key);
@@ -237,6 +269,17 @@ const STREAM_SECRET_PREFIXES: &[&str] = &[
     "ghs_",
     "ghr_",
     "github_pat_",
+    "gsk_",
+    "xai-",
+    "lin_api_",
+    "pplx-",
+    "dapi",
+    "shpat_",
+    "shpca_",
+    "shppa_",
+    "sq0atp-",
+    "sq0csp-",
+    "EAAG",
     "sk-",
     "sk_live_",
     "sk_test_",
@@ -277,7 +320,7 @@ fn trailing_secret_prefix_start(text: &str) -> Option<usize> {
                 c.is_whitespace()
                     || matches!(
                         c,
-                        '=' | ':' | '"' | '\'' | '(' | '{' | '[' | '<' | ',' | ';' | '/'
+                        '=' | ':' | '"' | '\'' | '`' | '(' | '{' | '[' | '<' | ',' | ';' | '/'
                     )
             });
         if !at_boundary || ch.is_whitespace() {
@@ -305,24 +348,44 @@ fn floor_char_boundary(text: &str, mut idx: usize) -> usize {
 
 /// Returns the longest UTF-8 char-boundary prefix of `text` safe to stream before end-of-stream.
 ///
-/// Holds back:
+/// Holds back only real partial matches:
+/// - any trailing suffix matching a registered live Vault secret prefix (via
+///   `goat2_secret_redaction::redact_prefix`, never stalling ordinary text for a long key), AND
 /// - any trailing token/suffix that could be the prefix of a high-confidence credential or
-///   private-key marker (e.g. `ghp_`, `sk-`, `-----BEGIN`, `AGE-SECRET-KEY-1`, `PuTTY-...`), AND
-/// - a full `max_live_secret_len()` lookbehind window whenever live Vault secrets are registered,
-///   so no secret can leak across two stream flushes before `detect_secret` sees it in full.
+///   private-key marker (e.g. `ghp_`, `gsk_`, `xai-`, `sk-`, `-----BEGIN`, `AGE-SECRET-KEY-1`).
 pub fn safe_stream_prefix_len(text: &str) -> usize {
     if has_outbound_secret(text.as_bytes()) {
         return 0;
     }
-    let mut end = text.len();
-    let live_hold_back = goat2_secret_redaction::max_live_secret_len();
-    if live_hold_back > 0 {
-        end = end.min(text.len().saturating_sub(live_hold_back));
+    let (live_matched, live_safe_end) = goat2_secret_redaction::redact_prefix(text, b"", false);
+    if live_matched.is_some() {
+        return 0;
     }
+    let mut end = live_safe_end;
     if let Some(prefix_start) = trailing_secret_prefix_start(text) {
         end = end.min(prefix_start);
     }
     floor_char_boundary(text, end)
+}
+
+/// Normalizes a JSON-RPC payload by stripping volatile top-level `"id"` fields so retrying an
+/// explicitly human-approved MCP tool call with a new JSON-RPC request ID matches the single-use
+/// receipt while any change to method, tool name, or arguments produces a distinct HMAC.
+pub fn canonical_jsonrpc_egress_payload(payload: &[u8]) -> Cow<'_, [u8]> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(payload) else {
+        return Cow::Borrowed(payload);
+    };
+    let strip_id = |v: &mut serde_json::Value| {
+        if let Some(map) = v.as_object_mut() {
+            map.remove("id");
+        }
+    };
+    match &mut value {
+        serde_json::Value::Object(_) => strip_id(&mut value),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(strip_id),
+        _ => return Cow::Borrowed(payload),
+    }
+    serde_json::to_vec(&value).map_or(Cow::Borrowed(payload), Cow::Owned)
 }
 
 /// Scans `payload` before external network transmission.
@@ -367,9 +430,9 @@ pub fn scan_outbound_egress(
     }
 
     let short_ref = &payload_hmac[..12];
-    let hold_id = format!("ehld_{}", &payload_hmac[..16]);
+    let hold_id = format!("ehld_{}", uuid::Uuid::new_v4().simple());
     let confirmation_prompt = format!(
-        "Outbound {safe_surface} delivery held before transmission ({ERR_OUTBOUND_SECRET_EGRESS_HELD}: {} `{rule_id}`, hold `{hold_id}`, ref `{short_ref}`). Review the audit entry and explicitly confirm or discard in GOAT before sending.",
+        "Outbound {safe_surface} delivery to `{safe_target}` held before transmission ({ERR_OUTBOUND_SECRET_EGRESS_HELD}: {} `{rule_id}`, hold `{hold_id}`, ref `{short_ref}`). Review the audit entry and explicitly confirm or discard in GOAT before sending.",
         kind.label()
     );
     let hold = OutboundEgressHold {
@@ -398,8 +461,10 @@ pub fn scan_outbound_egress(
     );
     {
         let mut ledger = HOLD_LEDGER.lock().unwrap_or_else(|p| p.into_inner());
-        if ledger.recent.len() >= MAX_RECENT_HOLDS {
-            ledger.recent.pop_front();
+        if ledger.recent.len() >= MAX_RECENT_HOLDS
+            && let Some(evicted) = ledger.recent.pop_front()
+        {
+            ledger.replays.remove(&evicted.hold_id);
         }
         ledger.recent.push_back(hold.clone());
     }
@@ -438,39 +503,85 @@ pub fn list_pending_egress_holds() -> Vec<OutboundEgressHold> {
         .collect()
 }
 
-/// Records an explicit human review decision (`approve = true` issues a single-use receipt bound
-/// to `(surface, target, payload_hmac)`; `approve = false` discards the hold).
-pub fn decide_egress_hold(hold_id: &str, approve: bool) -> Option<EgressHoldStatus> {
+/// Attaches an in-memory one-shot replay callback to a pending hold so explicitly approving
+/// `hold_id` in GOAT automatically resumes and delivers that exact held message.
+pub fn attach_egress_hold_replay(hold_id: &str, replay: EgressReplayCallback) {
     let mut ledger = HOLD_LEDGER.lock().unwrap_or_else(|p| p.into_inner());
-    let now = Instant::now();
-    ledger.receipts.retain(|r| r.expires_at > now);
-    let entry = ledger
+    let pending = ledger
         .recent
-        .iter_mut()
+        .iter()
         .rev()
-        .find(|h| h.hold_id == hold_id && h.status == EgressHoldStatus::PendingHumanReview)?;
-    let (surface, target, payload_hmac) = (
-        entry.surface.clone(),
-        entry.target.clone(),
-        entry.payload_hmac.clone(),
-    );
-    if approve {
-        entry.status = EgressHoldStatus::ApprovedOnce;
-        if ledger.receipts.len() >= MAX_PENDING_RECEIPTS {
-            ledger.receipts.pop_front();
-        }
-        ledger.receipts.push_back(ConfirmationReceipt {
-            surface,
-            target,
-            payload_hmac,
-            expires_at: now + CONFIRMATION_RECEIPT_TTL,
-        });
-        Some(EgressHoldStatus::ApprovedOnce)
-    } else {
-        entry.status = EgressHoldStatus::Discarded;
-        ledger.receipts.retain(|r| r.payload_hmac != payload_hmac);
-        Some(EgressHoldStatus::Discarded)
+        .any(|h| h.hold_id == hold_id && h.status == EgressHoldStatus::PendingHumanReview);
+    if pending {
+        ledger.replays.insert(hold_id.to_owned(), replay);
     }
+}
+
+/// Issues a single-use confirmation receipt bound to `(surface, target, payload_hmac)`. Used by
+/// an approved hold's replay callback so each re-enqueued chunk passes its final send check once.
+pub fn grant_approved_egress_once(surface: &str, target: &str, payload: &[u8]) {
+    let safe_surface = goat2_secret_redaction::redact_text(surface);
+    let safe_target = goat2_secret_redaction::redact_text(target);
+    let payload_hmac = keyed_payload_hmac(payload);
+    let now = Instant::now();
+    let mut ledger = HOLD_LEDGER.lock().unwrap_or_else(|p| p.into_inner());
+    ledger.receipts.retain(|r| r.expires_at > now);
+    if ledger.receipts.len() >= MAX_PENDING_RECEIPTS {
+        ledger.receipts.pop_front();
+    }
+    ledger.receipts.push_back(ConfirmationReceipt {
+        surface: safe_surface,
+        target: safe_target,
+        payload_hmac,
+        expires_at: now + CONFIRMATION_RECEIPT_TTL,
+    });
+}
+
+/// Records an explicit human review decision (`approve = true` issues a single-use receipt bound
+/// to `(surface, target, payload_hmac)` and invokes any attached replay callback; `approve = false`
+/// discards the hold and drops any replay callback).
+pub fn decide_egress_hold(hold_id: &str, approve: bool) -> Option<EgressHoldStatus> {
+    let (status, replay) = {
+        let mut ledger = HOLD_LEDGER.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        ledger.receipts.retain(|r| r.expires_at > now);
+        let entry =
+            ledger.recent.iter_mut().rev().find(|h| {
+                h.hold_id == hold_id && h.status == EgressHoldStatus::PendingHumanReview
+            })?;
+        let (surface, target, payload_hmac) = (
+            entry.surface.clone(),
+            entry.target.clone(),
+            entry.payload_hmac.clone(),
+        );
+        if approve {
+            entry.status = EgressHoldStatus::ApprovedOnce;
+            if ledger.receipts.len() >= MAX_PENDING_RECEIPTS {
+                ledger.receipts.pop_front();
+            }
+            ledger.receipts.push_back(ConfirmationReceipt {
+                surface,
+                target,
+                payload_hmac,
+                expires_at: now + CONFIRMATION_RECEIPT_TTL,
+            });
+            (
+                EgressHoldStatus::ApprovedOnce,
+                ledger.replays.remove(hold_id),
+            )
+        } else {
+            entry.status = EgressHoldStatus::Discarded;
+            ledger.receipts.retain(|r| {
+                !(r.surface == surface && r.target == target && r.payload_hmac == payload_hmac)
+            });
+            let _ = ledger.replays.remove(hold_id);
+            (EgressHoldStatus::Discarded, None)
+        }
+    };
+    if let Some(replay) = replay {
+        replay();
+    }
+    Some(status)
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -605,5 +716,19 @@ mod tests {
         assert_eq!(&split_gh[..safe_stream_prefix_len(split_gh)], "Here is ");
         let split_pem = "Key:\n-----BEGIN RSA";
         assert_eq!(&split_pem[..safe_stream_prefix_len(split_pem)], "Key:\n");
+        let split_bt = "tok `gsk_A1b2";
+        assert_eq!(&split_bt[..safe_stream_prefix_len(split_bt)], "tok `");
+        // JSON-RPC canonicalization ignores volatile request id while keeping tool args intact.
+        let r1 = canonical_jsonrpc_egress_payload(
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"x":"a"}}"#,
+        );
+        let r2 = canonical_jsonrpc_egress_payload(
+            br#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"x":"a"}}"#,
+        );
+        let r3 = canonical_jsonrpc_egress_payload(
+            br#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"x":"b"}}"#,
+        );
+        assert_eq!(r1.as_ref(), r2.as_ref());
+        assert_ne!(r1.as_ref(), r3.as_ref());
     }
 }

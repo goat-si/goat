@@ -485,6 +485,23 @@ impl SidecarBridge {
                 metadata: Some(metadata),
             };
             let rejected = Some(SidecarDeliveryFailureReason::Rejected);
+            if let Err(hold) = crate::unified_runtime::check_channel_egress(
+                "sidecar",
+                slot_id,
+                &row.request_id,
+                &row.text,
+            ) {
+                self.alert_once(slot_id, hold.confirmation_prompt);
+                let _ = self.db.mark_outbound(
+                    &row.request_id,
+                    SidecarDeliveryReceiptState::Failed,
+                    rejected,
+                    None,
+                    None,
+                    now_ms(),
+                );
+                continue;
+            }
             let (state, failure, status, external_id, stop) = match slot.send_message(message).await
             {
                 Ok(ack) => {

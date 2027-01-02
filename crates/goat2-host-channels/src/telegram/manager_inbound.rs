@@ -773,14 +773,14 @@ impl TelegramChannelManager {
             if let Err(hold) = crate::unified_runtime::check_channel_egress(
                 "telegram",
                 connection_id,
-                &entry.outbox_id,
+                &entry.idempotency_key,
                 &entry.text,
             )
             .and_then(|()| {
                 crate::unified_runtime::check_channel_egress(
                     "telegram",
                     connection_id,
-                    &entry.outbox_id,
+                    &entry.idempotency_key,
                     &send_req.text,
                 )
             }) {

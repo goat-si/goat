@@ -183,17 +183,33 @@ pub(super) async fn dispatch_outbound_for_thread(
             deps.live.outbox_read(tid, last);
             return;
         }
-        let notify_hold = |hold: &goat2_host_secrets::OutboundEgressHold| {
-            if let Replies::Local(sink) = source {
-                sink.on_egress_secret_held(hold);
-            }
-        };
+        let managed = deps
+            .discord
+            .get_connection(&conv.connection_id)
+            .ok()
+            .flatten()
+            .is_some_and(|(c, _)| c.mode == ChannelConnectionMode::OAuthManaged);
+        let on_discord_hold =
+            |seq: u64, text: String, hold: &goat2_host_secrets::OutboundEgressHold| {
+                if let Replies::Local(sink) = source {
+                    sink.on_egress_secret_held(hold);
+                }
+                super::flusher::attach_discord_egress_replay(
+                    deps,
+                    &conv,
+                    tid_str,
+                    managed,
+                    seq,
+                    text,
+                    &hold.hold_id,
+                );
+            };
         let replies = filter_whole_replies(
             "discord",
             &conv.connection_id,
             tid_str,
             replies,
-            notify_hold,
+            on_discord_hold,
         );
         let conn_cfg = deps
             .discord
@@ -201,9 +217,6 @@ pub(super) async fn dispatch_outbound_for_thread(
             .ok()
             .flatten()
             .map(|(c, _)| c);
-        let managed = conn_cfg
-            .as_ref()
-            .is_some_and(|c| c.mode == ChannelConnectionMode::OAuthManaged);
         if managed {
             let has_guild = conv
                 .guild_id
@@ -281,24 +294,34 @@ pub(super) async fn dispatch_outbound_for_thread(
             deps.live.outbox_read(tid, last);
             return;
         }
-        let notify_hold = |hold: &goat2_host_secrets::OutboundEgressHold| {
-            if let Replies::Local(sink) = source {
-                sink.on_egress_secret_held(hold);
-            }
-        };
-        let replies = filter_whole_replies(
-            "telegram",
-            &conv.connection_id,
-            tid_str,
-            replies,
-            notify_hold,
-        );
         let managed = deps
             .telegram
             .get_connection(&conv.connection_id)
             .ok()
             .flatten()
             .is_some_and(|(c, _)| c.mode == ChannelConnectionMode::OAuthManaged);
+        let on_telegram_hold =
+            |seq: u64, text: String, hold: &goat2_host_secrets::OutboundEgressHold| {
+                if let Replies::Local(sink) = source {
+                    sink.on_egress_secret_held(hold);
+                }
+                super::flusher::attach_telegram_egress_replay(
+                    deps,
+                    &conv,
+                    tid_str,
+                    managed,
+                    seq,
+                    text,
+                    &hold.hold_id,
+                );
+            };
+        let replies = filter_whole_replies(
+            "telegram",
+            &conv.connection_id,
+            tid_str,
+            replies,
+            on_telegram_hold,
+        );
         if let Some(lease_seq) = ensure_telegram_lease(deps, &conv.connection_id) {
             let chunks: Vec<(u64, usize, String)> = replies
                 .into_iter()
@@ -459,12 +482,15 @@ async fn flush_managed_telegram(
             } else {
                 entry.text.clone()
             };
-            if let Err(hold) =
-                check_channel_egress("telegram", &c.connection_id, &entry.outbox_id, &entry.text)
-                    .and_then(|()| {
-                        check_channel_egress("telegram", &c.connection_id, &entry.outbox_id, &text)
-                    })
-            {
+            if let Err(hold) = check_channel_egress(
+                "telegram",
+                &c.connection_id,
+                &entry.idempotency_key,
+                &entry.text,
+            )
+            .and_then(|()| {
+                check_channel_egress("telegram", &c.connection_id, &entry.idempotency_key, &text)
+            }) {
                 sink.on_egress_secret_held(&hold);
                 let _ = deps.telegram.store().mark_outbox_permanent_failure(
                     &entry.outbox_id,
@@ -659,9 +685,12 @@ pub(super) async fn flush_managed_slack(
                 );
                 continue;
             }
-            if let Err(hold) =
-                check_channel_egress("slack", &c.connection_id, &entry.outbox_id, &entry.text)
-            {
+            if let Err(hold) = check_channel_egress(
+                "slack",
+                &c.connection_id,
+                &entry.idempotency_key,
+                &entry.text,
+            ) {
                 sink.on_egress_secret_held(&hold);
                 let _ = deps.slack.outbox().mark_permanent_failure(
                     &entry.outbox_id,

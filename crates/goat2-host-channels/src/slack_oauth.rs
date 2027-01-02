@@ -530,7 +530,7 @@ pub use enqueue_planned_slack_replies as enqueue;
 
 #[allow(clippy::too_many_arguments)] // -- preserves explicit Slack outbox enqueue context without bundling unrelated host types
 pub fn enqueue_planned_slack_replies(
-    mgr: &SlackChannelManager,
+    mgr: &std::sync::Arc<SlackChannelManager>,
     convs: &SlackConversationStore,
     holder: &str,
     sc: &SlackConversation,
@@ -545,17 +545,57 @@ pub fn enqueue_planned_slack_replies(
     let (queue, consumed) = unshown(&streamed, &lines);
     for (index, text) in queue {
         let target = format!("{}:{}", sc.thread_id, replies[index].0);
-        if crate::unified_runtime::check_channel_egress(
+        let k = format!("notify:{}:{}", sc.thread_id, replies[index].0);
+        if let Err(hold) = crate::unified_runtime::check_channel_egress(
             "slack",
             &sc.connection_id,
             &target,
             &lines[index].text,
-        )
-        .is_err()
-        {
+        ) {
+            let (mgr_r, cid_r, holder_r, addr_r) = (
+                mgr.clone(),
+                sc.connection_id.clone(),
+                holder.to_owned(),
+                sc.reply_address.clone(),
+            );
+            goat2_host_secrets::attach_egress_hold_replay(
+                &hold.hold_id,
+                Box::new(move || {
+                    goat2_host_secrets::grant_approved_egress_once(
+                        "slack",
+                        &format!("{cid_r}/{k}"),
+                        text.as_bytes(),
+                    );
+                    for (idx, chunk) in crate::slack_native::format::chunk_slack_message(
+                        &text,
+                        crate::slack_native::format::DEFAULT_SLACK_CHUNK_CHARS,
+                    )
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let ck = match idx {
+                            0 => k.clone(),
+                            i => format!("{k}#{i}"),
+                        };
+                        goat2_host_secrets::grant_approved_egress_once(
+                            "slack",
+                            &format!("{cid_r}/{ck}"),
+                            chunk.as_bytes(),
+                        );
+                    }
+                    let _ = mgr_r.enqueue_reply(
+                        &cid_r,
+                        &holder_r,
+                        seq,
+                        k,
+                        addr_r,
+                        text,
+                        crate::util::now_ms(),
+                    );
+                }),
+            );
             continue;
         }
-        let k = format!("notify:{}:{}", sc.thread_id, replies[index].0);
         let a = sc.reply_address.clone();
         mgr.enqueue_reply(&sc.connection_id, holder, seq, k, a, text, now_ms)?;
     }

@@ -318,6 +318,26 @@ fn install_with_factory(
     if let Some(old) = old.and_then(downcast_handle) {
         abort_all(&old);
     }
+    // Hydrate unlocked Vault secrets into the process-wide egress fingerprint registry at host
+    // startup BEFORE Slack bridges or unified bot channels begin delivering outbound messages.
+    let secrets_dir = host.options().data_dir.join("secrets");
+    if secrets_dir.exists()
+        && !goat2_host_secrets::is_vault_dir_hydrated(&secrets_dir)
+        && let Err(err) = goat2_host_secrets::vault::ManagedSecretsVault::open(
+            &secrets_dir,
+            Arc::new(|| i64::try_from(now_ms()).unwrap_or(i64::MAX)),
+        )
+        && !matches!(
+            err,
+            goat2_host_secrets::vault::VaultError::Locked
+                | goat2_host_secrets::vault::VaultError::Unavailable
+        )
+    {
+        tracing::warn!(
+            kind = err.kind(),
+            "startup Vault egress fingerprint hydration failed"
+        );
+    }
     if rt.serves() {
         // The connections enabled when the host opened, read now (an in-memory read of the
         // restored state), so a connection saved later is started by its own command only.

@@ -247,6 +247,16 @@ impl McpOAuthBroker {
         {
             return answer;
         }
+        if let Ok(raw) = serde_json::to_vec(payload) {
+            let surface = format!("mcp_peer:{server}");
+            let canonical = goat2_host_secrets::canonical_jsonrpc_egress_payload(&raw);
+            goat2_host_secrets::scan_outbound_egress(
+                &surface,
+                account_id.unwrap_or("default"),
+                &canonical,
+            )
+            .map_err(|hold| hold.confirmation_prompt)?;
+        }
         let checked = self
             .guard
             .check(&settings_url, policy)
