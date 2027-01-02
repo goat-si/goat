@@ -82,10 +82,11 @@ fn open_review_request(host: &Host, pending: &PendingMap, hold: &OutboundEgressH
     );
     opened.context = Some(hold.confirmation_prompt.clone());
     if let Ok(appended) = host.append(&tid, vec![LogEvent::RequestOpened(opened)]) {
+        let opened_seq = appended.lines.last().map_or(0, |line| line.seq);
         pending
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(hold.hold_id.clone(), (tid, appended.last_seq));
+            .insert(hold.hold_id.clone(), (tid, opened_seq));
     }
 }
 
