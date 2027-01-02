@@ -28,6 +28,7 @@ mod channel_status;
 mod mcp_servers;
 mod peer_vault;
 mod skills_secrets;
+mod vault_agent_ops;
 mod vault_secrets;
 mod workflow;
 use bots::*;
@@ -189,6 +190,19 @@ pub(crate) async fn handle_host(
         "skill.set_enabled" => Some(handle_skill_set_enabled(host, caller, args).await),
         "secret.list" => Some(handle_secret_list(host, args).await),
         "secret.fetch" => Some(Box::pin(handle_secret_fetch(host, caller, args)).await),
+        "secret.update" => Some(Box::pin(vault_agent_ops::handle_update(host, caller, args)).await),
+        "secret.restore_previous_password" => Some(
+            Box::pin(vault_agent_ops::handle_restore_previous_password(
+                host, caller, args,
+            ))
+            .await,
+        ),
+        "secret.prepare_fill" => {
+            Some(Box::pin(vault_agent_ops::handle_prepare_fill(host, caller, args)).await)
+        }
+        "secret.enroll_totp" => {
+            Some(Box::pin(vault_agent_ops::handle_enroll_totp(host, caller, args)).await)
+        }
         _ if takes_secret_value(path) => {
             Some(Box::pin(vault_secrets::handle_save(host, caller, path, args)).await)
         }

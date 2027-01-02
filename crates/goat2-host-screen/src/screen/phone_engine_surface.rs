@@ -236,6 +236,14 @@ impl Goat2PhoneEngine {
                         "phone.clipboard write text exceeds size limit or contains NUL.",
                     ));
                 }
+                if let Err(err) = crate::secrets::refuse_vault_fill_marker(s) {
+                    return Err(PhoneError::new(
+                        err.code,
+                        crate::secrets::FILL_MARKER_ERROR_MESSAGE,
+                        Effect::NotSent,
+                    )
+                    .with_next_step(err.guidance));
+                }
                 Some(s.clone())
             }
             (ClipboardAction::Write, _) => {
