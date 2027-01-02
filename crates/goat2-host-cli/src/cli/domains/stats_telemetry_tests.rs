@@ -26,109 +26,88 @@ fn reads_live_uncheckpointed_wal_turns_chronologically_with_deterministic_ties()
         )
         .unwrap();
 
-    // Insert out-of-order timestamps plus exact-timestamp ties while leaving WAL uncheckpointed.
-    writer
-        .execute(
-            "INSERT INTO turn_telemetry VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                "sess-1",
-                "turn-late",
-                "codex",
-                "gpt-5.4",
-                3,
-                2_000i64,
-                900i64,
-                50i64,
-                Option::<&str>::None
-            ],
-        )
-        .unwrap();
-    writer
-        .execute(
-            "INSERT INTO turn_telemetry VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                "sess-1",
-                "turn-tie-b",
-                "codex",
-                "gpt-5.4",
-                2,
-                1_000i64,
-                400i64,
-                20i64,
-                Option::<&str>::None
-            ],
-        )
-        .unwrap();
-    writer
-        .execute(
-            "INSERT INTO turn_telemetry VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                "sess-1",
-                "turn-tie-a",
-                "codex",
-                "gpt-5.4",
-                2,
-                1_000i64,
-                300i64,
-                15i64,
-                Option::<&str>::None
-            ],
-        )
-        .unwrap();
-    writer
-        .execute(
-            "INSERT INTO turn_telemetry VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                "sess-1",
-                "turn-first",
-                "codex",
-                "gpt-5.4",
-                1,
-                1_000i64,
-                200i64,
-                10i64,
-                Some("dk-1")
-            ],
-        )
-        .unwrap();
-    writer
-        .execute(
-            "INSERT INTO turn_telemetry VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                "sess-1",
-                "turn-first",
-                "codex",
-                "gpt-5.4",
-                1,
-                1_000i64,
-                250i64,
-                12i64,
-                Some("dk-1")
-            ],
-        )
-        .unwrap();
-    writer
-        .execute(
-            "INSERT INTO turn_telemetry VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                "sess-2",
-                "turn-other",
-                "claude",
-                "claude-opus-4-6",
-                1,
-                1_500i64,
-                600i64,
-                30i64,
-                Option::<&str>::None
-            ],
-        )
-        .unwrap();
+    for (sess, turn, prov, model, seq, ts, pt, out, dk) in [
+        (
+            "sess-1",
+            "turn-late",
+            "codex",
+            "gpt-5.4",
+            3,
+            2_000i64,
+            900i64,
+            50i64,
+            None,
+        ),
+        (
+            "sess-1",
+            "turn-tie-b",
+            "codex",
+            "gpt-5.4",
+            2,
+            1_000i64,
+            400i64,
+            20i64,
+            None,
+        ),
+        (
+            "sess-1",
+            "turn-tie-a",
+            "codex",
+            "gpt-5.4",
+            2,
+            1_000i64,
+            300i64,
+            15i64,
+            None,
+        ),
+        (
+            "sess-1",
+            "turn-first",
+            "codex",
+            "gpt-5.4",
+            1,
+            1_000i64,
+            200i64,
+            10i64,
+            Some("dk-1"),
+        ),
+        (
+            "sess-1",
+            "turn-first",
+            "codex",
+            "gpt-5.4",
+            1,
+            1_000i64,
+            250i64,
+            12i64,
+            Some("dk-1"),
+        ),
+        (
+            "sess-2",
+            "turn-other",
+            "claude",
+            "claude-opus-4-6",
+            1,
+            1_500i64,
+            600i64,
+            30i64,
+            None,
+        ),
+    ] {
+        writer
+            .execute(
+                "INSERT INTO turn_telemetry VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![sess, turn, prov, model, seq, ts, pt, out, dk],
+            )
+            .unwrap();
+    }
 
-    // Confirm WAL file exists on disk while writer stays open and uncheckpointed.
     assert!(sidecar_path(&db_path, "-wal").is_file());
 
     let all = read_turn_prompt_tokens_sqlite(&db_path, &TurnTelemetryQuery::default()).unwrap();
+    assert!(!all.truncated);
     let order: Vec<(&str, &str, u64)> = all
+        .turns
         .iter()
         .map(|r| (r.session_id.as_str(), r.turn_id.as_str(), r.prompt_tokens))
         .collect();
@@ -143,16 +122,38 @@ fn reads_live_uncheckpointed_wal_turns_chronologically_with_deterministic_ties()
         ]
     );
 
+    // Crossing max_rows retains the NEWEST turns (re-sorted ascending) and marks truncated.
+    let capped = read_turn_prompt_tokens_sqlite(
+        &db_path,
+        &TurnTelemetryQuery {
+            session_id: None,
+            limit: None,
+            max_rows: Some(3),
+        },
+    )
+    .unwrap();
+    assert!(capped.truncated);
+    assert_eq!(
+        capped
+            .turns
+            .iter()
+            .map(|r| r.turn_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["turn-tie-b", "turn-other", "turn-late"]
+    );
+
     let filtered = read_turn_prompt_tokens_sqlite(
         &db_path,
         &TurnTelemetryQuery {
             session_id: Some("sess-1".to_owned()),
             limit: Some(2),
+            max_rows: None,
         },
     )
     .unwrap();
     assert_eq!(
         filtered
+            .turns
             .iter()
             .map(|r| r.turn_id.as_str())
             .collect::<Vec<_>>(),
@@ -162,13 +163,14 @@ fn reads_live_uncheckpointed_wal_turns_chronologically_with_deterministic_ties()
 }
 
 #[test]
-fn reads_usage_ledger_events_schema_and_clamps_negative_values() {
+fn reads_usage_ledger_events_excludes_rollups_and_keeps_newest_above_cap() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("usage-ledger-cursor.sqlite3");
 
     let conn = Connection::open(&db_path).unwrap();
     conn.execute_batch(
-        "CREATE TABLE events (
+        "PRAGMA user_version = 2;
+         CREATE TABLE events (
             cursor_id INTEGER NOT NULL,
             seq INTEGER NOT NULL,
             provider TEXT NOT NULL,
@@ -186,34 +188,96 @@ fn reads_usage_ledger_events_schema_and_clamps_negative_values() {
         ) WITHOUT ROWID;",
     )
     .unwrap();
-    conn.execute(
-        "INSERT INTO events VALUES (1, 2, 'claude', 'claude-opus-4-6', 's1', NULL, 1767225600, 500000000, 100, 400, 50, 80, 20)",
-        [],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO events VALUES (1, 1, 'claude', 'claude-opus-4-6', 's1', NULL, 1767225600, 500000000, -5, 200, 0, 40, 0)",
-        [],
-    )
-    .unwrap();
+    for (seq, sess, dk, ts, inp, cr, cw) in [
+        (1, "s1", None, Some(1_767_225_600i64), -5i64, 200i64, 0i64),
+        (2, "s1", None, Some(1_767_225_600i64), 100, 400, 50),
+        (3, "s1", None, Some(1_767_225_700i64), 300, 100, 0),
+        (4, "s1", None, Some(1_767_225_800i64), 500, 0, 0),
+        (
+            5,
+            "archived-rollup",
+            Some("archived-rollup:h1"),
+            Some(1_767_225_900i64),
+            99_999,
+            0,
+            0,
+        ),
+        (6, "s1", None, None, 77, 0, 0),
+    ] {
+        conn.execute(
+            "INSERT INTO events VALUES (1, ?1, 'claude', 'claude-opus-4-6', ?2, ?3, ?4, 500000000, ?5, ?6, ?7, 40, 0)",
+            params![seq, sess, dk, ts, inp, cr, cw],
+        )
+        .unwrap();
+    }
     drop(conn);
 
-    let turns = read_turn_prompt_tokens_sqlite(&db_path, &TurnTelemetryQuery::default()).unwrap();
-    assert_eq!(turns.len(), 2);
-    assert_eq!(turns[0].turn_id, "1:1");
-    assert_eq!(turns[0].prompt_tokens, 200);
-    assert_eq!(turns[1].turn_id, "1:2");
-    assert_eq!(turns[1].prompt_tokens, 550);
-    assert_eq!(turns[1].timestamp_ms, Some(1_767_225_600_500));
+    // Archived hourly rollup is excluded; negative input clamps to 0.
+    let all = read_turn_prompt_tokens_sqlite(&db_path, &TurnTelemetryQuery::default()).unwrap();
+    assert!(!all.truncated);
+    assert_eq!(
+        all.turns
+            .iter()
+            .map(|r| (r.turn_id.as_str(), r.prompt_tokens))
+            .collect::<Vec<_>>(),
+        vec![
+            ("1:1", 200),
+            ("1:2", 550),
+            ("1:3", 400),
+            ("1:4", 500),
+            ("1:6", 77)
+        ]
+    );
+
+    // Above cap, newest timed turns win over older and undated rows.
+    let capped = read_turn_prompt_tokens_sqlite(
+        &db_path,
+        &TurnTelemetryQuery {
+            session_id: None,
+            limit: None,
+            max_rows: Some(2),
+        },
+    )
+    .unwrap();
+    assert!(capped.truncated);
+    assert_eq!(
+        capped
+            .turns
+            .iter()
+            .map(|r| r.turn_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["1:3", "1:4"]
+    );
 }
 
 #[test]
-fn handles_missing_and_symlink_databases_fail_closed() {
+fn handles_missing_symlink_and_integer_created_at_timestamps() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("absent.sqlite");
     assert_eq!(
         read_turn_prompt_tokens_sqlite(&missing, &TurnTelemetryQuery::default()),
         Err(TelemetryReadError::Missing)
+    );
+
+    let int_db = dir.path().join("int-ts.sqlite");
+    let conn = Connection::open(&int_db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE turns (turn_id TEXT PRIMARY KEY, created_at INTEGER, prompt_tokens INTEGER) WITHOUT ROWID;
+         INSERT INTO turns VALUES ('t2', 1767225700, 200);
+         INSERT INTO turns VALUES ('t1', 1767225600, 100);",
+    )
+    .unwrap();
+    drop(conn);
+    let read = read_turn_prompt_tokens_sqlite(&int_db, &TurnTelemetryQuery::default()).unwrap();
+    assert_eq!(
+        read.turns
+            .iter()
+            .map(|t| (t.turn_id.as_str(), t.timestamp_ms))
+            .collect::<Vec<_>>(),
+        vec![
+            ("t1", Some(1_767_225_600_000)),
+            ("t2", Some(1_767_225_700_000))
+        ]
     );
 
     #[cfg(unix)]

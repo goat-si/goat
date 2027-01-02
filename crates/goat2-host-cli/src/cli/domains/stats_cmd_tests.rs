@@ -106,7 +106,53 @@ fn parses_stats_flags_and_rejects_invalid_options() {
 }
 
 #[test]
-fn computes_stats_hits_warm_cache_invalidates_on_epoch_change_and_reads_wal_telemetry() {
+fn multi_day_single_thread_log_records_all_active_days_and_streaks() {
+    let dir = tempfile::tempdir().unwrap();
+    write_card_file(
+        dir.path(),
+        "t-long",
+        "bot",
+        "claude-opus-4-6",
+        "2027-01-02T14:00:00Z",
+    );
+    let log_lines = [
+        json!({"v": 1, "epoch": "00000000-0000-4000-8000-000000000001"}),
+        json!({"seq": 1, "at": "2026-12-22T09:00:00Z", "event": {"type": "run.finished", "runId": "r1", "outcome": "completed", "tokenUsage": {"usedTokens": 400}}}),
+        json!({"seq": 2, "at": "2026-12-29T14:00:00Z", "event": {"type": "run.finished", "runId": "r2", "outcome": "completed", "tokenUsage": {"usedTokens": 500}}}),
+        json!({"seq": 3, "at": "2027-01-02T14:00:00Z", "event": {"type": "run.finished", "runId": "r3", "outcome": "completed", "tokenUsage": {"usedTokens": 600}}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    std::fs::write(dir.path().join("threads/t-long/goat.jsonl"), log_lines).unwrap();
+
+    let now = DateTime::parse_from_rfc3339("2027-01-02T15:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let utc = FixedOffset::east_opt(0).unwrap();
+    let out = execute_in_tz(
+        dir.path(),
+        &StatsCli {
+            days: 14,
+            ..Default::default()
+        },
+        now,
+        &utc,
+    );
+    let CliOutcome::Applied(val) = out else {
+        panic!("expected Applied: {out:?}");
+    };
+    assert_eq!(val["stats"]["totalThreads"], 1);
+    assert_eq!(val["stats"]["totalEvents"], 3);
+    assert_eq!(val["stats"]["totalTokens"], 1500);
+    assert_eq!(val["stats"]["heatmap"]["activeDays"], 3);
+    assert_eq!(val["stats"]["streaks"]["currentWeeks"], 2);
+    assert_eq!(val["stats"]["rhythm"]["peakHour"], 14);
+}
+
+#[test]
+fn computes_stats_hits_warm_cache_invalidates_on_epoch_or_tz_and_reads_wal_telemetry() {
     let dir = tempfile::tempdir().unwrap();
     write_card_file(
         dir.path(),
@@ -124,7 +170,6 @@ fn computes_stats_hits_warm_cache_invalidates_on_epoch_change_and_reads_wal_tele
         "2027-01-02T14:30:00Z",
     );
 
-    // Seed a live WAL telemetry SQLite DB and keep writer open to verify WAL-safe CLI reads.
     let db_path = dir.path().join("telemetry.sqlite");
     let writer = Connection::open(&db_path).unwrap();
     writer
@@ -154,29 +199,25 @@ fn computes_stats_hits_warm_cache_invalidates_on_epoch_change_and_reads_wal_tele
         .unwrap()
         .with_timezone(&Utc);
     let utc = FixedOffset::east_opt(0).unwrap();
+    let kst = FixedOffset::east_opt(9 * 3600).unwrap();
     let cmd = StatsCli {
         days: 14,
         no_cache: false,
-        telemetry_db: Some(db_path.clone()),
+        telemetry_db: Some(db_path),
         session: None,
         turns_limit: 10,
     };
 
-    // First run populates the warm cache (cacheHit == false).
     let out1 = execute_in_tz(dir.path(), &cmd, now, &utc);
     let CliOutcome::Applied(val1) = &out1 else {
         panic!("expected Applied: {out1:?}");
     };
     assert_eq!(val1["cacheHit"], false);
+    assert!(dir.path().join("cache/activity-stats-cache.json").is_file());
     assert_eq!(val1["stats"]["totalThreads"], 3);
-    assert_eq!(val1["stats"]["streaks"]["currentWeeks"], 1);
-    assert_eq!(val1["stats"]["rhythm"]["peakHour"], 14);
     assert_eq!(val1["telemetry"]["summary"]["turns"], 2);
     assert_eq!(val1["telemetry"]["summary"]["totalPromptTokens"], 2300);
-    assert_eq!(val1["telemetry"]["turns"][0]["turnId"], "turn-1");
-    assert_eq!(val1["telemetry"]["turns"][1]["turnId"], "turn-2");
 
-    // Verify Hamilton-rounded surface & model shares sum strictly to 100%.
     let surface_sum: u64 = val1["stats"]["surfaceShares"]
         .as_array()
         .unwrap()
@@ -192,15 +233,22 @@ fn computes_stats_hits_warm_cache_invalidates_on_epoch_change_and_reads_wal_tele
     assert_eq!(surface_sum, 100);
     assert_eq!(model_sum, 100);
 
-    // Second run with unchanged store hits the warm cache.
-    let out2 = execute_in_tz(dir.path(), &cmd, now, &utc);
-    let CliOutcome::Applied(val2) = &out2 else {
-        panic!("expected Applied: {out2:?}");
+    // Same epoch and timezone hits cache.
+    let CliOutcome::Applied(val2) = execute_in_tz(dir.path(), &cmd, now, &utc) else {
+        panic!("expected Applied");
     };
     assert_eq!(val2["cacheHit"], true);
-    assert_eq!(val2["epoch"], val1["epoch"]);
 
-    // Adding a new thread changes the epoch and invalidates the warm cache.
+    // Different timezone invalidates cache even when local date is still 2027-01-02.
+    let early_now = DateTime::parse_from_rfc3339("2027-01-02T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let CliOutcome::Applied(val_tz) = execute_in_tz(dir.path(), &cmd, early_now, &kst) else {
+        panic!("expected Applied");
+    };
+    assert_eq!(val_tz["cacheHit"], false);
+
+    // Adding a new thread changes epoch and invalidates cache.
     write_card_file(
         dir.path(),
         "t-4",
@@ -215,9 +263,7 @@ fn computes_stats_hits_warm_cache_invalidates_on_epoch_change_and_reads_wal_tele
     assert_eq!(val3["cacheHit"], false);
     assert_ne!(val3["epoch"], val1["epoch"]);
     assert_eq!(val3["stats"]["totalThreads"], 4);
-    assert_eq!(val3["stats"]["streaks"]["currentWeeks"], 2);
 
-    // Verify both JSON and human terminal formatters.
     let cli_cmd = CliCommand::Stats(cmd);
     let json_rendered = format_outcome(&out3, Some(&cli_cmd), true);
     assert_eq!(json_rendered.exit_code, EXIT_OK);
@@ -226,22 +272,27 @@ fn computes_stats_hits_warm_cache_invalidates_on_epoch_change_and_reads_wal_tele
 
     let human_rendered = format_outcome(&out3, Some(&cli_cmd), false);
     assert_eq!(human_rendered.exit_code, EXIT_OK);
-    assert!(human_rendered.stdout.contains("Local Activity Stats"));
+    assert!(human_rendered.stdout.contains("Totals (all-time):"));
     assert!(human_rendered.stdout.contains("Streaks (ISO Mon):"));
-    assert!(human_rendered.stdout.contains("Surface shares (100%):"));
+    assert!(
+        human_rendered
+            .stdout
+            .contains("Surface shares (all-time, 100%):")
+    );
     assert!(
         human_rendered
             .stdout
             .contains("Per-turn promptTokens: 2 turns")
     );
 
-    // Explicit missing telemetry DB returns an error exit code.
     let bad_cmd = StatsCli {
         telemetry_db: Some(dir.path().join("does-not-exist.sqlite")),
         ..Default::default()
     };
-    let bad_out = execute_in_tz(dir.path(), &bad_cmd, now, &utc);
-    assert_eq!(bad_out.exit_code(), EXIT_ERROR);
+    assert_eq!(
+        execute_in_tz(dir.path(), &bad_cmd, now, &utc).exit_code(),
+        EXIT_ERROR
+    );
     drop(writer);
 }
 
@@ -256,7 +307,6 @@ fn reads_cards_sqlite_while_store_lock_is_held_by_running_host() {
         )
         .unwrap();
 
-    // `store` still holds `store.lock`; `goat2 stats` must read cleanly without blocking or failing.
     let now = DateTime::parse_from_rfc3339("2027-01-02T12:00:00Z")
         .unwrap()
         .with_timezone(&Utc);

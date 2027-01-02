@@ -563,13 +563,14 @@ fn compute_rhythm(hourly_counts: [u64; 24]) -> PeakHourRhythm {
 pub struct ActivityStatsCacheEntry {
     pub schema_version: u32,
     pub epoch: String,
+    pub tz_key: String,
     pub window_days: u32,
     pub reference_date: LocalDate,
     pub stats: LocalActivityStats,
 }
 
-/// In-memory and disk-serializable warm cache invalidated whenever the source epoch, window,
-/// reference date, or schema version changes.
+/// In-memory and disk-serializable warm cache invalidated whenever the source epoch, timezone,
+/// window, reference date, or schema version changes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityStatsWarmCache {
@@ -577,27 +578,46 @@ pub struct ActivityStatsWarmCache {
 }
 
 impl ActivityStatsWarmCache {
-    /// Return the cached stats only if schema version, epoch, window, and reference date match.
+    fn matches(
+        &self,
+        epoch: &str,
+        tz_key: &str,
+        window_days: u32,
+        reference_date: LocalDate,
+    ) -> bool {
+        let Some(entry) = self.entry.as_ref() else {
+            return false;
+        };
+        let clamped = window_days.clamp(1, MAX_HEATMAP_DAYS);
+        entry.schema_version == ACTIVITY_STATS_CACHE_VERSION
+            && !epoch.is_empty()
+            && !tz_key.is_empty()
+            && entry.epoch == epoch
+            && entry.tz_key == tz_key
+            && entry.window_days == clamped
+            && entry.reference_date == reference_date
+    }
+
+    /// Return the cached stats only if schema version, epoch, timezone, window, and reference date match.
     pub fn get(
         &self,
         epoch: &str,
+        tz_key: &str,
         window_days: u32,
         reference_date: LocalDate,
     ) -> Option<&LocalActivityStats> {
-        let entry = self.entry.as_ref()?;
-        let clamped = window_days.clamp(1, MAX_HEATMAP_DAYS);
-        (entry.schema_version == ACTIVITY_STATS_CACHE_VERSION
-            && !epoch.is_empty()
-            && entry.epoch == epoch
-            && entry.window_days == clamped
-            && entry.reference_date == reference_date)
-            .then_some(&entry.stats)
+        if self.matches(epoch, tz_key, window_days, reference_date) {
+            self.entry.as_ref().map(|entry| &entry.stats)
+        } else {
+            None
+        }
     }
 
-    /// Replace the cached entry for `(epoch, window_days, reference_date)`.
+    /// Replace the cached entry for `(epoch, tz_key, window_days, reference_date)`.
     pub fn put(
         &mut self,
         epoch: impl Into<String>,
+        tz_key: impl Into<String>,
         window_days: u32,
         reference_date: LocalDate,
         stats: LocalActivityStats,
@@ -605,6 +625,7 @@ impl ActivityStatsWarmCache {
         self.entry = Some(ActivityStatsCacheEntry {
             schema_version: ACTIVITY_STATS_CACHE_VERSION,
             epoch: epoch.into(),
+            tz_key: tz_key.into(),
             window_days: window_days.clamp(1, MAX_HEATMAP_DAYS),
             reference_date,
             stats,
@@ -616,11 +637,12 @@ impl ActivityStatsWarmCache {
         self.entry = None;
     }
 
-    /// Return cached stats (`cache_hit == true`) if the epoch matches, else invoke `compute`,
-    /// store the refreshed snapshot, and return it (`cache_hit == false`).
+    /// Return cached stats (`cache_hit == true`) if the epoch and timezone match, else invoke
+    /// `compute`, store the refreshed snapshot, and return it (`cache_hit == false`).
     pub fn get_or_compute<F>(
         &mut self,
         epoch: &str,
+        tz_key: &str,
         window_days: u32,
         reference_date: LocalDate,
         compute: F,
@@ -628,16 +650,19 @@ impl ActivityStatsWarmCache {
     where
         F: FnOnce() -> LocalActivityStats,
     {
-        let hit = self.get(epoch, window_days, reference_date).is_some();
+        let hit = self.matches(epoch, tz_key, window_days, reference_date);
         if !hit {
-            let stats = compute();
-            self.put(epoch.to_owned(), window_days, reference_date, stats);
+            self.entry = None;
         }
-        // Entry was either just verified present or just inserted above.
-        match self.entry.as_ref() {
-            Some(entry) => (&entry.stats, hit),
-            None => unreachable!("cache entry populated above"),
-        }
+        let entry = self.entry.get_or_insert_with(|| ActivityStatsCacheEntry {
+            schema_version: ACTIVITY_STATS_CACHE_VERSION,
+            epoch: epoch.to_owned(),
+            tz_key: tz_key.to_owned(),
+            window_days: window_days.clamp(1, MAX_HEATMAP_DAYS),
+            reference_date,
+            stats: compute(),
+        });
+        (&entry.stats, hit)
     }
 }
 
@@ -689,8 +714,8 @@ pub fn cmp_turn_telemetry_chronological(
 }
 
 /// Sort per-turn token telemetry chronologically using [`cmp_turn_telemetry_chronological`]
-/// and deterministically deduplicate matching non-empty `dedup_key` entries (keeping the
-/// latest deterministic record per `(provider, dedup_key)`).
+/// and deterministically deduplicate matching non-empty `dedup_key` entries by merging
+/// element-wise maximum token counts (matching usage ledger dedup semantics).
 pub fn normalize_turn_telemetry(
     mut records: Vec<TurnPromptTokenRecord>,
 ) -> Vec<TurnPromptTokenRecord> {
@@ -708,7 +733,7 @@ pub fn normalize_turn_telemetry(
             let provider = record.provider.as_deref().unwrap_or("").to_owned();
             let composite = (provider, key.to_owned());
             if let Some(&idx) = seen_dedup.get(&composite) {
-                out[idx] = record;
+                merge_duplicate_turn(&mut out[idx], record);
                 continue;
             }
             seen_dedup.insert(composite, out.len());
@@ -718,6 +743,24 @@ pub fn normalize_turn_telemetry(
 
     out.sort_by(cmp_turn_telemetry_chronological);
     out
+}
+
+fn merge_duplicate_turn(existing: &mut TurnPromptTokenRecord, incoming: TurnPromptTokenRecord) {
+    let prompt_tokens = existing.prompt_tokens.max(incoming.prompt_tokens);
+    let input_tokens = existing.input_tokens.max(incoming.input_tokens);
+    let cache_read_tokens = existing.cache_read_tokens.max(incoming.cache_read_tokens);
+    let cache_write_tokens = existing.cache_write_tokens.max(incoming.cache_write_tokens);
+    let output_tokens = existing.output_tokens.max(incoming.output_tokens);
+    let reasoning_tokens = existing.reasoning_tokens.max(incoming.reasoning_tokens);
+    *existing = TurnPromptTokenRecord {
+        prompt_tokens,
+        input_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        output_tokens,
+        reasoning_tokens,
+        ..incoming
+    };
 }
 
 /// Aggregate summary over chronological per-turn `promptTokens` telemetry records.
@@ -733,6 +776,9 @@ pub struct TurnPromptTokenSummary {
 }
 
 /// Compute aggregate prompt-token metrics from already-normalized chronological turns.
+///
+/// `latest_prompt_tokens` selects the newest timed turn (falling back to the last turn only when
+/// every turn is undated) so undated rows cannot hijack the latest reading.
 pub fn summarize_turn_telemetry(turns: &[TurnPromptTokenRecord]) -> TurnPromptTokenSummary {
     if turns.is_empty() {
         return TurnPromptTokenSummary {
@@ -753,12 +799,18 @@ pub fn summarize_turn_telemetry(turns: &[TurnPromptTokenRecord]) -> TurnPromptTo
         total_output = total_output.saturating_add(turn.output_tokens);
     }
     let count = turns.len() as u64;
+    let latest_prompt_tokens = turns
+        .iter()
+        .rev()
+        .find(|t| t.timestamp_ms.is_some())
+        .or_else(|| turns.last())
+        .map(|t| t.prompt_tokens);
     TurnPromptTokenSummary {
         turns: count,
         total_prompt_tokens: total_prompt,
         avg_prompt_tokens: total_prompt / count,
         max_prompt_tokens: max_prompt,
-        latest_prompt_tokens: turns.last().map(|t| t.prompt_tokens),
+        latest_prompt_tokens,
         total_output_tokens: total_output,
     }
 }

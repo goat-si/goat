@@ -165,7 +165,7 @@ fn warm_cache_hits_on_matching_epoch_and_invalidates_on_change() {
     let ref_date = d(2027, 1, 2);
     let r1 = vec![rec(ref_date, 10, "user", "m1", "t1", 500)];
 
-    let (first, hit1) = cache.get_or_compute("epoch-1", 84, ref_date, || {
+    let (first, hit1) = cache.get_or_compute("epoch-1", "UTC+0", 84, ref_date, || {
         computes += 1;
         compute_local_activity_stats(&r1, ref_date, 84)
     });
@@ -173,7 +173,7 @@ fn warm_cache_hits_on_matching_epoch_and_invalidates_on_change() {
     assert_eq!(first.total_events, 1);
     assert_eq!(computes, 1);
 
-    let (second, hit2) = cache.get_or_compute("epoch-1", 84, ref_date, || {
+    let (second, hit2) = cache.get_or_compute("epoch-1", "UTC+0", 84, ref_date, || {
         computes += 1;
         compute_local_activity_stats(&[], ref_date, 84)
     });
@@ -181,12 +181,19 @@ fn warm_cache_hits_on_matching_epoch_and_invalidates_on_change() {
     assert_eq!(second.total_events, 1);
     assert_eq!(computes, 1);
 
+    // Changing timezone invalidates cache even when epoch, window, and local date match.
+    assert!(
+        cache
+            .get("epoch-1", "Asia/Seoul|+32400", 84, ref_date)
+            .is_none()
+    );
+
     // Changing epoch, window, or reference date invalidates cache.
     let r2 = vec![
         rec(ref_date, 10, "user", "m1", "t1", 500),
         rec(ref_date, 11, "bot", "m2", "t2", 700),
     ];
-    let (third, hit3) = cache.get_or_compute("epoch-2", 84, ref_date, || {
+    let (third, hit3) = cache.get_or_compute("epoch-2", "UTC+0", 84, ref_date, || {
         computes += 1;
         compute_local_activity_stats(&r2, ref_date, 84)
     });
@@ -194,9 +201,9 @@ fn warm_cache_hits_on_matching_epoch_and_invalidates_on_change() {
     assert_eq!(third.total_events, 2);
     assert_eq!(computes, 2);
 
-    assert!(cache.get("epoch-2", 30, ref_date).is_none());
-    assert!(cache.get("epoch-2", 84, d(2027, 1, 3)).is_none());
-    assert!(cache.get("", 84, ref_date).is_none());
+    assert!(cache.get("epoch-2", "UTC+0", 30, ref_date).is_none());
+    assert!(cache.get("epoch-2", "UTC+0", 84, d(2027, 1, 3)).is_none());
+    assert!(cache.get("", "UTC+0", 84, ref_date).is_none());
 }
 
 #[test]
@@ -248,5 +255,6 @@ fn turn_telemetry_normalizes_chronologically_with_deterministic_ties() {
     assert_eq!(summary.turns, 4);
     assert_eq!(summary.total_prompt_tokens, 525);
     assert_eq!(summary.max_prompt_tokens, 200);
-    assert_eq!(summary.latest_prompt_tokens, Some(50));
+    // Latest timed turn wins over trailing undated row.
+    assert_eq!(summary.latest_prompt_tokens, Some(200));
 }

@@ -2,13 +2,14 @@
 //! peak-hour rhythm, Hamilton-rounded surface/model shares) with an epoch-invalidated warm cache
 //! and WAL-safe per-turn `promptTokens` SQLite telemetry summary.
 
-use std::collections::BTreeMap;
-use std::io::Read;
+use std::collections::{BTreeMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use chrono::{DateTime, Datelike, Local, TimeZone, Timelike, Utc};
-use goat2_contracts::{CardFile, ThreadCard, ThreadKind};
+use chrono::{DateTime, Datelike, Local, Offset, TimeZone, Timelike, Utc};
+use goat2_contracts::{CardFile, OriginClientTransport, ThreadCard, ThreadKind};
+use goat2_host_kit::durable_fs::write_file_atomic_private_create_dirs;
 use goat2_usage::activity_stats::{
     ActivityRecord, ActivityStatsWarmCache, DEFAULT_HEATMAP_DAYS, LocalActivityStats, LocalDate,
     MAX_HEATMAP_DAYS, TurnPromptTokenRecord, TurnPromptTokenSummary, compute_local_activity_stats,
@@ -25,9 +26,11 @@ use crate::cli::CliOutcome;
 use crate::cli::args::ParseError;
 
 const USAGE: &str = "usage: goat2 stats [--days <n>] [--no-cache] [--telemetry-db <path>] [--session <id>] [--turns <n>]";
+const CACHE_SUBDIR: &str = "cache";
 const CACHE_FILE_NAME: &str = "activity-stats-cache.json";
 const MAX_CACHE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CARD_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_LOG_BYTES_PER_THREAD: u64 = 32 * 1024 * 1024;
 const DEFAULT_TURNS_LIMIT: usize = 20;
 const MAX_TURNS_LIMIT: usize = 10_000;
 const CARDS_SCHEMA_VERSION: i64 = 1;
@@ -168,22 +171,25 @@ pub(crate) fn execute_in_tz<Tz: TimeZone>(
     };
 
     let epoch = compute_local_epoch(data_dir);
-    let cache_path = data_dir.join(CACHE_FILE_NAME);
+    let tz_key = compute_tz_key(tz, now);
+    let cache_path = data_dir.join(CACHE_SUBDIR).join(CACHE_FILE_NAME);
     let mut cache = if cmd.no_cache {
         ActivityStatsWarmCache::default()
     } else {
         load_warm_cache(&cache_path)
     };
 
-    let (stats, cache_hit) = if let Some(cached) = cache.get(&epoch, cmd.days, reference_date) {
-        (cached.clone(), true)
-    } else {
-        let records = load_local_activity_records(data_dir, tz);
-        let computed = compute_local_activity_stats(&records, reference_date, cmd.days);
-        cache.put(epoch.clone(), cmd.days, reference_date, computed.clone());
-        save_warm_cache(&cache_path, &cache);
-        (computed, false)
+    let (stats, cache_hit) = {
+        let (stats_ref, hit) =
+            cache.get_or_compute(&epoch, &tz_key, cmd.days, reference_date, || {
+                let records = load_local_activity_records(data_dir, tz);
+                compute_local_activity_stats(&records, reference_date, cmd.days)
+            });
+        (stats_ref.clone(), hit)
     };
+    if !cache_hit {
+        save_warm_cache(&cache_path, &cache);
+    }
 
     let telemetry = match load_telemetry(data_dir, cmd) {
         Ok(section) => section,
@@ -198,9 +204,30 @@ pub(crate) fn execute_in_tz<Tz: TimeZone>(
     }))
 }
 
+fn compute_tz_key<Tz: TimeZone>(tz: &Tz, now: DateTime<Utc>) -> String {
+    let year = now.with_timezone(tz).year();
+    let now_off = now.with_timezone(tz).offset().fix().local_minus_utc();
+    let jan_off = Utc
+        .with_ymd_and_hms(year, 1, 1, 12, 0, 0)
+        .single()
+        .map_or(now_off, |dt| {
+            dt.with_timezone(tz).offset().fix().local_minus_utc()
+        });
+    let jul_off = Utc
+        .with_ymd_and_hms(year, 7, 1, 12, 0, 0)
+        .single()
+        .map_or(now_off, |dt| {
+            dt.with_timezone(tz).offset().fix().local_minus_utc()
+        });
+    let env_tz = std::env::var("TZ").unwrap_or_default();
+    format!("{env_tz}|now={now_off}|jan={jan_off}|jul={jul_off}")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TelemetrySection {
     available: bool,
+    truncated: bool,
+    error: Option<String>,
     summary: TurnPromptTokenSummary,
     turns: Vec<TurnPromptTokenRecord>,
 }
@@ -209,11 +236,12 @@ fn load_telemetry(data_dir: &Path, cmd: &StatsCli) -> Result<Value, CliOutcome> 
     let query = TurnTelemetryQuery {
         session_id: cmd.session.clone(),
         limit: None,
+        max_rows: None,
     };
 
-    let result = match &cmd.telemetry_db {
+    let section = match &cmd.telemetry_db {
         Some(explicit_path) => match read_turn_prompt_tokens_sqlite(explicit_path, &query) {
-            Ok(turns) => Ok(turns),
+            Ok(read) => build_telemetry_section(read.turns, read.truncated, cmd.turns_limit),
             Err(TelemetryReadError::Missing) => {
                 return Err(CliOutcome::error(
                     "telemetry_db_missing",
@@ -227,58 +255,74 @@ fn load_telemetry(data_dir: &Path, cmd: &StatsCli) -> Result<Value, CliOutcome> 
         None => {
             let default_ledger = data_dir.join("usage-ledger-cursor.sqlite3");
             match read_turn_prompt_tokens_sqlite(&default_ledger, &query) {
-                Ok(turns) => Ok(turns),
-                Err(TelemetryReadError::Missing) => Err(()),
-                Err(_) => Err(()),
+                Ok(read) => build_telemetry_section(read.turns, read.truncated, cmd.turns_limit),
+                Err(TelemetryReadError::Missing) => TelemetrySection {
+                    available: false,
+                    truncated: false,
+                    error: None,
+                    summary: summarize_turn_telemetry(&[]),
+                    turns: Vec::new(),
+                },
+                Err(err) => TelemetrySection {
+                    available: false,
+                    truncated: false,
+                    error: Some(err.to_string()),
+                    summary: summarize_turn_telemetry(&[]),
+                    turns: Vec::new(),
+                },
             }
         }
     };
 
-    let section = match result {
-        Ok(all_turns) => {
-            let summary = summarize_turn_telemetry(&all_turns);
-            let recent = if cmd.turns_limit == 0 {
-                Vec::new()
-            } else if all_turns.len() > cmd.turns_limit {
-                all_turns[all_turns.len() - cmd.turns_limit..].to_vec()
-            } else {
-                all_turns
-            };
-            TelemetrySection {
-                available: true,
-                summary,
-                turns: recent,
-            }
-        }
-        Err(()) => TelemetrySection {
-            available: false,
-            summary: summarize_turn_telemetry(&[]),
-            turns: Vec::new(),
-        },
-    };
-
-    Ok(json!({
+    let mut value = json!({
         "available": section.available,
+        "truncated": section.truncated,
         "summary": section.summary,
         "turns": section.turns,
-    }))
+    });
+    if let Some(error) = section.error {
+        value["error"] = json!(error);
+    }
+    Ok(value)
 }
 
-/// Derive a deterministic content/metadata epoch fingerprint over local thread history and ledger.
+fn build_telemetry_section(
+    all_turns: Vec<TurnPromptTokenRecord>,
+    truncated: bool,
+    turns_limit: usize,
+) -> TelemetrySection {
+    let summary = summarize_turn_telemetry(&all_turns);
+    let recent = if turns_limit == 0 {
+        Vec::new()
+    } else if all_turns.len() > turns_limit {
+        all_turns[all_turns.len() - turns_limit..].to_vec()
+    } else {
+        all_turns
+    };
+    TelemetrySection {
+        available: true,
+        truncated,
+        error: None,
+        summary,
+        turns: recent,
+    }
+}
+
+/// Derive a deterministic content/metadata epoch fingerprint over local thread history.
 pub(crate) fn compute_local_epoch(data_dir: &Path) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"goat2.activity-stats-epoch.v1\0");
-
-    for file_name in [
-        "cards.sqlite",
-        "cards.sqlite-wal",
-        "usage-ledger-cursor.sqlite3",
-        "usage-ledger-cursor.sqlite3-wal",
-    ] {
-        hash_file_meta(&mut hasher, file_name, &data_dir.join(file_name));
-    }
+    hasher.update(b"goat2.activity-stats-epoch.v2\0");
 
     let cards_db = data_dir.join("cards.sqlite");
+    hash_file_meta(&mut hasher, "cards.sqlite", &cards_db, false);
+    // Ignore empty 0-byte -wal sidecars created by read-only SQLite opens after clean host stops.
+    hash_file_meta(
+        &mut hasher,
+        "cards.sqlite-wal",
+        &data_dir.join("cards.sqlite-wal"),
+        true,
+    );
+
     if let Ok(conn) = open_sqlite_readonly_wal_safe(&cards_db)
         && conn.execute_batch("BEGIN").is_ok()
     {
@@ -326,18 +370,19 @@ pub(crate) fn compute_local_epoch(data_dir: &Path) -> String {
             hasher.update(b"thr:");
             hasher.update(name.as_bytes());
             hasher.update(b"\0");
-            hash_file_meta(&mut hasher, "card.json", &folder.join("card.json"));
+            hash_file_meta(&mut hasher, "card.json", &folder.join("card.json"), false);
+            hash_file_meta(&mut hasher, "goat.jsonl", &folder.join("goat.jsonl"), false);
         }
     }
 
     format!("{:x}", hasher.finalize())
 }
 
-fn hash_file_meta(hasher: &mut Sha256, label: &str, path: &Path) {
+fn hash_file_meta(hasher: &mut Sha256, label: &str, path: &Path, ignore_empty: bool) {
     hasher.update(label.as_bytes());
     hasher.update(b"=");
     match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_file() => {
+        Ok(meta) if meta.file_type().is_file() && !(ignore_empty && meta.len() == 0) => {
             hasher.update(meta.len().to_le_bytes());
             if let Ok(modified) = meta.modified()
                 && let Ok(dur) = modified.duration_since(UNIX_EPOCH)
@@ -353,13 +398,136 @@ fn hash_file_meta(hasher: &mut Sha256, label: &str, path: &Path) {
 
 fn load_local_activity_records<Tz: TimeZone>(data_dir: &Path, tz: &Tz) -> Vec<ActivityRecord> {
     let cards = load_local_thread_cards(data_dir);
-    let mut records = Vec::with_capacity(cards.len());
-    for card in cards.into_values() {
-        if let Some(record) = card_to_activity_record(&card, tz) {
-            records.push(record);
+    let threads_dir = data_dir.join("threads");
+    let mut records = Vec::new();
+
+    for (id, card) in cards {
+        let log_path = threads_dir.join(&id).join("goat.jsonl");
+        let log_records = load_thread_log_records(&card, &log_path, tz);
+        if !log_records.is_empty() {
+            records.extend(log_records);
+        } else {
+            records.extend(card_fallback_records(&card, tz));
         }
     }
     records
+}
+
+fn load_thread_log_records<Tz: TimeZone>(
+    card: &ThreadCard,
+    log_path: &Path,
+    tz: &Tz,
+) -> Vec<ActivityRecord> {
+    let Ok(meta) = std::fs::symlink_metadata(log_path) else {
+        return Vec::new();
+    };
+    if !meta.file_type().is_file() || meta.len() == 0 {
+        return Vec::new();
+    }
+    let Ok(file) = std::fs::File::open(log_path) else {
+        return Vec::new();
+    };
+
+    let surface = classify_surface(card).to_owned();
+    let default_model = card_model(card);
+    let thread_id = card.id.as_str().to_owned();
+
+    let mut current_model = default_model.clone();
+    let mut finished_runs: Vec<(String, String, u64)> = Vec::new();
+    let mut finished_run_ids: HashSet<String> = HashSet::new();
+    let mut started_runs: Vec<(String, String, String)> = Vec::new();
+    let mut inputs: Vec<(String, String)> = Vec::new();
+
+    let reader = BufReader::new(file.take(MAX_LOG_BYTES_PER_THREAD));
+    for (idx, line) in reader.lines().enumerate() {
+        let Ok(line) = line else {
+            break;
+        };
+        if idx == 0 || line.trim().is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(at) = val.get("at").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(event) = val.get("event") else {
+            continue;
+        };
+        let Some(kind) = event.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+
+        if let Some(model) = event
+            .pointer("/engine/modelSelection/model")
+            .or_else(|| event.pointer("/modelSelection/model"))
+            .or_else(|| event.get("model"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            current_model = model.to_owned();
+        }
+
+        match kind {
+            "run.finished" => {
+                if let Some(run_id) = event.get("runId").and_then(Value::as_str) {
+                    finished_run_ids.insert(run_id.to_owned());
+                }
+                let tokens = event
+                    .get("tokenUsage")
+                    .and_then(|u| {
+                        u.get("lastUsedTokens")
+                            .and_then(Value::as_u64)
+                            .or_else(|| u.get("usedTokens").and_then(Value::as_u64))
+                    })
+                    .unwrap_or(0);
+                finished_runs.push((at.to_owned(), current_model.clone(), tokens));
+            }
+            "run.started" => {
+                let run_id = event
+                    .get("runId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                started_runs.push((run_id, at.to_owned(), current_model.clone()));
+            }
+            "input.accepted" => {
+                let input_model = event
+                    .pointer("/modelOverride/model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map_or_else(|| current_model.clone(), str::to_owned);
+                inputs.push((at.to_owned(), input_model));
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    for (at, model, tokens) in finished_runs {
+        if let Some(rec) = build_activity_record(&thread_id, &at, &surface, model, tokens, tz) {
+            out.push(rec);
+        }
+    }
+    for (run_id, at, model) in started_runs {
+        if !run_id.is_empty() && finished_run_ids.contains(&run_id) {
+            continue;
+        }
+        if let Some(rec) = build_activity_record(&thread_id, &at, &surface, model, 0, tz) {
+            out.push(rec);
+        }
+    }
+    if out.is_empty() {
+        for (at, model) in inputs {
+            if let Some(rec) = build_activity_record(&thread_id, &at, &surface, model, 0, tz) {
+                out.push(rec);
+            }
+        }
+    }
+    out
 }
 
 fn load_local_thread_cards(data_dir: &Path) -> BTreeMap<String, ThreadCard> {
@@ -459,41 +627,71 @@ fn read_card_json(path: &Path) -> Option<ThreadCard> {
     serde_json::from_str::<ThreadCard>(&text).ok()
 }
 
-fn card_to_activity_record<Tz: TimeZone>(card: &ThreadCard, tz: &Tz) -> Option<ActivityRecord> {
-    let ts_str = card
+fn card_model(card: &ThreadCard) -> String {
+    let raw = card.engine.model_selection.model.trim();
+    if raw.is_empty() {
+        card.engine.provider_instance_id.as_str().to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn card_fallback_records<Tz: TimeZone>(card: &ThreadCard, tz: &Tz) -> Vec<ActivityRecord> {
+    let primary_ts = card
         .last_activity_at
         .as_deref()
         .or(card.latest_run_completed_at.as_deref())
         .or_else(|| card.latest_user_message_at.as_ref().map(|dt| dt.0.as_str()))
         .or_else(|| card.created_at.as_ref().map(|dt| dt.0.as_str()))
         .unwrap_or(card.updated_at.as_str());
-    let utc = DateTime::parse_from_rfc3339(ts_str)
-        .ok()?
-        .with_timezone(&Utc);
-    let local = utc.with_timezone(tz);
-    let local_date = LocalDate::new(local.year(), local.month() as u8, local.day() as u8)?;
-    let local_hour = local.hour() as u8;
-
     let surface = classify_surface(card).to_owned();
-    let model = {
-        let raw = card.engine.model_selection.model.trim();
-        if raw.is_empty() {
-            card.engine.provider_instance_id.as_str().to_owned()
-        } else {
-            raw.to_owned()
-        }
-    };
+    let model = card_model(card);
     let tokens = card
         .context_usage
         .as_ref()
         .map(|u| u.total_processed_tokens.unwrap_or(u.used_tokens))
         .unwrap_or(0);
 
+    let mut out = Vec::new();
+    if let Some(rec) = build_activity_record(
+        card.id.as_str(),
+        primary_ts,
+        &surface,
+        model.clone(),
+        tokens,
+        tz,
+    ) {
+        if let Some(created_at) = card.created_at.as_ref().map(|dt| dt.0.as_str())
+            && created_at != primary_ts
+            && let Some(created_rec) =
+                build_activity_record(card.id.as_str(), created_at, &surface, model, 0, tz)
+            && created_rec.local_date != rec.local_date
+        {
+            out.push(created_rec);
+        }
+        out.push(rec);
+    }
+    out
+}
+
+fn build_activity_record<Tz: TimeZone>(
+    thread_id: &str,
+    ts_str: &str,
+    surface: &str,
+    model: String,
+    tokens: u64,
+    tz: &Tz,
+) -> Option<ActivityRecord> {
+    let utc = DateTime::parse_from_rfc3339(ts_str)
+        .ok()?
+        .with_timezone(&Utc);
+    let local = utc.with_timezone(tz);
+    let local_date = LocalDate::new(local.year(), local.month() as u8, local.day() as u8)?;
     Some(ActivityRecord {
-        thread_id: card.id.as_str().to_owned(),
+        thread_id: thread_id.to_owned(),
         local_date,
-        local_hour,
-        surface,
+        local_hour: local.hour() as u8,
+        surface: surface.to_owned(),
         model,
         tokens,
     })
@@ -506,8 +704,12 @@ fn classify_surface(card: &ThreadCard) -> &'static str {
     if card.kind == ThreadKind::Worker {
         return "worker";
     }
-    if card.origin_client.is_some() {
-        return "cli";
+    if let Some(origin) = &card.origin_client {
+        return match origin.transport {
+            OriginClientTransport::Cli => "cli",
+            OriginClientTransport::Mcp => "mcp",
+            _ => "external",
+        };
     }
     if card.bot_api_origin.is_some() {
         return "api";
@@ -543,10 +745,10 @@ fn load_warm_cache(path: &Path) -> ActivityStatsWarmCache {
 }
 
 fn save_warm_cache(path: &Path, cache: &ActivityStatsWarmCache) {
-    let Some(parent) = path.parent() else {
+    let Some(data_dir) = path.parent().and_then(Path::parent) else {
         return;
     };
-    if !parent.is_dir() {
+    if !data_dir.is_dir() {
         return;
     }
     if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_file()) {
@@ -555,14 +757,7 @@ fn save_warm_cache(path: &Path, cache: &ActivityStatsWarmCache) {
     let Ok(bytes) = serde_json::to_vec(cache) else {
         return;
     };
-    let tmp = parent.join(format!(
-        ".{CACHE_FILE_NAME}.{}.{}.tmp",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let _ = write_file_atomic_private_create_dirs(path, &bytes);
 }
 
 /// Render human-readable terminal summary for `goat2 stats`.
@@ -577,11 +772,11 @@ pub(crate) fn render_human(value: &Value) -> Option<String> {
 
     let mut lines = vec![
         format!(
-            "Local Activity Stats ({}, last {} days, cache: {cache_label})",
+            "Local Activity Stats (as of {}, heatmap: last {} days, cache: {cache_label})",
             stats.reference_date, stats.heatmap.total_days
         ),
         format!(
-            "Totals: {} threads | {} events | {} tokens",
+            "Totals (all-time): {} threads | {} events | {} tokens",
             stats.total_threads, stats.total_events, stats.total_tokens
         ),
         format!(
@@ -606,9 +801,12 @@ pub(crate) fn render_human(value: &Value) -> Option<String> {
         .map(|s| format!("{} {}%", s.label, s.percent))
         .collect();
     if periods.is_empty() {
-        lines.push(format!("Rhythm: peak hour {peak}"));
+        lines.push(format!("Rhythm (all-time): peak hour {peak}"));
     } else {
-        lines.push(format!("Rhythm: peak hour {peak} | {}", periods.join(", ")));
+        lines.push(format!(
+            "Rhythm (all-time): peak hour {peak} | {}",
+            periods.join(", ")
+        ));
     }
 
     lines.push(format!(
@@ -624,14 +822,14 @@ pub(crate) fn render_human(value: &Value) -> Option<String> {
     }
 
     if !stats.surface_shares.is_empty() {
-        lines.push("Surface shares (100%):".to_owned());
+        lines.push("Surface shares (all-time, 100%):".to_owned());
         for s in &stats.surface_shares {
             lines.push(format!("  {:12} {:>3}% ({})", s.label, s.percent, s.count));
         }
     }
 
     if !stats.model_shares.is_empty() {
-        lines.push("Model shares (100%):".to_owned());
+        lines.push("Model shares (all-time, 100%):".to_owned());
         for s in &stats.model_shares {
             lines.push(format!("  {:28} {:>3}% ({})", s.label, s.percent, s.count));
         }
@@ -659,8 +857,13 @@ pub(crate) fn render_human(value: &Value) -> Option<String> {
                 .get("latestPromptTokens")
                 .and_then(Value::as_u64)
                 .map_or_else(|| "-".to_owned(), |v| v.to_string());
+            let trunc = if telem.get("truncated").and_then(Value::as_bool) == Some(true) {
+                " [newest window]"
+            } else {
+                ""
+            };
             lines.push(format!(
-                "Per-turn promptTokens: {turns} turns | total {total_pt} | avg {avg_pt} | max {max_pt} | latest {latest_pt}"
+                "Per-turn promptTokens{trunc}: {turns} turns | total {total_pt} | avg {avg_pt} | max {max_pt} | latest {latest_pt}"
             ));
         }
     }
