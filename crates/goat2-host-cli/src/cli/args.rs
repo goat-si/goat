@@ -162,7 +162,7 @@ Commands:
   cloud keep-awake <session_id> [--off] [--request-id <id>]
   cloud raise-budget <session_id> --max-cost-cents <n> --allow-wake [--request-id <id>]
   doctor    (checks GOAT, its databases, the provider CLIs and this machine, and says how to fix what is wrong; exit 1 when something failed)
-  doctor prompt-audit [--cwd <path>] [--dry-run | --apply]    (what an agent session reads before its first message, stale-line audit, and safe cleanup)
+  doctor prompt-audit [--cwd <path>] [--dry-run | --apply [--plan-hash <hash>]]    (what an agent session reads before its first message, stale-line audit, and safe cleanup)
   doctor hook-footprint [--cwd <path>]    (the hooks your agent CLIs run, and what they add to a start; runs none of them)
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
@@ -367,10 +367,10 @@ pub enum DoctorCommand {
 }
 
 /// Cleanup mode for `goat2 doctor prompt-audit`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptAuditMode {
     DryRun,
-    Apply,
+    Apply { plan_hash: Option<String> },
 }
 
 /// What an agent session costs before its first message.

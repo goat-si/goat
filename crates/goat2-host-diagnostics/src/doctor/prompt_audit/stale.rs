@@ -96,11 +96,14 @@ pub struct StaleFinding {
     pub auto_removable: bool,
 }
 
-/// Stale findings paired with per-file content hashes so cleanup detects concurrent edits.
+/// Stale findings paired with per-file content hashes and grouped protected lines for cleanup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditedWorkspace {
     pub findings: Vec<StaleFinding>,
     pub file_hashes: BTreeMap<String, String>,
+    /// `(display_path, 1-based line)` entries that must never be auto-deleted (e.g. every line in
+    /// any contradictory directive group, cross-file duplicates, or case-distinct duplicates).
+    pub protected_lines: BTreeSet<(String, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,12 +112,18 @@ enum Polarity {
     Negative,
 }
 
-#[derive(Debug, Clone)]
-struct DirectiveHit {
+#[derive(Debug, Clone, Copy)]
+struct FirstHit {
     file_idx: usize,
     line: usize,
-    polarity: Polarity,
     verb_label: &'static str,
+}
+
+#[derive(Debug, Default)]
+struct DirectiveGroup {
+    first_positive: Option<FirstHit>,
+    first_negative: Option<FirstHit>,
+    lines: Vec<(usize, usize)>,
 }
 
 /// Audits workspace instruction files and returns findings without file hashes.
@@ -126,7 +135,7 @@ pub fn audit_workspace_files(
     audit_workspace_with_hashes(cwd, project_root, targets).findings
 }
 
-/// Audits workspace instruction files and records content hashes for safe TOCTOU-checked cleanup.
+/// Audits workspace instruction files and records content hashes and protected lines for cleanup.
 pub fn audit_workspace_with_hashes(
     cwd: &Path,
     project_root: Option<&Path>,
@@ -134,8 +143,10 @@ pub fn audit_workspace_with_hashes(
 ) -> AuditedWorkspace {
     let mut findings = Vec::new();
     let mut file_hashes = BTreeMap::new();
-    let mut seen_rules: HashMap<String, (usize, usize)> = HashMap::new();
-    let mut seen_directives: HashMap<String, Vec<DirectiveHit>> = HashMap::new();
+    let mut protected_lines: BTreeSet<(String, usize)> = BTreeSet::new();
+    let mut seen_exact: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut seen_folded: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut directive_groups: HashMap<String, DirectiveGroup> = HashMap::new();
 
     for (file_idx, target) in targets.iter().enumerate() {
         let Some((text, hash)) = read_confined_regular_text(&target.root, &target.path) else {
@@ -172,36 +183,39 @@ pub fn audit_workspace_with_hashes(
                 continue;
             }
 
-            if let Some(norm) = normalize_rule_line(trimmed) {
-                if let Some(&(first_file, first_line)) = seen_rules.get(&norm) {
+            if let Some((exact, folded)) = normalize_rule_keys(trimmed) {
+                if let Some(&(first_file, first_line)) = seen_exact.get(&exact) {
                     let same_file = first_file == file_idx;
                     let other_file = targets[first_file].display_path.clone();
-                    let detail = if same_file {
-                        format!("Duplicate rule line (already stated on line {first_line}).")
-                    } else {
-                        format!(
-                            "Duplicate rule line (already stated in {other_file}:{first_line})."
-                        )
-                    };
-                    let suggested_fix = if same_file {
-                        "Remove the duplicate line.".to_owned()
-                    } else {
-                        format!("Consolidate the duplicate rule with {other_file}:{first_line}.")
-                    };
-                    findings.push(StaleFinding {
-                        file: target.display_path.clone(),
-                        line: line_no,
-                        kind: StaleKind::DuplicateLine,
-                        detail,
-                        suggested_fix,
-                        missing_path: None,
-                        other_file: Some(other_file),
-                        other_line: Some(first_line),
-                        auto_removable: same_file,
-                    });
+                    push_duplicate_finding(
+                        &target.display_path,
+                        line_no,
+                        other_file,
+                        first_line,
+                        same_file,
+                        true,
+                        &mut findings,
+                    );
                     continue;
                 }
-                seen_rules.insert(norm, (file_idx, line_no));
+                if let Some(&(first_file, first_line)) = seen_folded.get(&folded) {
+                    let same_file = first_file == file_idx;
+                    let other_file = targets[first_file].display_path.clone();
+                    // Case-only difference (e.g. `Build.sh` vs `build.sh`): flag without auto-deleting.
+                    push_duplicate_finding(
+                        &target.display_path,
+                        line_no,
+                        other_file,
+                        first_line,
+                        same_file,
+                        false,
+                        &mut findings,
+                    );
+                    seen_exact.insert(exact, (file_idx, line_no));
+                    continue;
+                }
+                seen_exact.insert(exact, (file_idx, line_no));
+                seen_folded.insert(folded, (file_idx, line_no));
             }
 
             check_missing_paths(
@@ -219,16 +233,75 @@ pub fn audit_workspace_with_hashes(
                 file_idx,
                 line_no,
                 trimmed,
-                &mut seen_directives,
+                &mut directive_groups,
                 &mut findings,
             );
+        }
+    }
+
+    for group in directive_groups.values() {
+        if group.first_positive.is_some() && group.first_negative.is_some() {
+            for &(file_idx, line_no) in &group.lines {
+                protected_lines.insert((targets[file_idx].display_path.clone(), line_no));
+            }
+        }
+    }
+    for finding in &findings {
+        if !finding.auto_removable {
+            protected_lines.insert((finding.file.clone(), finding.line));
+            if let (Some(other_file), Some(other_line)) = (&finding.other_file, finding.other_line)
+            {
+                protected_lines.insert((other_file.clone(), other_line));
+            }
+        }
+    }
+    for finding in &mut findings {
+        if protected_lines.contains(&(finding.file.clone(), finding.line)) {
+            finding.auto_removable = false;
         }
     }
 
     AuditedWorkspace {
         findings,
         file_hashes,
+        protected_lines,
     }
+}
+
+fn push_duplicate_finding(
+    file: &str,
+    line: usize,
+    other_file: String,
+    other_line: usize,
+    same_file: bool,
+    exact_case: bool,
+    findings: &mut Vec<StaleFinding>,
+) {
+    let detail = if same_file && exact_case {
+        format!("Duplicate rule line (already stated on line {other_line}).")
+    } else if same_file {
+        format!("Near-duplicate rule line differing only by case (see line {other_line}).")
+    } else {
+        format!("Duplicate rule line (already stated in {other_file}:{other_line}).")
+    };
+    let suggested_fix = if same_file && exact_case {
+        "Remove the duplicate line.".to_owned()
+    } else if same_file {
+        format!("Verify case sensitivity against line {other_line} before removing.")
+    } else {
+        format!("Consolidate the duplicate rule with {other_file}:{other_line}.")
+    };
+    findings.push(StaleFinding {
+        file: file.to_owned(),
+        line,
+        kind: StaleKind::DuplicateLine,
+        detail,
+        suggested_fix,
+        missing_path: None,
+        other_file: Some(other_file),
+        other_line: Some(other_line),
+        auto_removable: same_file && exact_case,
+    });
 }
 
 fn update_fence(line: &str, fence: &mut Option<(char, usize)>) -> bool {
@@ -323,10 +396,17 @@ fn check_missing_paths(
     }
 }
 
-/// Returns true only when the line is a single clause/sentence whose actionable content is tied
-/// solely to the missing path(s), never a compound rule mixing a valid directive with a stale path.
+/// Returns true only when the line is a single non-prohibitive clause/sentence whose actionable
+/// content is tied solely to the missing path(s), never a prohibition (`Never create ...`) or
+/// compound rule (`Run scripts/old.sh and run tests.`).
 fn is_single_stale_rule_line(trimmed: &str, missing: &[String]) -> bool {
     let body = strip_list_prefix(trimmed);
+    if matches!(
+        parse_directive_clause(body),
+        Some((Polarity::Negative, _, _))
+    ) {
+        return false;
+    }
     let masked = mask_inline_code(body);
     if masked.contains(';') || has_multiple_sentences(&masked) {
         return false;
@@ -334,9 +414,11 @@ fn is_single_stale_rule_line(trimmed: &str, missing: &[String]) -> bool {
     for sep in [", ", " and ", " && ", " or ", " || "] {
         if body.contains(sep) {
             let has_unrelated_clause = body.split(sep).any(|part| {
-                let words = part.split_whitespace().count();
+                let has_word = part
+                    .split_whitespace()
+                    .any(|w| w.chars().any(char::is_alphabetic));
                 let mentions_missing = missing.iter().any(|p| part.contains(p.as_str()));
-                words >= 3 && !mentions_missing
+                has_word && !mentions_missing
             });
             if has_unrelated_clause {
                 return false;
@@ -399,36 +481,35 @@ fn strip_list_prefix(trimmed: &str) -> &str {
     s
 }
 
-/// Normalizes whitespace, casing, and trailing sentence punctuation while preserving syntax tokens
-/// such as `*` globs and inline backticks so distinct rules cannot collide.
-fn collapse_lossless(input: &str) -> String {
-    let collapsed = input
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
+/// Collapses whitespace and trims trailing sentence punctuation while preserving case, `*` globs,
+/// and inline backticks so distinct rules cannot collide during exact duplicate checks.
+fn collapse_exact(input: &str) -> String {
+    let collapsed = input.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed
         .trim_end_matches(['.', ';', ':'])
         .trim()
         .to_owned()
 }
 
-fn normalize_rule_line(trimmed: &str) -> Option<String> {
+fn normalize_rule_keys(trimmed: &str) -> Option<(String, String)> {
     let body = strip_list_prefix(trimmed);
-    let norm = collapse_lossless(body);
-    let word_count = norm.split_whitespace().count();
-    if norm.chars().count() < MIN_DUPLICATE_CHARS || word_count < 2 {
+    let exact = collapse_exact(body);
+    let word_count = exact.split_whitespace().count();
+    if exact.chars().count() < MIN_DUPLICATE_CHARS || word_count < 2 {
         return None;
     }
-    Some(norm)
+    let folded = exact.to_lowercase();
+    Some((exact, folded))
 }
 
+/// Tracks directive polarity groups in O(N) time and emits at most one contradiction finding per
+/// line/clause while recording every line in a contradictory group for cleanup protection.
 fn check_contradictions(
     targets: &[AuditTarget],
     file_idx: usize,
     line_no: usize,
     trimmed: &str,
-    seen: &mut HashMap<String, Vec<DirectiveHit>>,
+    groups: &mut HashMap<String, DirectiveGroup>,
     findings: &mut Vec<StaleFinding>,
 ) {
     let body = strip_list_prefix(trimmed);
@@ -437,14 +518,14 @@ fn check_contradictions(
         let Some((polarity, verb_label, subject)) = parse_directive_clause(raw_clause) else {
             continue;
         };
-        let hits = seen.entry(subject).or_default();
-        let mut reported_opposing: BTreeSet<(usize, usize)> = BTreeSet::new();
-        for earlier in hits.iter().filter(|hit| {
-            hit.polarity != polarity && (hit.file_idx != file_idx || hit.line != line_no)
-        }) {
-            if !reported_opposing.insert((earlier.file_idx, earlier.line)) {
-                continue;
-            }
+        let group = groups.entry(subject).or_default();
+        let opposing = match polarity {
+            Polarity::Positive => group.first_negative,
+            Polarity::Negative => group.first_positive,
+        };
+        if let Some(earlier) = opposing
+            && (earlier.file_idx != file_idx || earlier.line != line_no)
+        {
             let other_file = targets[earlier.file_idx].display_path.clone();
             let location = if earlier.file_idx == file_idx {
                 format!("line {}", earlier.line)
@@ -468,21 +549,36 @@ fn check_contradictions(
                 auto_removable: false,
             });
         }
-        hits.push(DirectiveHit {
-            file_idx,
-            line: line_no,
-            polarity,
-            verb_label,
-        });
+        match polarity {
+            Polarity::Positive => {
+                group.first_positive.get_or_insert(FirstHit {
+                    file_idx,
+                    line: line_no,
+                    verb_label,
+                });
+            }
+            Polarity::Negative => {
+                group.first_negative.get_or_insert(FirstHit {
+                    file_idx,
+                    line: line_no,
+                    verb_label,
+                });
+            }
+        }
+        group.lines.push((file_idx, line_no));
     }
 }
 
 fn parse_directive_clause(raw_clause: &str) -> Option<(Polarity, &'static str, String)> {
-    let norm = collapse_lossless(raw_clause);
+    // Contradiction matching is strictly protective (never auto-deletes), so stripping bold `**`
+    // and inline backticks catches opposing directives with differing formatting.
+    let norm = collapse_exact(raw_clause)
+        .to_lowercase()
+        .replace("**", "")
+        .replace('`', "");
     if norm.len() < 6 {
         return None;
     }
-    let norm = norm.replace("**", "");
     for &(prefix, canonical_verb, verb_label) in NEGATIVE_PREFIXES {
         if let Some(rest) = norm.strip_prefix(prefix) {
             return canonical_subject(Polarity::Negative, verb_label, canonical_verb, rest);
@@ -579,14 +675,14 @@ mod tests {
     }
 
     #[test]
-    fn avoids_false_positives_and_lossy_collisions() {
+    fn avoids_false_positives_and_protects_prohibitions_case_and_compound_rules() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
         std::fs::write(dir.path().join("scripts/real.sh"), "#!/bin/sh\n").unwrap();
         std::fs::create_dir_all(dir.path().join("docs")).unwrap();
         std::fs::write(dir.path().join("docs/guide.md"), "# Guide\n").unwrap();
 
-        let agents = target(
+        let clean = target(
             dir.path(),
             "AGENTS.md",
             "# Valid Rules\n\
@@ -602,49 +698,70 @@ mod tests {
              - Never use tabs.\n\
              ```\n",
         );
+        assert!(
+            audit_workspace_files(dir.path(), Some(dir.path()), &[clean]).is_empty(),
+            "clean file should have zero findings"
+        );
 
-        let findings = audit_workspace_files(dir.path(), Some(dir.path()), &[agents]);
-        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+        std::fs::write(dir.path().join("scripts/Build.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.path().join("scripts/build.sh"), "#!/bin/sh\n").unwrap();
+        let tricky = target(
+            dir.path(),
+            "CLAUDE.md",
+            "- Run scripts/old.sh and run tests.\n\
+             - Never create docs/obsolete.md.\n\
+             - Run scripts/Build.sh before release.\n\
+             - Run scripts/build.sh before release.\n",
+        );
+        let audited = audit_workspace_with_hashes(dir.path(), Some(dir.path()), &[tricky]);
+        assert!(
+            audited.findings.iter().all(|f| !f.auto_removable),
+            "compound, prohibition, and case-distinct lines must never be auto-removable: {:?}",
+            audited.findings
+        );
     }
 
     #[test]
-    fn detects_cross_file_duplicates_all_opposing_directives_and_mixed_lines() {
+    fn groups_contradictions_linearly_across_backtick_styles() {
         let dir = tempfile::tempdir().unwrap();
         let agents = target(
             dir.path(),
             "AGENTS.md",
-            "- Always use pnpm for package installs.\n\
-             - Must use pnpm for package installs.\n\
-             - Keep crates/foo/bar.rs updated.\n\
-             - Never force push; also run scripts/old.sh.\n",
+            "- Always run `scripts/old.sh`.\n\
+             - Must run scripts/old.sh.\n\
+             - Keep crates/foo/bar.rs updated.\n",
         );
         let claude = target(
             dir.path(),
             "CLAUDE.md",
-            "- Do not use pnpm for package installs.\n\
+            "- Never run scripts/old.sh.\n\
              - Keep crates/foo/bar.rs updated.\n",
         );
 
-        let findings = audit_workspace_files(dir.path(), Some(dir.path()), &[agents, claude]);
+        let audited = audit_workspace_with_hashes(dir.path(), Some(dir.path()), &[agents, claude]);
 
-        let contradictions: Vec<usize> = findings
-            .iter()
-            .filter(|f| f.file == "CLAUDE.md" && f.kind == StaleKind::Contradiction)
-            .filter_map(|f| f.other_line)
-            .collect();
-        assert_eq!(contradictions, vec![1, 2]);
-        assert!(findings.iter().any(|f| {
-            f.file == "AGENTS.md"
-                && f.line == 4
-                && f.kind == StaleKind::MissingPath
-                && !f.auto_removable
-        }));
-        assert!(findings.iter().any(|f| {
-            f.file == "CLAUDE.md"
-                && f.line == 2
-                && f.kind == StaleKind::DuplicateLine
-                && f.other_file.as_deref() == Some("AGENTS.md")
-                && !f.auto_removable
-        }));
+        assert_eq!(
+            audited
+                .findings
+                .iter()
+                .filter(|f| f.kind == StaleKind::Contradiction)
+                .count(),
+            1
+        );
+        for (file, line) in [("AGENTS.md", 1), ("AGENTS.md", 2), ("CLAUDE.md", 1)] {
+            assert!(
+                audited.protected_lines.contains(&(file.to_owned(), line)),
+                "expected {file}:{line} protected: {:?}",
+                audited.protected_lines
+            );
+        }
+        assert!(
+            audited
+                .protected_lines
+                .contains(&("AGENTS.md".to_owned(), 3))
+                && audited
+                    .protected_lines
+                    .contains(&("CLAUDE.md".to_owned(), 2))
+        );
     }
 }

@@ -41,7 +41,7 @@ pub async fn execute_doctor(data_dir: &Path, command: &DoctorCommand) -> CliOutc
             super::doctor_check::audits::execute(data_dir, *audit, cwd.as_deref()).await
         }
         DoctorCommand::PromptAudit { cwd, mode } => {
-            super::prompt_audit_cmd::execute(data_dir, cwd.as_deref(), (*mode).into()).await
+            super::prompt_audit_cmd::execute(data_dir, cwd.as_deref(), mode.clone().into()).await
         }
         DoctorCommand::ReindexThreads => {
             let dir = data_dir.to_path_buf();

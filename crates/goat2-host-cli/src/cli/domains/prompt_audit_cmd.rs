@@ -23,18 +23,18 @@ use crate::cli::{CliOutcome, EXIT_ERROR};
 /// GOAT's own prompt per kind of session. The tests of goat2-host-core hold it to the composed text.
 const GOAT_PROMPT: &str = include_str!("../../../../goat2-host-core/src/core/prompt_budget.json");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptAuditRunMode {
     Audit,
     DryRun,
-    Apply,
+    Apply { plan_hash: Option<String> },
 }
 
 impl From<PromptAuditMode> for PromptAuditRunMode {
     fn from(mode: PromptAuditMode) -> Self {
         match mode {
             PromptAuditMode::DryRun => Self::DryRun,
-            PromptAuditMode::Apply => Self::Apply,
+            PromptAuditMode::Apply { plan_hash } => Self::Apply { plan_hash },
         }
     }
 }
@@ -143,8 +143,8 @@ fn run_prompt_audit(
     let cleanup = match mode {
         PromptAuditRunMode::Audit => None,
         PromptAuditRunMode::DryRun => Some(plan_cleanup(&targets, &audited)?.report),
-        PromptAuditRunMode::Apply => {
-            let applied = apply_cleanup(&targets, &audited)?;
+        PromptAuditRunMode::Apply { plan_hash } => {
+            let applied = apply_cleanup(&targets, &audited, plan_hash.as_deref())?;
             if applied.files_modified > 0 {
                 let refreshed = discover_files(places, &project_dirs, project_root);
                 files = refreshed.0;
@@ -379,8 +379,14 @@ mod tests {
         assert_eq!(dry_cleanup.skipped.len(), 1);
         assert_eq!(std::fs::read_to_string(&agents_path).unwrap(), original);
 
-        // Apply removes only unambiguous stale/duplicate lines and keeps contradictions.
-        let applied = run_prompt_audit(&places, PromptAuditRunMode::Apply).unwrap();
+        // Apply bound to preview plan hash removes only unambiguous stale/duplicate lines.
+        let applied = run_prompt_audit(
+            &places,
+            PromptAuditRunMode::Apply {
+                plan_hash: Some(dry_cleanup.plan_hash.clone()),
+            },
+        )
+        .unwrap();
         let applied_cleanup = applied.cleanup.as_ref().unwrap();
         assert!(applied_cleanup.applied && !applied_cleanup.dry_run);
         assert_eq!(applied_cleanup.files_modified, 1);
@@ -411,7 +417,22 @@ mod tests {
             ok(&["doctor", "prompt-audit", "--apply", "--cwd=/work"]),
             CliCommand::Doctor(DoctorCommand::PromptAudit {
                 cwd: Some(PathBuf::from("/work")),
-                mode: PromptAuditMode::Apply,
+                mode: PromptAuditMode::Apply { plan_hash: None },
+            })
+        );
+        assert_eq!(
+            ok(&[
+                "doctor",
+                "prompt-audit",
+                "--apply",
+                "--plan-hash",
+                "0123456789abcdef"
+            ]),
+            CliCommand::Doctor(DoctorCommand::PromptAudit {
+                cwd: None,
+                mode: PromptAuditMode::Apply {
+                    plan_hash: Some("0123456789abcdef".to_owned()),
+                },
             })
         );
         assert_eq!(
@@ -425,11 +446,13 @@ mod tests {
             ok(&["doctor", "prompt-audit", "--prune-stale", "--yes"]),
             CliCommand::Doctor(DoctorCommand::PromptAudit {
                 cwd: None,
-                mode: PromptAuditMode::Apply,
+                mode: PromptAuditMode::Apply { plan_hash: None },
             })
         );
         for bad in [
             &["doctor", "prompt-audit", "--dry-run", "--apply"][..],
+            &["doctor", "prompt-audit", "--dry-run", "--plan-hash", "abc"],
+            &["doctor", "prompt-audit", "--plan-hash", "abc"],
             &["doctor", "prompt-audit", "--yes"],
             &["doctor", "prompt-audit", "--apply", "--apply"],
             &["doctor", "prompt-audit", "--unknown"],

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::*;
 
-const DOCTOR_USAGE: &str = "usage: goat2 doctor | goat2 doctor prompt-audit [--cwd <path>] [--dry-run | --apply] | goat2 doctor hook-footprint [--cwd <path>] | goat2 doctor --reindex-threads | goat2 doctor --storage [--dry-run] [--days <n>]";
+const DOCTOR_USAGE: &str = "usage: goat2 doctor | goat2 doctor prompt-audit [--cwd <path>] [--dry-run | --apply [--plan-hash <hash>]] | goat2 doctor hook-footprint [--cwd <path>] | goat2 doctor --reindex-threads | goat2 doctor --storage [--dry-run] [--days <n>]";
 const IMPORT_USAGE: &str = "usage: goat2 import goat1 [--from <dir>] [--dry-run]";
 
 pub(super) fn parse_doctor(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
@@ -39,6 +39,7 @@ fn audit(audit: DoctorAudit, args: &[String], json: bool) -> Result<CliCommand, 
 fn parse_prompt_audit(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
     let invalid = || ParseError::new("invalid_arguments", DOCTOR_USAGE, json);
     let mut cwd: Option<PathBuf> = None;
+    let mut plan_hash: Option<String> = None;
     let mut dry_run = false;
     let mut apply = false;
     let mut prune_stale = false;
@@ -55,6 +56,16 @@ fn parse_prompt_audit(args: &[String], json: bool) -> Result<CliCommand, ParseEr
             }
         } else if let Some(val) = arg.strip_prefix("--cwd=") {
             if val.trim().is_empty() || cwd.replace(PathBuf::from(val)).is_some() {
+                return Err(invalid());
+            }
+        } else if arg == "--plan-hash" {
+            idx += 1;
+            let val = args.get(idx).map(String::as_str).unwrap_or("");
+            if val.trim().is_empty() || plan_hash.replace(val.to_owned()).is_some() {
+                return Err(invalid());
+            }
+        } else if let Some(val) = arg.strip_prefix("--plan-hash=") {
+            if val.trim().is_empty() || plan_hash.replace(val.to_owned()).is_some() {
                 return Err(invalid());
             }
         } else {
@@ -78,11 +89,15 @@ fn parse_prompt_audit(args: &[String], json: bool) -> Result<CliCommand, ParseEr
     if yes && !prune_stale && !apply {
         return Err(invalid());
     }
+    let will_apply = apply || (prune_stale && yes);
+    if plan_hash.is_some() && !will_apply {
+        return Err(invalid());
+    }
 
-    if apply || (prune_stale && yes) {
+    if will_apply {
         return Ok(CliCommand::Doctor(DoctorCommand::PromptAudit {
             cwd,
-            mode: PromptAuditMode::Apply,
+            mode: PromptAuditMode::Apply { plan_hash },
         }));
     }
     if dry_run || prune_stale {
