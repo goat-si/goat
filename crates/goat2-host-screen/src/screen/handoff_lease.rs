@@ -520,7 +520,7 @@ impl RoutingTabPort {
         self: &Arc<Self>,
         thread: &ThreadId,
         request_id: &RequestId,
-        request: &Request,
+        request: &RequestOpened,
         frames: &Arc<BrowserLiveFramesHub>,
     ) {
         let Some(tab_id) = handoff_browser_tab_id(request) else {
@@ -557,9 +557,9 @@ impl RoutingTabPort {
         &self,
         thread: &ThreadId,
         request_id: &RequestId,
-        request: Option<&Request>,
+        request: Option<&RequestOpened>,
         answered: &goat2_contracts::RequestOutcome,
-        frames: &BrowserLiveFramesHub,
+        frames: &Arc<BrowserLiveFramesHub>,
     ) {
         let Some(r) = request.filter(|r| r.kind == goat2_contracts::RequestKind::Handoff) else {
             return;
@@ -575,7 +575,7 @@ impl RoutingTabPort {
 
     /// Immediately yields browser co-browsing control when the user sends a new chat message to
     /// the owning thread.
-    pub fn on_user_chat_sent(&self, thread: &ThreadId, frames: &BrowserLiveFramesHub) {
+    pub fn on_user_chat_sent(&self, thread: &ThreadId, frames: &Arc<BrowserLiveFramesHub>) {
         self.handoffs.cancel_signin_monitors_for_thread(thread);
         frames.yield_thread_control(thread);
     }

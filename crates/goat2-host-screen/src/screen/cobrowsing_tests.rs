@@ -431,7 +431,7 @@ async fn tab_dispatcher_enforces_paused_page_used_scroll_coords_and_inflight_abo
     relay.set_environment("env".into());
     let thread = ThreadId::new("t");
     let tab_ref = ScreenTabRef {
-        thread_id: relay.thread_key(&thread).unwrap(),
+        thread_id: ThreadId::new(relay.thread_key(&thread).unwrap().as_str()),
         tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab-1").unwrap(),
         generation: 1,
     };
@@ -501,10 +501,9 @@ async fn tab_dispatcher_enforces_paused_page_used_scroll_coords_and_inflight_abo
         }),
     });
 
-    let bindings = std::sync::Mutex::new(crate::screen::child::Bindings {
-        turn: "turn-1".into(),
-        ..Default::default()
-    });
+    let mut initial_bindings = crate::screen::child::Bindings::default();
+    initial_bindings.turn = "turn-1".into();
+    let bindings = std::sync::Mutex::new(initial_bindings);
     let images = std::sync::Mutex::new(Vec::new());
     let hints = crate::screen::ScreenBindingHints::default();
     let policy = crate::screen::browser_policy::AllowAllBrowserPolicy;
@@ -602,9 +601,10 @@ async fn tab_dispatcher_enforces_paused_page_used_scroll_coords_and_inflight_abo
     let mut click_args = json!({"selector": "button"});
     click_args["targetRef"] = target.clone();
     let click_frame = json!({"targetRef": target, "args": [click_args]});
+    let click_ctx = make_ctx();
     let click_fut = crate::screen::tabs::call(
         Some(&*relay),
-        &make_ctx(),
+        &click_ctx,
         TabMethod::Click,
         &click_frame,
         &bindings,

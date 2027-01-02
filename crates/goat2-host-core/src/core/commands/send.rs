@@ -362,6 +362,7 @@ pub(super) async fn send_with_attachments(
     ) {
         return Err(*refused);
     }
+    let is_user_send = caller_run.is_none();
     let (from, created_by, sender_thread_id, creation_source) = match &caller_run {
         Some(cr) => (
             InputSource::System,
@@ -405,7 +406,7 @@ pub(super) async fn send_with_attachments(
         reply.is_ok(),
         reply.as_ref().err().is_some_and(|r| r.nothing_written()),
     );
-    if reply.is_ok() && caller_run.is_none() {
+    if reply.is_ok() && is_user_send {
         let s = &host.inner.screen;
         s.engine_router()
             .on_user_chat_sent(&thread_id, s.browser_preview_frames());

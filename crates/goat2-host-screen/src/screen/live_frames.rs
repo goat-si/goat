@@ -363,9 +363,7 @@ impl BrowserLiveFramesHub {
     pub fn new(port: Arc<dyn BrowserLiveFramePort>) -> Arc<Self> {
         let signal = LiveStateSignal::new();
         port.register_state_signal(Arc::clone(&signal));
-        let cobrowsing = port
-            .cobrowsing()
-            .unwrap_or_else(super::cobrowsing::CobrowsingHub::new);
+        let cobrowsing = port.cobrowsing().unwrap_or_default();
         let hub = Arc::new(Self {
             port,
             attached: OnceLock::new(),

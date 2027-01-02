@@ -24,7 +24,7 @@ impl TabRelay {
     }
 
     /// Shared turn-less co-browsing coordinator for tabs on this relay.
-    pub fn cobrowsing(&self) -> &Arc<super::cobrowsing::CobrowsingHub> {
+    pub fn cobrowsing(&self) -> &Arc<super::super::cobrowsing::CobrowsingHub> {
         &self.cobrowsing
     }
 
@@ -177,7 +177,7 @@ impl TabRelay {
                 capture_redaction: None,
             }),
             attach_signal: Arc::new(tokio::sync::Notify::new()),
-            cobrowsing: super::cobrowsing::CobrowsingHub::new(),
+            cobrowsing: super::super::cobrowsing::CobrowsingHub::new(),
         }
     }
 

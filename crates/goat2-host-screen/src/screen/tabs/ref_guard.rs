@@ -200,13 +200,9 @@ impl SeenPage {
         }
     }
 
-    /// Whether nothing but one clock changed some seconds later, and that clock is no part of a target.
-    fn holds(&self, live: &Self, passed: f64, targets: &[Node]) -> bool {
-        self.holds_with_scroll(live, passed, targets, false)
-    }
-
-    /// Like [Self::holds], optionally tolerating a uniform viewport scroll translation `(dx, dy)`
-    /// across all rows when a human performed a scroll-only gesture without mutating the page.
+    /// Whether nothing but one clock changed some seconds later, and that clock is no part of a
+    /// target, optionally tolerating a uniform viewport scroll translation `(dx, dy)` across all
+    /// rows when a human performed a scroll-only gesture without mutating the page.
     fn holds_with_scroll(
         &self,
         live: &Self,
