@@ -156,14 +156,6 @@ impl ForgeHost {
         self.repo_lock(key)
     }
 
-    #[cfg(all(test, unix))]
-    pub(crate) fn repo_lock_count_for_tests(&self) -> usize {
-        self.repo_locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
-    }
-
     /// Prefer stored credentials over provider logins.
     pub(super) async fn resolve_credential_source(
         &self,
@@ -385,5 +377,21 @@ impl ForgeHost {
             .await
             .map_err(SourceFailure::Azure)?;
         Ok(source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_lock_evicts_released_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let forge = ForgeHost::open(dir.path().to_path_buf(), None, None);
+        for i in 0..32 {
+            drop(forge.repo_lock(dir.path().join(format!("ephemeral-{i}"))));
+        }
+        let _keep = forge.repo_lock(dir.path().join("live"));
+        assert!(forge.repo_locks.lock().unwrap().len() <= 2);
     }
 }

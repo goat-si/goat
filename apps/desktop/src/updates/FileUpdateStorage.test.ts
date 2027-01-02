@@ -241,19 +241,12 @@ describe("FileUpdateStorage", () => {
   it("clears a stale swap.lock left by a crashed helper instead of wedging writeInstallRecord", async () => {
     const dir = await makeTempDir();
     const storage = createFileUpdateStorage(dir, "1.0.0");
-    const staleLock = {
-      generation: "stale-gen-1",
-      targetVersion: "1.1.0",
-      targetPath: "/Applications/GOAT.app",
-      oldPid: 999999,
-      helperPid: 999998,
-      createdAtMs: 1,
-      deadlineMs: 2,
-      phase: "swapping",
-    };
-    await writeFile(join(dir, "swap.lock"), JSON.stringify(staleLock), "utf8");
+    await writeFile(join(dir, "swap.lock"), JSON.stringify({
+      generation: "stale-gen-1", targetVersion: "1.1.0", targetPath: "/Applications/GOAT.app",
+      oldPid: 999999, helperPid: 999998, createdAtMs: 1, deadlineMs: 2, phase: "swapping",
+    }), "utf8");
     await storage.writeInstallRecord("1.1.0");
-    assert.equal(existsSync(join(dir, "swap.lock")), false, "stale swap.lock must be cleared");
+    assert.equal(existsSync(join(dir, "swap.lock")), false);
     assert.equal(await storage.readNotAppliedInstallVersion(), "1.1.0");
   });
 });

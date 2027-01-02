@@ -375,14 +375,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::host_worker_threads;
-
     #[test]
     fn host_worker_threads_clamps_to_bounded_range() {
-        assert_eq!(host_worker_threads(1), 4);
-        assert_eq!(host_worker_threads(4), 4);
-        assert_eq!(host_worker_threads(8), 8);
-        assert_eq!(host_worker_threads(16), 8);
-        assert_eq!(host_worker_threads(64), 8);
+        for (n, want) in [(1, 4), (4, 4), (8, 8), (16, 8), (64, 8)] {
+            assert_eq!(super::host_worker_threads(n), want);
+        }
     }
 }

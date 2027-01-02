@@ -231,3 +231,72 @@ impl PenProcess for RealPenProcess {
         self.last_stderr_tail.take()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::Notify;
+
+    struct HungProc(Arc<Notify>);
+    impl Drop for HungProc {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    impl PenProcess for HungProc {
+        fn pid(&self) -> Option<u32> {
+            Some(4242)
+        }
+        fn wait(&mut self) -> Pin<Box<dyn Future<Output = PenExitInfo> + Send + '_>> {
+            Box::pin(std::future::pending())
+        }
+        fn probe_health(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+            Box::pin(async { true })
+        }
+        fn terminate(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(std::future::pending())
+        }
+    }
+    struct OneSpawner(Arc<Notify>);
+    impl ProcessSpawner for OneSpawner {
+        fn spawn(&self, _: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
+            Ok(Box::new(HungProc(self.0.clone())))
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_or_timing_out_supervisor_aborts_task_and_drops_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = SupervisorConfig::new(
+            "/x/goat2-pen-rust".into(),
+            dir.path().into(),
+            PenChannel::Release,
+        );
+        assert!(cfg.graceful_stop_timeout <= Duration::from_millis(4000));
+        for cancel_stop in [false, true] {
+            let dropped = Arc::new(Notify::new());
+            let sup = PenSupervisor::start_with_spawner(
+                cfg.clone(),
+                Arc::new(OneSpawner(dropped.clone())),
+            );
+            let mut rx = sup.subscribe();
+            tokio::time::timeout(Duration::from_secs(2), rx.wait_for(|s| s.pid == Some(4242)))
+                .await
+                .unwrap()
+                .unwrap();
+            let done = dropped.notified();
+            if cancel_stop {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(20), sup.stop())
+                        .await
+                        .is_err()
+                );
+            } else {
+                drop(sup);
+            }
+            tokio::time::timeout(Duration::from_secs(1), done)
+                .await
+                .expect("supervisor must drop child");
+        }
+    }
+}

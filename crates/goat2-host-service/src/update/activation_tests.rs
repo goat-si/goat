@@ -749,14 +749,9 @@ fn gc_definitions_read_every_folder_the_running_manager_lists() {
 
 #[test]
 fn recover_for_bin_clears_journal_when_recorded_bin_is_gone_and_includes_pen_rust() {
-    assert!(
-        LAUNCHERS.contains(&"goat2-pen-rust"),
-        "activation LAUNCHERS must include goat2-pen-rust"
-    );
+    assert!(LAUNCHERS.contains(&"goat2-pen-rust"));
     let root = tempfile::tempdir().unwrap();
-    let prefix = root.path().join("prefix");
-    let bin = root.path().join("bin");
-    let gone_bin = root.path().join("deleted-bin");
+    let (prefix, bin) = (root.path().join("prefix"), root.path().join("bin"));
     fs::create_dir_all(prefix.join("versions")).unwrap();
     fs::create_dir_all(&bin).unwrap();
     let journal = Journal {
@@ -765,16 +760,15 @@ fn recover_for_bin_clears_journal_when_recorded_bin_is_gone_and_includes_pen_rus
         on_crash: OnCrash::Restore,
         target: prefix.join("versions/v2"),
         previous: LauncherSnapshot {
-            bin: gone_bin,
+            bin: root.path().join("deleted-bin"),
             entries: Vec::new(),
         },
     };
     fs::write(journal_path(&prefix), serde_json::to_vec(&journal).unwrap()).unwrap();
-    let res = recover_for_bin(&prefix, &bin, None, 10_000, |_| false, |_| Ok(()))
-        .expect("missing journal previous.bin must clear journal instead of wedging updates");
-    assert!(res.is_some());
     assert!(
-        !journal_path(&prefix).exists(),
-        "stale unrecoverable activation journal must be removed"
+        recover_for_bin(&prefix, &bin, None, 10_000, |_| false, |_| Ok(()))
+            .unwrap()
+            .is_some()
     );
+    assert!(!journal_path(&prefix).exists());
 }

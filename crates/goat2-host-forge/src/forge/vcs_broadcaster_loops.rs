@@ -963,23 +963,19 @@ mod tests {
 
     #[tokio::test]
     async fn stale_index_lock_status_read_stops_after_bounded_retries() {
-        let (_tx, mut shutdown_rx) = watch::channel(false);
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let attempts_ref = Arc::clone(&attempts);
+        let (_tx, mut rx) = watch::channel(false);
+        let n = Arc::new(AtomicUsize::new(0));
+        let nr = Arc::clone(&n);
         let res = tokio::time::timeout(
             Duration::from_millis(250),
-            retry_status_read(&mut shutdown_rx, Duration::from_millis(1), move || {
-                attempts_ref.fetch_add(1, Ordering::SeqCst);
-                async {
-                    Err::<(), _>(GitActionError::Precondition(
-                        "Git index is locked by another process".into(),
-                    ))
-                }
+            retry_status_read(&mut rx, Duration::from_millis(1), move || {
+                nr.fetch_add(1, Ordering::SeqCst);
+                async { Err::<(), _>(GitActionError::Precondition("Git index is locked".into())) }
             }),
         )
         .await
-        .expect("stale index.lock retry must terminate within bound");
+        .expect("must terminate");
         assert!(matches!(res, Err(GitActionError::Precondition(_))));
-        assert_eq!(attempts.load(Ordering::SeqCst), MAX_INDEX_LOCK_RETRIES + 1);
+        assert_eq!(n.load(Ordering::SeqCst), MAX_INDEX_LOCK_RETRIES + 1);
     }
 }
