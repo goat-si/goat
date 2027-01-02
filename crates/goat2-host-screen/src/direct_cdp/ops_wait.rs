@@ -584,34 +584,26 @@ fn in_page_args(condition: &Condition) -> Option<PageWaitArgs> {
 }
 
 async fn probe_admitted_oopifs(
-    handle: &TabHandle,
     args: &PageWaitArgs,
     admitted: &[super::oopif::AdmittedWaitFrame],
+    swept: Option<&std::collections::HashMap<String, Option<super::ops_logs::Covered>>>,
     negative_state: bool,
 ) -> Option<scripts::PageWaitResult> {
     if admitted.is_empty() {
         return None;
     }
-    let swept = if let Some(needle) = args.text.as_deref() {
-        let frames = super::oopif::sweep_secrets(handle).await;
-        let known = super::ops::known_secrets(handle).await.map(|k| k.secret_values());
-        if text_overlaps_secret(needle, known.as_deref()) {
-            return None;
-        }
-        Some(frames)
-    } else {
-        None
-    };
     let mut best: Option<scripts::PageWaitResult> = None;
     for frame in admitted {
-        if let Some(frames) = &swept
+        if let Some(frames) = swept
             && (!frames.contains_key(&frame.frame_id) || !sees_all_dots(&frame.handle).await)
         {
             continue;
         }
         let mut child_args = args.clone();
         child_args.timeout_ms = 0;
+        child_args.allow_same_origin_frames = Some(false);
         child_args.admitted_origins = None;
+        child_args.admitted_frames = (!frame.admitted_subframes.is_empty()).then(|| frame.admitted_subframes.clone());
         child_args.offset_x = Some(frame.offset_x);
         child_args.offset_y = Some(frame.offset_y);
         child_args.scale = Some(frame.scale);
@@ -725,14 +717,17 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             let mut call = args.clone();
             let negative_state = matches!(call.state.as_deref(), Some("hidden" | "detached"));
             if !admitted.is_empty() {
-                let mut origins: Vec<String> = admitted.iter().map(|f| f.origin.clone()).collect();
-                origins.sort();
-                origins.dedup();
-                call.admitted_origins = Some(origins);
-                call.timeout_ms = left().min(Duration::from_millis(150)).as_millis() as u64;
-            } else {
-                call.timeout_ms = left().as_millis() as u64;
+                call.admitted_frames = Some(
+                    admitted
+                        .iter()
+                        .map(|f| scripts::PageWaitFrameRule {
+                            origin: Some(f.origin.clone()),
+                            src: Some(f.url.clone()),
+                        })
+                        .collect(),
+                );
             }
+            call.timeout_ms = left().min(Duration::from_millis(200)).as_millis() as u64;
             let call_args = [serde_json::to_value(&call).unwrap_or(Value::Null)];
             let wait = handle.call_world(scripts::PAGE_WAIT_FN, &call_args);
             let res = tokio::time::timeout(left() + Duration::from_millis(100), wait)
@@ -751,26 +746,42 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
                 tokio::time::sleep(Duration::from_millis(25)).await;
                 continue;
             };
-            if !admitted.is_empty() && (negative_state == res.met)
-                && let Some(child_res) = probe_admitted_oopifs(handle, &args, &admitted, negative_state).await
-                && (child_res.met != res.met || (!res.met && child_res.reason.as_deref() == Some("text_offscreen")))
+            let swept = if has_text && !admitted.is_empty() {
+                Some(super::oopif::sweep_secrets(handle).await)
+            } else {
+                None
+            };
+            let post_secrets = if admitted.is_empty() {
+                super::ops::known_secrets(handle).await
+            } else {
+                super::ops::known_and_seen_secrets(handle).await
+            };
+            let fenced_now = text_fenced(post_secrets);
+            if !fenced_now
+                && !admitted.is_empty()
+                && (negative_state == res.met)
+                && let Some(child_res) =
+                    probe_admitted_oopifs(&args, &admitted, swept.as_ref(), negative_state).await
+                && (child_res.met != res.met
+                    || (!res.met && child_res.reason.as_deref() == Some("text_offscreen")))
             {
                 res = child_res;
             }
             // Decided before anything in the answer counts: a page can get such a text during the wait.
             let hides_words = has_text && !sees_all_dots(handle).await;
-            if hides_words || invalid(&res) || text_fenced(super::ops::known_secrets(handle).await)
-            {
+            if hides_words || invalid(&res) || fenced_now {
                 failures = MAX_IN_PAGE_FAILURES + 1;
                 break;
             }
             let met = res.met;
             diag = Some(res);
             if !met {
-                if !admitted.is_empty() && !left().is_zero() {
-                    continue;
+                if diag.as_ref().and_then(|d| d.reason.as_deref()) == Some("invalid_selector")
+                    || left().is_zero()
+                {
+                    break;
                 }
-                break;
+                continue;
             }
             if let Some(again) = status_check(handle, condition).await
                 && again.met

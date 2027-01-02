@@ -91,6 +91,15 @@ pub(crate) struct PageWaitClip {
     pub bottom: f64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageWaitFrameRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PageWaitArgs {
@@ -107,7 +116,11 @@ pub(crate) struct PageWaitArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_same_origin_frames: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub admitted_origins: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admitted_frames: Option<Vec<PageWaitFrameRule>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset_x: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]

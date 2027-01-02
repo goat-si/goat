@@ -66,7 +66,8 @@
       ? document.defaultView.origin.toLowerCase()
       : null;
   })();
-  // Enters a child iframe's document when it is accessible and either same-origin or explicitly admitted by the host.
+  var allowSameOriginFrames = args.allowSameOriginFrames !== false;
+  // Enters a child iframe's document when it is accessible and either same-origin (unless host-restricted) or admitted.
   function admittedFrameDoc(frameEl) {
     if (!frameEl || (frameEl.tagName !== "IFRAME" && frameEl.tagName !== "FRAME")) return null;
     var doc = null;
@@ -83,14 +84,14 @@
     try { docUrl = typeof doc.URL === "string" ? doc.URL : ""; } catch (e) { docUrl = ""; }
     var frameSrc = attr(frameEl, "src") || "";
     var frameOrigin = winOrigin || normalizeHttpOrigin(docUrl) || normalizeHttpOrigin(frameSrc);
-    if (pageOrigin !== null && winOrigin === pageOrigin) return doc;
+    if (allowSameOriginFrames && pageOrigin !== null && winOrigin === pageOrigin) return doc;
     if (frameOrigin && admittedOrigins.has(frameOrigin)) return doc;
     for (var i = 0; i < admittedFrames.length; i += 1) {
       var rule = admittedFrames[i];
       if (rule.origin && frameOrigin !== rule.origin) continue;
       if (rule.id && frameEl.id !== rule.id) continue;
       if (rule.name && attr(frameEl, "name") !== rule.name) continue;
-      if (rule.src && docUrl !== rule.src && frameSrc !== rule.src) continue;
+      if (rule.src && (docUrl ? docUrl !== rule.src : frameSrc !== rule.src)) continue;
       if (rule.origin || rule.id || rule.name || rule.src) return doc;
     }
     return null;

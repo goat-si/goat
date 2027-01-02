@@ -333,6 +333,21 @@ describe("challenge_probe detect-only signatures", () => {
     }
     expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-solution" }, value: "v1-ok" }] }])).toBe(false);
     expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: "v2-ok" }] }])).toBe(false);
+    // FriendlyCaptcha value getter is read at most once per widget check.
+    let frcReads = 0;
+    const frcDoc = {
+      nodeType: 9, baseURI: "https://example.test/", children: [] as unknown[],
+      createTreeWalker() {
+        const inp = { nodeType: 1, tagName: "INPUT", id: "", attrs: { name: "frc-captcha-response" }, children: [], parentElement: null as unknown, get value() { frcReads += 1; return "v2-ok"; }, isConnected: true, ownerDocument: { defaultView: { scrollX: 0, scrollY: 0 } }, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200, height: 60, right: 200, bottom: 60 }), getRootNode() { return frcDoc; }, getAttribute(k: string) { return (this.attrs as Record<string, string>)[k] ?? null; }, querySelector: () => null, querySelectorAll: () => [] };
+        const box = { nodeType: 1, tagName: "DIV", id: "", cls: ["frc-captcha"], attrs: {}, children: [inp], parentElement: null, isConnected: true, ownerDocument: { defaultView: { scrollX: 0, scrollY: 0 } }, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200, height: 60, right: 200, bottom: 60 }), getRootNode() { return frcDoc; }, getAttribute: () => null, querySelector: () => null, querySelectorAll: (s: string) => s === '[name="frc-captcha-response"]' ? [inp] : [] };
+        inp.parentElement = box;
+        const list = [box, inp]; let idx = 0;
+        return { nextNode: () => list[idx++] ?? null };
+      },
+      querySelector: () => null, querySelectorAll: () => [],
+    };
+    expect(new Function("document", "Element", `return (${CHALLENGE_PROBE})();`)(frcDoc, { prototype: { matches(this: { cls?: string[]; tagName: string }, s: string) { return s === ".frc-captcha" && (this.cls ?? []).includes("frc-captcha"); } } })).toBe(false);
+    expect(frcReads).toBe(1);
     expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: "ok" }] }, { tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: ".UNSTARTED" }] }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
     expect(probe([{ tag: "iframe", attrs: { src: "https://global.frcapi.com/widget" } }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
 
@@ -428,9 +443,13 @@ describe("page_wait admitted cross-origin OOPIF support", () => {
     frame.getBoundingClientRect = () => rect(20, 1200, 300, 200);
     expect(await runWait(mainDoc, { ...admitted, text: "Partner ready" })).toMatchObject({ met: false, reason: "text_offscreen" });
 
-    // Direct execution inside an admitted OOPIF world with clip geometry and SecurityError on frameElement.
-    const oopifDoc = makeDoc("https://widget.other.example", "https://widget.other.example/panel", h("body", {}, [h("p", { id: "ok" }, ["Widget loaded"])]), null, 300, 200, true);
-    expect(await runWait(oopifDoc, { selector: "#ok", text: "Widget loaded", offsetX: 100, offsetY: 100, scale: 1, clip: { left: 100, top: 100, right: 400, bottom: 300 } })).toMatchObject({ met: true, selectorMatched: true });
-    expect(await runWait(oopifDoc, { text: "Widget loaded", offsetX: 100, offsetY: 900, scale: 1, clip: { left: 0, top: 0, right: 800, bottom: 600 } })).toMatchObject({ met: false, reason: "text_offscreen" });
+    // Direct execution inside an admitted OOPIF world with clip geometry, SecurityError on frameElement, and fenced same-origin descendant.
+    const checkoutSub = h("iframe", { id: "pay", src: "https://widget.other.example/checkout" }, []);
+    checkoutSub.getBoundingClientRect = () => rect(0, 0, 200, 100);
+    checkoutSub.contentDocument = makeDoc("https://widget.other.example", "https://widget.other.example/checkout", h("body", {}, [h("button", { id: "pay-btn" }, ["Pay now"])]), checkoutSub, 200, 100);
+    const oopifDoc = makeDoc("https://widget.other.example", "https://widget.other.example/panel", h("body", {}, [h("p", { id: "ok" }, ["Widget loaded"]), checkoutSub]), null, 300, 200, true);
+    expect(await runWait(oopifDoc, { allowSameOriginFrames: false, selector: "#ok", text: "Widget loaded", offsetX: 100, offsetY: 100, scale: 1, clip: { left: 100, top: 100, right: 400, bottom: 300 } })).toMatchObject({ met: true, selectorMatched: true });
+    expect(await runWait(oopifDoc, { allowSameOriginFrames: false, text: "Pay now", offsetX: 100, offsetY: 100, scale: 1, clip: { left: 100, top: 100, right: 400, bottom: 300 } })).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(oopifDoc, { allowSameOriginFrames: false, text: "Widget loaded", offsetX: 100, offsetY: 900, scale: 1, clip: { left: 0, top: 0, right: 800, bottom: 600 } })).toMatchObject({ met: false, reason: "text_offscreen" });
   });
 });

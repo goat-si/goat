@@ -27,12 +27,22 @@ Addressed all 6 P1 and 5 P2 findings from independent review:
 - **Pause persistence retry & monotonic snapshots**: added targeted `syncPauseRetry` (1,500ms retry only while `agentPaused && !agentPauseSaved`), broadcast snapshot when `isAgentPauseSaved` flips in `backgroundRoutes.ts`, and monotonic `generation` guarding in `popupPortHub.ts`.
 - **Challenge probe isolation & zero token reads**: checked `frcSolved` via `charCodeAt(0) !== 46` without copying/trimming token text, isolated per-widget `answeredByName` across peer widgets and separate token names, restricted Akamai `/_sec/` detection to `url.pathname`, and gated `#sec-if-cpt-container` / `iframe#sec-cpt-if` through visible `ofElement`.
 
+## Round 2 independent review fixes (`e9649b1fa7` -> HEAD)
+
+Addressed all 4 P1 and 3 P2 findings from Round 2 review:
+- **Split card witness preservation in `extract_page.js`**: added linear `cardRe` check on combined cell text and carried origin rows so split 13–19 digit card numbers fall back to raw `row.innerText` (preserving original witnesses) or withhold carried rows, and guarded leading `=` / trailing `-` keys in `noCol`; stripped size 13,852 chars (1,685 chars headroom on 12-col `collect()`).
+- **Fenced same-origin descendants in OOPIFs**: added `allowSameOriginFrames` (`page_wait.js`, `pageWitness.ts`, `scripts.rs`), exact live `doc.URL` matching on `admittedFrames` rules, and host-enumerated non-fenced `admitted_subframes` in `oopif.rs`; `ops_wait.rs` passes `allow_same_origin_frames: Some(false)` to child OOPIFs and exact `admitted_frames` to the main frame, verified in real Chromium (`"Pay now"` inside widget `/checkout` returns `met: false`).
+- **Child secret fencing in `ops_wait.rs`**: swept child secrets once per iteration via `oopif::sweep_secrets` and checked `known_and_seen_secrets` (including child secrets stored in `seen_secrets`).
+- **Single value-getter read in `challenge_probe.js`**: `frcSolved` reads `field.value` once into a local binding before checking type, non-emptiness, and `charCodeAt(0) !== 46`.
+- **Offscreen OOPIF clip & same-process/late frames**: intersected OOPIF `DOM.getBoxModel` clip with `Page.getLayoutMetrics` layout viewport `(vw, vh)`, removed the `frame_sessions.is_empty()` early return in `admitted_wait_frames`, and sliced `wait_for` at 200ms so late-attaching frames are discovered during the wait.
+- **Pause retry starvation in `popupSubscription.ts`**: preserved an already-armed `pauseRetryTimer` when repeated unsaved snapshots arrive instead of cancelling and resetting it.
+
 ## Verification
 
 - `pnpm --filter @goat2/browser-core test` (151 passed) and `pnpm --filter @goat2/browser-core typecheck`.
 - `pnpm --filter @goat2/secret-redaction test` (661 passed) and `pnpm --filter @goat2/secret-redaction typecheck`.
 - `pnpm --filter @goat2/chrome-extension test` (195 passed), `typecheck`, `build`, and `node apps/chrome-extension/scripts/lint-bundle.mjs`.
 - `cargo test --locked -p goat2-screen-cell --test evaluation --test review_regressions` (11 + 62 passed).
-- `cargo test --locked --lib -p goat2-host-screen direct_cdp::scripts::tests` (7 passed), `direct_cdp::oopif` (8 passed, including real-Chromium OOPIF `wait_for`), `direct_cdp::ops_wait` (13 passed), and `capabilities_ax_download` (4 passed); `0` `.dSYM` bundles.
+- `cargo test --locked --lib -p goat2-host-screen direct_cdp::scripts::tests` (7 passed), `direct_cdp::oopif` (8 passed, including real-Chromium OOPIF `wait_for` with fenced `/checkout`), `direct_cdp::ops_wait` (13 passed), and `capabilities_ax_download` (4 passed); `0` `.dSYM` bundles.
 - `pnpm check:ratchets` and `node scripts/check-discipline.ts origin/goat2`.
 - NOT RUN: full workspace Rust test suite, live Chromium E2E against external vendor CAPTCHA endpoints, and packaged Desktop app build.

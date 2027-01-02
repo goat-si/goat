@@ -353,7 +353,7 @@ async fn drive_frames(cross_host: Option<&str>) {
         act(&port, json!({"op": "wait_for", "condition": {"text": "Widget go"}, "timeoutMs": 2000}), &tab).await,
     );
     assert_eq!(waited_admitted.as_ref().map(|v| &v["met"]), Some(&json!(true)), "admitted OOPIF text wait: {waited_admitted:?}");
-    for blocked_text in ["Fenced button", "w1dget-pass"] {
+    for blocked_text in ["Fenced button", "w1dget-pass", "Pay now"] {
         let (_, waited_blocked) = ok_parts(
             act(&port, json!({"op": "wait_for", "condition": {"text": blocked_text}, "timeoutMs": 250}), &tab).await,
         );

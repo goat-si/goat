@@ -50,9 +50,10 @@
     return false;
   }
   // FriendlyCaptcha puts dot-prefixed status sentinels (.UNSTARTED, .SOLVING, .EXPIRED) in its field until solved.
-  // Reads only non-emptiness and whether byte 0 is '.' (charCode 46), never copying or returning the token.
+  // Reads field.value once and checks only non-emptiness and byte 0 !== '.' (46), never copying or returning the token.
   function frcSolved(field) {
-    return typeof field.value === "string" && field.value.length > 0 && field.value.charCodeAt(0) !== 46;
+    var value = field.value;
+    return typeof value === "string" && value.length > 0 && value.charCodeAt(0) !== 46;
   }
   function ofFrame(frame) {
     var url;

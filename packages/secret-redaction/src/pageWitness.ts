@@ -9,6 +9,13 @@ export interface PageWaitClip {
   readonly bottom: number;
 }
 
+export interface PageWaitFrameRule {
+  readonly origin?: string;
+  readonly src?: string;
+  readonly id?: string;
+  readonly name?: string;
+}
+
 /** A DOM wait checked inside the page (MutationObserver + animation frame, immediate first check). */
 export interface PageWaitArgs {
   readonly selector?: string;
@@ -17,7 +24,9 @@ export interface PageWaitArgs {
   readonly enabled?: boolean;
   readonly checked?: boolean;
   readonly selected?: boolean;
+  readonly allowSameOriginFrames?: boolean;
   readonly admittedOrigins?: ReadonlyArray<string>;
+  readonly admittedFrames?: ReadonlyArray<PageWaitFrameRule>;
   readonly offsetX?: number;
   readonly offsetY?: number;
   readonly scale?: number;

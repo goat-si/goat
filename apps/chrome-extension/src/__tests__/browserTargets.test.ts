@@ -560,6 +560,10 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
       expect(retryScheduled).toHaveLength(0);
       retrySub.syncPauseRetry({ status: "on", agentPaused: true, agentPauseSaved: false } as unknown as BridgeUiSnapshot);
       expect(retryScheduled.map((s) => s.ms)).toEqual([1500]);
+      // Repeated unsaved pushes must not reset/starve the armed retry timer.
+      retrySub.syncPauseRetry({ status: "on", agentPaused: true, agentPauseSaved: false } as unknown as BridgeUiSnapshot);
+      expect(retryScheduled.map((s) => s.ms)).toEqual([1500]);
+      expect(retryCleared).not.toHaveBeenCalled();
       retryScheduled.shift()?.fn();
       expect(retryFetch).toHaveBeenCalledTimes(1);
       retrySub.syncPauseRetry({ status: "on", agentPaused: true, agentPauseSaved: true } as unknown as BridgeUiSnapshot);

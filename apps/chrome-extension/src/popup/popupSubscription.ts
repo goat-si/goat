@@ -53,10 +53,13 @@ export function createPopupSubscription(options: PopupSubscriptionOptions): Popu
     }
   };
 
-  /** Retries goat.ui.get_status only while a pause failed to persist; zero timers in normal operation. */
+  /** Retries goat.ui.get_status only while a pause failed to persist; never resets an armed timer on repeated unsaved pushes. */
   const syncPauseRetry = (snapshot: BridgeUiSnapshot | null): void => {
-    cancelPauseRetry();
-    if (disposed || !snapshot || !snapshot.agentPaused || snapshot.agentPauseSaved) return;
+    if (disposed || !snapshot || !snapshot.agentPaused || snapshot.agentPauseSaved) {
+      cancelPauseRetry();
+      return;
+    }
+    if (pauseRetryTimer !== null) return;
     pauseRetryTimer = setTimer(() => {
       pauseRetryTimer = null;
       if (disposed) return;
