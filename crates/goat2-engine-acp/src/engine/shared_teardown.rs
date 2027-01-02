@@ -80,6 +80,8 @@ impl Shared {
             ),
             ShutdownMode::Force => {
                 self.closing.store(true, Ordering::SeqCst);
+                self.force_requested.store(true, Ordering::SeqCst);
+                self.force_stop_notify.notify_waiters();
                 (self.stopping.swap(true, Ordering::SeqCst), false)
             }
         };
@@ -103,6 +105,30 @@ impl Shared {
                 .mcp_over_acp
                 .get()
                 .is_some_and(|bridge| bridge.has_in_flight());
+        // Send ACP `session/close` on graceful teardown for agents advertising `session.close`
+        // with a bounded drain that fits inside the host shutdown budget and aborts immediately
+        // if a `Force` stop arrives.
+        let mut close_timed_out = false;
+        if matches!(mode, ShutdownMode::Graceful { .. })
+            && !self.force_requested.load(Ordering::SeqCst)
+            && !self.exited.load(Ordering::SeqCst)
+            && self.init.get().is_some_and(|init| init.session_close)
+            && let Some(session_id) = self.session_id.get().filter(|id| !id.is_empty())
+            && self.conn.get().is_some()
+        {
+            let close_fut = self.request(
+                "session/close",
+                json!({ "sessionId": session_id }),
+                rewind::SESSION_CLOSE_DRAIN_TIMEOUT,
+            );
+            tokio::select! {
+                biased;
+                _ = self.force_stop_notify.notified() => {}
+                res = close_fut => {
+                    close_timed_out = res.is_err();
+                }
+            }
+        }
         // Take the child BEFORE signalling shutdown_tx so the connection exit task cannot grab
         // the `child` mutex and wait 2 s on `wait_stderr_closed` during an explicit stop.
         let child = self.child.lock().await.take();
@@ -126,13 +152,15 @@ impl Shared {
             terminals.dispose_all().await;
         }
         if let Some(mut child) = child {
-            let summary = match mode {
-                ShutdownMode::Graceful { .. } => child.shutdown().await,
-                ShutdownMode::Force => {
-                    child
-                        .terminate_group_within(Duration::from_millis(300))
-                        .await
-                }
+            let force_now = matches!(mode, ShutdownMode::Force)
+                || self.force_requested.load(Ordering::SeqCst)
+                || close_timed_out;
+            let summary = if force_now {
+                child
+                    .terminate_group_within(Duration::from_millis(300))
+                    .await
+            } else {
+                child.shutdown().await
             };
             if let Some(status) = summary.status {
                 let mut exit = self

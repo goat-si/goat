@@ -235,7 +235,7 @@ impl Index {
                     Some(RebuildReason::Corrupt(e.to_string())),
                 ))
             }
-            Err(e) => Err(e.into()),
+            Err(e) => Err(crate::error::StoreError::index_open(path, e)),
         }
     }
 
@@ -316,7 +316,15 @@ impl Index {
 
     fn create(path: &Path, fsync: bool) -> Result<Index> {
         remove_files(path)?;
-        Self::init(Connection::open(path)?, fsync)
+        let conn =
+            Connection::open(path).map_err(|e| crate::error::StoreError::index_open(path, e))?;
+        match Self::init(conn, fsync) {
+            Ok(index) => Ok(index),
+            Err(crate::error::StoreError::Index(e)) => {
+                Err(crate::error::StoreError::index_open(path, e))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// An empty index that lives in memory only (a read-only store's rebuilt rows).

@@ -116,6 +116,7 @@ Commands:
   usage [--window today|7d|30d|all] [--refresh]
   usage receipt [--window today|7d|30d|90d|all]    (works without a running host; save the --json output to keep one)
   usage receipt --verify <file>
+  stats [--days <n>] [--no-cache] [--telemetry-db <path>] [--session <id>] [--turns <n>]    (local activity heatmap, ISO-Monday streaks, peak-hour rhythm, Hamilton shares and per-turn promptTokens)
   schema [--list] [<name>...] [--format json|typescript]    (GOAT's contract types; works without a running host)
   pr files <url|owner/repo#number> [--cursor <cursor>] [--patch <path>]...
   pr artifacts <url|owner/repo#number> [--id <artifact_id> [--entry <path>]]
@@ -499,6 +500,7 @@ pub enum CliCommand {
         refresh: bool,
     },
     UsageReceipt(ReceiptCommand),
+    Stats(crate::cli::domains::stats_cmd::StatsCli),
     Schema(SchemaArgs),
     Pr(PrCommand),
     /// `goat2 host restart` (#7237).
@@ -757,6 +759,9 @@ fn parse_command(
         "machines" | "machine" => parse_machines(tail, json),
         "computer-use" => parse_computer_use(tail, json),
         "usage" => parse_usage(tail, json),
+        "stats" => Ok(CliCommand::Stats(crate::cli::domains::stats_cmd::parse(
+            tail, json,
+        )?)),
         "schema" => parse_schema(tail, json),
         "pr" => parse_pr(tail, json),
         "service" => parse_service(tail, json),

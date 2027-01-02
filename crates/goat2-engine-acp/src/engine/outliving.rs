@@ -77,6 +77,10 @@ impl OutlivingCommands {
         self.since.is_empty()
     }
 
+    pub(super) fn live_ids(&self) -> Vec<String> {
+        self.since.keys().cloned().collect()
+    }
+
     /// The agent process ended: every command it ran ended with it.
     pub(super) fn clear(&mut self) {
         self.since.clear();

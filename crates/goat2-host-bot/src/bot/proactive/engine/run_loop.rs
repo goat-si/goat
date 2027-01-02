@@ -47,6 +47,7 @@ struct Loop<'a> {
     busy_since: Option<i64>,
     pending_nudge_at: Option<tokio::time::Instant>,
     next_sweep_at: Option<i64>,
+    next_stewardship_at: Option<i64>,
     /// Backoff for a slot that failed without finishing, so it never spins.
     slot_backoff: Option<(String, tokio::time::Instant, u32)>,
     missed_logged: HashSet<String>,
@@ -61,6 +62,7 @@ impl Loop<'_> {
         self.busy_since = None;
         self.pending_nudge_at = None;
         self.next_sweep_at = None;
+        self.next_stewardship_at = None;
         self.slot_backoff = None;
     }
 
@@ -206,6 +208,7 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
         busy_since: None,
         pending_nudge_at: None,
         next_sweep_at: None,
+        next_stewardship_at: None,
         slot_backoff: None,
         missed_logged: HashSet::new(),
         schedule: None,
@@ -286,6 +289,23 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
         let quiet = is_quiet_hours_now(&host.settings_store().get().notifications, now);
         if lp.ready && !paused && !quiet && !main_busy(&host, &id) {
             discovery::step(&host, &store, &mut lp.first_channels, now).await;
+        }
+        if lp.ready && !paused {
+            if let Ok(cfg) = store.get_stewardship_config()
+                && cfg.enabled
+            {
+                let due_at = lp.next_stewardship_at.get_or_insert(now);
+                if *due_at <= now {
+                    if let Err(error) =
+                        super::super::stewardship::run_stewardship_sweep_at(&host, &store, now)
+                    {
+                        tracing::debug!(%error, "stewardship sweep skipped");
+                    }
+                    lp.next_stewardship_at = Some(now.saturating_add(cfg.sweep_interval_ms));
+                }
+            } else {
+                lp.next_stewardship_at = None;
+            }
         }
         let mut waits_for_chat = false;
 
@@ -414,6 +434,9 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
             sleep = sleep.min(until(at));
         }
         if let Some(at) = next_request {
+            sleep = sleep.min(until(at));
+        }
+        if let Some(at) = lp.next_stewardship_at {
             sleep = sleep.min(until(at));
         }
 

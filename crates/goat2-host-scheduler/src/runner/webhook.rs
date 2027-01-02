@@ -453,7 +453,7 @@ impl Runner {
                 notification_suppressed: None,
                 nothing_to_do: None,
             };
-            store.record_dispatch_failed(
+            store.record_restart_interrupted_firing(
                 &task.id,
                 now,
                 recovered,

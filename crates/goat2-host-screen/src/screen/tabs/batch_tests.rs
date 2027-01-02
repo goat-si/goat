@@ -849,9 +849,9 @@ fn batch_steps_cannot_name_the_person_live_view_ops() {
     }
 }
 
-/// `dom_settle` reaches the browser from a batch, under both names, and from nowhere else.
+/// `dom_settle` reaches the browser both standalone (`tab.domSettle()`) and from a batch under both names.
 #[tokio::test]
-async fn dom_settle_runs_only_as_a_batch_step_and_a_noisy_page_does_not_halt_the_batch() {
+async fn dom_settle_runs_standalone_and_as_a_batch_step_and_a_noisy_page_does_not_halt_the_batch() {
     let r = relay();
     let asked = Arc::new(Mutex::new(Vec::<Value>::new()));
     let seen = Arc::clone(&asked);
@@ -874,23 +874,32 @@ async fn dom_settle_runs_only_as_a_batch_step_and_a_noisy_page_does_not_halt_the
            { method: 'domSettle', args: { quietMs: 50, noisyCeilingMs: 200, timeoutMs: 900 } }, \
            { method: 'observe' } \
          ]); \
+         const standalone = [ \
+           (await t.domSettle()).status, \
+           (await t.domSettle({ quietMs: 40, noisyCeilingMs: 250, timeoutMs: 800 })).status \
+         ]; \
          const refused = []; \
          for (const args of [{ quietMs: 5 }, { quietMs: 700 }, { timeoutMs: 60 }, { selector: '#a' }]) { \
            try { await t.batch([{ method: 'dom_settle' }, { method: 'dom_settle', args }]); refused.push('sent'); } \
            catch (e) { refused.push([e.code, e.nothingSent]); } \
+           try { await t.domSettle(args); refused.push('sent'); } \
+           catch (e) { refused.push([e.code, e.nothingSent]); } \
          } \
-         return { halted: res.halted, values: res.steps.slice(0, 2).map((s) => s.value.status), direct: typeof t.domSettle, refused };";
+         return { halted: res.halted, values: res.steps.slice(0, 2).map((s) => s.value.status), direct: typeof t.domSettle, standalone, refused };";
     let out = run_cell(&s, "turn-settle", "c-settle", code).await;
     let refusal = json!(["invalid_argument", true]);
     assert_eq!(
         out.frame["value"],
-        json!({"halted": false, "values": ["noisy", "settled"], "direct": "undefined", "refused": vec![refusal; 4]}),
+        json!({"halted": false, "values": ["noisy", "settled"], "direct": "function", "standalone": ["settled", "settled"], "refused": vec![refusal; 8]}),
         "{}",
         out.frame
     );
     let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), 2, "a refused batch sends nothing: {asked:?}");
-    assert!(asked[0].get("quietMs").is_none(), "{asked:?}");
+    assert_eq!(asked.len(), 4, "a refused call sends nothing: {asked:?}");
+    assert!(
+        asked[0].get("quietMs").is_none() && asked[2].get("quietMs").is_none(),
+        "{asked:?}"
+    );
     assert_eq!(
         json!([
             asked[1]["quietMs"],
@@ -899,11 +908,20 @@ async fn dom_settle_runs_only_as_a_batch_step_and_a_noisy_page_does_not_halt_the
         ]),
         json!([50, 200, 900])
     );
-    for name in ["dom_settle", "domSettle", "tab_dom_settle"] {
-        assert!(
-            TabMethod::route(name, true).is_none(),
-            "{name} is not a call of its own"
-        );
+    assert_eq!(
+        json!([
+            asked[3]["quietMs"],
+            asked[3]["noisyCeilingMs"],
+            asked[3]["timeoutMs"]
+        ]),
+        json!([40, 250, 800])
+    );
+    assert_eq!(
+        TabMethod::route("tab_dom_settle", true),
+        Some(TabMethod::DomSettle)
+    );
+    for name in ["dom_settle", "domSettle"] {
+        assert!(TabMethod::route(name, true).is_none(), "{name}");
     }
     assert!(!TabMethod::DomSettle.effecting());
 }
@@ -944,18 +962,21 @@ async fn a_settle_step_stopped_by_a_dialog_says_to_answer_it() {
         "turn-settle-dialog",
         "c-settle-dialog",
         "const t = await screen.openTab({ url: 'https://example.com/' }); \
-         return await t.batch([{ method: 'click', args: { selector: '#ok' } }, { method: 'dom_settle' }, { method: 'observe' }]);",
+         const batch = await t.batch([{ method: 'click', args: { selector: '#ok' } }, { method: 'dom_settle' }, { method: 'observe' }]); \
+         let direct = null; \
+         try { await t.domSettle(); } catch (e) { direct = { code: e.code, nextStep: e.nextStep }; } \
+         return { batch, direct };",
     )
     .await;
-    let batch = &out.frame["value"];
+    let batch = &out.frame["value"]["batch"];
     assert_eq!(batch["halted"], json!(true), "{}", out.frame);
     assert_eq!(batch["haltedAtStep"], json!(1), "{batch}");
-    assert_eq!(
-        batch["effect"],
-        json!("started"),
-        "the click before it went out: {batch}"
-    );
-    for told in [&batch["refusal"], &batch["steps"][1]] {
+    assert_eq!(batch["effect"], json!("started"), "{batch}");
+    for told in [
+        &batch["refusal"],
+        &batch["steps"][1],
+        &out.frame["value"]["direct"],
+    ] {
         assert_eq!(told["code"], json!("unavailable"), "{told}");
         let next = told["nextStep"].as_str().unwrap();
         assert!(

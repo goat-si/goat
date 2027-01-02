@@ -469,6 +469,7 @@ const __appFillTarget = (aim, target) => {
 };
 // The observed element a fill just clicked: the host needs it when the field is in a frame of another origin.
 const __clicked = (aimed) => (aimed.ref === undefined ? {} : { clickedRef: aimed.ref });
+const __tabOnly = (tab, label, run) => { if (!tab) throw new ScreenError('unsupported', `${label} only available on tabs.`, true); return run(); };
 const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   fillLogin: async (secretRef, target, passwordTarget) => {
     if (!tab) {
@@ -556,50 +557,26 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
         }
       : answer.result);
   },
-  logs: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'Logs are only available on tabs.', true);
-    return call('tab_logs', __only('logs options', options, ['since']));
-  },
-  emulate: (options) => {
-    if (!tab) throw new ScreenError('unsupported', 'Emulation is only available on tabs.', true);
-    return call('tab_emulate', __only('emulate options', options, ['viewport', 'colorScheme', 'reducedMotion', 'offline', 'latencyMs', 'javaScriptEnabled', 'reset']));
-  },
-  setViewport: (width, height, options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'Viewport emulation is only available on tabs.', true);
-    return call('tab_emulate', { viewport: { width, height, ...__only('setViewport options', options, ['deviceScaleFactor', 'isMobile', 'hasTouch']) } });
-  },
-  clearStorage: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'Clearing site storage is only available on tabs.', true);
-    return call('tab_clear_storage', __only('clearStorage options', options, ['storages']));
-  },
+  logs: (options = {}) => __tabOnly(tab, 'Logs are', () => call('tab_logs', __only('logs options', options, ['since']))),
+  emulate: (options) => __tabOnly(tab, 'Emulation is', () => call('tab_emulate', __only('emulate options', options, ['viewport', 'colorScheme', 'reducedMotion', 'offline', 'latencyMs', 'javaScriptEnabled', 'reset']))),
+  setViewport: (width, height, options = {}) => __tabOnly(tab, 'Viewport emulation is', () => call('tab_emulate', { viewport: { width, height, ...__only('setViewport options', options, ['deviceScaleFactor', 'isMobile', 'hasTouch']) } })),
+  clearStorage: (options = {}) => __tabOnly(tab, 'Clearing site storage is', () => call('tab_clear_storage', __only('clearStorage options', options, ['storages']))),
   network: (options = {}) => __readNetwork(tab, call, options),
   waitForResponse: (options) => __waitForResponse(tab, call, options),
   extract: (options) => __extractRows(tab, call, options),
   collect: (options) => __collectRows(tab, call, act, options),
   crawl: (options) => __crawlPages(tab, call, act, options),
-  wsFrames: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'WebSocket inspection is only available on tabs.', true);
-    return call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']));
-  },
-  analyze: () => {
-    if (!tab) throw new ScreenError('unsupported', 'Site analysis is only available on tabs.', true);
-    return call('tab_analyze', {});
-  },
+  wsFrames: (options = {}) => __tabOnly(tab, 'WebSocket inspection is', () => call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']))),
+  analyze: () => __tabOnly(tab, 'Site analysis is', () => call('tab_analyze', {})),
   // Polls a read-only expression (the browser refuses side effects) until it is truthy; cookies are refused.
-  waitForFunction: (expression, options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'waitForFunction is only available on tabs.', true);
+  waitForFunction: (expression, options = {}) => __tabOnly(tab, 'waitForFunction is', () => {
     if (typeof expression !== 'string' || expression.trim().length === 0)
       throw new ScreenError('invalid_argument', 'waitForFunction takes an expression string (not a function); nothing was sent.', true);
     return call('tab_wait_for_function', { expression, ...(typeof options === 'number' ? { timeoutMs: options } : __only('waitForFunction options', options, ['timeoutMs', 'pollingMs'])) });
-  },
-  pdf: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'PDF printing is only available on tabs.', true);
-    return call('tab_pdf', __only('pdf options', options, ['landscape', 'printBackground', 'scale', 'paper', 'pageRanges']));
-  },
-  exportHar: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'HAR export is only available on tabs.', true);
-    return call('tab_export_har', __only('exportHar options', options, ['url', 'limit']));
-  },
+  }),
+  domSettle: (options = {}) => __tabOnly(tab, 'domSettle is', () => call('tab_dom_settle', __only('domSettle options', options, ['quietMs', 'noisyCeilingMs', 'timeoutMs']))),
+  pdf: (options = {}) => __tabOnly(tab, 'PDF printing is', () => call('tab_pdf', __only('pdf options', options, ['landscape', 'printBackground', 'scale', 'paper', 'pageRanges']))),
+  exportHar: (options = {}) => __tabOnly(tab, 'HAR export is', () => call('tab_export_har', __only('exportHar options', options, ['url', 'limit']))),
   route: (pattern, spec, options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'Routes are only available on tabs.', true);
     if (typeof pattern !== 'string' || pattern.length === 0)
@@ -3410,7 +3387,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'select_option', 'find_text', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_paste', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
-    'tab_analyze', 'tab_wait_for_function', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',
+    'tab_analyze', 'tab_wait_for_function', 'tab_dom_settle', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',
     'tab_clear_storage', 'tab_batch', 'read_site_note', 'write_site_note', 'app_fill_secret', 'app_fill_login',
     'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
