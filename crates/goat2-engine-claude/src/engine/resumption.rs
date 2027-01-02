@@ -89,13 +89,15 @@ impl SameTurnResumption {
     }
 
     /// Maps a live `text_delta` onto the stitched item id when continuing an existing text block,
-    /// and accumulates the streamed text so a mid-stream timeout without a snapshot is still stitched.
+    /// and (only when resumption is enabled) accumulates the streamed text so a mid-stream timeout
+    /// without a snapshot is still stitched across continuations.
     pub(super) fn on_stream_text_delta(
         &mut self,
         message_id: &str,
         index: u64,
         text: &str,
         prompt_started: bool,
+        resumption_enabled: bool,
     ) -> String {
         let item_id = if prompt_started && let Some(anchor) = self.stitch.as_mut() {
             match &anchor.bound_stream {
@@ -111,7 +113,7 @@ impl SameTurnResumption {
         } else {
             format!("{message_id}:{index}")
         };
-        if prompt_started && !text.is_empty() {
+        if resumption_enabled && prompt_started && !text.is_empty() {
             match self.streamed_text.as_mut() {
                 Some((id, buf)) if *id == item_id => buf.push_str(text),
                 _ => self.streamed_text = Some((item_id.clone(), text.to_owned())),
@@ -141,25 +143,21 @@ impl SameTurnResumption {
         self.streamed_text = None;
     }
 
-    /// Restores any carried prefix (plus any delta-only trailing text from a timed-out segment)
-    /// back to `held_text` before flushing or finishing.
+    /// Restores any carried stitch anchor (plus any trailing deltas on that same item id) back to
+    /// `held_text` when `held_text` is empty. Never promotes unanchored delta-only text into a
+    /// completed item (leaving interrupted/failed streams to the host), and preserves the anchor
+    /// when `held_text` currently holds unrelated pre-continuation wake text.
     pub(super) fn restore_stitch(&mut self, held_text: &mut Option<(String, String)>) {
         let trailing = self.streamed_text.take();
-        if held_text.is_none() {
-            if let Some(mut anchor) = self.stitch.take() {
-                if let Some((stream_id, delta)) = trailing
-                    && stream_id == anchor.item_id
-                {
-                    anchor.prefix.push_str(&delta);
-                }
-                *held_text = Some((anchor.item_id, anchor.prefix));
-            } else if let Some((stream_id, delta)) = trailing
-                && !delta.trim().is_empty()
+        if held_text.is_none()
+            && let Some(mut anchor) = self.stitch.take()
+        {
+            if let Some((stream_id, delta)) = trailing
+                && stream_id == anchor.item_id
             {
-                *held_text = Some((stream_id, delta));
+                anchor.prefix.push_str(&delta);
             }
-        } else {
-            self.stitch = None;
+            *held_text = Some((anchor.item_id, anchor.prefix));
         }
     }
 }
@@ -393,6 +391,21 @@ impl Inner {
         );
         // Carry held assistant text OR delta-only streamed text (mid-stream timeout before an
         // assistant snapshot) into the stitch anchor, resetting `bound_stream` for the next segment.
+        // If an earlier text block is already in `held_text` while a later block timed out
+        // mid-stream, flush the earlier block as Commentary and anchor the timed-out block.
+        let both_blocks = state.turn.as_ref().is_some_and(|t| {
+            t.held_text.is_some()
+                && t.resumption
+                    .streamed_text
+                    .as_ref()
+                    .is_some_and(|(_, d)| !d.trim().is_empty())
+        });
+        if both_blocks {
+            self.flush_text(state, AssistantMessagePhase::Commentary);
+        }
+        let Some(turn) = state.turn.as_mut() else {
+            return true;
+        };
         let streamed = turn.resumption.streamed_text.take();
         if let Some((item_id, prefix)) = turn.held_text.take() {
             turn.resumption.stitch = Some(StitchAnchor {

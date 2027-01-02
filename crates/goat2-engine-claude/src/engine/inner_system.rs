@@ -584,6 +584,7 @@ impl Inner {
     }
 
     pub(super) fn on_stream_event(&self, state: &mut State, message: &Value) {
+        let resumption_enabled = self.same_turn_resumption_enabled(&state.launch_settings);
         let Some(turn) = state.turn.as_mut() else {
             return;
         };
@@ -653,9 +654,13 @@ impl Inner {
                 }
                 turn.thinking.guard.output_text(text);
                 let started = turn.prompt_started;
-                let item_id =
-                    turn.resumption
-                        .on_stream_text_delta(&message_id, index, text, started);
+                let item_id = turn.resumption.on_stream_text_delta(
+                    &message_id,
+                    index,
+                    text,
+                    started,
+                    resumption_enabled,
+                );
                 self.emit_delta_item(turn, item_id, kind, text);
             }
             // A thinking block can start with text already (v1 :6799-6808).

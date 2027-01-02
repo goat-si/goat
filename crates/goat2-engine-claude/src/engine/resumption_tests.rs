@@ -62,6 +62,11 @@ for line in sys.stdin:
         idx = len(seen)
         out({"type": "assistant", "message": {"id": "msg_%d" % idx, "model": "claude-opus-5-6", "content": [{"type": "web_search_tool_result", "tool_use_id": "srv_1", "content": {"ok": True}}, {"type": "text", "text": "found"}], "stop_reason": "end_turn"}})
         out({"type": "result", "subtype": "success", "is_error": False, "result": "found", "stop_reason": "end_turn", "user_message_uuids": [uuid]})
+    elif step == "delta-abort":
+        idx = len(seen)
+        out({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_%d" % idx}}})
+        out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "partial answer"}}})
+        out({"type": "result", "subtype": "success", "is_error": False, "terminal_reason": "aborted_streaming", "user_message_uuids": [uuid]})
     elif step == "exit-before-start":
         sys.exit(0)
     else:
@@ -211,6 +216,16 @@ async fn opt_in_gate_controls_beta_header_and_pause_turn_continuation() {
         (off.outcome, off.texts, off.prompts),
         (TurnOutcome::Done, vec!["p1-".into()], 1)
     );
+    // With resumption off, a delta-only interrupted/aborted turn emits NO completed assistant item
+    // so the host keeps the unfinished stream as Interrupted and preserves `last_answer`.
+    let aborted = run_plan("delta-abort", false, &[]).await;
+    assert_eq!(aborted.outcome, TurnOutcome::Interrupted);
+    assert!(
+        aborted.texts.is_empty(),
+        "delta-only aborted turn must not emit a completed assistant item: {:?}",
+        aborted.texts
+    );
+    assert_eq!(aborted.delta_ids.len(), 1);
     let on = run_plan(
         "headers",
         true,
