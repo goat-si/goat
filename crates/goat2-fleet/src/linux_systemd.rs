@@ -8,11 +8,8 @@
 const MAX_UNIT_NAME_LEN: usize = 128;
 
 /// Prefixes of transient GOAT units created by detached updaters or ephemeral lifecycle tasks.
-const TRANSIENT_UNIT_PREFIXES: [&str; 3] = [
-    "goat2-auto-update-",
-    "goat2-upgrade-",
-    "goat2-transient-",
-];
+const TRANSIENT_UNIT_PREFIXES: [&str; 3] =
+    ["goat2-auto-update-", "goat2-upgrade-", "goat2-transient-"];
 
 /// Parsed row from `systemctl --user list-units --all --no-legend --no-pager --plain`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,7 +161,9 @@ mod tests {
     #[test]
     fn unit_validation_rejects_foreign_and_malformed_names() {
         assert!(is_valid_goat_unit_name("goat2-pen.service"));
-        assert!(is_valid_goat_unit_name("goat2-auto-update-1234-999.service"));
+        assert!(is_valid_goat_unit_name(
+            "goat2-auto-update-1234-999.service"
+        ));
         assert!(is_valid_goat_unit_name("goat2-transient-worker.scope"));
         assert!(is_goat_transient_unit("goat2-auto-update-1-2.service"));
         assert!(!is_goat_transient_unit("goat2-pen.service"));

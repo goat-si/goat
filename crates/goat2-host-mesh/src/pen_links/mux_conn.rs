@@ -177,10 +177,7 @@ impl MuxPeerConn {
     }
 
     pub(super) fn in_flight_count(&self) -> usize {
-        self.pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .len()
+        self.pending.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
     pub(super) fn last_used(&self) -> (std::time::Instant, u64) {

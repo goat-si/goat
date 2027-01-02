@@ -18,6 +18,10 @@ impl PenLinks {
     ) -> bool {
         !pool.stopped
             && !self.session_proxies.is_host_blocked(device_id)
+            && self
+                .session_proxies
+                .proxy(&format!("mux:{pen_node_id}"))
+                .is_none_or(|p| p.state.is_active())
             && pool.active_members.get(pen_node_id).copied() == Some(member_gen)
             && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
             && self.machine_enabled(device_id) == Some(true)
@@ -158,6 +162,12 @@ impl PenLinks {
         let seq = self.next_activity_seq();
         let conn = MuxPeerConn::from_socket(socket, hello, member_gen, seq);
         let focus_nodes = self.focus_pen_nodes();
+        let proxy =
+            self.register_active_session_proxy(format!("mux:{pen_node_id}"), device_id, member_gen);
+        if !proxy.state.is_active() {
+            drop(conn);
+            return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+        }
         let mut evicted_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
         {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
@@ -216,7 +226,6 @@ impl PenLinks {
             self.lru_evictions
                 .fetch_add(evicted_count as u64, Ordering::Relaxed);
         }
-        self.register_active_session_proxy(format!("mux:{pen_node_id}"), device_id, member_gen);
         self.mux_dials.fetch_add(1, Ordering::Relaxed);
         Ok((conn, false))
     }

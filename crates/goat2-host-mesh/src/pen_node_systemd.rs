@@ -60,9 +60,7 @@ pub async fn cleanup_linux_systemd_units(
     };
 
     for unit in primary_units {
-        if is_valid_goat_unit_name(unit)
-            && !plan.reset_failed_units.iter().any(|u| u == unit)
-        {
+        if is_valid_goat_unit_name(unit) && !plan.reset_failed_units.iter().any(|u| u == unit) {
             plan.reset_failed_units.push((*unit).to_owned());
         }
     }
@@ -182,9 +180,8 @@ mod tests {
             &'a self,
             program: &'a str,
             args: Vec<OsString>,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>,
-        > {
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+        {
             let line = std::iter::once(program.to_owned())
                 .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
                 .collect::<Vec<_>>()

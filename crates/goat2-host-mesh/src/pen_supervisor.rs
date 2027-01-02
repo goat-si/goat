@@ -265,19 +265,25 @@ pub struct PenSupervisor {
     health_rx: watch::Receiver<PenHealthSnapshot>,
     probe_wake: Arc<Notify>,
     task: Option<tokio::task::JoinHandle<()>>,
+    cleanup_systemd_on_shutdown: bool,
 }
 
 impl PenSupervisor {
     /// Starts supervising `goat2-pen` using [`RealProcessSpawner::pen`] and [`ControlSocketProbe`].
     pub fn start(config: SupervisorConfig) -> Self {
         let probe = Arc::new(ControlSocketProbe::from_config(&config));
-        Self::start_internal(config, Arc::new(RealProcessSpawner::pen()), Some(probe))
+        Self::start_internal(
+            config,
+            Arc::new(RealProcessSpawner::pen()),
+            Some(probe),
+            true,
+        )
     }
 
     /// Starts supervising with an injected [`ProcessSpawner`] (production or mock) and process-only
     /// liveness checks.
     pub fn start_with_spawner(config: SupervisorConfig, spawner: Arc<dyn ProcessSpawner>) -> Self {
-        Self::start_internal(config, spawner, None)
+        Self::start_internal(config, spawner, None, false)
     }
 
     /// Starts supervising with an injected [`ProcessSpawner`] and [`HealthProbe`].
@@ -286,13 +292,14 @@ impl PenSupervisor {
         spawner: Arc<dyn ProcessSpawner>,
         probe: Arc<dyn HealthProbe>,
     ) -> Self {
-        Self::start_internal(config, spawner, Some(probe))
+        Self::start_internal(config, spawner, Some(probe), false)
     }
 
     fn start_internal(
         config: SupervisorConfig,
         spawner: Arc<dyn ProcessSpawner>,
         probe: Option<Arc<dyn HealthProbe>>,
+        cleanup_systemd_on_shutdown: bool,
     ) -> Self {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let initial = PenHealthSnapshot {
@@ -314,6 +321,7 @@ impl PenSupervisor {
             health_rx,
             probe_wake,
             task: Some(task),
+            cleanup_systemd_on_shutdown,
         }
     }
 
@@ -342,8 +350,8 @@ impl PenSupervisor {
             let _ = task.await;
         }
         self.task = None;
-        #[cfg(all(target_os = "linux", not(test)))]
-        {
+        #[cfg(target_os = "linux")]
+        if self.cleanup_systemd_on_shutdown {
             let _ = tokio::time::timeout(
                 Duration::from_secs(3),
                 crate::pen_node::cleanup_linux_host_systemd_units(
@@ -353,6 +361,8 @@ impl PenSupervisor {
             )
             .await;
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = self.cleanup_systemd_on_shutdown;
     }
 }
 

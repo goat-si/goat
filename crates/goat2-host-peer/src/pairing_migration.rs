@@ -136,8 +136,12 @@ impl SessionProxyTracker {
             Some(HostTrustStatus::Paired { generation: cur }) => (*cur).max(generation),
             _ => generation,
         };
-        st.hosts
-            .insert(host_id, HostTrustStatus::Paired { generation: next_gen });
+        st.hosts.insert(
+            host_id,
+            HostTrustStatus::Paired {
+                generation: next_gen,
+            },
+        );
         true
     }
 
@@ -147,6 +151,21 @@ impl SessionProxyTracker {
             self.lock().hosts.get(host_id),
             Some(HostTrustStatus::Revoked { .. } | HostTrustStatus::Forgotten { .. })
         )
+    }
+
+    /// Remove a proxy only if its tracked pairing generation is at most `max_generation`, so
+    /// closing a superseded transport never deletes a proxy already migrated to a newer generation.
+    pub fn remove_proxy_if_generation_le(
+        &self,
+        proxy_id: &str,
+        max_generation: u64,
+    ) -> Option<ActiveSessionProxy> {
+        let mut st = self.lock();
+        let should_remove = st
+            .proxies
+            .get(proxy_id)
+            .is_some_and(|p| p.pairing_generation <= max_generation);
+        should_remove.then(|| st.proxies.remove(proxy_id)).flatten()
     }
 
     /// Current trust status of `host_id`.
@@ -241,7 +260,10 @@ impl SessionProxyTracker {
     pub fn forget_host(&self, host_id: impl Into<String>, forgotten_at_ms: u64) -> usize {
         let host_id = host_id.into();
         let mut st = self.lock();
-        if matches!(st.hosts.get(&host_id), Some(HostTrustStatus::Revoked { .. })) {
+        if matches!(
+            st.hosts.get(&host_id),
+            Some(HostTrustStatus::Revoked { .. })
+        ) {
             return 0;
         }
         st.hosts.insert(
@@ -272,8 +294,10 @@ impl SessionProxyTracker {
             || matches!(st.hosts.get(host_id), Some(HostTrustStatus::Revoked { .. }))
         {
             if !matches!(st.hosts.get(host_id), Some(HostTrustStatus::Revoked { .. })) {
-                st.hosts
-                    .insert(host_id.to_owned(), HostTrustStatus::Revoked { revoked_at_ms: 0 });
+                st.hosts.insert(
+                    host_id.to_owned(),
+                    HostTrustStatus::Revoked { revoked_at_ms: 0 },
+                );
             }
             for proxy in st.proxies.values_mut().filter(|p| p.host_id == host_id) {
                 proxy.state = ProxyBlockState::BlockedRevoked;
@@ -311,6 +335,8 @@ impl SessionProxyTracker {
                 generation: new_generation,
             },
         );
+        // Reset returning-client cursor on re-pair so post-repair deltas are never filtered out.
+        st.client_cursors.remove(host_id);
         let mut migrated_proxy_ids = Vec::new();
         let mut still_blocked_proxy_ids = Vec::new();
         for proxy in st.proxies.values_mut().filter(|p| p.host_id == host_id) {
@@ -375,17 +401,27 @@ impl SessionProxyTracker {
 
     /// Last acknowledged stopped-while-away cursor received from remote `host_id`.
     pub fn client_stopped_cursor(&self, host_id: &str) -> u64 {
-        self.lock().client_cursors.get(host_id).copied().unwrap_or(0)
+        self.lock()
+            .client_cursors
+            .get(host_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Ingest a returning-client `StoppedAwayDelta` received over mux from `host_id`, advancing
-    /// the host cursor monotonically and recording newly stopped remote sessions and terminals.
+    /// the host cursor monotonically (and recovering when the remote sequence resets after restart
+    /// or truncation) while recording newly stopped remote sessions and terminals.
     pub fn ingest_remote_stopped_delta(&self, host_id: &str, delta: &StoppedAwayDelta) -> usize {
         let mut st = self.lock();
         let prev = st.client_cursors.get(host_id).copied().unwrap_or(0);
+        let effective_prev = if delta.truncated || delta.latest_seq < prev {
+            0
+        } else {
+            prev
+        };
         let mut added = 0usize;
         for entry in &delta.stopped {
-            if entry.seq <= prev {
+            if entry.seq <= effective_prev {
                 continue;
             }
             st.stopped_seq = st.stopped_seq.saturating_add(1);
@@ -403,9 +439,10 @@ impl SessionProxyTracker {
             });
             added += 1;
         }
-        let next_cursor = prev
-            .max(delta.latest_seq)
+        let max_seen = delta
+            .latest_seq
             .max(delta.stopped.iter().map(|e| e.seq).max().unwrap_or(0));
+        let next_cursor = effective_prev.max(max_seen);
         st.client_cursors.insert(host_id.to_owned(), next_cursor);
         added
     }
@@ -426,8 +463,7 @@ impl SessionProxyTracker {
             .stopped_log
             .iter()
             .filter(|entry| {
-                entry.seq > since_seq
-                    && host_filter.is_none_or(|host| entry.host_id == host)
+                entry.seq > since_seq && host_filter.is_none_or(|host| entry.host_id == host)
             })
             .cloned()
             .collect();

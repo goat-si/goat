@@ -39,6 +39,7 @@ pub enum SshControlError {
     InvalidControlPath,
     ControlPathTooLong,
     SymlinkRefused,
+    InsecureControlDir,
     EndpointMismatch(String),
     MasterNotReady,
     OpenFailed(String),
@@ -54,6 +55,9 @@ impl std::fmt::Display for SshControlError {
                 f.write_str("ssh control path exceeds unix domain socket budget")
             }
             Self::SymlinkRefused => f.write_str("refusing symlink for ssh control socket or lock"),
+            Self::InsecureControlDir => {
+                f.write_str("ssh control socket directory is group/world writable")
+            }
             Self::EndpointMismatch(msg) => write!(f, "ssh control endpoint mismatch: {msg}"),
             Self::MasterNotReady => {
                 f.write_str("ssh control master exited without serving control socket")
@@ -105,11 +109,7 @@ fn is_safe_ssh_token(value: &str) -> bool {
 }
 
 fn is_safe_persist_token(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 16
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric())
+    !value.is_empty() && value.len() <= 16 && value.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 fn clamp_connect_timeout(secs: u64) -> u64 {
@@ -163,40 +163,58 @@ pub fn parse_ssh_g_config(stdout: &str) -> ResolvedSshTarget {
     cfg
 }
 
-/// Verify that a resolved SSH target matches the expected endpoint binding before reusing a master.
+fn check_opt_field<T: PartialEq + std::fmt::Display>(
+    label: &str,
+    expected: Option<&T>,
+    actual: Option<&T>,
+    eq: impl FnOnce(&T, &T) -> bool,
+) -> Result<(), SshControlError> {
+    let Some(want) = expected else {
+        return Ok(());
+    };
+    let Some(got) = actual else {
+        return Err(SshControlError::EndpointMismatch(format!(
+            "missing {label} (expected {want})"
+        )));
+    };
+    if !eq(want, got) {
+        return Err(SshControlError::EndpointMismatch(format!(
+            "{label} {got} != {want}"
+        )));
+    }
+    Ok(())
+}
+
+/// Verify that a resolved SSH target matches every expected endpoint binding field (fail closed
+/// when any expected field is absent or differs).
 pub fn validate_master_binding(
     expected: &ResolvedSshTarget,
     actual: &ResolvedSshTarget,
 ) -> Result<(), SshControlError> {
-    if let (Some(want), Some(got)) = (&expected.hostname, &actual.hostname)
-        && !want.eq_ignore_ascii_case(got)
-    {
-        return Err(SshControlError::EndpointMismatch(format!(
-            "hostname {got} != {want}"
-        )));
-    }
-    if let (Some(want), Some(got)) = (&expected.user, &actual.user)
-        && want != got
-    {
-        return Err(SshControlError::EndpointMismatch(format!(
-            "user {got} != {want}"
-        )));
-    }
-    if let (Some(want), Some(got)) = (expected.port, actual.port)
-        && want != got
-    {
-        return Err(SshControlError::EndpointMismatch(format!(
-            "port {got} != {want}"
-        )));
-    }
-    if let (Some(want), Some(got)) = (&expected.control_path, &actual.control_path)
-        && want != got
-    {
-        return Err(SshControlError::EndpointMismatch(format!(
-            "controlpath {got} != {want}"
-        )));
-    }
-    Ok(())
+    check_opt_field(
+        "hostname",
+        expected.hostname.as_ref(),
+        actual.hostname.as_ref(),
+        |a, b| a.eq_ignore_ascii_case(b),
+    )?;
+    check_opt_field(
+        "user",
+        expected.user.as_ref(),
+        actual.user.as_ref(),
+        |a, b| a == b,
+    )?;
+    check_opt_field(
+        "port",
+        expected.port.as_ref(),
+        actual.port.as_ref(),
+        |a, b| a == b,
+    )?;
+    check_opt_field(
+        "controlpath",
+        expected.control_path.as_ref(),
+        actual.control_path.as_ref(),
+        |a, b| a == b,
+    )
 }
 
 /// Parse `connecttimeout <secs>` from `ssh -G <target>` stdout (`None` when absent or `none`).
@@ -378,17 +396,11 @@ fn host_patterns_match(patterns: &[String], target: &str) -> bool {
     for pat in patterns {
         if let Some(neg) = pat.strip_prefix('!') {
             if !neg.is_empty()
-                && glob_match(
-                    neg.to_ascii_lowercase().as_bytes(),
-                    target_lower.as_bytes(),
-                )
+                && glob_match(neg.to_ascii_lowercase().as_bytes(), target_lower.as_bytes())
             {
                 return false;
             }
-        } else if glob_match(
-            pat.to_ascii_lowercase().as_bytes(),
-            target_lower.as_bytes(),
-        ) {
+        } else if glob_match(pat.to_ascii_lowercase().as_bytes(), target_lower.as_bytes()) {
             matched_positive = true;
         }
     }
@@ -579,11 +591,13 @@ struct FileLockGuard {
     _file: fs::File,
 }
 
-fn acquire_advisory_file_lock(control_path: &Path) -> Result<Option<FileLockGuard>, SshControlError> {
+fn acquire_advisory_file_lock(
+    control_path: &Path,
+) -> Result<Option<FileLockGuard>, SshControlError> {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 
         let parent = control_path
             .parent()
@@ -597,6 +611,14 @@ fn acquire_advisory_file_lock(control_path: &Path) -> Result<Option<FileLockGuar
                 .recursive(true)
                 .mode(0o700)
                 .create(parent)?;
+        } else {
+            let meta = fs::symlink_metadata(parent)?;
+            if !meta.is_dir() {
+                return Err(SshControlError::InvalidControlPath);
+            }
+            if (meta.mode() & 0o022) != 0 {
+                return Err(SshControlError::InsecureControlDir);
+            }
         }
         let mut lock_os = control_path.as_os_str().to_os_string();
         lock_os.push(".open.lock");
@@ -708,13 +730,23 @@ impl ControlMasterCoordinator {
             .stderr(Stdio::null());
         NoConsoleWindow::no_console_window(&mut probe_cmd);
         scrub_inherited_env_for_child_tool(&mut probe_cmd);
-        let resolved = spawn_locked(|| probe_cmd.output())
+        let probe_child = spawn_locked(|| probe_cmd.spawn());
+        let resolved = probe_child
+            .and_then(Child::wait_with_output)
             .ok()
             .filter(|out| out.status.success())
             .map(|out| parse_ssh_g_config(&String::from_utf8_lossy(&out.stdout)))
             .unwrap_or_default();
         if let Some(expected) = expected_binding {
             validate_master_binding(expected, &resolved)?;
+            if let Some(want_cp) = &expected.control_path {
+                let requested = control_path.to_string_lossy();
+                if requested != *want_cp {
+                    return Err(SshControlError::EndpointMismatch(format!(
+                        "requested controlpath {requested} != {want_cp}"
+                    )));
+                }
+            }
         }
         let timeout = effective_connect_timeout(
             resolved.connect_timeout,
@@ -752,112 +784,109 @@ impl ControlMasterCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[test]
     fn concurrent_opens_for_same_control_path_serialize_to_single_master_open() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("cm-host-a.sock");
-        let coordinator = Arc::new(ControlMasterCoordinator::new());
-        let alive = Arc::new(AtomicBool::new(false));
-        let opens = Arc::new(AtomicUsize::new(0));
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let coordinator = ControlMasterCoordinator::new();
+        let alive = AtomicBool::new(false);
+        let opens = AtomicUsize::new(0);
+        let in_flight = AtomicUsize::new(0);
+        let max_in_flight = AtomicUsize::new(0);
         let threads = 8;
-        let barrier = Arc::new(Barrier::new(threads));
+        let barrier = Barrier::new(threads);
 
-        let mut handles = Vec::with_capacity(threads);
-        for _ in 0..threads {
-            let coord = Arc::clone(&coordinator);
-            let path = sock.clone();
-            let alive = Arc::clone(&alive);
-            let opens = Arc::clone(&opens);
-            let in_flight = Arc::clone(&in_flight);
-            let max_in_flight = Arc::clone(&max_in_flight);
-            let barrier = Arc::clone(&barrier);
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                coord.ensure_master(
-                    &path,
-                    |_| alive.load(Ordering::SeqCst),
-                    |p| {
-                        let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                        max_in_flight.fetch_max(cur, Ordering::SeqCst);
-                        opens.fetch_add(1, Ordering::SeqCst);
-                        fs::write(p, b"master").map_err(|e| e.to_string())?;
-                        alive.store(true, Ordering::SeqCst);
-                        in_flight.fetch_sub(1, Ordering::SeqCst);
-                        Ok(())
-                    },
-                )
-            }));
-        }
-
-        let mut opened_count = 0usize;
-        let mut reused_count = 0usize;
-        for handle in handles {
-            match handle.join().unwrap().unwrap() {
-                MasterOpenOutcome::Opened => opened_count += 1,
-                MasterOpenOutcome::Reused => reused_count += 1,
-            }
-        }
+        let outcomes: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        coordinator.ensure_master(
+                            &sock,
+                            |_| alive.load(Ordering::SeqCst),
+                            |p| {
+                                let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                                max_in_flight.fetch_max(cur, Ordering::SeqCst);
+                                opens.fetch_add(1, Ordering::SeqCst);
+                                fs::write(p, b"master").map_err(|e| e.to_string())?;
+                                alive.store(true, Ordering::SeqCst);
+                                in_flight.fetch_sub(1, Ordering::SeqCst);
+                                Ok(())
+                            },
+                        )
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap().unwrap())
+                .collect()
+        });
         assert_eq!(opens.load(Ordering::SeqCst), 1);
         assert_eq!(max_in_flight.load(Ordering::SeqCst), 1);
-        assert_eq!(opened_count, 1);
-        assert_eq!(reused_count, threads - 1);
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|o| **o == MasterOpenOutcome::Opened)
+                .count(),
+            1
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|o| **o == MasterOpenOutcome::Reused)
+                .count(),
+            threads - 1
+        );
     }
 
     #[test]
     fn distinct_control_paths_open_in_parallel_without_blocking_each_other() {
         let dir = tempfile::tempdir().unwrap();
-        let sock_a = dir.path().join("cm-a.sock");
-        let sock_b = dir.path().join("cm-b.sock");
-        let coordinator = Arc::new(ControlMasterCoordinator::new());
-        let both_inside = Arc::new(Barrier::new(2));
-
-        let coord_a = Arc::clone(&coordinator);
-        let b_a = Arc::clone(&both_inside);
-        let h_a = std::thread::spawn(move || {
-            let ready = AtomicBool::new(false);
-            coord_a.ensure_master(
-                &sock_a,
-                |_| ready.load(Ordering::SeqCst),
-                |_| {
-                    b_a.wait();
-                    ready.store(true, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
+        let socks = [dir.path().join("cm-a.sock"), dir.path().join("cm-b.sock")];
+        let coordinator = ControlMasterCoordinator::new();
+        let both_inside = Barrier::new(2);
+        std::thread::scope(|s| {
+            let hs: Vec<_> = socks
+                .iter()
+                .map(|sock| {
+                    s.spawn(|| {
+                        let ready = AtomicBool::new(false);
+                        coordinator.ensure_master(
+                            sock,
+                            |_| ready.load(Ordering::SeqCst),
+                            |_| {
+                                both_inside.wait();
+                                ready.store(true, Ordering::SeqCst);
+                                Ok(())
+                            },
+                        )
+                    })
+                })
+                .collect();
+            for h in hs {
+                assert_eq!(h.join().unwrap().unwrap(), MasterOpenOutcome::Opened);
+            }
         });
-        let coord_b = Arc::clone(&coordinator);
-        let b_b = Arc::clone(&both_inside);
-        let h_b = std::thread::spawn(move || {
-            let ready = AtomicBool::new(false);
-            coord_b.ensure_master(
-                &sock_b,
-                |_| ready.load(Ordering::SeqCst),
-                |_| {
-                    b_b.wait();
-                    ready.store(true, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-        });
-
-        assert_eq!(h_a.join().unwrap().unwrap(), MasterOpenOutcome::Opened);
-        assert_eq!(h_b.join().unwrap().unwrap(), MasterOpenOutcome::Opened);
-        // Unverified master open (socket still not answering under lock) fails closed.
         let sock_c = dir.path().join("nested").join("cm-c.sock");
         assert!(matches!(
             coordinator.ensure_master(&sock_c, |_| false, |_| Ok(())),
             Err(SshControlError::MasterNotReady)
         ));
-        let want = parse_ssh_g_config("hostname 10.0.0.5\nuser goat\nport 22\ncontrolpath /tmp/cm\n");
-        let bad = parse_ssh_g_config("hostname 10.0.0.6\nuser goat\nport 22\ncontrolpath /tmp/cm\n");
+        let want =
+            parse_ssh_g_config("hostname 10.0.0.5\nuser goat\nport 22\ncontrolpath /tmp/cm\n");
+        let bad =
+            parse_ssh_g_config("hostname 10.0.0.6\nuser goat\nport 22\ncontrolpath /tmp/cm\n");
         assert!(validate_master_binding(&want, &want).is_ok());
         assert!(matches!(
             validate_master_binding(&want, &bad),
+            Err(SshControlError::EndpointMismatch(_))
+        ));
+        assert!(matches!(
+            validate_master_binding(&want, &ResolvedSshTarget::default()),
             Err(SshControlError::EndpointMismatch(_))
         ));
     }
@@ -917,10 +946,7 @@ mod tests {
             parse_ssh_g_connect_timeout("hostname foo\nconnecttimeout 33\n"),
             Some(33)
         );
-        assert_eq!(
-            parse_ssh_g_connect_timeout("connecttimeout none\n"),
-            None
-        );
+        assert_eq!(parse_ssh_g_connect_timeout("connecttimeout none\n"), None);
         assert_eq!(effective_connect_timeout(Some(33), Some(18), 10), 33);
         assert_eq!(effective_connect_timeout(None, Some(18), 10), 18);
         assert_eq!(effective_connect_timeout(None, None, 10), 10);
@@ -929,12 +955,16 @@ mod tests {
     #[test]
     fn master_args_embed_resolved_connect_timeout_and_refuse_unsafe_targets() {
         let sock = Path::new("/tmp/cm-1234.sock");
-        let args = control_master_open_args(sock, "goat@fleet-1.example", 25, Some("120s")).unwrap();
+        let args =
+            control_master_open_args(sock, "goat@fleet-1.example", 25, Some("120s")).unwrap();
         assert_eq!(&args[..3], ["-M", "-N", "-f"]);
         assert!(args.iter().any(|a| a == "ConnectTimeout=25"));
         assert!(args.iter().any(|a| a == "ControlMaster=auto"));
         assert!(args.iter().any(|a| a == "ControlPersist=120s"));
-        assert_eq!(args.last().map(String::as_str), Some("goat@fleet-1.example"));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("goat@fleet-1.example")
+        );
 
         assert!(matches!(
             control_master_open_args(sock, "-oProxyCommand=id", 10, None),

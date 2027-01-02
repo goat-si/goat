@@ -577,26 +577,20 @@ async fn linux_systemd_reconciles_go_to_rust() {
     write_exe(&rust_bin, "rust-bin");
 
     let unit_path = dir.path().join("goat2-pen.service");
-    std::fs::write(
-        &unit_path,
-        format!(
-            "[Service]\nExecStart=\"{}\" up --foreground --service\nRestart=on-failure\n",
-            go_bin.display()
-        ),
-    )
-    .unwrap();
+    let unit = format!(
+        "[Service]\nExecStart=\"{}\" up --foreground --service\nRestart=on-failure\n",
+        go_bin.display()
+    );
+    std::fs::write(&unit_path, unit).unwrap();
     let file = ServiceFile {
         manager: Manager::Systemd,
         path: unit_path.clone(),
         name: "goat2-pen.service",
     };
-
     let cmds = Cmds::new("unused");
     let probe_rust = ScriptedProbe::always(NodeAnswer::Rust(rust_status(401)));
-    let reports = Mutex::new(Vec::new());
-    let report = |r: Option<String>| reports.lock().unwrap().push(r);
+    let report = |_: Option<String>| {};
     let cx = context(&pen_home, &rust_bin, &report, &cmds);
-
     let step = switch_step(
         &cx,
         &probe_rust,
@@ -605,19 +599,22 @@ async fn linux_systemd_reconciles_go_to_rust() {
         async { InstalledService::Go(ServiceKind::File(file.clone(), dir.path().into())) },
     )
     .await;
-
     assert_eq!(step, SwitchStep::Attach(rust_status(401)));
     let unit_text = std::fs::read_to_string(&unit_path).unwrap();
     assert_eq!(
         parse_exec_start(&unit_text, dir.path()).unwrap().0,
         rust_bin
     );
-    assert_eq!(cmds.calls(), [
-        "systemctl --user daemon-reload", "systemctl --user reset-failed goat2-pen.service",
-        "systemctl --user restart goat2-pen.service",
-        "systemctl --user list-units --all --no-legend --no-pager --plain goat2-*",
-        "systemctl --user reset-failed goat2-pen.service",
-    ]);
+    assert_eq!(
+        cmds.calls(),
+        [
+            "systemctl --user daemon-reload",
+            "systemctl --user reset-failed goat2-pen.service",
+            "systemctl --user restart goat2-pen.service",
+            "systemctl --user list-units --all --no-legend --no-pager --plain goat2-*",
+            "systemctl --user reset-failed goat2-pen.service",
+        ]
+    );
 }
 
 /// Windows Task Scheduler logon task: updates `<Command>` in UTF-16LE XML, runs `/End`, `/Create /F`, `/Run`.

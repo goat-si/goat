@@ -24,8 +24,7 @@ impl PenLinks {
         let Some(access) = access else {
             return false;
         };
-        access.is_revoked(device_id)
-            || pen_node_id.is_some_and(|node| access.is_revoked(node))
+        access.is_revoked(device_id) || pen_node_id.is_some_and(|node| access.is_revoked(node))
     }
 
     /// Register an active session proxy bound to `(device_id, pairing_generation)`.
@@ -85,23 +84,34 @@ impl PenLinks {
             .migrate_on_repair(device_id, new_generation, revoked)
     }
 
-    /// Called by [`PenLinks::trust`] BEFORE rebinding a re-paired device to `pen_node`: checks
-    /// both old (`former_node`) and new (`pen_node`) identities plus `device_id`, bumps pairing
-    /// generation, and migrates blocked active session proxies only if none are revoked/forgotten.
+    /// Called by [`PenLinks::trust`] BEFORE rebinding a re-paired device to `pen_node`:
+    /// rejects a revoked candidate `pen_node` without harming a valid holder, then checks
+    /// `device_id` and `former_node`, bumps pairing generation, and migrates blocked active
+    /// session proxies.
     pub(super) fn migrate_proxies_after_trust(
         &self,
         device_id: &str,
         former_node: Option<&str>,
         pen_node: &str,
     ) -> Result<MigrationReport, MigrationError> {
-        let revoked = self.is_revoked_in_peer_access(device_id, Some(pen_node))
-            || former_node.is_some_and(|old| self.is_revoked_in_peer_access(device_id, Some(old)));
+        let candidate_revoked = self
+            .peer_access
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|access| access.is_revoked(pen_node));
+        if candidate_revoked {
+            return Err(MigrationError::HostRevoked {
+                host_id: pen_node.to_owned(),
+            });
+        }
+        let holder_revoked = self.is_revoked_in_peer_access(device_id, former_node);
         let next_gen = match self.session_proxies.host_status(device_id) {
             Some(HostTrustStatus::Paired { generation }) => generation.saturating_add(1),
             _ => 1,
         };
         self.session_proxies
-            .migrate_on_repair(device_id, next_gen, revoked)
+            .migrate_on_repair(device_id, next_gen, holder_revoked)
     }
 
     /// Last acknowledged returning-client stopped-while-away cursor for `device_id`.
@@ -180,7 +190,9 @@ mod tests {
     #[tokio::test]
     async fn trust_repair_migrates_active_proxies_without_unblocking_revoked_or_forgotten_peers() {
         let bindings = Arc::new(Bindings::in_memory());
-        bindings.check_and_bind("dev-repair", NODE_OLD, NOW).unwrap();
+        bindings
+            .check_and_bind("dev-repair", NODE_OLD, NOW)
+            .unwrap();
         bindings
             .check_and_bind("dev-revoked", NODE_REVOKED, NOW)
             .unwrap();
@@ -241,6 +253,25 @@ mod tests {
         assert_eq!(migrated.state, ProxyBlockState::Active);
         assert_eq!(migrated.pairing_generation, 2);
 
+        // A revoked candidate claiming a valid holder fails closed WITHOUT revoking the valid holder.
+        alerts.raise(
+            NODE_REVOKED,
+            "dev-repair",
+            Refusal::DeviceHeld {
+                holder: NODE_NEW.to_owned(),
+            },
+            None,
+        );
+        assert_eq!(pen.trust(NODE_REVOKED, "dev-repair"), Trust::Changed);
+        assert_eq!(
+            pen.bindings.node_of("dev-repair").as_deref(),
+            Some(NODE_NEW)
+        );
+        assert_eq!(
+            pen.session_proxy("px-repair").unwrap().state,
+            ProxyBlockState::Active
+        );
+
         // Revoked and forgotten peers remain strictly blocked and refuse trust + generation migration.
         alerts.raise(
             NODE_NEW,
@@ -274,27 +305,23 @@ mod tests {
 
         // Returning client cursor + delta ingestion records stopped remote sessions and terminals.
         let cursor = pen.record_stopped_remote_session("dev-repair", "sess-old", None);
+        let mk = |seq, kind, resource_id: &str| {
+            goat2_host_peer::pairing_migration::StoppedRemoteResource {
+                seq,
+                kind,
+                host_id: "dev-repair".to_owned(),
+                resource_id: resource_id.to_owned(),
+                stopped_at_ms: seq * 100,
+                reason: Some("stopped".to_owned()),
+            }
+        };
         let incoming = StoppedAwayDelta {
             since_seq: 0,
             latest_seq: 2,
             truncated: false,
             stopped: vec![
-                goat2_host_peer::pairing_migration::StoppedRemoteResource {
-                    seq: 1,
-                    kind: StoppedResourceKind::Session,
-                    host_id: "dev-repair".to_owned(),
-                    resource_id: "sess-away".to_owned(),
-                    stopped_at_ms: 100,
-                    reason: Some("host_repaired".to_owned()),
-                },
-                goat2_host_peer::pairing_migration::StoppedRemoteResource {
-                    seq: 2,
-                    kind: StoppedResourceKind::Terminal,
-                    host_id: "dev-repair".to_owned(),
-                    resource_id: "term-away".to_owned(),
-                    stopped_at_ms: 200,
-                    reason: Some("process_exited".to_owned()),
-                },
+                mk(1, StoppedResourceKind::Session, "sess-away"),
+                mk(2, StoppedResourceKind::Terminal, "term-away"),
             ],
         };
         assert_eq!(pen.ingest_stopped_away_delta("dev-repair", &incoming), 2);
