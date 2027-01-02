@@ -9,7 +9,10 @@ use base64::Engine as _;
 use serde_json::json;
 use std::sync::Arc;
 
-async fn tab_handle_for(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) -> TabHandle {
+async fn tab_handle_for(
+    port: &crate::direct_cdp::port::DirectCdpTabPort,
+    tab: &Value,
+) -> TabHandle {
     let browser = port.running_browser().await.expect("running browser");
     let tab_id = tab["tabId"].as_str().expect("tabId").to_owned();
     let (session_id, external_tab_id) = browser
@@ -37,7 +40,9 @@ async fn raw_screenshot_rgb(handle: &TabHandle) -> image::RgbImage {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(shot["data"].as_str().expect("png base64"))
         .expect("valid base64");
-    image::load_from_memory(&bytes).expect("valid png").to_rgb8()
+    image::load_from_memory(&bytes)
+        .expect("valid png")
+        .to_rgb8()
 }
 
 fn is_black(pixel: &image::Rgb<u8>) -> bool {
@@ -92,7 +97,10 @@ async fn prepaint_blanks_password_otp_card_sensitive_and_open_shadow_dom_and_res
         ("open-shadow-dom", (360, 110)),
     ] {
         let px = blanked.get_pixel(x, y);
-        assert!(is_black(px), "{name} at ({x},{y}) must be black, got {px:?}");
+        assert!(
+            is_black(px),
+            "{name} at ({x},{y}) must be black, got {px:?}"
+        );
     }
     assert!(
         is_green(blanked.get_pixel(220, 110)),
@@ -213,7 +221,10 @@ async fn prepaint_blanks_cross_origin_oop_iframe_and_fails_closed_on_mid_capture
         is_black(oop_px),
         "cross-origin OOP iframe password input must be blacked out, got {oop_px:?}"
     );
-    guard.verify(&handle).await.expect("verify before navigation");
+    guard
+        .verify(&handle)
+        .await
+        .expect("verify before navigation");
 
     // Mid-capture navigation must fail closed as NavigationRace (timeOrigin / context invalidated).
     let next_url = parent_server.url("/next");

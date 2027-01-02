@@ -199,8 +199,7 @@ pub(crate) async fn reattach_session_once(
         .ok_or(CdpError::Closed)?
         .to_owned();
 
-    let auto_attach_ok =
-        configure_reattached_session(browser, &new_session_id, deadline).await?;
+    let auto_attach_ok = configure_reattached_session(browser, &new_session_id, deadline).await?;
     let emulation = browser.with_tab(tab_id, |t| t.emulation.clone()).flatten();
     let emulation_restored = match &emulation {
         Some(state) => restore_emulation(browser, &new_session_id, state, deadline).await,

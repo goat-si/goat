@@ -83,8 +83,7 @@ pub(crate) async fn frames_known(handle: &TabHandle) -> Option<KnownFrames> {
     let mut oop_sessions = HashMap::new();
     for ((frame, session), tree) in roots.into_iter().zip(child_trees) {
         let tree = tree?;
-        if add_tree(&mut nodes, &tree["frameTree"], Some(&frame)).as_deref()
-            != Some(frame.as_str())
+        if add_tree(&mut nodes, &tree["frameTree"], Some(&frame)).as_deref() != Some(frame.as_str())
         {
             return None;
         }
