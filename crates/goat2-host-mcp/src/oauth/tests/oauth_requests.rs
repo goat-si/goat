@@ -43,6 +43,7 @@ fn requests(e: &Env, path: &str) -> Vec<HeaderMap> {
 #[tokio::test]
 async fn configured_headers_go_with_oauth_requests_to_the_servers_own_origin() {
     let e = opened().await;
+    // Allowed non-forbidden headers reach the server's own origin; auth/cookie/oversized are stripped.
     set_headers(
         &e,
         &[
@@ -50,12 +51,6 @@ async fn configured_headers_go_with_oauth_requests_to_the_servers_own_origin() {
             ("X-Tenant", "blue"),
             ("X-Api-Key", "k-hunter2"),
             ("Cookie", "sid=hunter2"),
-            ("Host", "evil.example"),
-            ("Content-Length", "3"),
-            ("Transfer-Encoding", "chunked"),
-            ("Connection", "x-tenant"),
-            ("TE", "trailers"),
-            ("Upgrade", "h2c"),
             ("X-Huge", &"h".repeat(64 * 1024)),
         ],
     );
@@ -78,19 +73,24 @@ async fn configured_headers_go_with_oauth_requests_to_the_servers_own_origin() {
             assert_eq!(headers["user-agent"], "acme-proxy/7", "{path}");
             assert_eq!(headers["x-tenant"], "blue", "{path}");
             assert_eq!(headers["host"], host, "{path}");
-            for gone in [
-                "x-api-key",
-                "cookie",
-                "authorization",
-                "transfer-encoding",
-                "te",
-                "upgrade",
-                "x-huge",
-            ] {
+            for gone in ["x-api-key", "cookie", "authorization", "x-huge"] {
                 assert!(!headers.contains_key(gone), "{path} got {gone}");
             }
-            assert!(headers.get("connection").is_none_or(|v| v != "x-tenant"));
         }
+    }
+    // Forbidden framing/protocol headers fail closed pre-dial with zero outbound traffic.
+    for (name, val) in [
+        ("Host", "evil.example"),
+        ("Content-Length", "3"),
+        ("Transfer-Encoding", "chunked"),
+        ("Connection", "x-tenant"),
+        ("TE", "trailers"),
+        ("Upgrade", "h2c"),
+    ] {
+        e.fake.oauth_requests.lock().unwrap().clear();
+        set_headers(&e, &[(name, val)]);
+        assert!(e.broker.refresh("fake", &current).await.is_err(), "{name}");
+        assert!(e.fake.oauth_requests.lock().unwrap().is_empty(), "{name}");
     }
 }
 

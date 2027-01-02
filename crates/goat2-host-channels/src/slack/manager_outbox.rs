@@ -162,6 +162,14 @@ impl SlackChannelManager {
                     message,
                     retry_after_ms,
                 } => {
+                    // Preserve an explicit human approval across transient rate-limit / network retries.
+                    if goat2_host_secrets::has_outbound_secret(entry.text.as_bytes()) {
+                        goat2_host_secrets::grant_approved_egress_once(
+                            "slack",
+                            &format!("{connection_id}/{}", entry.idempotency_key),
+                            entry.text.as_bytes(),
+                        );
+                    }
                     let updated = self.outbox.mark_retryable_failure(
                         &entry.outbox_id,
                         lease_seq,

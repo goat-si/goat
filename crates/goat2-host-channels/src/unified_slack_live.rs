@@ -140,7 +140,7 @@ pub(super) async fn dispatch(deps: &RuntimeDeps, source: Replies<'_>, tid: &Thre
                                 chunk.as_bytes(),
                             );
                         }
-                        let _ = deps_r.slack.enqueue_reply(
+                        if let Err(err) = deps_r.slack.enqueue_reply(
                             &cid_r,
                             &deps_r.holder_id,
                             lease,
@@ -148,8 +148,12 @@ pub(super) async fn dispatch(deps: &RuntimeDeps, source: Replies<'_>, tid: &Thre
                             addr_r,
                             text_r,
                             now_ms(),
-                        );
+                        ) {
+                            tracing::warn!(connection_id = %cid_r, error = %err, "approved managed Slack egress replay failed to enqueue");
+                        }
                         deps_r.managed_outbox_notify.notify_one();
+                    } else {
+                        tracing::warn!(connection_id = %cid_r, "approved managed Slack egress replay skipped: no active lease");
                     }
                 }),
             );

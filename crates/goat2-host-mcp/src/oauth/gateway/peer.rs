@@ -250,9 +250,10 @@ impl McpOAuthBroker {
         if let Ok(raw) = serde_json::to_vec(payload) {
             let surface = format!("mcp_peer:{server}");
             let canonical = goat2_host_secrets::canonical_jsonrpc_egress_payload(&raw);
-            goat2_host_secrets::scan_outbound_egress(
+            goat2_host_secrets::scan_outbound_egress_with_receipt_key(
                 &surface,
                 account_id.unwrap_or("default"),
+                &raw,
                 &canonical,
             )
             .map_err(|hold| hold.confirmation_prompt)?;

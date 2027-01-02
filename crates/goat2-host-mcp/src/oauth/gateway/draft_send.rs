@@ -291,8 +291,13 @@ impl McpOAuthBroker {
         }
         let surface = format!("mcp_draft_send:{server}");
         let canonical = goat2_host_secrets::canonical_jsonrpc_egress_payload(&dispatch.body_bytes);
-        goat2_host_secrets::scan_outbound_egress(&surface, &dispatch.thread_id, &canonical)
-            .map_err(|hold| hold.confirmation_prompt)?;
+        goat2_host_secrets::scan_outbound_egress_with_receipt_key(
+            &surface,
+            &dispatch.thread_id,
+            &dispatch.body_bytes,
+            &canonical,
+        )
+        .map_err(|hold| hold.confirmation_prompt)?;
         let checked = self
             .guard
             .check(&upstream_url, policy)

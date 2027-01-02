@@ -389,11 +389,13 @@ pub(crate) async fn shutdown(host: &Host) {
     let Some(rt) = taken else {
         return;
     };
-    // Drop the egress-hold observer immediately so it releases its Host clone before store close.
+    // Drop the egress-hold observer and any pending replay closures immediately so they release
+    // Host/channel runtime handles before store close.
     rt.egress_observer
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
+    goat2_host_secrets::clear_egress_hold_replays();
     // Its tasks reach the host through the scans they start: they end first and are joined.
     rt.live.shutdown().await;
     // Under the tasks lock, so no task is added after this point; then the owned tasks

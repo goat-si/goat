@@ -209,6 +209,12 @@ pub(super) async fn flush_managed_discord(
                     message,
                     retry_after_ms,
                 } => {
+                    super::rearm_approved_egress(
+                        "discord",
+                        &c.connection_id,
+                        &entry.idempotency_key,
+                        &[&entry.text],
+                    );
                     if let Some((_, claim)) = &mut held {
                         claim.refused();
                     }
@@ -397,6 +403,12 @@ pub(super) async fn flush_byob_discord(
                 message,
                 retry_after_ms,
             } => {
+                super::rearm_approved_egress(
+                    "discord",
+                    cid,
+                    &entry.idempotency_key,
+                    &[&entry.text],
+                );
                 if let Some((_, claim)) = &mut held {
                     claim.refused();
                 }

@@ -816,6 +816,21 @@ impl TelegramChannelManager {
                     retry_after_secs,
                     message,
                 } => {
+                    if goat2_host_secrets::has_outbound_secret(entry.text.as_bytes())
+                        || goat2_host_secrets::has_outbound_secret(send_req.text.as_bytes())
+                    {
+                        let target = format!("{connection_id}/{}", entry.idempotency_key);
+                        goat2_host_secrets::grant_approved_egress_once(
+                            "telegram",
+                            &target,
+                            entry.text.as_bytes(),
+                        );
+                        goat2_host_secrets::grant_approved_egress_once(
+                            "telegram",
+                            &target,
+                            send_req.text.as_bytes(),
+                        );
+                    }
                     let blocked_until = self.rate_limiter.record_retry_after(
                         Some(chat_id),
                         retry_after_secs,

@@ -290,7 +290,11 @@ const STREAM_SECRET_PREFIXES: &[&str] = &[
     "xoxa-",
     "xoxr-",
     "xoxs-",
+    "xoxc-",
     "xapp-",
+    "goat_mcp_",
+    "whpub_",
+    "ops_eyJ",
     "AKIA",
     "ASIA",
     "AIza",
@@ -400,12 +404,24 @@ pub fn scan_outbound_egress(
     target: &str,
     payload: &[u8],
 ) -> Result<(), Box<OutboundEgressHold>> {
-    let Some((kind, rule_id, byte_offset)) = detect_secret(payload) else {
+    scan_outbound_egress_with_receipt_key(surface, target, payload, payload)
+}
+
+/// Scans `scan_payload` for secrets while binding human-review confirmation receipts to
+/// `receipt_payload` (used for JSON-RPC calls so secrets in volatile fields like `"id"` are still
+/// caught while retries with a new request `"id"` match the single-use approval receipt).
+pub fn scan_outbound_egress_with_receipt_key(
+    surface: &str,
+    target: &str,
+    scan_payload: &[u8],
+    receipt_payload: &[u8],
+) -> Result<(), Box<OutboundEgressHold>> {
+    let Some((kind, rule_id, byte_offset)) = detect_secret(scan_payload) else {
         return Ok(());
     };
     let safe_surface = goat2_secret_redaction::redact_text(surface);
     let safe_target = goat2_secret_redaction::redact_text(target);
-    let payload_hmac = keyed_payload_hmac(payload);
+    let payload_hmac = keyed_payload_hmac(receipt_payload);
     let now = Instant::now();
 
     {
@@ -501,6 +517,16 @@ pub fn list_pending_egress_holds() -> Vec<OutboundEgressHold> {
         .filter(|h| h.status == EgressHoldStatus::PendingHumanReview)
         .cloned()
         .collect()
+}
+
+/// Drops all pending in-memory replay callbacks (called on host shutdown so channel runtimes are
+/// never retained in process globals after stop).
+pub fn clear_egress_hold_replays() {
+    HOLD_LEDGER
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .replays
+        .clear();
 }
 
 /// Attaches an in-memory one-shot replay callback to a pending hold so explicitly approving

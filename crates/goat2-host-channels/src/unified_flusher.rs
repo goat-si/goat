@@ -21,6 +21,26 @@ pub(crate) fn check_channel_egress(
     scan_outbound_egress(platform, &target, payload.as_bytes())
 }
 
+/// Re-arms a single-use approval receipt when a previously approved outbound row hits a transient
+/// retryable failure (e.g. HTTP 429 or timeout) so the retry is not falsely re-held.
+pub(crate) fn rearm_approved_egress(
+    platform: &str,
+    connection_id: &str,
+    idempotency_key: &str,
+    payloads: &[&str],
+) {
+    if !payloads
+        .iter()
+        .any(|p| goat2_host_secrets::has_outbound_secret(p.as_bytes()))
+    {
+        return;
+    }
+    let target = format!("{connection_id}/{idempotency_key}");
+    for payload in payloads {
+        goat2_host_secrets::grant_approved_egress_once(platform, &target, payload.as_bytes());
+    }
+}
+
 /// Scans each full un-chunked reply BEFORE splitting into platform chunks so a multi-chunk secret
 /// (e.g. a private key crossing a 2,000-character Discord boundary) cannot leak its tail chunks.
 pub(crate) fn filter_whole_replies(
@@ -85,15 +105,21 @@ pub(super) fn attach_discord_egress_replay(
                         text: chunk,
                         max_attempts: None,
                     };
-                    let _ = deps_r
-                        .discord
-                        .enqueue_outbox_reply(req, &deps_r.holder_id, ts);
+                    if let Err(err) =
+                        deps_r
+                            .discord
+                            .enqueue_outbox_reply(req, &deps_r.holder_id, ts)
+                    {
+                        tracing::warn!(connection_id = %conv_r.connection_id, error = %err, "approved Discord egress replay failed to enqueue");
+                    }
                 }
                 if managed {
                     deps_r.managed_outbox_notify.notify_one();
                 } else {
                     deps_r.outbox_notify.notify_waiters();
                 }
+            } else {
+                tracing::warn!(connection_id = %conv_r.connection_id, "approved Discord egress replay skipped: no active lease");
             }
         }),
     );
@@ -144,10 +170,13 @@ pub(super) fn attach_telegram_egress_replay(
                         parse_mode: Some("HTML".into()),
                         max_attempts: None,
                     };
-                    if managed {
-                        let _ = deps_r.telegram.store().enqueue_outbox(req, ts);
+                    let res = if managed {
+                        deps_r.telegram.store().enqueue_outbox(req, ts).map(|_| ())
                     } else {
-                        let _ = deps_r.telegram.enqueue_reply(req, ts);
+                        deps_r.telegram.enqueue_reply(req, ts).map(|_| ())
+                    };
+                    if let Err(err) = res {
+                        tracing::warn!(connection_id = %conv_r.connection_id, error = %err, "approved Telegram egress replay failed to enqueue");
                     }
                 }
                 if managed {
@@ -155,6 +184,8 @@ pub(super) fn attach_telegram_egress_replay(
                 } else {
                     deps_r.outbox_notify.notify_waiters();
                 }
+            } else {
+                tracing::warn!(connection_id = %conv_r.connection_id, "approved Telegram egress replay skipped: no active lease");
             }
         }),
     );

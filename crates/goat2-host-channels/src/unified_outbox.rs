@@ -183,40 +183,15 @@ pub(super) async fn dispatch_outbound_for_thread(
             deps.live.outbox_read(tid, last);
             return;
         }
-        let managed = deps
-            .discord
-            .get_connection(&conv.connection_id)
-            .ok()
-            .flatten()
-            .is_some_and(|(c, _)| c.mode == ChannelConnectionMode::OAuthManaged);
-        let on_discord_hold =
-            |seq: u64, text: String, hold: &goat2_host_secrets::OutboundEgressHold| {
-                if let Replies::Local(sink) = source {
-                    sink.on_egress_secret_held(hold);
-                }
-                super::flusher::attach_discord_egress_replay(
-                    deps,
-                    &conv,
-                    tid_str,
-                    managed,
-                    seq,
-                    text,
-                    &hold.hold_id,
-                );
-            };
-        let replies = filter_whole_replies(
-            "discord",
-            &conv.connection_id,
-            tid_str,
-            replies,
-            on_discord_hold,
-        );
         let conn_cfg = deps
             .discord
             .get_connection(&conv.connection_id)
             .ok()
             .flatten()
             .map(|(c, _)| c);
+        let managed = conn_cfg
+            .as_ref()
+            .is_some_and(|c| c.mode == ChannelConnectionMode::OAuthManaged);
         if managed {
             let has_guild = conv
                 .guild_id
@@ -232,6 +207,28 @@ pub(super) async fn dispatch_outbound_for_thread(
             }
         }
         if let Some(lease_seq) = ensure_discord_lease(deps, &conv.connection_id) {
+            let on_discord_hold =
+                |seq: u64, text: String, hold: &goat2_host_secrets::OutboundEgressHold| {
+                    if let Replies::Local(sink) = source {
+                        sink.on_egress_secret_held(hold);
+                    }
+                    super::flusher::attach_discord_egress_replay(
+                        deps,
+                        &conv,
+                        tid_str,
+                        managed,
+                        seq,
+                        text,
+                        &hold.hold_id,
+                    );
+                };
+            let replies = filter_whole_replies(
+                "discord",
+                &conv.connection_id,
+                tid_str,
+                replies,
+                on_discord_hold,
+            );
             let chunks: Vec<(u64, usize, String)> = replies
                 .into_iter()
                 .flat_map(|(seq, text)| {
@@ -300,29 +297,29 @@ pub(super) async fn dispatch_outbound_for_thread(
             .ok()
             .flatten()
             .is_some_and(|(c, _)| c.mode == ChannelConnectionMode::OAuthManaged);
-        let on_telegram_hold =
-            |seq: u64, text: String, hold: &goat2_host_secrets::OutboundEgressHold| {
-                if let Replies::Local(sink) = source {
-                    sink.on_egress_secret_held(hold);
-                }
-                super::flusher::attach_telegram_egress_replay(
-                    deps,
-                    &conv,
-                    tid_str,
-                    managed,
-                    seq,
-                    text,
-                    &hold.hold_id,
-                );
-            };
-        let replies = filter_whole_replies(
-            "telegram",
-            &conv.connection_id,
-            tid_str,
-            replies,
-            on_telegram_hold,
-        );
         if let Some(lease_seq) = ensure_telegram_lease(deps, &conv.connection_id) {
+            let on_telegram_hold =
+                |seq: u64, text: String, hold: &goat2_host_secrets::OutboundEgressHold| {
+                    if let Replies::Local(sink) = source {
+                        sink.on_egress_secret_held(hold);
+                    }
+                    super::flusher::attach_telegram_egress_replay(
+                        deps,
+                        &conv,
+                        tid_str,
+                        managed,
+                        seq,
+                        text,
+                        &hold.hold_id,
+                    );
+                };
+            let replies = filter_whole_replies(
+                "telegram",
+                &conv.connection_id,
+                tid_str,
+                replies,
+                on_telegram_hold,
+            );
             let chunks: Vec<(u64, usize, String)> = replies
                 .into_iter()
                 .flat_map(|(seq, text)| {
@@ -556,6 +553,12 @@ async fn flush_managed_telegram(
                     message,
                     retry_after_ms,
                 } => {
+                    super::rearm_approved_egress(
+                        "telegram",
+                        &c.connection_id,
+                        &entry.idempotency_key,
+                        &[&entry.text, &text],
+                    );
                     if let (Some(id), Some(ms)) = (chat, retry_after_ms) {
                         limiter.record_retry_after(Some(id), ms.div_ceil(1000), done_now);
                     }
@@ -752,6 +755,12 @@ pub(super) async fn flush_managed_slack(
                             retry_after_ms,
                             ..
                         } => {
+                            super::rearm_approved_egress(
+                                "slack",
+                                &c.connection_id,
+                                &entry.idempotency_key,
+                                &[&entry.text],
+                            );
                             let hdr_ms = retry_after_header
                                 .as_deref()
                                 .and_then(|h| h.trim().parse::<u64>().ok())
