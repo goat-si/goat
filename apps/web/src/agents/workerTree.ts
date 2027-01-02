@@ -2,6 +2,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { childLifecycle, isDelegatedChild } from "./childState.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
+import { agentLineageStatus, cardLineageStatus } from "./lineageStatus.ts";
 import { nativeRunKey, type AgentEntry } from "./model.ts";
 
 export interface WorkerNode {
@@ -99,7 +100,7 @@ export function workerTree(
     for (const id of agent.itemAliases ?? []) index(byItem, scope(agent, id), node);
     if (agent.subagentId) index(byTask, scope(agent, agent.subagentId), node);
   }
-  const parents = new Map<WorkerNode, WorkerNode>();
+  const parents = new Map<WorkerNode, WorkerNode>(), missing = new Map<string, WorkerNode>();
   for (const node of native.values()) {
     const agent = node.agent;
     if (node.card || !agent) continue;
@@ -111,8 +112,66 @@ export function workerTree(
       let ancestor: WorkerNode | undefined = parent;
       while (ancestor && ancestor !== node) ancestor = parents.get(ancestor);
       if (!ancestor) parents.set(node, parent);
+    } else if (agent.parentTaskId) {
+      // Another agent started it and its record is gone. Group under a stand-in, never the thread itself.
+      const key = "missing:" + scope(agent, agent.parentTaskId);
+      const stand = missing.get(key) ?? { key, children: [] };
+      if (!missing.has(key)) tree.children.push(stand);
+      missing.set(key, stand);
+      parents.set(node, stand);
     }
     (parents.get(node) ?? tree).children.push(node);
   }
   return tree;
+}
+
+export interface Row {
+  node: WorkerNode; status: string; children: Row[];
+  /** Kept only to connect the workers below it. */
+  context?: true;
+  /** A past worker on screen, which the hidden count leaves out. */
+  past?: true;
+}
+
+export const isLive = (status: string) => status === "running" || status === "waiting" || status === "queued";
+
+/** Every active worker under its own parent. An inactive parent stays while a worker below it is active. */
+export function graphRows(tree: WorkerNode) {
+  const active: Row[] = [];
+  const history: AgentEntry[] = [], liveDetails: AgentEntry[] = [];
+  const owners = new Set([tree.key]);
+  let launched = 0;
+  function visit(parent: WorkerNode, visible: Row[]) {
+    for (const node of parent.children) {
+      const { card, agent } = node;
+      if (card) owners.add(node.key);
+      const entry = agent ?? (card && cardAgent(card, parent.key));
+      const listed = entry && !(card?.archivedAt && !isSubagent(card));
+      let status = card ? cardLineageStatus(card, agent) : entry ? agentLineageStatus(entry) : "unavailable";
+      const detail = entry && status === "waiting" && !entry.needsYou ? { ...entry, waiting: true as const } : entry;
+      if (listed && detail) history.push(detail);
+      const live = listed && isLive(status);
+      if (live && detail) {
+        if (isSubagent(card)) liveDetails.push(detail);
+        else launched++;
+      }
+      const children: Row[] = [];
+      visit(node, children);
+      if (!live && !children.length) continue;
+      // The sidebar's rule: a finished turn waits while its own subagents run.
+      if (!live && card && !card.archivedAt && (status === "completed" || status === "idle")
+        && children.some(child => !child.context && isSubagent(child.node.card))) status = "waiting";
+      visible.push({ node: detail ? { ...node, agent: detail } : node, status, children,
+        ...(live ? {} : { context: true, ...(listed ? { past: true } : {}) }) });
+    }
+  }
+  function filterSubagents(rows: readonly Row[]): Row[] {
+    return rows.flatMap((row): Row[] => {
+      const children = filterSubagents(row.children);
+      if (isSubagent(row.node.card) && !row.context) return [{ ...row, children }];
+      return children.length ? [{ ...row, children, context: true }] : [];
+    });
+  }
+  visit(tree, active);
+  return { active, subs: filterSubagents(active), launched, history, liveDetails, owners };
 }

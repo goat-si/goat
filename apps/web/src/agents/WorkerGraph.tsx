@@ -11,58 +11,20 @@ import { useWebT } from "../i18n/index.ts";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { observeResize } from "../lib/observeResize";
 import { V1AgentProviderIcon, V1AgentTimeLabel } from "../surfaces.ts";
-import { agentLineageStatus, cardLineageStatus, lineageStatusLabel } from "./lineageStatus.ts";
+import { cardLineageStatus, lineageStatusLabel } from "./lineageStatus.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
-import { cardAgent, isSubagent, workerTree, type WorkerNode } from "./workerTree.ts";
+import { graphRows, isLive, isSubagent, workerTree, type Row, type WorkerNode } from "./workerTree.ts";
 import type { AgentEntry } from "./model.ts";
 import { AgentStopIcon } from "./AgentListRow.tsx";
 import { agentName, agentTask } from "./agentTitle.ts";
 import "./workerGraph.css";
 
-interface Row {
-  node: WorkerNode; parent: WorkerNode;
-  status: string; children: Row[];
+function title({ card, agent, key }: WorkerNode, t: ReturnType<typeof useWebT>) {
+  return card?.title.trim() || agent?.title?.trim() || agentTask(agent?.task ?? null)
+    || (agent ? agentName(agent, 0) : card ? key : t("agents.graph.parentUnavailable"));
 }
 
-function title({ card, agent, key }: WorkerNode) {
-  return card?.title.trim() || agent?.title?.trim() || agentTask(agent?.task ?? null) || (agent ? agentName(agent, 0) : key);
-}
-
-function graphRows(tree: WorkerNode) {
-  const active: Row[] = [];
-  const history: AgentEntry[] = [], liveDetails: AgentEntry[] = [];
-  const owners = new Set([tree.key]);
-  let launched = 0;
-  function visit(parent: WorkerNode, visible: Row[]) {
-    for (const node of parent.children) {
-      const { card, agent } = node;
-      if (card) owners.add(node.key);
-      if (card?.archivedAt && !isSubagent(card)) { visit(node, visible); continue; }
-      const entry = agent ?? (card && cardAgent(card, parent.key));
-      if (!entry) continue;
-      const status = card ? cardLineageStatus(card, agent) : agentLineageStatus(entry);
-      const detail = status === "waiting" && !entry.needsYou ? { ...entry, waiting: true as const } : entry;
-      history.push(detail);
-      if (status !== "running" && status !== "waiting" && status !== "queued") {
-        visit(node, visible);
-        continue;
-      }
-      const row: Row = { node: { ...node, agent: detail }, parent, children: [], status };
-      visible.push(row);
-      if (isSubagent(card)) liveDetails.push(detail);
-      else launched++;
-      visit(node, row.children);
-    }
-  }
-  function filterSubagents(rows: readonly Row[]): Row[] {
-    return rows.flatMap(row => {
-      const children = filterSubagents(row.children);
-      return isSubagent(row.node.card) ? [{ ...row, children }] : children;
-    });
-  }
-  visit(tree, active);
-  return { active, subs: filterSubagents(active), launched, history, liveDetails, owners };
-}
+const pastShown = (rows: readonly Row[]): number => rows.reduce((sum, row) => sum + (row.past ? 1 : 0) + pastShown(row.children), 0);
 
 export function useWorkerGraph(client: HostClient, threadId: string, entries: readonly AgentEntry[]) {
   const store = getAgentProjectionStore(client, threadId);
@@ -142,11 +104,18 @@ interface Props {
   stop: ReactNode;
 }
 
-function WorkerCard({ row, root, providers, onSelect, graph, promoted }: Pick<Props, "graph" | "providers" | "onSelect"> & {
-  row: Row; root: boolean; promoted: boolean;
+function WorkerTime({ row: { node: { card, agent }, status } }: { row: Row }) {
+  const started = card?.activeRunStartedAt ? Date.parse(card.activeRunStartedAt) : agent?.createdAt ?? (status === "queued" && card?.createdAt ? Date.parse(card.createdAt) : null);
+  const duration = agent?.durationMs ?? null;
+  return <span className="ms-auto shrink-0 font-mono"><V1AgentTimeLabel startedAt={started ?? (duration === null ? null : 0)}
+    endedAt={started === null ? duration : null} live={isLive(status)} /></span>;
+}
+
+function WorkerCard({ row, root, providers, onSelect, graph }: Pick<Props, "graph" | "providers" | "onSelect"> & {
+  row: Row; root: boolean;
 }) {
   const t = useWebT();
-  const { node, status, parent } = row;
+  const { node, status, context } = row;
   const { card, agent } = node;
   const sub = !root && isSubagent(card);
   const instance = card?.engine.providerInstanceId ?? agent?.providerInstanceId;
@@ -156,8 +125,7 @@ function WorkerCard({ row, root, providers, onSelect, graph, promoted }: Pick<Pr
   const needs = status === "waiting" && (card ? cardNeedsYouCount(card) > 0 : agent?.needsYou);
   const kind = root ? t("agents.graph.root") : !sub ? t("lineage.launched.title")
     : card ? t("agents.detail.delegatedTask") : t("agents.detail.providerSubagent");
-  const started = card?.activeRunStartedAt ? Date.parse(card.activeRunStartedAt) : agent?.createdAt ?? (status === "queued" && card?.createdAt ? Date.parse(card.createdAt) : null);
-  const label = title(node);
+  const label = title(node, t);
   const content = <>
     <span className="flex flex-wrap items-center justify-between gap-1">
       <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -165,21 +133,19 @@ function WorkerCard({ row, root, providers, onSelect, graph, promoted }: Pick<Pr
         {sub && <span className="worker-sub">{t("agents.graph.badge")}</span>}
         <span>{kind}</span>
       </span>
-      <span className="inline-flex items-center gap-1" data-worker-status={needs ? "needs" : status}>
+      {(card || agent) && <span className="inline-flex items-center gap-1" data-worker-status={needs ? "needs" : status}>
         <i aria-hidden />{needs ? t("agents.status.needsYou") : lineageStatusLabel(status, t)}
-      </span>
+      </span>}
     </span>
-    <span className="line-clamp-2 text-sm leading-snug font-semibold wrap-anywhere text-(--fg-primary)">{label}</span>
-    {promoted && <span className="truncate">{t("lineage.labelTitle", { label: t("thread.parentFallbackTitle"), title: title(parent) })}</span>}
-    {(host || started !== null || agent?.durationMs != null) && <span className="flex items-center gap-2">
+    <span className={"line-clamp-2 text-sm leading-snug font-semibold wrap-anywhere " + (context ? "text-(--fg-muted)" : "text-(--fg-primary)")}>{label}</span>
+    {(host || !context) && <span className="flex items-center gap-2">
       {host && <span className="min-w-0 truncate rounded bg-foreground/5 px-1.5 py-0.5">{host}</span>}
-      <span className="ms-auto shrink-0 font-mono"><V1AgentTimeLabel startedAt={started ?? (agent?.durationMs != null ? 0 : null)}
-        endedAt={started === null ? agent?.durationMs ?? null : null} live={status === "running" || status === "waiting" || status === "queued"} /></span>
+      {!context && <WorkerTime row={row} />}
     </span>}
   </>;
   if (root) return <div className="worker-card" data-worker="root">{content}</div>;
-  if (!agent) return null;
-  const button = <button type="button" className="worker-card" data-worker={sub ? "sub" : "launch"}
+  if (!agent) return <div className="worker-card" data-worker="sub" data-context="">{content}</div>;
+  const button = <button type="button" className="worker-card" data-worker={sub ? "sub" : "launch"} data-context={context && ""}
     aria-description={[kind, needs ? t("agents.status.needsYou") : lineageStatusLabel(status, t), host].filter(Boolean).join(" · ")}
     aria-label={sub ? t("agents.detailsFor", { name: label }) : t("lineage.launched.openAria", { title: label })}
     onClick={() => onSelect(agent)}>{content}</button>;
@@ -191,20 +157,20 @@ export function WorkerGraph({ graph, providers, onSelect, onHistory, stop }: Pro
   const [onlySubs, setOnlySubs] = useState(false);
   const { tree, launched, history, held } = graph, subs = graph.liveDetails.length;
   const count = launched + subs;
-  const hidden = history.length - count + held.reduce((sum, { page }) => sum + page.remaining, 0);
   const rows = onlySubs ? graph.subs : graph.active;
-  function branch(row: Row, visibleParent: WorkerNode): ReactNode {
+  const hidden = history.length - count - pastShown(rows) + held.reduce((sum, { page }) => sum + page.remaining, 0);
+  function branch(row: Row): ReactNode {
     const { node, children } = row;
     return <>
-      <WorkerCard row={row} graph={graph} providers={providers} onSelect={onSelect} root={node === tree} promoted={row.parent.key !== visibleParent.key} />
+      <WorkerCard row={row} graph={graph} providers={providers} onSelect={onSelect} root={node === tree} />
       {children.length > 0 && <div className="worker-branches">
         <svg aria-hidden key={JSON.stringify(children.map(child => child.node.key))} ref={connectWorkers}
           viewBox="0 0 100 100" preserveAspectRatio="none" fill="none" stroke="currentColor" strokeWidth="1.5">
-          {children.map(child => <path key={child.node.key} opacity={child.parent.key === node.key ? 1 : 0.45} vectorEffect="non-scaling-stroke"
+          {children.map(child => <path key={child.node.key} vectorEffect="non-scaling-stroke"
             {...(isSubagent(child.node.card) ? { stroke: "var(--signal-unread)", strokeDasharray: "5 4" } : {})} />)}
         </svg>
-        <ul aria-label={title(node)} className="relative m-0 list-none p-0">
-          {children.map(child => <li key={child.node.key} className="flex items-center py-2">{branch(child, node)}</li>)}
+        <ul aria-label={title(node, t)} className="relative m-0 list-none p-0">
+          {children.map(child => <li key={child.node.key} className="flex items-center py-2">{branch(child)}</li>)}
         </ul>
       </div>}
     </>;
@@ -235,7 +201,7 @@ export function WorkerGraph({ graph, providers, onSelect, onHistory, stop }: Pro
     </div>
     <div className="worker-well min-h-0 flex-1 overflow-auto overscroll-contain p-3" tabIndex={0} aria-label={t("agents.graph.live")}>
       {rows.length > 0 ? <div className="mx-auto flex min-h-full w-max items-center">
-        {branch({ node: tree, parent: tree, status: tree.card ? cardLineageStatus(tree.card) : "idle", children: rows }, tree)}
+        {branch({ node: tree, status: tree.card ? cardLineageStatus(tree.card) : "idle", children: rows })}
       </div> : <div className="flex min-h-full flex-col items-center justify-center gap-3 text-center">
         <p role="status">{t(onlySubs ? "agents.graph.noSubs" : "agents.graph.empty")}</p>
         <button type="button" className="min-h-9 rounded-(--radius-control) bg-(--surface-row-active) px-3 font-medium text-(--fg-primary) hover:bg-accent focus-visible:ring-2" onClick={onHistory}>{t("agents.graph.history")}</button>
