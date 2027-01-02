@@ -1,6 +1,10 @@
 //! What the host sees of a workflow run: updates for the run and each of its agents, the finished
 //! item, and the snapshot of every run.
 
+use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
+
 use super::workflow_model::{
     WorkflowAgent, WorkflowAgentState, WorkflowSnapshot, name, scrub_texts,
 };
@@ -11,30 +15,158 @@ use goat2_engine_api::SubagentUpdateDetail;
 
 const MAX_LISTED_AGENTS: usize = 200;
 
+/// Two-lane 128-bit digest of a `SubagentUpdate` payload (status, progress, and detail) used to
+/// suppress duplicate emissions without cloning `SubagentUpdateDetail` / `WorkflowRunSnapshot`
+/// trees back into session state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UpdateFingerprint(u64, u64);
+
+struct DualHasher {
+    primary: DefaultHasher,
+    secondary: DefaultHasher,
+}
+
+impl DualHasher {
+    fn new() -> Self {
+        let mut primary = DefaultHasher::new();
+        let mut secondary = DefaultHasher::new();
+        0x517c_c1b7_2722_0a95u64.hash(&mut primary);
+        0x9e37_79b9_7f4a_7c15u64.hash(&mut secondary);
+        Self { primary, secondary }
+    }
+
+    fn write_tag(&mut self, tag: u8) {
+        tag.hash(&mut self.primary);
+        (tag ^ 0xA5).hash(&mut self.secondary);
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        bytes.len().hash(&mut self.primary);
+        self.primary.write(bytes);
+        bytes.len().hash(&mut self.secondary);
+        for &byte in bytes {
+            self.secondary.write_u8(byte ^ 0xA5);
+        }
+    }
+
+    fn write_opt_str(&mut self, value: Option<&str>) {
+        match value {
+            Some(text) => {
+                self.write_tag(1);
+                self.write_bytes(text.as_bytes());
+            }
+            None => self.write_tag(0),
+        }
+    }
+
+    fn write_opt_u64(&mut self, value: Option<u64>) {
+        value.hash(&mut self.primary);
+        value
+            .map(|v| v ^ 0xA5A5_A5A5_A5A5_A5A5)
+            .hash(&mut self.secondary);
+    }
+
+    fn write_opt_u32(&mut self, value: Option<u32>) {
+        value.hash(&mut self.primary);
+        value.map(|v| v ^ 0xA5A5_A5A5).hash(&mut self.secondary);
+    }
+
+    fn finish(self) -> UpdateFingerprint {
+        UpdateFingerprint(self.primary.finish(), self.secondary.finish())
+    }
+}
+
+impl io::Write for DualHasher {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.primary.write(buf);
+        for &byte in buf {
+            self.secondary.write_u8(byte ^ 0xA5);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn update_fingerprint(
+    status: &TurnItemStatus,
+    progress: Option<&str>,
+    detail: &SubagentUpdateDetail,
+) -> UpdateFingerprint {
+    let mut hasher = DualHasher::new();
+    hasher.write_bytes(status.as_str().as_bytes());
+    hasher.write_opt_str(progress);
+    let SubagentUpdateDetail {
+        parent_task_id,
+        workflow,
+        last_tool_name,
+        last_tool_summary,
+        tokens,
+        tool_calls,
+        duration_ms,
+        transcript_path: _,
+    } = detail;
+    hasher.write_opt_str(parent_task_id.as_deref());
+    match workflow {
+        Some(snapshot) => {
+            hasher.write_tag(1);
+            let _ = serde_json::to_writer(&mut hasher, snapshot);
+        }
+        None => hasher.write_tag(0),
+    }
+    hasher.write_opt_str(last_tool_name.as_deref());
+    hasher.write_opt_str(last_tool_summary.as_deref());
+    hasher.write_opt_u64(*tokens);
+    hasher.write_opt_u32(*tool_calls);
+    hasher.write_opt_u64(*duration_ms);
+    hasher.finish()
+}
+
 /// What the host last heard under one member's id.
 #[derive(Debug, Clone)]
 pub(super) struct Announced {
     pub(super) member: AgentKey,
     attempt: u64,
-    status: TurnItemStatus,
-    progress: Option<String>,
-    detail: SubagentUpdateDetail,
+    state: WorkflowAgentState,
+    fingerprint: UpdateFingerprint,
     /// Looked up until it is found.
     transcript_path: Option<String>,
 }
 
 /// The id the host knows a member by: its own agent, else (until Claude names one) its place in the
 /// script and its attempt.
-fn public_id(workflow: &str, key: &AgentKey, agent: &WorkflowAgent) -> String {
+fn public_id<'a>(workflow: &str, key: &'a AgentKey, agent: &'a WorkflowAgent) -> Cow<'a, str> {
     match (&agent.agent_id, key) {
-        (Some(id), _) | (None, AgentKey::Task(id)) => id.clone(),
-        (None, AgentKey::Index(index)) => {
-            format!("{workflow}:agent:{index}:{}", agent.attempt.unwrap_or(1))
-        }
+        (Some(id), _) | (None, AgentKey::Task(id)) => Cow::Borrowed(id.as_str()),
+        (None, AgentKey::Index(index)) => Cow::Owned(format!(
+            "{workflow}:agent:{index}:{}",
+            agent.attempt.unwrap_or(1)
+        )),
     }
 }
 
 impl Inner {
+    fn emit_subagent_update(
+        &self,
+        turn_id: Option<&str>,
+        subagent_id: String,
+        status: TurnItemStatus,
+        title: Option<String>,
+        progress: Option<String>,
+        detail: Option<Box<SubagentUpdateDetail>>,
+    ) {
+        self.emit(EngineEvent::SubagentUpdate {
+            turn_id: turn_id.map(str::to_owned),
+            subagent_id,
+            status,
+            title,
+            progress,
+            detail,
+        });
+    }
+
     /// The row of a `Workflow` call before or without a run.
     pub(super) fn workflow_call_body(
         &self,
@@ -78,7 +210,7 @@ impl Inner {
                 .and_then(|w| w.launch.name.clone().or_else(|| w.progress.summary()))
                 .or_else(|| {
                     let given = input.get("name").and_then(Value::as_str)?;
-                    name(Some(&json!(scrub(given))))
+                    name(Some(&Value::String(scrub(given))))
                 }),
             result: result.map(|text| scrub(&text)),
             workflow: workflow.map(|workflow| Box::new(workflow.run_snapshot())),
@@ -95,23 +227,25 @@ impl Inner {
     }
 
     pub(super) fn complete_workflow_item(&self, state: &mut State, workflow: &mut LiveWorkflow) {
-        let (Some(turn_id), Some(tool_id)) =
-            (workflow.turn_id.clone(), workflow.tool_use_id.clone())
-        else {
+        if workflow.turn_id.is_none() || workflow.tool_use_id.is_none() {
             return;
-        };
+        }
         let Some(call) = workflow.call.take() else {
             return;
         };
-        let end = workflow.end.clone();
-        let mut result: Vec<String> = Vec::new();
-        if let Some(end) = &end {
-            result.extend(end.reason.clone());
-            result.extend(end.summary.clone());
+        let (Some(turn_id), Some(tool_id)) =
+            (workflow.turn_id.as_deref(), workflow.tool_use_id.as_deref())
+        else {
+            return;
+        };
+        let mut result: Vec<Cow<'_, str>> = Vec::new();
+        if let Some(end) = &workflow.end {
+            result.extend(end.reason.as_deref().map(Cow::Borrowed));
+            result.extend(end.summary.as_deref().map(Cow::Borrowed));
             if end.status == TurnItemStatus::Interrupted
                 && let Some(run) = &workflow.launch.run_id
             {
-                result.push(format!("Workflow run {run} can be resumed."));
+                result.push(Cow::Owned(format!("Workflow run {run} can be resumed.")));
             }
         }
         let body = self.workflow_body(
@@ -121,15 +255,15 @@ impl Inner {
             (!result.is_empty()).then(|| result.join("\n")),
         );
         let status = workflow.status();
-        let mut item = self.item(state, &turn_id, &tool_id, Some(&tool_id), status, body);
+        let mut item = self.item(state, turn_id, tool_id, Some(tool_id), status, body);
         call.keep_start(&mut item);
-        self.complete(state, &turn_id, item, Some(&tool_id));
+        self.complete(state, turn_id, item, Some(tool_id));
     }
 
     /// Tells the host what changed: each member under its own id, then the run. Every id told as
     /// open is told as ended, also one its member no longer goes by.
     pub(super) fn publish_workflow(&self, workflow: &mut LiveWorkflow) {
-        let scrub = |text: String| self.tool_redaction.scrub_output_text(&text);
+        let scrub = |text: &str| self.tool_redaction.scrub_output_text(text);
         let mut members = Vec::new();
         for (key, agent) in &workflow.progress.agents {
             let id = public_id(&workflow.task_id, key, agent);
@@ -143,15 +277,15 @@ impl Inner {
                         | WorkflowAgentState::Stopped
                         | WorkflowAgentState::Interrupted
                 );
-            if !unnamed || workflow.announced.contains_key(&id) {
+            if !unnamed || workflow.announced.contains_key(id.as_ref()) {
                 members.push((id, key, agent));
             }
         }
-        let current: BTreeSet<&str> = members.iter().map(|(id, ..)| id.as_str()).collect();
+        let current: BTreeSet<&str> = members.iter().map(|(id, ..)| id.as_ref()).collect();
         for (id, old) in &mut workflow.announced {
             let open = matches!(
-                old.status,
-                TurnItemStatus::Running | TurnItemStatus::Pending
+                old.state,
+                WorkflowAgentState::Running | WorkflowAgentState::Queued
             );
             if !open || current.contains(id.as_str()) {
                 continue;
@@ -162,79 +296,99 @@ impl Inner {
                 .agents
                 .get(&old.member)
                 .is_some_and(|agent| agent.attempt.unwrap_or(1) > old.attempt);
-            old.status = if retried {
-                TurnItemStatus::Failed
+            old.state = if retried {
+                WorkflowAgentState::Failed
             } else {
-                TurnItemStatus::Cancelled
+                WorkflowAgentState::Stopped
             };
-            self.emit(EngineEvent::SubagentUpdate {
-                turn_id: workflow.turn_id.clone(),
-                subagent_id: id.clone(),
-                status: old.status.clone(),
-                title: None,
-                progress: None,
-                detail: None,
-            });
+            self.emit_subagent_update(
+                workflow.turn_id.as_deref(),
+                id.clone(),
+                old.state.status(),
+                None,
+                None,
+                None,
+            );
         }
         for (id, key, agent) in members {
             let status = agent.state.status();
-            let progress = agent.summary().map(scrub);
-            let before = workflow.announced.get(&id);
-            let detail = workflow.agent_detail(agent);
-            if before.is_some_and(|old| {
-                old.status == status && old.progress == progress && old.detail == detail
-            }) {
-                continue;
-            }
-            let known = before.and_then(|old| old.transcript_path.clone());
-            let transcript_path = known.or_else(|| {
-                let dir = workflow.launch.transcript_dir.as_deref()?;
-                transcript_path(dir, agent.agent_id.as_deref()?)
-            });
-            self.emit(EngineEvent::SubagentUpdate {
-                turn_id: workflow.turn_id.clone(),
-                subagent_id: id.clone(),
-                status: status.clone(),
-                title: before.is_none().then(|| scrub(agent.label.clone())),
-                progress: progress.clone(),
-                detail: Some(Box::new(SubagentUpdateDetail {
-                    transcript_path: transcript_path.clone(),
-                    ..detail.clone()
-                })),
-            });
-            let told = Announced {
-                member: key.clone(),
-                attempt: agent.attempt.unwrap_or(1),
-                status,
-                progress,
-                detail,
-                transcript_path,
+            let progress = agent.summary().map(|text| scrub(&text));
+            let mut detail = workflow.agent_detail(agent);
+            let fingerprint = update_fingerprint(&status, progress.as_deref(), &detail);
+            let resolve_transcript = || {
+                workflow
+                    .launch
+                    .transcript_dir
+                    .as_deref()
+                    .zip(agent.agent_id.as_deref())
+                    .and_then(|(dir, agent_id)| transcript_path(dir, agent_id))
             };
-            workflow.announced.insert(id, told);
+            let title = if let Some(old) = workflow.announced.get_mut(id.as_ref()) {
+                if old.state == agent.state && old.fingerprint == fingerprint {
+                    continue;
+                }
+                if old.transcript_path.is_none() {
+                    old.transcript_path = resolve_transcript();
+                }
+                detail.transcript_path = old.transcript_path.clone();
+                if old.member != *key {
+                    old.member = key.clone();
+                }
+                old.attempt = agent.attempt.unwrap_or(1);
+                old.state = agent.state;
+                old.fingerprint = fingerprint;
+                None
+            } else {
+                let transcript = resolve_transcript();
+                detail.transcript_path = transcript.clone();
+                workflow.announced.insert(
+                    id.as_ref().to_owned(),
+                    Announced {
+                        member: key.clone(),
+                        attempt: agent.attempt.unwrap_or(1),
+                        state: agent.state,
+                        fingerprint,
+                        transcript_path: transcript,
+                    },
+                );
+                Some(scrub(&agent.label))
+            };
+            self.emit_subagent_update(
+                workflow.turn_id.as_deref(),
+                id.into_owned(),
+                status,
+                title,
+                progress,
+                Some(Box::new(detail)),
+            );
         }
-        let progress = match &workflow.end {
-            Some(end) => end.reason.clone().or_else(|| workflow.progress.summary()),
-            None => workflow.progress.summary(),
-        };
-        let now = (
-            workflow.status(),
-            progress.map(scrub),
-            workflow.run_detail(),
-        );
-        if workflow.sent.as_ref() == Some(&now) {
+
+        let status = workflow.status();
+        let progress = workflow
+            .end
+            .as_ref()
+            .and_then(|end| end.reason.as_deref())
+            .map(scrub)
+            .or_else(|| workflow.progress.summary().map(|text| scrub(&text)));
+        let detail = workflow.run_detail();
+        let fingerprint = update_fingerprint(&status, progress.as_deref(), &detail);
+        if workflow.sent == Some(fingerprint) {
             return;
         }
-        self.emit(EngineEvent::SubagentUpdate {
-            turn_id: workflow.turn_id.clone(),
-            subagent_id: workflow.subagent_id.clone(),
-            status: now.0.clone(),
-            title: (workflow.sent.is_none())
-                .then(|| workflow.launch.name.clone().map(scrub))
-                .flatten(),
-            progress: now.1.clone(),
-            detail: Some(Box::new(now.2.clone())),
-        });
-        workflow.sent = Some(now);
+        let title = workflow
+            .sent
+            .is_none()
+            .then(|| workflow.launch.name.as_deref().map(scrub))
+            .flatten();
+        workflow.sent = Some(fingerprint);
+        self.emit_subagent_update(
+            workflow.turn_id.as_deref(),
+            workflow.subagent_id.clone(),
+            status,
+            title,
+            progress,
+            Some(Box::new(detail)),
+        );
     }
 
     /// Every run of this session, live ones first, with its members and resume handles.

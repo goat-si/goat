@@ -5,11 +5,10 @@
 //! tool calls of their own, so the run is followed by task id and each member by agent id.
 
 use super::contained_file::{resolved_folder, run_output_file};
-use super::workflow_events::Announced;
+use super::workflow_events::{Announced, UpdateFingerprint};
 use super::workflow_model::{WorkflowAgentState, name};
 use super::workflow_progress::{AgentKey, WorkflowProgress};
 use super::*;
-use goat2_engine_api::SubagentUpdateDetail;
 
 /// How long the process is kept after a run ended, for the summary turn Claude then starts on its
 /// own. Monotonic, and it always runs out, so a CLI that starts none is not kept for good.
@@ -68,7 +67,7 @@ pub(super) struct LiveWorkflow {
     /// Its closing report is overdue then ([REPORT_GRACE]).
     pub(super) report_due: Option<tokio::time::Instant>,
     pub(super) process_ended: bool,
-    pub(super) sent: Option<(TurnItemStatus, Option<String>, SubagentUpdateDetail)>,
+    pub(super) sent: Option<UpdateFingerprint>,
     /// A hash of each member's last entry as Claude sent it, by place in the script.
     entries: HashMap<u64, u64>,
     /// Every id the host was told of a member under.
