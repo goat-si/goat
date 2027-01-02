@@ -2850,6 +2850,7 @@ dependencies = [
  "goat2-host-store",
  "goat2-host-testkit",
  "goat2-mesh",
+ "goat2-pen-net",
  "goat2-sandbox",
  "goat2-secret-redaction",
  "hmac 0.12.1",

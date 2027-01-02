@@ -179,12 +179,18 @@ pub(super) async fn run_tunnel_loop(
             .max_message_size(Some(WS_MAX_MESSAGE_BYTES))
             .max_frame_size(Some(WS_MAX_FRAME_BYTES));
 
+        let connector = tokio_tungstenite::Connector::Rustls(goat2_pen_net::tls::default_tls());
         let connect_result = tokio::select! {
             biased;
             _ = wait_shutdown(&mut shutdown_rx) => return,
             res = tokio::time::timeout(
                 timing.connect_timeout,
-                tokio_tungstenite::connect_async_with_config(request, Some(ws_cfg), false),
+                tokio_tungstenite::connect_async_tls_with_config(
+                    request,
+                    Some(ws_cfg),
+                    false,
+                    Some(connector),
+                ),
             ) => res,
         };
 

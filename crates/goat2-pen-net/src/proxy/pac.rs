@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -137,6 +138,7 @@ pub struct PacResolver {
     config: PacLatchConfig,
     state: Mutex<PacLatchState>,
     in_flight: Arc<tokio::sync::Semaphore>,
+    hung_workers: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for PacResolver {
@@ -161,6 +163,7 @@ impl PacResolver {
             config,
             state: Mutex::new(initial),
             in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PAC_EVALS)),
+            hung_workers: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -227,8 +230,8 @@ impl PacResolver {
     }
 
     /// Async wrapper running blocking OS PAC evaluation off Tokio's async worker threads, bounded by `eval_timeout`.
-    /// Contention waits for a permit within the deadline and fails open without counting against the latch threshold;
-    /// only actual PAC evaluation timeouts/errors increment the bounded failure counter.
+    /// Healthy contention waits within the deadline without latching; saturation caused by already-timed-out hung
+    /// workers counts as a timeout so the bounded failure threshold always latches off persistently.
     pub async fn resolve_async(self: &Arc<Self>, target_url: String) -> Vec<ProxyRoute> {
         if self.is_latched_off() {
             return vec![ProxyRoute::Direct];
@@ -237,7 +240,9 @@ impl PacResolver {
         let Ok(Ok(permit)) =
             tokio::time::timeout_at(deadline, Arc::clone(&self.in_flight).acquire_owned()).await
         else {
-            // Contention while other PAC evaluations are already running fails open without latching.
+            if self.hung_workers.load(Ordering::Acquire) > 0 {
+                self.record_failure(&PacError::Timeout);
+            }
             return vec![ProxyRoute::Direct];
         };
         if self.is_latched_off() {
@@ -245,11 +250,37 @@ impl PacResolver {
         }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
+            if self.hung_workers.load(Ordering::Acquire) > 0 {
+                self.record_failure(&PacError::Timeout);
+            }
             return vec![ProxyRoute::Direct];
         }
+        const WORKER_RUNNING: u8 = 0;
+        const WORKER_TIMED_OUT: u8 = 1;
+        const WORKER_DONE: u8 = 2;
+
         let this = Arc::clone(self);
+        let worker_state = Arc::new(std::sync::atomic::AtomicU8::new(WORKER_RUNNING));
+        let drop_state = Arc::clone(&worker_state);
+        let drop_counter = Arc::clone(&self.hung_workers);
         let eval_task = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+            struct HungGuard {
+                _permit: tokio::sync::OwnedSemaphorePermit,
+                state: Arc<std::sync::atomic::AtomicU8>,
+                counter: Arc<AtomicUsize>,
+            }
+            impl Drop for HungGuard {
+                fn drop(&mut self) {
+                    if self.state.swap(WORKER_DONE, Ordering::AcqRel) == WORKER_TIMED_OUT {
+                        self.counter.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+            }
+            let _guard = HungGuard {
+                _permit: permit,
+                state: drop_state,
+                counter: drop_counter,
+            };
             this.evaluator.evaluate(&target_url, remaining)
         });
         match tokio::time::timeout_at(deadline, eval_task).await {
@@ -270,6 +301,17 @@ impl PacResolver {
                 vec![ProxyRoute::Direct]
             }
             Err(_) => {
+                if worker_state
+                    .compare_exchange(
+                        WORKER_RUNNING,
+                        WORKER_TIMED_OUT,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    self.hung_workers.fetch_add(1, Ordering::AcqRel);
+                }
                 self.record_failure(&PacError::Timeout);
                 vec![ProxyRoute::Direct]
             }
@@ -727,32 +769,45 @@ mod tests {
                 Ok(Some("PROXY never.used:8080".into()))
             }
         }
+        struct ReleaseOnDrop(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                *self.0.0.lock().unwrap() = true;
+                self.0.1.notify_all();
+            }
+        }
         let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let _release_guard = ReleaseOnDrop(Arc::clone(&release));
         let dir = tempfile::tempdir().expect("tempdir");
         let latch_file = dir.path().join("slow-pac.json");
+        // Uses production default threshold (3) > MAX_CONCURRENT_PAC_EVALS (2) to prove
+        // saturation by hung workers still reaches latch-off and writes the persistent file.
         let resolver = Arc::new(PacResolver::new(
             Arc::new(BlockedPac {
                 release: Arc::clone(&release),
             }),
             PacLatchConfig {
                 latch_file: Some(latch_file.clone()),
-                failure_threshold: 2,
+                failure_threshold: DEFAULT_PAC_FAILURE_THRESHOLD,
                 eval_timeout: Duration::from_millis(30),
             },
         ));
-        assert_eq!(
-            resolver.resolve_async("https://relay.example".into()).await,
-            vec![ProxyRoute::Direct]
-        );
-        assert!(!resolver.is_latched_off());
-        assert_eq!(
-            resolver.resolve_async("https://relay.example".into()).await,
-            vec![ProxyRoute::Direct]
-        );
-        assert!(resolver.is_latched_off());
-        assert!(latch_file.exists());
-        *release.0.lock().unwrap() = true;
-        release.1.notify_all();
+        let r1 = resolver.resolve_async("https://relay.example".into()).await;
+        let latched_after_1 = resolver.is_latched_off();
+        let r2 = resolver.resolve_async("https://relay.example".into()).await;
+        let latched_after_2 = resolver.is_latched_off();
+        let r3 = resolver.resolve_async("https://relay.example".into()).await;
+        let latched_after_3 = resolver.is_latched_off();
+        let file_exists = latch_file.exists();
+        drop(_release_guard);
+
+        assert_eq!(r1, vec![ProxyRoute::Direct]);
+        assert!(!latched_after_1);
+        assert_eq!(r2, vec![ProxyRoute::Direct]);
+        assert!(!latched_after_2);
+        assert_eq!(r3, vec![ProxyRoute::Direct]);
+        assert!(latched_after_3);
+        assert!(file_exists);
     }
 
     #[tokio::test]

@@ -51,6 +51,9 @@ Work Class: C3 (shared networking, TLS, proxy, and outbound HTTP/MCP transport h
   - Fixed P1-1: `PacResolver::resolve_async` awaits semaphore capacity within the deadline instead of `try_acquire_owned()`, separating contention from PAC failures; added `healthy_concurrent_burst_waits_for_capacity_without_latching_off`.
   - Fixed P1-2: `H2FallbackStore` persists via `durable_fs::write_file_atomic_create_dirs` so missing nested XDG/LOCALAPPDATA/HOME parent directories are created automatically; updated restart test to use a nested missing parent directory.
   - Fixed P2-1/P2-2: `ForgeHttpClient` builds `client`/`unpooled` H2-capable with `hardened_client_builder()` so TTL expiry/clear can recover H2; `ws_loop.rs` only logs TLS handshake failures on `TungsteniteError::Tls` or classified `Io` TLS errors.
+- **Round 3** (`codex` / `gpt-6.3-astra`, `thr_fb8d558aeb709b5d67936e787a8154e8`, `CHANGES_REQUESTED`):
+  - Fixed P1: Tracked hung timed-out PAC workers with a race-free 3-state `AtomicU8` + `hung_workers` counter so saturation caused by already-timed-out workers counts toward the default threshold (3) while healthy contention stays uncounted; extended blocked evaluator test to production default threshold 3 with RAII drop release before assertions.
+  - Fixed P2: Wired explicit `Connector::Rustls(goat2_pen_net::tls::default_tls())` into `remote_mcp_tunnel/ws_loop.rs`.
 
 ## Verification Log
 - `cargo test --locked -p goat2-pen-net`: PASS (60 lib + 72 integration = 132 passed, 0 failed; includes PAC persistent latch-off across restart/reset/timeout, healthy concurrent burst without latching, PAC & WinHTTP parser + credential redaction, TLS <1.2 refusal + classification, closed-before-handshake + untrusted cert classification, per-key rate-limited logger, SOCKS4/4a/5/5h tunneling, HTTP CONNECT with Basic auth + post-header byte preservation).
