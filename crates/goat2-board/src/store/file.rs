@@ -470,6 +470,17 @@ impl FileBoardStore {
             WakeConfirm::Doorbell => Ok(()),
         }
     }
+    /// Shell-budgeted mailbox read capped at 24,000 UTF-8 bytes with urgent/wake prioritization,
+    /// leaving overflow events unread and returning a continuation hint.
+    pub fn read_mail_batch(
+        &self,
+        caller: &AuthenticatedPrincipal,
+        input: &BoardReadInput,
+    ) -> BoardResult<crate::mail_batch::BoardMailBatchResult> {
+        self.with_board(&input.board_id, |board| {
+            board.read_mail_batch(caller, input, &self.stats)
+        })
+    }
 }
 
 impl BoardStore for FileBoardStore {
@@ -536,6 +547,14 @@ impl BoardStore for FileBoardStore {
         self.with_board(&input.board_id, |board| {
             board.read(caller, input, &self.stats)
         })
+    }
+
+    fn read_mail_batch(
+        &self,
+        caller: &AuthenticatedPrincipal,
+        input: &BoardReadInput,
+    ) -> BoardResult<crate::mail_batch::BoardMailBatchResult> {
+        self.read_mail_batch(caller, input)
     }
 
     fn post(

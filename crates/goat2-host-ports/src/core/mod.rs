@@ -13,6 +13,8 @@ pub mod branch;
 pub mod card_forward;
 pub mod channel_provenance;
 pub mod chat_approval;
+/// Subagent partial/prior output preservation and undeliverable child result notices.
+pub mod child_delivery;
 pub mod child_preparation;
 pub mod codex_import;
 /// The host command lock (moved from goat2-host-core, a pure type).

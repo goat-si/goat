@@ -104,7 +104,10 @@ fn is_terminal(failure: &ProviderFailure) -> bool {
 pub struct ProviderWatch {
     budgets: WaitBudgets,
     run_id: RunId,
+    origin_at: Instant,
     last_event: Now,
+    awake_clock: goat2_host_kit::awake_clock::AwakeSilenceClock,
+    planned_sleeps: goat2_host_kit::awake_clock::PlannedSleepTracker,
     retrying: Option<Retrying>,
     episode: u32,
     silent: bool,
@@ -142,7 +145,10 @@ impl ProviderWatch {
         Self {
             budgets,
             run_id,
+            origin_at: now.at,
             last_event: now,
+            awake_clock: goat2_host_kit::awake_clock::AwakeSilenceClock::new(now.wall_ms, 0),
+            planned_sleeps: goat2_host_kit::awake_clock::PlannedSleepTracker::default(),
             retrying: None,
             episode: 0,
             silent: false,
@@ -150,6 +156,11 @@ impl ProviderWatch {
             exhausted: None,
             waiting_tools: HashSet::new(),
         }
+    }
+
+    fn awake_ms(&self, now: Now) -> u64 {
+        u64::try_from(now.at.saturating_duration_since(self.origin_at).as_millis())
+            .unwrap_or(u64::MAX)
     }
 
     /// A connection retry's window: silence for this long after the last sign of life.
@@ -166,7 +177,9 @@ impl ProviderWatch {
         if self.exhausted.is_some() {
             return;
         }
+        let awake = self.awake_ms(now);
         self.last_event = now;
+        self.awake_clock.record_activity(now.wall_ms, awake);
         self.silent = false;
         self.recheck_at = None;
         let delay = retry.retry_delay_ms.map(Duration::from_millis);
@@ -220,7 +233,9 @@ impl ProviderWatch {
     /// Model output (text, reasoning, an item, a request): the provider answers. Returns the
     /// retry it recovered from, if one was shown.
     pub fn on_output(&mut self, now: Now) -> Option<RetryEnd> {
+        let awake = self.awake_ms(now);
         self.last_event = now;
+        self.awake_clock.record_activity(now.wall_ms, awake);
         self.silent = false;
         self.recheck_at = None;
         let r = self.retrying.take()?;
@@ -237,7 +252,9 @@ impl ProviderWatch {
     /// ProviderRetryStallWatch.ts:186-192: only a whole silent window is a stall); the budget of
     /// any other cause does not move.
     pub fn on_activity(&mut self, now: Now) {
+        let awake = self.awake_ms(now);
         self.last_event = now;
+        self.awake_clock.record_activity(now.wall_ms, awake);
         self.silent = false;
         self.recheck_at = None;
         let window = self
@@ -251,11 +268,14 @@ impl ProviderWatch {
         }
     }
 
-    /// Look at the clock. With pending true (a tool, approval, question or background task of
-    /// the run is pending, or a tool without an item is waited on) silence is expected and not
-    /// shown.
+    /// Look at the clock. With pending true (a tool, approval, question, planned sleep up to 12h,
+    /// or background task of the run is pending) silence is expected and not shown. System sleep
+    /// wakeup jumps (`> 60s`) reset the awake silence timer while preserving true last-activity.
     pub fn check(&mut self, now: Now, pending: bool) -> Check {
-        let pending = pending || !self.waiting_tools.is_empty();
+        let awake = self.awake_ms(now);
+        self.awake_clock.observe_sample(now.wall_ms, awake);
+        let planned_sleep = self.planned_sleeps.is_sleeping(awake);
+        let pending = pending || !self.waiting_tools.is_empty() || planned_sleep;
         if self.exhausted.is_some() {
             return Check::Unchanged;
         }
@@ -273,7 +293,8 @@ impl ProviderWatch {
             self.exhausted = Some(end.clone());
             return Check::GiveUp(end);
         }
-        let due = now.at >= self.last_event.at + self.budgets.silence_notice;
+        let silence_ms = self.awake_clock.awake_silence_ms(awake);
+        let due = Duration::from_millis(silence_ms) >= self.budgets.silence_notice;
         self.recheck_at =
             (due && pending).then(|| now.at + PENDING_RECHECK.min(self.budgets.silence_notice));
         let silent = due && !pending;
@@ -284,24 +305,59 @@ impl ProviderWatch {
         Check::Changed
     }
 
+    /// Registers a planned-sleep item (capped at 12h) that suppresses silence detection until
+    /// expiry, the next step, or turn end.
+    pub fn register_planned_sleep(
+        &mut self,
+        now: Now,
+        id: &str,
+        duration: Duration,
+    ) -> Option<RetryEnd> {
+        let awake = self.awake_ms(now);
+        let requested_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.planned_sleeps.register(id, awake, requested_ms);
+        self.on_output(now)
+    }
+
+    /// Clears a specific planned-sleep item when its wait ends.
+    pub fn clear_planned_sleep(&mut self, now: Now, id: &str) {
+        self.planned_sleeps.clear_item(id);
+        self.on_activity(now);
+    }
+
+    /// Clears all tracked planned-sleep items on turn end.
+    pub fn on_turn_end(&mut self) {
+        self.planned_sleeps.on_turn_end();
+        self.waiting_tools.clear();
+    }
+
+    /// True last-activity wall-clock timestamp (preserved across sleep wakeup resets).
+    pub const fn last_activity_wall_ms(&self) -> i64 {
+        self.awake_clock.last_activity_wall_ms()
+    }
+
     /// The turn started (`waiting`) or ended waiting on a tool call that is no item of its own
-    /// (Codex `sleep`). It is pending while it lasts. Its start is the model's output (v1
-    /// recovers on item/started, CodexAdapterV2.ts:1347), its end a sign of life.
+    /// (Codex `sleep`). Tracked as a planned-sleep item capped at 12h and cleared on next step,
+    /// end signal, or turn end.
     pub fn tool_wait(&mut self, now: Now, id: &str, waiting: bool) -> Option<RetryEnd> {
         if waiting {
-            self.waiting_tools.insert(id.to_owned());
-            self.on_output(now)
+            self.register_planned_sleep(
+                now,
+                id,
+                Duration::from_millis(goat2_host_kit::awake_clock::MAX_PLANNED_SLEEP_MS),
+            )
         } else {
             self.waiting_tools.remove(id);
-            self.on_activity(now);
+            self.clear_planned_sleep(now, id);
             None
         }
     }
 
     /// The model writes (assistant, reasoning or plan text): output as [Self::on_output], and no
-    /// tool call holds the turn any more, so a tool wait whose end never came is settled.
+    /// tool call or planned sleep holds the turn any more.
     pub fn on_model_text(&mut self, now: Now) -> Option<RetryEnd> {
         self.waiting_tools.clear();
+        self.planned_sleeps.on_next_step();
         self.on_output(now)
     }
 
@@ -318,7 +374,9 @@ impl ProviderWatch {
         if self.silent {
             return None;
         }
-        let window = self.last_event.at + self.budgets.silence_notice;
+        let anchor =
+            self.origin_at + Duration::from_millis(self.awake_clock.silence_anchor_awake_ms());
+        let window = anchor + self.budgets.silence_notice;
         Some(self.recheck_at.map_or(window, |at| at.max(window)))
     }
 
@@ -380,7 +438,7 @@ impl ProviderWatch {
             run_id: self.run_id.clone(),
             failure: None,
             retry: None,
-            since: iso(self.last_event.wall_ms),
+            since: iso(self.awake_clock.last_activity_wall_ms()),
             next_retry_at: None,
             gives_up_at: None,
         })
@@ -767,5 +825,47 @@ mod tests {
         w.on_model_text(at(base, 500));
         assert_eq!(w.check(at(base, 800), false), Check::Changed);
         assert_eq!(w.view().unwrap().since, iso(at(base, 500).wall_ms));
+    }
+
+    #[test]
+    fn wakeup_jump_resets_silence_timer_but_preserves_true_last_activity_and_planned_sleep() {
+        let base = Instant::now();
+        let mut w = watch(base);
+        // 250s awake (still under 300s notice window).
+        assert_eq!(w.check(at(base, 250), false), Check::Unchanged);
+        // System sleeps for 10 minutes: wall_ms jumps +600s while awake instant advances +5s.
+        let after_wake = Now {
+            at: base + Duration::from_secs(255),
+            wall_ms: at(base, 250).wall_ms + 605_000,
+        };
+        assert_eq!(w.check(after_wake, false), Check::Unchanged);
+        // Silence timer reset at awake=255s, so 299s later (awake=554s) it is still not silent.
+        let before_due = Now {
+            at: base + Duration::from_secs(554),
+            wall_ms: after_wake.wall_ms + 299_000,
+        };
+        assert_eq!(w.check(before_due, false), Check::Unchanged);
+        // At awake=555s (300s after wakeup reset), silence fires with the TRUE last_activity_wall_ms.
+        let at_due = Now {
+            at: base + Duration::from_secs(555),
+            wall_ms: after_wake.wall_ms + 300_000,
+        };
+        assert_eq!(w.check(at_due, false), Check::Changed);
+        assert_eq!(w.view().unwrap().since, iso(at(base, 0).wall_ms));
+        assert_eq!(w.last_activity_wall_ms(), at(base, 0).wall_ms);
+
+        // Planned sleep suppresses silence up to 12h cap and clears on next step / turn end.
+        let mut ps = watch(base);
+        ps.register_planned_sleep(at(base, 10), "sleep_long", Duration::from_secs(20 * 3600));
+        assert_eq!(
+            ps.check(at(base, 10 + 12 * 3600 - 1), false),
+            Check::Unchanged
+        );
+        // Past 12h cap, silence is no longer suppressed.
+        assert_eq!(ps.check(at(base, 10 + 12 * 3600), false), Check::Changed);
+        // Next step clears planned sleep immediately.
+        ps.register_planned_sleep(at(base, 50_000), "sleep_step", Duration::from_secs(3600));
+        ps.on_model_text(at(base, 50_001));
+        assert_eq!(ps.check(at(base, 50_301), false), Check::Changed);
     }
 }

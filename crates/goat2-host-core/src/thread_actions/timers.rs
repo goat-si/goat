@@ -313,6 +313,31 @@ async fn wake_loop(host: Weak<Inner>) {
         let cards_rx = inner.cards_tx.subscribe();
         let settings_rx = inner.settings.watch();
         let seed = inner.store.cards();
+        let breaker =
+            goat2_host_kit::auto_resume_breaker::AutoResumeBreaker::shared(&inner.opts.data_dir);
+        if let Ok(Some(notice)) = breaker.reconcile_after_restart(now_ms(), Some(&inner.settings)) {
+            tracing::warn!(
+                crashed_resumes = notice.crashed_resumes,
+                "{}",
+                notice.message
+            );
+            if let Some(tid) = notice.thread_id.as_deref() {
+                let tid = ThreadId::new(tid);
+                let host_ref = Host {
+                    inner: Arc::clone(&inner),
+                };
+                if let Ok(lines) = inner.store.append(
+                    &tid,
+                    vec![
+                        goat2_host_ports::core::usage_limit::auto_resume_stopped_notice_event(
+                            &notice,
+                        ),
+                    ],
+                ) {
+                    host_ref.publish(&tid, &lines);
+                }
+            }
+        }
         let limits: Vec<_> = seed
             .iter()
             .map(|card| usage_limit_for_card(&inner, card))
@@ -370,6 +395,10 @@ async fn wake_loop(host: Weak<Inner>) {
                 Ok(()) => {
                     let enabled = settings_rx.borrow_and_update().auto_resume_limited_threads;
                     if !auto_resume_enabled && enabled {
+                        if let Some(inner) = host.upgrade() {
+                            let _ = goat2_host_kit::auto_resume_breaker::AutoResumeBreaker::shared(&inner.opts.data_dir)
+                                .reset_on_reenable();
+                        }
                         limit_resumes.clear_retries();
                     }
                     auto_resume_enabled = enabled;

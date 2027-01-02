@@ -1,6 +1,7 @@
 //! GOAT 2 host kit: small leaf modules moved out of goat2-host (PART_HOT Wave 0a,
 //! `docs/structure/41_host_crates.md`). goat2-host re-exports each module at its old path.
 
+pub mod agent_control;
 pub mod agent_listener;
 pub mod alias;
 // Opening and publishing files relative to held folders, without following links.
@@ -14,6 +15,8 @@ pub mod appearance_theme_set;
 pub mod archive_teardown;
 pub mod armed_timer;
 pub mod auth;
+pub mod auto_resume_breaker;
+pub mod awake_clock;
 pub mod background_text;
 pub mod backoff;
 pub mod build_info;
@@ -79,6 +82,7 @@ pub mod process_bg;
 // Next-prompt suggestions: the silence filter, the background prompt and its run context.
 pub mod prompt_suggestion;
 pub mod push;
+pub mod question_lifecycle;
 pub mod reply_files;
 pub mod safe_delete;
 pub mod scan_loop;
