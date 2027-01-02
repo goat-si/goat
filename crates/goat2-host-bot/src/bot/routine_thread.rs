@@ -9,8 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use goat2_contracts::{
-    EngineRef, InputId, InputSource, LogEvent, QueuedInput, RunId, RunOutcome, ThreadCard,
-    ThreadId,
+    EngineRef, InputId, InputSource, LogEvent, QueuedInput, RunId, RunOutcome, ThreadCard, ThreadId,
 };
 use goat2_host_core::core::Host;
 use goat2_host_kit::push::silence::is_no_reply_placeholder;
@@ -174,10 +173,14 @@ pub fn list_rule_revisions(
 fn validate_rule_fields(title: &str, body: &str) -> Result<(String, String), RoutineThreadError> {
     let title = title.trim();
     if title.is_empty() {
-        return Err(RoutineThreadError::InvalidRuleText("title must not be empty"));
+        return Err(RoutineThreadError::InvalidRuleText(
+            "title must not be empty",
+        ));
     }
     if title.chars().count() > MAX_RULE_TITLE_CHARS {
-        return Err(RoutineThreadError::InvalidRuleText("title exceeds length limit"));
+        return Err(RoutineThreadError::InvalidRuleText(
+            "title exceeds length limit",
+        ));
     }
     if title.chars().any(char::is_control) {
         return Err(RoutineThreadError::InvalidRuleText(
@@ -186,10 +189,14 @@ fn validate_rule_fields(title: &str, body: &str) -> Result<(String, String), Rou
     }
     let body = body.trim();
     if body.is_empty() {
-        return Err(RoutineThreadError::InvalidRuleText("body must not be empty"));
+        return Err(RoutineThreadError::InvalidRuleText(
+            "body must not be empty",
+        ));
     }
     if body.chars().count() > MAX_RULE_BODY_CHARS {
-        return Err(RoutineThreadError::InvalidRuleText("body exceeds length limit"));
+        return Err(RoutineThreadError::InvalidRuleText(
+            "body exceeds length limit",
+        ));
     }
     if body
         .chars()
@@ -618,11 +625,13 @@ fn reconcile_last_run_from_log(
         }
     }
 
-    let Some((newest_run, newest_seq, newest_outcome)) = finished_runs.into_iter().find(|(rid, _, _)| {
-        inputs_by_run
-            .get(rid)
-            .is_some_and(|ids| ids.iter().any(|id| scheduled_inputs.contains(id)))
-    }) else {
+    let Some((newest_run, newest_seq, newest_outcome)) =
+        finished_runs.into_iter().find(|(rid, _, _)| {
+            inputs_by_run
+                .get(rid)
+                .is_some_and(|ids| ids.iter().any(|id| scheduled_inputs.contains(id)))
+        })
+    else {
         return;
     };
     if record.last_run_id.as_deref() == Some(newest_run.as_str()) {
@@ -673,7 +682,9 @@ pub(crate) fn frame_turn(
         return;
     }
     reconcile_last_run_from_log(host, &store, &card.id, &mut record);
-    let rules = store.list_active_rules(card.id.as_str()).unwrap_or_default();
+    let rules = store
+        .list_active_rules(card.id.as_str())
+        .unwrap_or_default();
     let _ = store.mark_session_rule_revision(card.id.as_str(), record.rule_revision);
 
     let mut sections = Vec::new();

@@ -288,7 +288,14 @@ impl ProactiveStore {
                          briefing_id = NULL, first_seen_at_ms = ?5, last_seen_at_ms = ?5,
                          closed_at_ms = NULL, summary = ?6
                      WHERE cause_key = ?1",
-                    params![cause_key, cause_kind.as_str(), entity_id, next_ep, now_ms, summary],
+                    params![
+                        cause_key,
+                        cause_kind.as_str(),
+                        entity_id,
+                        next_ep,
+                        now_ms,
+                        summary
+                    ],
                 )
                 .map_err(|e| format!("re-defer stewardship cause failed: {e}"))?;
                 tx.commit()

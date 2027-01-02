@@ -72,10 +72,7 @@ pub enum GrantError {
 }
 
 fn valid_id_segment(raw: &str) -> bool {
-    !raw.is_empty()
-        && raw.len() <= 256
-        && raw.trim() == raw
-        && !raw.chars().any(char::is_control)
+    !raw.is_empty() && raw.len() <= 256 && raw.trim() == raw && !raw.chars().any(char::is_control)
 }
 
 fn has_disallowed_target_chars(raw: &str) -> bool {
@@ -181,7 +178,8 @@ impl TaskGrantMemo {
         };
         if target == "*" {
             self.allowed_in_task.retain(|k| {
-                k.task_id != task_id || (access == GrantAccess::Write && k.access == GrantAccess::Read)
+                k.task_id != task_id
+                    || (access == GrantAccess::Write && k.access == GrantAccess::Read)
             });
         } else {
             self.allowed_in_task.retain(|k| {
@@ -496,8 +494,7 @@ impl AgentGrantStore {
     fn has_persistent_exact(&self, agent_id: &str, key: &str, access: GrantAccess) -> bool {
         self.grants.get(agent_id).is_some_and(|entries| {
             entries.iter().any(|g| {
-                matches!(&g.target, GrantTarget::Exact(k) if k == key)
-                    && g.access.satisfies(access)
+                matches!(&g.target, GrantTarget::Exact(k) if k == key) && g.access.satisfies(access)
             })
         })
     }

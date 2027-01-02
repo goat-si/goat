@@ -318,9 +318,9 @@ fn admit_with_grants_combines_lease_and_non_escalation_gates() {
     );
     assert_eq!(
         admit_with_grants(&pause, &leases, &grants, &ThreadId::new("t1"), &fg, 2_000),
-        Err(AdmitWithGrantsError::Grant(
-            GrantVerdict::EscalationDenied(EscalationReason::WildcardCannotEscalateForeground)
-        ))
+        Err(AdmitWithGrantsError::Grant(GrantVerdict::EscalationDenied(
+            EscalationReason::WildcardCannotEscalateForeground
+        )))
     );
 
     let bg = GrantCheck {

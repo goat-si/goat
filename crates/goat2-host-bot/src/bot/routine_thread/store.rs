@@ -353,7 +353,15 @@ impl RoutineThreadStore {
                 (rule_id, thread_id, title, body, normalized_hash, version, active,
                  source_input_id, created_at_ms, updated_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, 1, 1, ?6, ?7, ?7)",
-            params![rule_id, thread_id, title, body, norm_hash, source_input_id, now_ms],
+            params![
+                rule_id,
+                thread_id,
+                title,
+                body,
+                norm_hash,
+                source_input_id,
+                now_ms
+            ],
         )
         .map_err(|e| format!("insert routine lasting rule failed: {e}"))?;
         tx.execute(

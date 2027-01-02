@@ -86,10 +86,16 @@ impl std::fmt::Display for RuleValidationError {
                 write!(f, "{field} must not contain wildcard or glob characters")
             }
             Self::MultilineOrControlNotAllowed(field) => {
-                write!(f, "{field} must be a single line free of control/spoof characters")
+                write!(
+                    f,
+                    "{field} must be a single line free of control/spoof characters"
+                )
             }
             Self::DisallowedRequestKind(kind) => {
-                write!(f, "request_kind '{kind}' cannot be matched by approval rules")
+                write!(
+                    f,
+                    "request_kind '{kind}' cannot be matched by approval rules"
+                )
             }
             Self::GenericCardRejected(field) => {
                 write!(f, "generic approval card value rejected in {field}")
@@ -98,7 +104,10 @@ impl std::fmt::Display for RuleValidationError {
                 write!(f, "approval card has more than {MAX_QUALIFIERS} qualifiers")
             }
             Self::ReservedPrefix(field) => {
-                write!(f, "{field} uses a reserved escalation or control approval prefix")
+                write!(
+                    f,
+                    "{field} uses a reserved escalation or control approval prefix"
+                )
             }
         }
     }
@@ -247,7 +256,10 @@ pub fn fingerprint_prefix(fingerprint: &str) -> String {
     let hex = fingerprint.strip_prefix("sha256:").unwrap_or(fingerprint);
     let prefix: String = hex.chars().take(12).collect();
     if prefix.is_empty() {
-        sha256_hex(fingerprint.as_bytes()).chars().take(12).collect()
+        sha256_hex(fingerprint.as_bytes())
+            .chars()
+            .take(12)
+            .collect()
     } else {
         prefix
     }

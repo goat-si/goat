@@ -63,7 +63,8 @@ pub fn mask_target_for_audit(
         .filter(|s| {
             !s.is_empty()
                 && s.len() <= 16
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
         });
     match safe_prefix {
         Some(scheme) => format!("{scheme}://***[masked:{byte_len}B]"),

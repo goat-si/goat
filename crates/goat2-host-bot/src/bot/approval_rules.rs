@@ -270,7 +270,10 @@ pub fn create_rule(
     identity: ApprovalCardIdentity,
     now_ms: i64,
 ) -> Result<BotApprovalRule, String> {
-    let lock = host.bot_services().approval_rules.lock_for(&identity.bot_id);
+    let lock = host
+        .bot_services()
+        .approval_rules
+        .lock_for(&identity.bot_id);
     let _guard = lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -438,7 +441,13 @@ pub fn remove_rule(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let redact = |s: &str| host.approval_values().redact(s);
-    remove_rule_at(&host.options().data_dir, bot_id, rule_id, now_ms, Some(&redact))
+    remove_rule_at(
+        &host.options().data_dir,
+        bot_id,
+        rule_id,
+        now_ms,
+        Some(&redact),
+    )
 }
 
 pub fn remove_rule_at(

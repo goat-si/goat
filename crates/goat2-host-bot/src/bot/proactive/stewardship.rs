@@ -307,7 +307,10 @@ fn probe_stalled_subagents(
             cause_kind: StewardshipCauseKind::StalledSubagent,
             entity_id: tid_str.clone(),
             title: format!("Stalled subagent: {}", card.title),
-            summary: format!("Subagent \"{}\" has shown no progress for {mins} min.", card.title),
+            summary: format!(
+                "Subagent \"{}\" has shown no progress for {mins} min.",
+                card.title
+            ),
             why_surfaced: format!(
                 "Running without progress or open asks for >= {} min.",
                 cfg.stalled_subagent_ms / 60_000

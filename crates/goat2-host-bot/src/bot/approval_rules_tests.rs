@@ -61,8 +61,20 @@ fn rejects_wildcards_multiline_control_and_generic_cards() {
     }
 
     for multiline_card in [
-        card("bot_a", "approval", "repo.comment", "org/project\nevil", &[]),
-        card("bot_a", "approval", "repo.comment", "org/project\revil", &[]),
+        card(
+            "bot_a",
+            "approval",
+            "repo.comment",
+            "org/project\nevil",
+            &[],
+        ),
+        card(
+            "bot_a",
+            "approval",
+            "repo.comment",
+            "org/project\revil",
+            &[],
+        ),
         card(
             "bot_a",
             "approval",
@@ -70,7 +82,13 @@ fn rejects_wildcards_multiline_control_and_generic_cards() {
             "org/project",
             &[("env", "prod\noverride")],
         ),
-        card("bot_a", "approval", "repo.comment", "org/project\u{202E}x", &[]),
+        card(
+            "bot_a",
+            "approval",
+            "repo.comment",
+            "org/project\u{202E}x",
+            &[],
+        ),
     ] {
         assert!(
             matches!(
@@ -86,7 +104,13 @@ fn rejects_wildcards_multiline_control_and_generic_cards() {
         card("bot_a", "approval", "repo.comment", "all", &[]),
         card("bot_a", "approval", "repo.comment", "default", &[]),
         card("bot_a", "secret", "vault.read", "billing-prod", &[]),
-        card("bot_a", "signin", "oauth.login", "auth.example.invalid", &[]),
+        card(
+            "bot_a",
+            "signin",
+            "oauth.login",
+            "auth.example.invalid",
+            &[],
+        ),
         card("bot_a", "approval", "escalation_abc", "org/project", &[]),
     ] {
         assert!(
@@ -133,7 +157,11 @@ fn exact_match_rule_auto_approves_masks_audit_and_auto_pauses_on_always_ask() {
     assert!(!raw_audit.contains("s3cr3t-token-99"));
     assert!(!raw_audit.contains("api.example.invalid"));
     let entries = read_audit_entries(dir.path(), &bot_id).unwrap();
-    assert!(entries.iter().any(|e| e.outcome == RuleAuditOutcome::AutoApproved));
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.outcome == RuleAuditOutcome::AutoApproved)
+    );
 
     let different_qualifier = card(
         "bot_alpha",
@@ -175,8 +203,7 @@ fn exact_match_rule_auto_approves_masks_audit_and_auto_pauses_on_always_ask() {
         }
     );
 
-    let resumed =
-        set_rule_paused_at(dir.path(), &bot_id, &created.id, false, 5_000, None).unwrap();
+    let resumed = set_rule_paused_at(dir.path(), &bot_id, &created.id, false, 5_000, None).unwrap();
     assert_eq!(resumed.status, RuleStatus::Active);
     assert!(matches!(
         evaluate_pre_dispatch_with_policy(dir.path(), permissive_policy(), &exact, 6_000, None),
@@ -188,7 +215,13 @@ fn exact_match_rule_auto_approves_masks_audit_and_auto_pauses_on_always_ask() {
 fn store_fails_closed_on_unknown_schema_or_tampered_fingerprint() {
     let dir = tempfile::tempdir().unwrap();
     let bot_id = BotId::from("bot_beta");
-    let exact = card("bot_beta", "approval", "deploy.staging", "svc-payments", &[]);
+    let exact = card(
+        "bot_beta",
+        "approval",
+        "deploy.staging",
+        "svc-payments",
+        &[],
+    );
     create_rule_at(dir.path(), exact.clone(), 1_000, None).unwrap();
 
     let path = store::store_path(dir.path(), &bot_id).unwrap();
@@ -247,7 +280,8 @@ async fn live_policy_transition_to_always_ask_pauses_rules_even_without_card_dis
 
     // Flip Always-Ask ON and await the live background watcher's ready signal (without manual
     // reconciliation or card dispatch), then flip Always-Ask back OFF.
-    let watcher_notify = std::sync::Arc::clone(&host.bot_services().approval_rules.watcher_reconciled);
+    let watcher_notify =
+        std::sync::Arc::clone(&host.bot_services().approval_rules.watcher_reconciled);
     let notified = watcher_notify.notified();
     tokio::pin!(notified);
     notified.as_mut().enable();

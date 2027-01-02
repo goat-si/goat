@@ -24,8 +24,8 @@ mod stewardship;
 
 pub use stewardship::{
     DEFAULT_FAILING_ROUTINE_MIN_CONSECUTIVE, DEFAULT_IDLE_GOAL_MS, DEFAULT_STALLED_SUBAGENT_MS,
-    DEFAULT_STEWARDSHIP_SWEEP_MS, StewardshipCauseKind, StewardshipCauseRow,
-    StewardshipCauseState, StewardshipConfig,
+    DEFAULT_STEWARDSHIP_SWEEP_MS, StewardshipCauseKind, StewardshipCauseRow, StewardshipCauseState,
+    StewardshipConfig,
 };
 
 pub(crate) use delivery::{Delivered, Delivery, MAX_RECOMMENDATIONS, Recommendation};

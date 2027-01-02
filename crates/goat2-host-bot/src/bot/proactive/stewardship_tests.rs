@@ -347,9 +347,16 @@ async fn recent_runs_newest_first_ordering_and_partial_probe_preserve_active_car
     let now = DateTime::parse_from_rfc3339("2027-01-03T12:00:00Z")
         .unwrap()
         .timestamp_millis();
-    assert_eq!(run_stewardship_sweep_at(&host, &store, now).unwrap().cards_opened, 1);
+    assert_eq!(
+        run_stewardship_sweep_at(&host, &store, now)
+            .unwrap()
+            .cards_opened,
+        1
+    );
 
-    let db_path = dir.path().join(goat2_host_ports::scheduled_tasks::SCHEDULED_TASKS_DB_FILE);
+    let db_path = dir
+        .path()
+        .join(goat2_host_ports::scheduled_tasks::SCHEDULED_TASKS_DB_FILE);
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     conn.execute(
         "UPDATE scheduled_tasks SET schedule_json = '{corrupt' WHERE id = ?1",

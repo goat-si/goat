@@ -244,10 +244,7 @@ async fn single_thread_routine_rotates_clean_session_remembers_last_run_and_edit
         promoted.title,
         "Always skip draft PRs unless tagged urgent."
     );
-    assert_eq!(
-        promoted.body,
-        "Always skip draft PRs unless tagged urgent."
-    );
+    assert_eq!(promoted.body, "Always skip draft PRs unless tagged urgent.");
 
     // Idempotent retry returns the same rule without creating a duplicate.
     let retry = promote_instruction_from_input(&host, &thread_id, &human_input_id, 2_100).unwrap();

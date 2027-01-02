@@ -294,11 +294,11 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
             if let Ok(cfg) = store.get_stewardship_config()
                 && cfg.enabled
             {
-                let due_at = lp
-                    .next_stewardship_at
-                    .get_or_insert(now);
+                let due_at = lp.next_stewardship_at.get_or_insert(now);
                 if *due_at <= now {
-                    if let Err(error) = super::super::stewardship::run_stewardship_sweep_at(&host, &store, now) {
+                    if let Err(error) =
+                        super::super::stewardship::run_stewardship_sweep_at(&host, &store, now)
+                    {
                         tracing::debug!(%error, "stewardship sweep skipped");
                     }
                     lp.next_stewardship_at = Some(now.saturating_add(cfg.sweep_interval_ms));
