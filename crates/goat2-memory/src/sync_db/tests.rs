@@ -95,3 +95,67 @@ fn gc_acked_ops_never_advances_floor_past_actually_deleted_seq() {
     // Floor MUST be 1 (the max seq actually deleted), NEVER 5!
     assert_eq!(db.floor_vector().unwrap().get("dev-a"), 1);
 }
+
+#[test]
+fn failed_dials_do_not_pin_sync_gc_past_peer_live_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = SyncLimits {
+        peer_live_window_secs: 60,
+        ..SyncLimits::default()
+    };
+    let mut db = SyncDb::open(dir.path(), "dev-home", limits).unwrap();
+    let (t0, t1) = (1_700_000_000_000u64, 1_700_000_120_000u64);
+    db.append_local_op(
+        "concepts/a.md",
+        MemoryOpKind::Put,
+        None,
+        Some("a".into()),
+        None,
+        None,
+        t0,
+    )
+    .unwrap();
+    let mut v1 = MemoryVersionVector::default();
+    v1.entries.insert("dev-home".into(), 1);
+    db.record_peer_ack("peer-dead", None, None, &v1, t0)
+        .unwrap();
+    db.record_peer_ack("peer-live", None, None, &v1, t0)
+        .unwrap();
+    db.append_local_op(
+        "concepts/b.md",
+        MemoryOpKind::Put,
+        None,
+        Some("b".into()),
+        None,
+        None,
+        t1,
+    )
+    .unwrap();
+    db.upsert_peer_status(
+        "peer-dead",
+        None,
+        None,
+        MemorySyncPeerState::Connecting,
+        t1,
+        None,
+    )
+    .unwrap();
+    db.upsert_peer_status(
+        "peer-dead",
+        None,
+        None,
+        MemorySyncPeerState::Error,
+        t1 + 1_000,
+        Some("err"),
+    )
+    .unwrap();
+    let mut v2 = MemoryVersionVector::default();
+    v2.entries.insert("dev-home".into(), 2);
+    let gc = db
+        .record_peer_ack("peer-live", None, None, &v2, t1 + 2_000)
+        .unwrap();
+    assert_eq!(
+        gc.ack_deleted_ops, 1,
+        "stale failing peer must not pin sync_ops GC"
+    );
+}

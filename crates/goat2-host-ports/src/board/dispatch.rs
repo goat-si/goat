@@ -102,7 +102,27 @@ pub async fn dispatch_tool(
     args: Value,
 ) -> BoardServiceResult<Value> {
     match tool {
-        BoardTool::Read => encode(service.read(caller, parse(tool, args)?).await?),
+        BoardTool::Read => {
+            let input: goat2_contracts::BoardReadInput = parse(tool, args)?;
+            if !input.compact && input.seqs.is_empty() {
+                let batch = service.read_mail_batch(caller, input).await?;
+                let mut val = encode(batch.read)?;
+                if batch.overflow_count > 0
+                    && let Some(obj) = val.as_object_mut()
+                {
+                    obj.insert(
+                        "overflowCount".to_owned(),
+                        Value::from(batch.overflow_count),
+                    );
+                    if let Some(hint) = batch.continuation_hint {
+                        obj.insert("continuationHint".to_owned(), Value::from(hint));
+                    }
+                }
+                Ok(val)
+            } else {
+                encode(service.read(caller, input).await?)
+            }
+        }
         BoardTool::Post => encode(service.post(caller, parse(tool, args)?).await?),
         BoardTool::Wait => encode(service.wait(caller, parse(tool, args)?).await?),
         BoardTool::Ack => encode(service.ack(caller, parse(tool, args)?).await?),

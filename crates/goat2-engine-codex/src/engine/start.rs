@@ -18,13 +18,16 @@ pub(super) use open_thread::initialize;
 #[cfg(test)]
 pub(super) use open_thread::{open_thread, open_thread_bot_api};
 
+#[allow(clippy::too_many_arguments)] // reason: internal session starter threading shared factory caches and latches
 pub(super) async fn start_codex_session(
     options: CodexEngineOptions,
-    spec: SessionSpec,
+    mut spec: SessionSpec,
     rejected: Arc<crate::auth::Rejections>,
     mode: CodexOpenMode,
     hooks_generations: Arc<crate::hooks::HooksGenerations>,
     async_compaction_latch: Arc<crate::compaction::AsyncCompactionLatch>,
+    model_catalog_cache: Arc<crate::catalog_cache::ModelCatalogCache>,
+    grants: crate::auth_hygiene::SharedGrantCoordinator,
     warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<
     (
@@ -34,6 +37,14 @@ pub(super) async fn start_codex_session(
     ),
     EngineError,
 > {
+    if spec.resume.is_some() {
+        goat2_engine_api::service_tier_policy::normalize_saved_model_selection(
+            &mut spec.engine.model_selection,
+            false,
+        );
+    } else if let Err(err) = runtime::validate_model_selection(&spec.engine.model_selection) {
+        return Err(EngineError::NotAllowed(err.to_string()));
+    }
     let config_home = crate::hooks::resolved_config_home(&options, spec.instance.as_ref());
     let hooks_gen = hooks_generations.counter(&config_home);
     let spawn_hooks_gen = hooks_gen.load(std::sync::atomic::Ordering::Acquire);
@@ -61,12 +72,15 @@ pub(super) async fn start_codex_session(
         hook_trust,
         compaction_home,
         async_compaction_latch,
+        model_catalog_cache,
+        grants,
         warm,
     )
     .await
     .map_err(|e| redact_error(&redact, e))
 }
 
+#[allow(clippy::too_many_arguments)] // reason: internal session starter threading shared factory caches and latches
 pub(super) async fn start_session(
     options: CodexEngineOptions,
     spec: SessionSpec,
@@ -74,6 +88,8 @@ pub(super) async fn start_session(
     mode: CodexOpenMode,
     hooks_generations: Arc<crate::hooks::HooksGenerations>,
     async_compaction_latch: Arc<crate::compaction::AsyncCompactionLatch>,
+    model_catalog_cache: Arc<crate::catalog_cache::ModelCatalogCache>,
+    grants: crate::auth_hygiene::SharedGrantCoordinator,
     warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<EngineHandle, EngineError> {
     let (session, events, engine_ref) = start_codex_session(
@@ -83,6 +99,8 @@ pub(super) async fn start_session(
         mode,
         hooks_generations,
         async_compaction_latch,
+        model_catalog_cache,
+        grants,
         warm,
     )
     .await?;
@@ -106,6 +124,8 @@ pub(super) async fn start_launched_codex(
     hook_trust: super::hook_trust::HookTrust,
     compaction_home: PathBuf,
     async_compaction_latch: Arc<crate::compaction::AsyncCompactionLatch>,
+    model_catalog_cache: Arc<crate::catalog_cache::ModelCatalogCache>,
+    grants: crate::auth_hygiene::SharedGrantCoordinator,
     warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<
     (
@@ -125,6 +145,14 @@ pub(super) async fn start_launched_codex(
         .as_ref()
         .map(|t| t.instance_id.as_str().to_string())
         .unwrap_or_else(|| spec.engine.provider_instance_id.as_str().to_string());
+    // Invalidate any cached `model_catalog_json` and models whenever a client connects/reconnects.
+    let catalog_reconnect_epoch = model_catalog_cache.invalidate_on_reconnect(&instance_key);
+    let codex_config = crate::config_merge::read_codex_config_env(
+        &launch.env_set,
+        &launch.env_remove,
+        &launch.env_remove_prefixes,
+    )
+    .unwrap_or_default();
     let launch_generation = launch_generation(&instance_key);
     let spawned_generation = launch_generation.load(std::sync::atomic::Ordering::Acquire);
     let instance = instance_options(&options, spec.launch());
@@ -203,6 +231,7 @@ pub(super) async fn start_launched_codex(
             env_opt_out: crate::compaction::env_async_compaction_opt_out(&candidate),
             instance_key: &instance_key,
             latch: &async_compaction_latch,
+            codex_config: &codex_config,
         };
         let opened = match init {
             Ok(initialized) => {
@@ -318,6 +347,7 @@ pub(super) async fn start_launched_codex(
     let native_skills = (strict_mcp_only_tools.is_none() && !bot_api_confined)
         .then(|| native_skills::NativeSkills::new(&options, &spec));
     let (goal_knowledge, goal_ready) = tokio::sync::watch::channel(GoalKnowledge::Pending);
+    let grant_binding = grants.bind(&instance_key);
     let mut actor = Actor {
         audio: Default::default(),
         busy: busy.clone(),
@@ -410,6 +440,16 @@ pub(super) async fn start_launched_codex(
         answered_secrets: answered_secrets.clone(),
         ended: Arc::clone(&ended),
         force_stop: force_stop_rx,
+        catalog_refresh: Default::default(),
+        model_catalog_cache,
+        catalog_reconnect_epoch,
+        rollout_usage: crate::rollout_usage::RolloutUsageTracker::new(
+            Some(compaction_home),
+            codex_thread_id.clone(),
+            spec.resume.is_some(),
+        ),
+        grant_binding,
+        grants,
         exited: false,
     };
     actor.arm_idle();

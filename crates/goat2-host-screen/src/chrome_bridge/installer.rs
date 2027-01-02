@@ -4,10 +4,10 @@
 //! Guarantees:
 //! - macOS: user-scope `~/Library/Application Support/.../NativeMessagingHosts/` across 11 Chromium
 //!   browsers (`sudo` never required).
-//! - Linux: user-scope `$XDG_CONFIG_HOME/.../NativeMessagingHosts/` across 9 Chromium browsers,
+//! - Linux: user-scope `$XDG_CONFIG_HOME/.../NativeMessagingHosts/` across 11 Chromium browsers,
 //!   plus Flatpak/Snap sandbox detection and guidance in `doctor`.
 //! - Windows: stable wrapper copy at `%LOCALAPPDATA%\GOAT\chrome-bridge\goat2-chrome-native-host.exe`
-//!   (a running copy is renamed first) + Win32 `HKCU` Registry registration across 4 browsers via
+//!   (a running copy is renamed first) + Win32 `HKCU` Registry registration across 10 browsers via
 //!   `windows-sys` (`reg.exe` shell calls = 0).
 //! - Never edits Chrome `Preferences` or `Local State` (respects extension removal tombstones).
 

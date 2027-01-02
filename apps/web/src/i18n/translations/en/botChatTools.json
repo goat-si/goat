@@ -1,5 +1,6 @@
 {
-  "botChatTools.closedChats": "Closed chats",
+  "botChatTools.allChats": "All chats",
+  "botChatTools.clearSearch": "Clear search",
   "botChatTools.color.blue": "Blue",
   "botChatTools.color.green": "Green",
   "botChatTools.color.orange": "Orange",
@@ -9,6 +10,7 @@
   "botChatTools.color.teal": "Teal",
   "botChatTools.color.yellow": "Yellow",
   "botChatTools.colored": "{title}, {color}",
+  "botChatTools.currentChat": "Current",
   "botChatTools.export.app": "App: {name}",
   "botChatTools.export.artifact": "Artifact: {name}",
   "botChatTools.export.attachment": "Attachment: {name}",
@@ -36,10 +38,14 @@
   "botChatTools.export.untitled": "Untitled",
   "botChatTools.export.you": "You",
   "botChatTools.exportChat": "Export chat…",
-  "botChatTools.noClosedMatch": "No closed chat matches.",
+  "botChatTools.noChatMatch": "No matching chat.",
   "botChatTools.noColor": "No color",
   "botChatTools.openLimit": "{count} chats are open. Close one to open another.",
-  "botChatTools.searchClosed": "Search closed chats",
+  "botChatTools.searchChats": "Search chats",
+  "botChatTools.sectionClosed": "Closed",
+  "botChatTools.sectionOpen": "Open",
+  "botChatTools.statusClosed": "Closed",
+  "botChatTools.statusOpen": "Open",
   "botChatTools.tabColor": "Tab color",
   "botChatTools.tabMenu": "Chat tab"
 }

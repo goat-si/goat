@@ -146,8 +146,11 @@ fn main_bot() -> BotProfile {
 
 #[test]
 fn bot_chat_tabs_max_headroom_stays_well_under_host_frame_budget() {
-    use goat2_contracts::{BOT_CHAT_TABS_MAX, BotChatTab, ThreadId, limits};
+    use goat2_contracts::{
+        BOT_CHAT_TABS_MAX, BOT_CHAT_TABS_OPEN_MAX, BotChatTab, ThreadId, limits,
+    };
 
+    assert_eq!(BOT_CHAT_TABS_OPEN_MAX, 32);
     assert_eq!(BOT_CHAT_TABS_MAX, 512);
     let tabs: Vec<BotChatTab> = (0..BOT_CHAT_TABS_MAX)
         .map(|i| BotChatTab {

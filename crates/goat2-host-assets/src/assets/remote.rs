@@ -85,10 +85,7 @@ impl AssetService {
         if expires_at_ms <= now {
             return Err(AssetError::NotFound);
         }
-        let token: String = rand::random::<[u8; 32]>()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let token = goat2_host_kit::primitives::random_hex(32);
         let mut claims = self
             .remote_claims
             .lock()

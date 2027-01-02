@@ -9,7 +9,7 @@ use goat2_mobile_transport::pen::direct_hints::{DirectHintStore, DirectHintStore
 use goat2_mobile_transport::pen::identity::{PenIdentity, encode_b64url};
 use goat2_mobile_transport::pen::pathrace::{DirectAddrCache, RelayWinnerCache};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const HINTS_WAIT: Duration = Duration::from_millis(400);
 
@@ -66,12 +66,7 @@ impl PenDirectHintCache {
             path: Some(path),
             channel: channel.into(),
             allow_loopback,
-            now_ms: Arc::new(|| {
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64
-            }),
+            now_ms: Arc::new(crate::time_util::unix_now_ms_i64),
         });
         Arc::new(Self { store })
     }

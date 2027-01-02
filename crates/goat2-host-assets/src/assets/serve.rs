@@ -8,7 +8,7 @@ impl AssetService {
     pub fn mint(&self, source: AssetSource) -> Result<AssetUrl, AssetError> {
         let (name, file, mime) = match &source {
             AssetSource::ThreadMediaFile { thread_id, path } => {
-                let (file, mime) = self.open_thread_media_file(thread_id, path)?;
+                let (file, mime, _) = self.open_thread_media_file(thread_id, path)?;
                 let name = Path::new(path)
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -49,7 +49,7 @@ impl AssetService {
                 thread_id,
                 allowed_network_root,
             } => {
-                let (file, verified_mime) = self.open_host_media_file(
+                let (file, verified_mime, _) = self.open_host_media_file(
                     canonical_path,
                     #[cfg(unix)]
                     *dev,
@@ -266,27 +266,39 @@ impl AssetService {
             }
             _ => None,
         };
-        let (file, content_type, enforce_workspace_cap) = match source {
+        let (file, content_type, enforce_workspace_cap, verified_len) = match source {
             AssetSource::ThreadMediaFile { thread_id, path } => {
-                let (file, mime) = self.open_thread_media_file(&thread_id, &path)?;
-                (file, mime, true)
+                let (file, mime, actual_len) = self.open_thread_media_file(&thread_id, &path)?;
+                (file, mime, true, Some(actual_len))
             }
             AssetSource::ThreadBlob {
                 thread_id,
                 attachment_id,
             } => {
                 let (file, mime) = self.open_thread_blob_file(&thread_id, &attachment_id)?;
-                (file, mime, false)
+                (file, mime, false, None)
             }
             AssetSource::WorkspaceFile { cwd, relative_path } => {
                 // Resolved again with the asset rules and opened without following links (P3-F).
-                let (file, path) = crate::files::file_io::open_asset_file(
+                let (mut file, path) = crate::files::file_io::open_asset_file(
                     &cwd,
                     &relative_path,
                     self.internal_dir.as_deref(),
                 )
                 .map_err(|_| AssetError::Outside)?;
-                (file, content_type_for_path(&path).to_string(), true)
+                let meta = file.metadata().map_err(|_| AssetError::NotFound)?;
+                let actual_len = if range.is_some() && meta.len() >= 512 {
+                    meta.len()
+                } else {
+                    let cap = meta.len().max(MAX_WORKSPACE_FILE);
+                    host_media::verify_actual_file_len_allow_empty(&mut file, meta.len(), cap)?
+                };
+                (
+                    file,
+                    content_type_for_path(&path).to_string(),
+                    true,
+                    Some(actual_len),
+                )
             }
             AssetSource::HostMediaFile {
                 canonical_path,
@@ -298,7 +310,7 @@ impl AssetService {
                 thread_id,
                 allowed_network_root,
             } => {
-                let (file, verified_mime) = self.open_host_media_file(
+                let (file, verified_mime, actual_len) = self.open_host_media_file(
                     &canonical_path,
                     #[cfg(unix)]
                     dev,
@@ -308,7 +320,7 @@ impl AssetService {
                     thread_id.as_ref(),
                     allowed_network_root.as_deref(),
                 )?;
-                (file, verified_mime, true)
+                (file, verified_mime, true, Some(actual_len))
             }
             AssetSource::ThreadReferencedFile {
                 canonical_path,
@@ -322,27 +334,34 @@ impl AssetService {
                 let pinned = Some((dev, ino));
                 #[cfg(not(unix))]
                 let pinned = None;
-                let (file, mime) =
+                let (mut file, mime) =
                     self.open_thread_referenced_file(&canonical_path, pinned, &thread_id)?;
-                (file, mime, true)
+                let meta = file.metadata().map_err(|_| AssetError::NotFound)?;
+                let actual_len = if range.is_some() && meta.len() >= 512 {
+                    meta.len()
+                } else {
+                    let cap = meta.len().max(MAX_WORKSPACE_FILE);
+                    host_media::verify_actual_file_len_allow_empty(&mut file, meta.len(), cap)?
+                };
+                (file, mime, true, Some(actual_len))
             }
             AssetSource::NativeAppIcon { cache_filename } => {
                 if !app_icons::valid_icon_cache_filename(&cache_filename) {
                     return Err(AssetError::NotFound);
                 }
                 let file = open_blob_no_follow(self.app_icons.cache_dir(), &cache_filename)?;
-                (file, "image/png".to_string(), false)
+                (file, "image/png".to_string(), false, None)
             }
             AssetSource::SurfaceIcon { cache_filename } => {
                 if !app_icons::valid_icon_cache_filename(&cache_filename) {
                     return Err(AssetError::NotFound);
                 }
                 let file = open_blob_no_follow(self.surface_icons.cache_dir(), &cache_filename)?;
-                (file, "image/png".to_string(), false)
+                (file, "image/png".to_string(), false, None)
             }
         };
         let meta = file.metadata().map_err(|_| AssetError::NotFound)?;
-        let total = meta.len();
+        let total = verified_len.unwrap_or(meta.len());
         let etag = strong_etag_from_metadata(&meta);
         let effective_range = if if_range_matches(if_range, etag.as_deref()) {
             range

@@ -1,7 +1,8 @@
 //! Remote commands: probe, upload, install, health, activation, Pen join and provider diagnosis.
 
 use super::*;
-use crate::service::runtime_install::{MACOS_ASKS, WITHIN_SH};
+use crate::service::runtime_install::WITHIN_SH;
+use goat2_engine_api::macos_asks::MACOS_ASKS;
 
 /// Runs one remote command: an ssh exit 255 becomes a transport error, built here with the join
 /// code redacted before the text is bounded (GOAT 1 #3262, review R2). A leading UTF-8 byte order

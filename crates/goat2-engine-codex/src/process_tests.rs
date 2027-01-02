@@ -108,3 +108,37 @@ async fn a_childs_last_broken_line_reaches_the_tail() {
     assert_eq!(summary.status.and_then(|s| s.code()), Some(3));
     assert_eq!(child.stderr_tail(), "first\nfatal: \u{fffd}\u{fffd}");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unresponsive_process_escalates_past_sigterm_to_bounded_sigkill_reaping() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut launch = Launch::new("/bin/sh");
+    launch.args = vec![
+        "-c".into(),
+        "trap '' TERM; printf 'READY\\n'; exec /bin/sleep 60".into(),
+    ];
+    launch.kill_grace = std::time::Duration::from_millis(200);
+    let mut child = super::ChildProcess::start(&launch)
+        .await
+        .expect("spawn child");
+
+    let stdout = child.take_stdout().expect("stdout");
+    let mut line = String::new();
+    let mut reader = BufReader::new(stdout);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        reader.read_line(&mut line),
+    )
+    .await
+    .expect("ready timeout")
+    .expect("ready read");
+    assert_eq!(line.trim(), "READY");
+
+    let summary = child.terminate_group().await;
+    assert!(summary.signalled, "must signal unresponsive process");
+    assert!(summary.killed, "must escalate past SIGTERM to SIGKILL");
+    assert!(summary.status.is_some(), "child must be reaped cleanly");
+    assert!(!child.group_alive(), "process group must be gone");
+}

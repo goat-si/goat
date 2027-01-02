@@ -62,6 +62,8 @@ reqwest.workspace = true
 ring.workspace = true
 rmcp.workspace = true
 rusqlite.workspace = true
+# The order of the versions of an app (apps::release).
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

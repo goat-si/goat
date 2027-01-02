@@ -67,6 +67,9 @@ pub(super) async fn build_and_finalize_reply(
         TabMethod::Screenshot => {
             let (_, tab) = target.expect("screenshot resolved a tab");
             let output = output.expect("screenshot options");
+            if let Some(hub) = port.cobrowsing() {
+                hub.mark_screenshot_observed(thread, tab.tab_id.as_str());
+            }
             if !output.full_page {
                 if let Some(capture) = sent_capture.take() {
                     capture.replied(tabs, &ok.value, shot_options.region.as_ref());
@@ -446,6 +449,9 @@ async fn handle_observe_reply<'a>(
         && let Some(stored) = table.tabs.get_mut(id)
     {
         stored.last_observation = Some(built.snapshot);
+    }
+    if let Some(hub) = port.cobrowsing() {
+        hub.mark_observed(thread, tab.tab_id.as_str());
     }
     Ok((obs, pending_site_note))
 }

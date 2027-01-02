@@ -21,12 +21,20 @@ pub fn tool_command(state: &ToolState) -> Option<String> {
     None
 }
 
-/// v1 `commandExitCode` (toolProjection.ts:24-33).
+/// v1 `commandExitCode` (toolProjection.ts:24-33), plus `metadata.exit` fallback for custom
+/// ACP agents that nest the process exit status under `rawOutput.metadata`.
 pub fn command_exit_code(raw_output: Option<&Value>) -> Option<i32> {
     let record = raw_output?.as_object()?;
     for key in ["exitCode", "exit_code", "code"] {
         if let Some(code) = record.get(key).and_then(Value::as_i64) {
             return i32::try_from(code).ok();
+        }
+    }
+    if let Some(meta) = record.get("metadata").and_then(Value::as_object) {
+        for key in ["exit", "exitCode", "exit_code", "code"] {
+            if let Some(code) = meta.get(key).and_then(Value::as_i64) {
+                return i32::try_from(code).ok();
+            }
         }
     }
     None

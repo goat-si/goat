@@ -113,6 +113,9 @@ pub fn locked_down_ephemeral_thread_params(model: Option<String>) -> ThreadStart
     features.insert("shell_tool".into(), Value::Bool(false));
     features.insert("unified_exec".into(), Value::Bool(false));
     config.insert("features".into(), Value::Object(features));
+    let service_tier = model
+        .as_deref()
+        .and_then(|m| goat2_engine_api::service_tier_policy::pinned_codex_service_tier(m, None));
     ThreadStartParams {
         model,
         cwd: None,
@@ -123,6 +126,7 @@ pub fn locked_down_ephemeral_thread_params(model: Option<String>) -> ThreadStart
         developer_instructions: None,
         ephemeral: Some(true),
         service_name: Some("goat-live-voice".into()),
+        service_tier,
         disable_implicit_project_trust: Some(true),
     }
 }

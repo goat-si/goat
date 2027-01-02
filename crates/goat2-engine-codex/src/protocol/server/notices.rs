@@ -123,3 +123,68 @@ pub struct McpStartupStatus {
     #[serde(default)]
     pub failure_reason: Option<String>,
 }
+
+/// `model/list/changed` notification (`{ modelProvider }`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelListChanged {
+    #[serde(default)]
+    pub model_provider: Option<String>,
+}
+
+/// `account/gatewayOAuth/changed` notification (`GatewayOAuthChangedNotification`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayOAuthChanged {
+    pub provider_id: String,
+    pub status: crate::protocol::client::GatewayOAuthStatus,
+    #[serde(default)]
+    pub auth_url: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub login_id: Option<String>,
+}
+
+/// `modelProvider/authRecoveryStarted` and `modelProvider/authRecoveryCompleted`
+/// (`AuthRecoveryNotification`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthRecovery {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub provider: String,
+    pub message: String,
+}
+
+/// Decode `model/list/changed`, `account/gatewayOAuth/changed`, and `modelProvider/authRecovery*`.
+pub(super) fn parse_sync_notification(
+    method: &str,
+    params: Value,
+) -> Option<Result<super::Notification, String>> {
+    use super::Notification;
+    use crate::protocol::methods;
+    match method {
+        methods::MODEL_LIST_CHANGED => Some(
+            serde_json::from_value(params)
+                .map(Notification::ModelListChanged)
+                .map_err(|e| e.to_string()),
+        ),
+        methods::ACCOUNT_GATEWAY_OAUTH_CHANGED => Some(
+            serde_json::from_value(params)
+                .map(Notification::GatewayOAuthChanged)
+                .map_err(|e| e.to_string()),
+        ),
+        methods::MODEL_PROVIDER_AUTH_RECOVERY_STARTED => Some(
+            serde_json::from_value(params)
+                .map(Notification::AuthRecoveryStarted)
+                .map_err(|e| e.to_string()),
+        ),
+        methods::MODEL_PROVIDER_AUTH_RECOVERY_COMPLETED => Some(
+            serde_json::from_value(params)
+                .map(Notification::AuthRecoveryCompleted)
+                .map_err(|e| e.to_string()),
+        ),
+        _ => None,
+    }
+}

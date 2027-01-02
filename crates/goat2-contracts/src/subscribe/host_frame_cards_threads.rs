@@ -408,6 +408,11 @@ macro_rules! host_frame_cards_threads {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 delta: bool,
+                /// Active host boot event-log lineage ID paired with `cursor`. Absent on older hosts.
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                event_log_id: Option<String>,
             },
             /// The first frame of every PEER stream (R-D; lane C review 2026-11-30): sent exactly once by the peer router
             /// (path /mesh/cards over the Pen 2 service stream goat2) before any other frame. Never sent on the UI socket;
@@ -710,6 +715,11 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 #[schemars(with = "ReplayGap")]
                 replay_gap: Option<ReplayGap>,
+                /// Active host boot event-log lineage ID paired with `cursor`. Absent on older hosts.
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                event_log_id: Option<String>,
             },
             /// Live desktop tab ownership, never logged.
             BrowserTabOwner {

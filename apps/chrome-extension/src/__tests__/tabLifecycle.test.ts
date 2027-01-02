@@ -452,15 +452,15 @@ describe("urlGuard: dual-side fail-closed URL, SSRF, CWS, UNC, blocked-hosts, an
     guard.setBlockedHosts(["bank.example.com", "*.corp.internal", "strict.example:443", "[::1]:8080"]);
 
     expect(guard.checkUrl("https://example.com/path").allowed).toBe(true);
-    // Loopback/private hosts fail closed by default unless explicitly user-allowlisted.
-    expect(guard.checkUrl("http://localhost:3000/")).toMatchObject({
+    // User-reachable local/VPN sites work seamlessly unless blocked by policy or GOAT self-origin.
+    expect(guard.checkUrl("http://localhost:3000/").allowed).toBe(true);
+    expect(guard.checkUrl("http://localhost:4000/").allowed).toBe(true);
+    expect(guard.checkUrl("http://localhost:3873/")).toMatchObject({
       allowed: false,
       code: "blocked_host",
       nothingSent: true,
     });
-    guard.setAllowlistedPrivateHosts(["localhost:3000"]);
-    expect(guard.checkUrl("http://localhost:3000/").allowed).toBe(true);
-    expect(guard.checkUrl("http://localhost:4000/")).toMatchObject({
+    expect(guard.checkUrl("https://app.trygoat.ai/")).toMatchObject({
       allowed: false,
       code: "blocked_host",
       nothingSent: true,

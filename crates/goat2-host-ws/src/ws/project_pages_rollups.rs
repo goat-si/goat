@@ -240,6 +240,7 @@ pub(super) async fn feed(
             local_management: options.local_management,
             pages: None,
             cursor: None,
+            event_log_id: host.store().event_log_id(),
             bots: HashSet::new(),
             policy: options.policy,
             held: push::HeldCards::default(),
@@ -432,6 +433,7 @@ impl Feed {
                 sub_id: self.sub_id.clone(),
                 cursor: cursor.clone(),
                 delta: false,
+                event_log_id: self.host.store().event_log_id(),
             },
         );
         self.client.cursor = Some(cursor);

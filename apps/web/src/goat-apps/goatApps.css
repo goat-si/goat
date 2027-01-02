@@ -45,6 +45,7 @@
 .goat-app-btn-secondary:focus-visible,
 .goat-app-btn-quiet:focus-visible,
 .goat-app-icon-btn:focus-visible,
+.goat-app-overflow-btn:focus-visible,
 .goat-app-switch:focus-visible,
 .goat-app-segment-btn:focus-visible,
 .goat-apps-tab-select:focus-visible,
@@ -137,9 +138,60 @@
   border-bottom: var(--hairline-width, 1px) solid var(--border-subtle);
   display: flex;
   flex-shrink: 0;
-  gap: 4px;
-  overflow-x: auto;
+  gap: 6px;
+  justify-content: space-between;
   padding: 6px 12px;
+}
+
+.goat-apps-tabbar-list {
+  align-items: center;
+  display: flex;
+  flex: 1 1 auto;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.goat-apps-tabbar-actions {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.goat-app-overflow-btn {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+  width: 28px;
+  -webkit-app-region: no-drag;
+}
+.goat-app-overflow-btn:hover,
+.goat-app-overflow-btn[data-popup-open] {
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+
+.goat-app-menu-footer {
+  align-items: center;
+  color: var(--fg-faint);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 5px;
+  line-height: 16px;
+  padding: 4px 8px 3px;
+  user-select: none;
 }
 
 .goat-apps-tab {
@@ -448,6 +500,9 @@
   justify-content: space-between;
   margin-top: 4px;
 }
+.goat-apps-catalog-card-foot .goat-apps-card-actions {
+  flex: none;
+}
 
 /* Monochrome controls (INV-01, PHIL-03, PHIL-05) */
 .goat-app-btn-primary, .goat-app-btn-secondary, .goat-app-btn-quiet, .goat-app-icon-btn {
@@ -521,6 +576,7 @@
 
 /* Embedded App Surface & Dock Host */
 .goat-app-dock-root {
+  border: 0;
   display: flex;
   flex: 1 1 0%;
   flex-direction: column;
@@ -563,54 +619,20 @@
 }
 
 .goat-app-surface {
+  border: 0;
   display: flex;
   flex: 1 1 0%;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
 }
-.goat-app-surface-bar {
-  align-items: center;
-  background: var(--surface-well);
-  border-bottom: var(--hairline-width, 1px) solid var(--border-subtle);
-  display: flex;
-  flex-shrink: 0;
-  gap: 8px;
-  justify-content: space-between;
-  min-height: 40px;
-  padding: 6px 12px;
-}
-.goat-app-surface-identity,
-.goat-app-surface-signals,
-.goat-app-surface-actions {
-  align-items: center;
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-}
-.goat-app-icon-slot {
-  color: var(--fg-muted);
-  display: inline-flex;
-}
-.goat-app-surface-name {
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.goat-app-chip-badge {
+.goat-app-inline-notice {
   background: var(--surface-code-well);
-  border-radius: var(--radius-mark);
-  color: var(--fg-primary);
+  border-bottom: var(--hairline-width, 1px) solid var(--border-subtle);
+  color: var(--fg-muted);
   font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  max-width: 220px;
-  overflow: hidden;
-  padding: 2px 8px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 18px;
+  padding: 8px 12px;
 }
 .goat-app-signal-tag {
   background: var(--surface-code-well);
@@ -635,6 +657,7 @@
 
 .goat-app-frame-host {
   background: var(--surface-code-well);
+  border: 0;
   display: flex;
   flex: 1 1 0%;
   min-height: 0;
@@ -857,6 +880,19 @@
   line-height: 18px;
   padding: 8px 10px;
 }
+.goat-app-surface > .goat-app-surface-banner {
+  align-items: center;
+  border-left: 0;
+  border-radius: 0;
+  border-right: 0;
+  border-top: 0;
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 8px 12px;
+}
 
 .goat-app-preview-box,
 .goat-app-notice-box,
@@ -1023,7 +1059,8 @@
   .goat-app-switch,
   .goat-app-switch-thumb,
   .goat-apps-side-row,
-  .goat-app-btn-keycap {
+  .goat-app-btn-keycap,
+  .goat-app-overflow-btn {
     transition: none;
   }
 }

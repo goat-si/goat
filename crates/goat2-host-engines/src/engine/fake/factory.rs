@@ -184,6 +184,13 @@ impl EngineFactory for FakeEngine {
         probe.unwrap_or_else(|| Err(EngineError::Unsupported("probe".into())))
     }
 
+    async fn checked_program(
+        &self,
+        _: &crate::engine::ProviderTarget,
+    ) -> Option<std::path::PathBuf> {
+        self.lock_shared().checked_program.clone()
+    }
+
     async fn probe_instance(
         &self,
         target: &crate::engine::ProviderTarget,

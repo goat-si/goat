@@ -194,6 +194,18 @@ impl Actor {
     pub(super) async fn on_timer(&mut self) {
         let now = Instant::now();
         self.send_due_mcp_progress(now);
+        if let Some(generation) = self.catalog_refresh.take_due(now) {
+            let conn = self.conn.clone();
+            let redact = self.redact.clone();
+            let internal = self.internal.clone();
+            let deadline = now + self.options.guard_list_timeout;
+            tokio::spawn(async move {
+                let models = crate::probe::refresh_model_catalog(&conn, &redact, deadline)
+                    .await
+                    .ok();
+                let _ = internal.send(Internal::CatalogRefreshed { generation, models });
+            });
+        }
         if matches!(&self.dispatch, Some(Dispatch { phase: DispatchPhase::CompactWaiting { deadline, .. }, .. }) if now >= *deadline)
         {
             self.finish_dispatch(TurnStartResult::Unknown {
@@ -430,5 +442,6 @@ pub(super) async fn end_child_now(child: &mut ChildProcess) -> crate::process::E
         .unwrap_or(crate::process::ExitSummary {
             status: None,
             signalled: true,
+            killed: true,
         })
 }

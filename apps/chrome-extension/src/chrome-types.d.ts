@@ -61,6 +61,7 @@ declare namespace chrome {
 
     interface Port {
       readonly name: string;
+      readonly sender?: MessageSender;
       postMessage(message: unknown): void;
       disconnect(): void;
       readonly onMessage: {
@@ -299,11 +300,16 @@ interface ChromeGlobalApi {
     readonly id: string;
     readonly lastError: { message?: string } | undefined;
     getManifest(): chrome.runtime.Manifest;
+    connect?(connectInfo?: { readonly name?: string }): chrome.runtime.Port;
     connectNative(application: string): chrome.runtime.Port;
     sendMessage(message: unknown): Promise<unknown>;
     openOptionsPage(): Promise<void>;
     getURL?(path: string): string;
     reload(): void;
+    readonly onConnect?: {
+      addListener(callback: (port: chrome.runtime.Port) => void): void;
+      removeListener(callback: (port: chrome.runtime.Port) => void): void;
+    };
     readonly onMessage: {
       addListener(
         callback: (

@@ -135,7 +135,8 @@ async fn cli_version(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Result<(PathBuf, Option<(u64, u64, u64)>), ()> {
-    let mut candidates = crate::probe::support::cli_candidates(program, env).peekable();
+    let candidates = crate::probe::support::cli_candidates(program, env);
+    let mut candidates = goat2_engine_api::macos_asks::for_a_check(candidates).peekable();
     let key = candidates
         .peek()
         .and_then(|candidate| binary_key(candidate, env, cwd));

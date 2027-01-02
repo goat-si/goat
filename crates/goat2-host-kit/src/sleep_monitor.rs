@@ -14,7 +14,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::{broadcast, watch};
 
@@ -157,7 +157,8 @@ pub struct SleepEventBus {
     tx: broadcast::Sender<SystemSleepEvent>,
     wake_epoch: AtomicU64,
     sleeping: AtomicBool,
-    sleep_started_at: Mutex<Option<Instant>>,
+    sleep_started_at: Mutex<Option<SystemTime>>,
+    total_slept_ms: AtomicU64,
 }
 
 impl Default for SleepEventBus {
@@ -174,6 +175,7 @@ impl SleepEventBus {
             wake_epoch: AtomicU64::new(0),
             sleeping: AtomicBool::new(false),
             sleep_started_at: Mutex::new(None),
+            total_slept_ms: AtomicU64::new(0),
         }
     }
 
@@ -189,12 +191,17 @@ impl SleepEventBus {
         self.sleeping.load(Ordering::SeqCst)
     }
 
+    /// Cumulative wall-clock milliseconds spent in system sleep observed by this bus.
+    pub fn total_slept_ms(&self) -> u64 {
+        self.total_slept_ms.load(Ordering::SeqCst)
+    }
+
     pub fn publish(&self, event: SystemSleepEvent) -> SystemSleepEvent {
         let enriched = match event {
             SystemSleepEvent::WillSleep => {
                 self.sleeping.store(true, Ordering::SeqCst);
                 if let Ok(mut guard) = self.sleep_started_at.lock() {
-                    *guard = Some(Instant::now());
+                    *guard = Some(SystemTime::now());
                 }
                 SystemSleepEvent::WillSleep
             }
@@ -205,10 +212,15 @@ impl SleepEventBus {
                     .lock()
                     .ok()
                     .and_then(|mut g| g.take())
-                    .map(|started| started.elapsed());
+                    .and_then(|started| SystemTime::now().duration_since(started).ok());
+                let effective = sleep_duration.or(measured);
+                if let Some(dur) = effective {
+                    let ms = u64::try_from(dur.as_millis()).unwrap_or(u64::MAX);
+                    self.total_slept_ms.fetch_add(ms, Ordering::SeqCst);
+                }
                 self.wake_epoch.fetch_add(1, Ordering::SeqCst);
                 SystemSleepEvent::DidWake {
-                    sleep_duration: sleep_duration.or(measured),
+                    sleep_duration: effective,
                 }
             }
         };

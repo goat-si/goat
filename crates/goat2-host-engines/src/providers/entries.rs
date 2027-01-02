@@ -1,6 +1,7 @@
 //! The published providers list: building each instance's entry from its probe, live catalog,
 //! workspace inventories and usage, and pushing it to subscribers.
 
+use super::account_start::AccountRefusal;
 use super::*;
 
 impl Providers {
@@ -17,6 +18,31 @@ impl Providers {
     /// state while the publish waits for `read`.
     pub fn with_current<R>(&self, read: impl FnOnce(Option<&[ServerProviderEntry]>) -> R) -> R {
         read(self.list.borrow().as_deref())
+    }
+
+    /// Refuses a start that no person asks for while macOS would ask one about the program. Looks at the program itself: a host that
+    /// has just started has no row yet, and a row can be a minute old.
+    pub async fn check_not_held(&self, instance_id: &str) -> Result<(), AccountRefusal> {
+        use goat2_engine_api::macos_asks::MACOS_ASKS;
+        // Without a factory or a home the start fails by itself, and says why.
+        let Ok((factory, target, _)) = self.factory_for_start(instance_id) else {
+            return Ok(());
+        };
+        // A volume that does not answer holds up this start alone, as it would without the look. Off the worker as a whole, because
+        // the search for the program reads files, too.
+        let now = tokio::runtime::Handle::current();
+        let look = tokio::task::spawn_blocking(move || {
+            now.block_on(refresh::held_program(&*factory, &target))
+        });
+        let Ok(Ok(Some(_))) = tokio::time::timeout(Duration::from_secs(5), look).await else {
+            return Ok(());
+        };
+        Err(AccountRefusal {
+            reason: "provider_unavailable",
+            message: format!("{instance_id} was not started. {MACOS_ASKS}"),
+            retry_at: None,
+            retryable: false,
+        })
     }
 
     /// How often the list was copied since the last call.

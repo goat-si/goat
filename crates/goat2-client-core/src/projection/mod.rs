@@ -59,3 +59,44 @@ pub use row::{
     RowBatchRejection, RowBody, RowOp, RowOpInput, RowPosition, StatusTone, TextLane,
     TextLaneDelta, TextLaneName, TextLaneUpdate, WorkStatus, is_http_url,
 };
+
+/// Indices into `items` forming a longest strictly increasing subsequence of `key(item)`.
+pub(super) fn longest_increasing_indices<T>(
+    items: &[T],
+    mut key: impl FnMut(&T) -> usize,
+) -> Vec<usize> {
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut tails_val: Vec<usize> = Vec::with_capacity(n);
+    let mut tails_idx: Vec<usize> = Vec::with_capacity(n);
+    let mut prev = vec![usize::MAX; n];
+
+    for (i, item) in items.iter().enumerate() {
+        let v = key(item);
+        let at = tails_val.partition_point(|&t| t < v);
+        if at > 0 {
+            prev[i] = tails_idx[at - 1];
+        }
+        if at == tails_val.len() {
+            tails_val.push(v);
+            tails_idx.push(i);
+        } else {
+            tails_val[at] = v;
+            tails_idx[at] = i;
+        }
+    }
+
+    let mut out = Vec::with_capacity(tails_idx.len());
+    let Some(&last_tail) = tails_idx.last() else {
+        return out;
+    };
+    let mut cursor = last_tail;
+    while cursor != usize::MAX {
+        out.push(cursor);
+        cursor = prev[cursor];
+    }
+    out.reverse();
+    out
+}

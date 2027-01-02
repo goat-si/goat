@@ -23,10 +23,14 @@ pub(super) struct ReadInterjects(VecDeque<String>);
 impl ReadInterjects {
     pub(super) fn note(&mut self, inputs: &[InputId]) {
         for input in inputs {
+            let id = interject_id(input);
+            if self.has(&id) {
+                continue;
+            }
             if self.0.len() >= MAX_READ {
                 self.0.pop_front();
             }
-            self.0.push_back(interject_id(input));
+            self.0.push_back(id);
         }
     }
 
@@ -43,11 +47,163 @@ impl Shared {
             .has(id)
     }
 
+    pub(super) async fn steer_with_interject(
+        self: &Arc<Self>,
+        turn_id: &str,
+        inputs: &[EngineInput],
+    ) -> SteerResult {
+        let blocks = match self.prompt_blocks(inputs, None) {
+            Ok((blocks, _)) => blocks,
+            Err(reason) => return SteerResult::Declined { reason },
+        };
+        let block_values: Vec<Value> = match blocks.iter().map(serde_json::to_value).collect() {
+            Ok(values) => values,
+            Err(err) => {
+                return SteerResult::Declined {
+                    reason: format!("invalid interject content: {err}"),
+                };
+            }
+        };
+        if self.conn().is_err() {
+            return SteerResult::Declined {
+                reason: "the agent connection is closed".into(),
+            };
+        }
+        let steer_ids: Vec<InputId> = inputs.iter().map(|i| i.input_id.clone()).collect();
+        let prompt_seq = {
+            let state = self.state();
+            if !state.pending.is_empty() {
+                return SteerResult::Declined {
+                    reason: "the running turn is waiting for a permission or question answer"
+                        .into(),
+                };
+            }
+            match state.turn.as_ref() {
+                Some(turn) if turn.turn_id == turn_id && turn.prompt_settled.is_some() => {
+                    return SteerResult::Declined {
+                        reason: format!("turn {turn_id} is finishing"),
+                    };
+                }
+                Some(turn) if turn.turn_id == turn_id && turn.interrupted => {
+                    return SteerResult::Declined {
+                        reason: format!("turn {turn_id} is stopping"),
+                    };
+                }
+                Some(turn) if turn.turn_id == turn_id && turn.resend.is_writing() => {
+                    return SteerResult::Declined {
+                        reason: format!("the prompt of turn {turn_id} is being sent again"),
+                    };
+                }
+                Some(turn) if turn.turn_id == turn_id => turn.prompt_seq,
+                Some(_) => {
+                    return SteerResult::RefusedUnowned {
+                        reason: format!("turn {turn_id} is not the running turn"),
+                    };
+                }
+                None => {
+                    return SteerResult::Declined {
+                        reason: format!("turn {turn_id} ended before it could be steered"),
+                    };
+                }
+            }
+        };
+        let session_id = self.session_id();
+        let prompt_id = prompt_id_of(turn_id, prompt_seq);
+        let Some((method, params)) =
+            self.flavor
+                .interject_request(&session_id, &prompt_id, &block_values)
+        else {
+            return SteerResult::Declined {
+                reason: "this agent takes a new message only between turns".into(),
+            };
+        };
+        match self.request(method, params, self.timeouts.request).await {
+            Ok(response) => {
+                if let Some(reason) = self.flavor.interject_rejected(&response) {
+                    return SteerResult::Declined {
+                        reason: self.scrub_error_text(&reason),
+                    };
+                }
+                // Hold `state` across the active-turn check and `SteerUpdated::Completed` emit so
+                // `finalize_with_options` cannot interleave `TurnFinished` ahead of `Completed`
+                // (`emit` only locks `read_interjects` and sends on an unbounded channel).
+                let emitted = {
+                    let state = self.state();
+                    if state
+                        .turn
+                        .as_ref()
+                        .is_some_and(|turn| turn.turn_id == turn_id)
+                    {
+                        if !steer_ids.is_empty() {
+                            emit(
+                                self,
+                                EngineEvent::SteerUpdated {
+                                    turn_id: turn_id.to_owned(),
+                                    input_ids: steer_ids,
+                                    status: SteerStatus::Completed,
+                                },
+                            );
+                        }
+                        true
+                    } else {
+                        self.read_interjects
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .note(&steer_ids);
+                        false
+                    }
+                };
+                if !emitted {
+                    return SteerResult::Unknown {
+                        reason: format!(
+                            "turn {turn_id} finished while mid-turn interject was in flight"
+                        ),
+                    };
+                }
+                self.note_agent_work();
+                self.rearm_deferred_finalize();
+                self.rearm_idle_settlement();
+                self.rearm_transcript_settlement();
+                SteerResult::Accepted
+            }
+            Err(error) => {
+                use agent_client_protocol::ErrorCode;
+                if error.code == ErrorCode::METHOD_NOT_FOUND {
+                    self.flavor.interject_unsupported(&session_id);
+                }
+                let reason = self.scrub_error_text(&crate::sign_in::error_text(
+                    &error.message,
+                    error.data.as_ref(),
+                ));
+                if matches!(
+                    error.code,
+                    ErrorCode::METHOD_NOT_FOUND
+                        | ErrorCode::INVALID_REQUEST
+                        | ErrorCode::INVALID_PARAMS
+                ) {
+                    SteerResult::Declined { reason }
+                } else {
+                    // Timeout / transport / internal errors have ambiguous delivery: fail as
+                    // `Unknown` so the host does not automatically replay a possibly delivered
+                    // interjection.
+                    SteerResult::Unknown { reason }
+                }
+            }
+        }
+    }
+
     pub(super) async fn withdraw_interject(
         &self,
         id: &str,
     ) -> Result<InterjectWithdrawal, EngineError> {
         let init = self.init.get().cloned().unwrap_or_default();
+        if self.flavor.steers_with_interject(&self.session_id(), &init) {
+            return Ok(if self.has_read(id) {
+                InterjectWithdrawal::AlreadyConsumed
+            } else {
+                InterjectWithdrawal::Unsupported
+            });
+        }
         if !self.flavor.steers_with_prompt(&init) {
             return Ok(InterjectWithdrawal::Unsupported);
         }

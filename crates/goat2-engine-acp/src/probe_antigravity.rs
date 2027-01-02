@@ -596,6 +596,22 @@ pub(crate) fn runtime_and_command(
     Ok((runtime, command))
 }
 
+/// The runtime of [runtime_and_command], without the command. Building that asks every agy for its version.
+pub(crate) fn first_program(config: &ProbeConfig) -> Option<PathBuf> {
+    let launch = config.launch.as_ref();
+    let mut env = super::support::instance_environment([]);
+    for (name, value) in launch.iter().flat_map(|launch| &launch.env) {
+        super::support::set_env(&mut env, name.clone(), value.clone());
+    }
+    let found = resolve_antigravity_runtime(
+        launch.and_then(|launch| launch.binary.as_deref()),
+        Path::new(crate::agents::antigravity::RUNTIME_PROGRAM),
+        &env,
+        config.antigravity_managed.as_deref(),
+    );
+    found.ok().map(|runtime| runtime.executable)
+}
+
 /// Preflight only competing agy CLIs. Never start the standalone ACP
 /// bundle to ask for a version, or turn a configured path into a PATH search.
 pub(crate) async fn select_cli(
@@ -603,6 +619,7 @@ pub(crate) async fn select_cli(
     command: &crate::flavor::LaunchCommand,
     config: &mut ProbeConfig,
     timeout: std::time::Duration,
+    is_check: bool,
 ) -> Result<(), String> {
     if runtime.managed
         || command.program.file_name() != Some(command.program.as_os_str())
@@ -624,9 +641,14 @@ pub(crate) async fn select_cli(
         .next()
         .is_some()
     {
+        let copies = super::support::cli_candidates(program, &env);
+        let copies: Vec<PathBuf> = if is_check {
+            goat2_engine_api::macos_asks::for_a_check(copies).collect()
+        } else {
+            copies.collect()
+        };
         let selected =
-            super::support::select_for_action(program, &env, &config.sensitive_env, timeout)
-                .await?;
+            super::support::select_for_action(copies, &env, &config.sensitive_env, timeout).await?;
         if selected.is_absolute() {
             runtime.executable = selected;
         }
@@ -645,7 +667,8 @@ pub(super) async fn prepare_probe(
 ) -> Option<ProviderProbeResult> {
     if config.enabled
         && let Ok((mut runtime, command)) = runtime_and_command(factory, config)
-        && let Err(message) = select_cli(&mut runtime, &command, config, LOGIN_STATUS_TIMEOUT).await
+        && let Err(message) =
+            select_cli(&mut runtime, &command, config, LOGIN_STATUS_TIMEOUT, true).await
     {
         return Some(check_provider(
             factory,

@@ -148,11 +148,23 @@ pub fn reasoning_effort(selection: &ModelSelection) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// v1 `getCodexServiceTierOptionValue` (apps/server/src/codexModelOptions.ts:7-13).
+/// v1 `getCodexServiceTierOptionValue` (apps/server/src/codexModelOptions.ts:7-13),
+/// with explicit `"default"` wire pinning for guarded models so server defaults never escalate.
 pub fn service_tier(selection: &ModelSelection) -> Option<String> {
-    string_option(selection, "serviceTier")
+    let raw = string_option(selection, "serviceTier")
         .map(str::to_string)
-        .or_else(|| (bool_option(selection, "fastMode") == Some(true)).then(|| "fast".to_string()))
+        .or_else(|| (bool_option(selection, "fastMode") == Some(true)).then(|| "fast".to_string()));
+    goat2_engine_api::service_tier_policy::pinned_codex_service_tier(
+        &selection.model,
+        raw.as_deref(),
+    )
+}
+
+/// Fail-closed validation rejecting disallowed service tiers for guarded models.
+pub fn validate_model_selection(
+    selection: &ModelSelection,
+) -> Result<(), goat2_engine_api::service_tier_policy::ServiceTierPolicyError> {
+    goat2_engine_api::service_tier_policy::validate_model_selection(selection)
 }
 
 /// v1 CodexTurnStartParams.ts:201-207: Codex keeps no per-thread choice, so every turn sends

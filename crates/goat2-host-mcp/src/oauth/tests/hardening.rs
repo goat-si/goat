@@ -862,3 +862,27 @@ async fn a_long_request_id_comes_back_whole() {
     assert_eq!(v["id"], request["id"]);
     assert!(body.len() <= 512 + 300, "{} bytes", body.len());
 }
+
+#[tokio::test]
+async fn upstream_prepare_rejects_forbidden_headers_pre_dial_with_zero_outbound_traffic() {
+    let e = env().await;
+    signed_in(&e).await;
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    let upstream = format!("{}/mcp", e.fake.base.lock().unwrap());
+    for f in "Host content-length Transfer-Encoding Connection Keep-Alive TE Trailer Upgrade Proxy-Authorization proxy-connection Mcp-Session-Id MCP-PROTOCOL-VERSION".split(' ') {
+        e.fake.upstream_auth_seen.lock().unwrap().clear();
+        let hdrs = BTreeMap::from([(f.to_owned(), "x".to_owned())]);
+        let tok = e.broker.mint_gateway_token("thr-1", "fake", &upstream, &hdrs);
+        let resp = reqwest::Client::new()
+            .post(&g.url)
+            .header("authorization", format!("Bearer {tok}"))
+            .header("content-type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{f}");
+        assert!(resp.text().await.unwrap().contains("mcp_gateway_forbidden_header"));
+        assert!(e.fake.upstream_auth_seen.lock().unwrap().is_empty(), "{f}");
+    }
+}

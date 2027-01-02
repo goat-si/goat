@@ -1,5 +1,6 @@
 {
-  "botChatTools.closedChats": "Discussions fermées",
+  "botChatTools.allChats": "Toutes les discussions",
+  "botChatTools.clearSearch": "Effacer la recherche",
   "botChatTools.color.blue": "Bleu",
   "botChatTools.color.green": "Vert",
   "botChatTools.color.orange": "Orange",
@@ -9,6 +10,7 @@
   "botChatTools.color.teal": "Bleu canard",
   "botChatTools.color.yellow": "Jaune",
   "botChatTools.colored": "{title}, {color}",
+  "botChatTools.currentChat": "Actuelle",
   "botChatTools.export.app": "App : {name}",
   "botChatTools.export.artifact": "Artefact : {name}",
   "botChatTools.export.attachment": "Pièce jointe : {name}",
@@ -36,10 +38,14 @@
   "botChatTools.export.untitled": "Sans titre",
   "botChatTools.export.you": "Vous",
   "botChatTools.exportChat": "Exporter la discussion…",
-  "botChatTools.noClosedMatch": "Aucune discussion fermée ne correspond.",
+  "botChatTools.noChatMatch": "Aucune discussion ne correspond.",
   "botChatTools.noColor": "Aucune couleur",
   "botChatTools.openLimit": "{count} discussions sont ouvertes. Fermez-en une pour en ouvrir une autre.",
-  "botChatTools.searchClosed": "Rechercher dans les discussions fermées",
+  "botChatTools.searchChats": "Rechercher dans les discussions",
+  "botChatTools.sectionClosed": "Discussions fermées",
+  "botChatTools.sectionOpen": "Discussions ouvertes",
+  "botChatTools.statusClosed": "Fermée",
+  "botChatTools.statusOpen": "Ouverte",
   "botChatTools.tabColor": "Couleur de l'onglet",
   "botChatTools.tabMenu": "Onglet de discussion"
 }

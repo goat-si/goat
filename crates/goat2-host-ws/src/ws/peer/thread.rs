@@ -167,7 +167,7 @@ pub(super) async fn thread_peer_connection(
                         send(sub_tx, serde_json::json!({"type": "thread_child_machines", "subId": sub_id, "threadId": thread_id, "machines": machines}));
                     }
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
-                        Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches, include_inherited, fold_settled_turns, allow_replay_gap }) => {
+                        Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches, include_inherited, fold_settled_turns, allow_replay_gap, event_log_id }) => {
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
                                 error(&tx, Some(sub_id), None, "bad_frame", "too many thread subscriptions on this stream");
                                 continue;
@@ -182,7 +182,7 @@ pub(super) async fn thread_peer_connection(
                             let budget = crate::ws::TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_replay_flags(fold_settled_turns, allow_replay_gap);
                             let coalesce = crate::ws::Coalesce { every: app.options.coalesce, bytes: app.options.coalesce_bytes };
                             let handle = tokio::spawn(async move {
-                                crate::ws::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce, reader).await
+                                crate::ws::thread(host, sub_tx, id, thread_id, after, event_log_id, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce, reader).await
                             });
                             subs.insert(sub_id, crate::ws::Sub::new(handle, Some(resync_tx), live));
                         }
@@ -444,7 +444,7 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
                         {
                             error(&tx, Some(sub_id), None, "bad_frame", "too many card subscriptions on this stream");
                         }
-                        Ok(ClientFrame::SubscribeCards { sub_id, after, options, .. }) => {
+                        Ok(ClientFrame::SubscribeCards { sub_id, after, options, event_log_id, .. }) => {
                             // its own drop flag: the cards feed must not clear the one that tells rows were dropped
                             let rows = options
                                 .filter(|o| o.group_rollups)
@@ -456,7 +456,7 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
                             let live = sub_tx.live.clone();
                             // includeRemote is forced off: a peer gets this host's own cards only
                             let handle = tokio::spawn(async move {
-                                let cards = cards(host, sub_tx, id, after, None, None);
+                                let cards = cards(host, sub_tx, id, after, event_log_id, None, None);
                                 match rows {
                                     Some(rows) => { tokio::join!(cards, rows); }
                                     None => cards.await,

@@ -472,13 +472,9 @@ pub fn canonical_remote_sub_id(topic: RemoteSubscriptionTopic, node_id: &str) ->
         return candidate;
     }
     let hash = fnv1a_64(node_id.as_bytes());
-    let mut end = 256usize
-        .saturating_sub(prefix.len() + 17)
-        .min(node_id.len());
-    while end > 0 && !node_id.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{prefix}{}-{hash:016x}", &node_id[..end])
+    let limit = 256usize.saturating_sub(prefix.len() + 17);
+    let prefix_id = crate::text_util::truncate_utf8_str(node_id, limit);
+    format!("{prefix}{prefix_id}-{hash:016x}")
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {

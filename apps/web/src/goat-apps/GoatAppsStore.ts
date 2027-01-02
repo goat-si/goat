@@ -1,13 +1,46 @@
 import { useSyncExternalStore } from "react";
+import { composerDraftKeyForThread, NEW_THREAD_DRAFT_KEY } from "../composer/composerDraftStore.ts";
+import { GOAT2_NEW_THREAD_DRAFT_ID } from "../newThreadDraft.ts";
+import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import {
   callAppsRpc, getGoatApp, installLocalApp, installGitHubApp, listGoatApps, publishPrepareApp, remixLocalApp,
   resolveAppsHttpTransport, setAppPermissions, uninstallGoatApp, updateAppSha, type AppsApiResult, type AppsHttpTransport,
 } from "./appsApi.ts";
+import { getAppComposerChips, subscribeAppComposerChips } from "./composerAppChips.ts";
 import type { BridgeChange, GoatAppPermissions, SidebarItem, InstalledGoatApp, LocalRemixResult, PublishPrepareResult } from "./types.ts";
 import { sidebarDeclaration, sidebarItems } from "./sidebarItems.ts";
 import { isLevel2Runtime } from "./types.ts";
 import "../i18n/groups/railMore.ts";
 import { webT } from "../i18n/index.ts";
+
+export function goatAppHasUpdate(app: InstalledGoatApp): boolean {
+  const latest = app.source.latestSha?.trim();
+  if (!latest) return false;
+  return latest.toLowerCase() !== app.source.commitSha?.trim().toLowerCase();
+}
+
+export function goatAppHasDeviation(app: InstalledGoatApp): boolean {
+  return Boolean(
+    app.remix?.active ||
+    goatAppHasUpdate(app) ||
+    app.permissions.network ||
+    (app.notGranted && app.notGranted.length > 0) ||
+    (app.manifest.level === 2 && app.sidecarConsentAccepted === false),
+  );
+}
+
+function parseSelectionPageSource(pageId: string): { readonly appId: string; readonly draftKey: string | null } | null {
+  if (!pageId.startsWith("goat-app:")) return null;
+  const rest = pageId.slice("goat-app:".length);
+  const sep = rest.lastIndexOf(":");
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  const place = rest.slice(0, sep);
+  const appId = rest.slice(sep + 1);
+  if (place === "apps-page") return { appId, draftKey: null };
+  const thread = parseScopedThreadKey(place)?.threadId ?? null;
+  const draftKey = composerDraftKeyForThread(thread === GOAT2_NEW_THREAD_DRAFT_ID ? null : thread);
+  return { appId, draftKey };
+}
 
 type InstalledResult = AppsApiResult<InstalledGoatApp>;
 const stale = { ok: false, code: "aborted", message: "Request aborted." } as const;
@@ -35,6 +68,7 @@ export interface GoatAppsStoreSnapshot {
   readonly openTabIds: readonly string[];
   readonly activeTabId: string | null;
   readonly lastSelectionChipByPage: Readonly<Record<string, { readonly label: string; readonly summary?: string }>>;
+  readonly permissionsOpenByPage: Readonly<Record<string, boolean>>;
   /** By app, the revision of the last change for which the person agreed that an open page loads again. */
   readonly agreed: ReadonlyMap<string, number>;
 }
@@ -48,8 +82,12 @@ const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
   openTabIds: Object.freeze([]),
   activeTabId: null,
   lastSelectionChipByPage: Object.freeze({}),
+  permissionsOpenByPage: Object.freeze({}),
   agreed: new Map(),
 });
+
+/** The list is one read of a small database. A host that needs longer is taken for one that does not answer. */
+const LIST_PATIENCE_MS = 10_000;
 
 class GoatAppsStore {
   private owner = 0;
@@ -63,10 +101,17 @@ class GoatAppsStore {
   /** The revision of the list on screen, and that of each removal from this window. */
   private listed = 0;
   private readonly removed = new Map<string, number>();
+  private readonly selectionChipSources = new Map<string, { readonly appId: string; readonly draftKey: string | null }>();
   get generation() { return this.owner; }
   private snapshot: GoatAppsStoreSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   private loadingPromise: Promise<void> | null = null;
+  /** Whether the list was asked for again while it was on its way, because the connection came back for example. */
+  private isAskedAgain = false;
+
+  constructor() {
+    subscribeAppComposerChips(() => this.reconcileSelectionChips());
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -101,11 +146,18 @@ class GoatAppsStore {
   }
 
   async refresh(transport?: AppsHttpTransport | null): Promise<void> {
-    if (this.loadingPromise) return this.loadingPromise;
+    if (this.loadingPromise) {
+      this.isAskedAgain = true;
+      return this.loadingPromise;
+    }
     const generation = this.owner;
     this.changed.clear();
+    this.isAskedAgain = false;
     this.set({ loading: true, error: null });
-    this.loadingPromise = listGoatApps(transport)
+    const patience = new AbortController();
+    const timer = setTimeout(() => { patience.abort(); }, LIST_PATIENCE_MS);
+    let isToRepeat = false;
+    this.loadingPromise = listGoatApps(transport, patience.signal)
       .then((res) => {
         if (generation !== this.owner) return;
         if (res.ok) {
@@ -119,14 +171,20 @@ class GoatAppsStore {
           }
           this.listed = revision ?? 0;
           this.set({ loaded: true, loading: false, error: null, hostKnowsThreads: threads, installed: [...merged.values()] });
-        } else {
-          this.set({ loaded: true, loading: false, error: res.message });
+          return;
         }
+        // Without a first list there is nothing to show, and nothing else asks for it.
+        const isLate = patience.signal.aborted;
+        isToRepeat = this.isAskedAgain || (isLate && !this.snapshot.loaded);
+        if (!isToRepeat) this.set({ loaded: true, loading: false, error: isLate ? "The GOAT host did not answer in time." : res.message });
       })
       .finally(() => {
+        clearTimeout(timer);
         if (generation !== this.owner) return;
         this.loadingPromise = null;
         this.changed.clear();
+        // What waits for the list goes on waiting.
+        if (isToRepeat) return this.refresh(transport);
         for (const frame of this.pending.splice(0)) this.hostEvent(frame);
       });
     return this.loadingPromise;
@@ -272,6 +330,7 @@ class GoatAppsStore {
   async updateSha(
     appId: string,
     commitSha: string,
+    agreed = false,
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
     const generation = this.owner;
@@ -281,7 +340,7 @@ class GoatAppsStore {
       this.set({ error: res.message });
       return res;
     }
-    this.show(res.value);
+    this.show(res.value, agreed);
     return res;
   }
 
@@ -295,7 +354,17 @@ class GoatAppsStore {
       this.removed.set(appId, res.value.revision ?? 0);
       if (this.loadingPromise) this.changed.set(appId, { revision: res.value.revision });
       this.closeTab(appId);
-      this.set({ error: null, installed: this.snapshot.installed.filter(a => a.manifest.id !== appId) });
+      const nextChips = this.prunePageRecord(this.snapshot.lastSelectionChipByPage, (pageId) => pageId.endsWith(`:${appId}`));
+      const nextPerms = this.prunePageRecord(this.snapshot.permissionsOpenByPage, (pageId) => pageId.endsWith(`:${appId}`));
+      for (const pageId of [...this.selectionChipSources.keys()]) {
+        if (pageId.endsWith(`:${appId}`)) this.selectionChipSources.delete(pageId);
+      }
+      this.set({
+        error: null,
+        installed: this.snapshot.installed.filter(a => a.manifest.id !== appId),
+        ...(nextChips !== this.snapshot.lastSelectionChipByPage ? { lastSelectionChipByPage: nextChips } : {}),
+        ...(nextPerms !== this.snapshot.permissionsOpenByPage ? { permissionsOpenByPage: nextPerms } : {}),
+      });
     }
     return res;
   }
@@ -344,14 +413,52 @@ class GoatAppsStore {
     const openTabIds = this.snapshot.openTabIds.filter((id) => id !== appId);
     const activeTabId =
       this.snapshot.activeTabId === appId ? (openTabIds[openTabIds.length - 1] ?? null) : this.snapshot.activeTabId;
-    this.set({ openTabIds: Object.freeze(openTabIds), activeTabId });
+    const fullTabPageId = `goat-app:apps-page:${appId}`;
+    this.selectionChipSources.delete(fullTabPageId);
+    const nextChips = this.prunePageRecord(this.snapshot.lastSelectionChipByPage, (pageId) => pageId === fullTabPageId);
+    this.set({
+      openTabIds: Object.freeze(openTabIds),
+      activeTabId,
+      ...(nextChips !== this.snapshot.lastSelectionChipByPage ? { lastSelectionChipByPage: nextChips } : {}),
+    });
   }
 
   showHub(): void {
     this.set({ activeTabId: null });
   }
 
+  togglePermissionsOpen(pageId: string): void {
+    this.setPermissionsOpen(pageId, !this.snapshot.permissionsOpenByPage[pageId]);
+  }
+
+  setPermissionsOpen(pageId: string, open: boolean): void {
+    const current = this.snapshot.permissionsOpenByPage[pageId] === true;
+    if (current === open) return;
+    if (open) {
+      this.set({
+        permissionsOpenByPage: Object.freeze({ ...this.snapshot.permissionsOpenByPage, [pageId]: true }),
+      });
+    } else {
+      const next = this.prunePageRecord(this.snapshot.permissionsOpenByPage, (key) => key === pageId);
+      this.set({ permissionsOpenByPage: next });
+    }
+  }
+
   noteSelectionChip(pageId: string, label: string, summary?: string): void {
+    const parsed = parseSelectionPageSource(pageId);
+    if (parsed) {
+      const hasMatch = (draftKey: string) =>
+        getAppComposerChips(draftKey).some((chip) => chip.appId === parsed.appId && chip.label === label);
+      if (parsed.draftKey !== null && hasMatch(parsed.draftKey)) {
+        this.selectionChipSources.set(pageId, parsed);
+      } else if (hasMatch(NEW_THREAD_DRAFT_KEY)) {
+        this.selectionChipSources.set(pageId, { appId: parsed.appId, draftKey: NEW_THREAD_DRAFT_KEY });
+      } else if (parsed.draftKey === null) {
+        this.selectionChipSources.set(pageId, parsed);
+      } else {
+        this.selectionChipSources.delete(pageId);
+      }
+    }
     this.set({
       lastSelectionChipByPage: Object.freeze({
         ...this.snapshot.lastSelectionChipByPage,
@@ -360,12 +467,59 @@ class GoatAppsStore {
     });
   }
 
+  clearSelectionChip(pageId: string): void {
+    this.selectionChipSources.delete(pageId);
+    if (!(pageId in this.snapshot.lastSelectionChipByPage)) return;
+    const next = this.prunePageRecord(this.snapshot.lastSelectionChipByPage, (key) => key === pageId);
+    this.set({ lastSelectionChipByPage: next });
+  }
+
+  private prunePageRecord<T>(
+    record: Readonly<Record<string, T>>,
+    shouldDrop: (pageId: string) => boolean,
+  ): Readonly<Record<string, T>> {
+    let changed = false;
+    const next: Record<string, T> = {};
+    for (const [key, value] of Object.entries(record)) {
+      if (shouldDrop(key)) changed = true;
+      else next[key] = value;
+    }
+    return changed ? Object.freeze(next) : record;
+  }
+
+  private reconcileSelectionChips(): void {
+    if (this.selectionChipSources.size === 0) return;
+    const toDrop = new Set<string>();
+    for (const [pageId, source] of this.selectionChipSources) {
+      const entry = this.snapshot.lastSelectionChipByPage[pageId];
+      if (!entry) {
+        this.selectionChipSources.delete(pageId);
+        continue;
+      }
+      if (source.draftKey !== null) {
+        const stillAttached = getAppComposerChips(source.draftKey).some(
+          (chip) => chip.appId === source.appId && chip.label === entry.label,
+        );
+        if (!stillAttached) toDrop.add(pageId);
+      } else {
+        toDrop.add(pageId);
+      }
+    }
+    if (toDrop.size === 0) return;
+    for (const pageId of toDrop) this.selectionChipSources.delete(pageId);
+    const next = this.prunePageRecord(this.snapshot.lastSelectionChipByPage, (key) => toDrop.has(key));
+    if (next !== this.snapshot.lastSelectionChipByPage) {
+      this.set({ lastSelectionChipByPage: next });
+    }
+  }
+
   reset(): void {
     this.owner++;
     this.pending.length = 0;
     this.changed.clear();
     this.listed = 0;
     this.removed.clear();
+    this.selectionChipSources.clear();
     this.snapshot = INITIAL_SNAPSHOT;
     this.loadingPromise = null;
     for (const listener of this.listeners) listener();
@@ -382,12 +536,10 @@ export function useGoatAppsState(): GoatAppsStoreSnapshot {
   );
 }
 
-export function useGoatAppSelectionChip(
-  pageId: string,
-): { readonly label: string; readonly summary?: string } | null {
+export function useGoatAppPermissionsOpen(pageId: string): boolean {
   return useSyncExternalStore(
     goatAppsStore.subscribe,
-    () => goatAppsStore.getSnapshot().lastSelectionChipByPage[pageId] ?? null,
-    () => null,
+    () => goatAppsStore.getSnapshot().permissionsOpenByPage[pageId] === true,
+    () => false,
   );
 }

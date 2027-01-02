@@ -945,8 +945,10 @@ fn parse_session_turn_with_meta(
 }
 
 mod child_discovery;
+pub mod eof_steps;
 mod swarm;
 pub use child_discovery::{list_subagent_sessions, resolve_subagent_children};
+pub use eof_steps::{TranscriptStepDiagnosis, inspect_session_eof_steps, parse_eof_step_diagnosis};
 pub(super) use swarm::{SwarmState, swarm_state};
 
 #[cfg(test)]

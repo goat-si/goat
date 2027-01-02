@@ -8,6 +8,7 @@ mod configure;
 mod manage;
 mod page;
 mod pictures;
+mod release;
 pub mod remote;
 mod requests;
 pub mod secrets;
@@ -236,6 +237,9 @@ impl AppsHub {
             }
             "preview_github" => self.preview_github(read(body)?).await,
             "install_github" => self.install_github(read(body)?).await,
+            "preview_release" => self.preview_release(read(body)?).await,
+            "install_release" => self.install_release(read(body)?, agreed).await,
+            "update_release" => self.update_release(read(body)?, agreed).await,
             "preview_local" => self.preview_local(read(body)?).await,
             "install_local" => self.install_local(read(body)?, agreed).await,
             "update_sha" => self.update(read(body)?, agreed).await,

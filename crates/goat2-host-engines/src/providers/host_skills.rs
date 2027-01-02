@@ -48,8 +48,16 @@ pub(super) async fn check_folder(
     Result<Result<WorkspaceProbeResult, EngineError>, tokio::time::error::Elapsed>,
     Option<HostLists>,
 ) {
-    let mut found =
-        tokio::time::timeout(PROBE_DEADLINE, factory.probe_workspace(target, cwd)).await;
+    let look = async {
+        if super::refresh::held_program(factory, target)
+            .await
+            .is_some()
+        {
+            return Err(EngineError::Unsupported("probe_workspace".into()));
+        }
+        factory.probe_workspace(target, cwd).await
+    };
+    let mut found = tokio::time::timeout(PROBE_DEADLINE, look).await;
     let listing = HostLists::read(host, instance, Some(cwd));
     let lists = tokio::time::timeout(PROBE_DEADLINE, listing).await;
     if lists.is_err() {

@@ -1,7 +1,10 @@
 //! Parse common POSIX shell syntax, including substitutions and here-documents, with bounded work
 //! per byte. Unsupported syntax or disagreement between Bash, dash and zsh yields [Unreadable].
 
+mod powershell;
 mod words;
+
+pub(super) use powershell::parse_powershell_leading_invocation;
 
 /// Longest script that is read.
 pub const MAX_SCRIPT_BYTES: usize = 64 * 1024;

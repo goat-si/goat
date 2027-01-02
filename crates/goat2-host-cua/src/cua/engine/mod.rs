@@ -131,6 +131,7 @@ mod live_providers;
 mod live_targets;
 mod menu_select_wait;
 mod observe;
+mod readiness;
 mod readiness_wedge;
 mod reliability;
 mod reliability_rpc;
@@ -154,8 +155,8 @@ type WindowTextFake =
     Arc<dyn Fn(Value) -> Result<Value, crate::cua::helper::ServiceCallError> + Send + Sync>;
 
 use self::activity_stop::{
-    ActivityHandle, EngineStopHandle, MonitoredHumanEvent, hide_active_overlay_with_reason,
-    pause_all_cursors_with, record_monitored_human_input,
+    ActivityHandle, ActivityState, EngineStopHandle, EngineStopState, MonitoredHumanEvent,
+    hide_active_overlay_with_reason, pause_all_cursors_with, record_monitored_human_input,
 };
 use self::driver_adapters::{LaunchVia, ObserveVia, UnlockedWaitVia};
 pub use self::errors_redaction::{app_error, secure_input_active};
@@ -736,13 +737,10 @@ pub struct CuaAppEngine {
     /// Events are judged until this wall ms: the lease idle window after the last admitted
     /// input, so a person using the Mac with no agent at work never pauses anything.
     active_until: Arc<std::sync::atomic::AtomicI64>,
-    /// Per-thread monotonic expiry of active bound computer-use sessions (cleared on run end,
-    /// `EndForeground`, stop, lock, or idle expiry).
-    session_expiries: Arc<std::sync::Mutex<HashMap<ThreadId, tokio::time::Instant>>>,
-    /// Per-thread monotonic + wall-ms expiry of admitted input leases.
-    lease_expiries: Arc<std::sync::Mutex<HashMap<ThreadId, (tokio::time::Instant, i64)>>>,
-    /// Publish inactive at the last session or lease expiry using one timer.
-    activity_expiry_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Shared activity state handle reused by guards, callbacks and live providers.
+    activity: ActivityHandle,
+    /// Shared emergency-stop and human-input handle reused by callbacks and reclaim tasks.
+    stop: EngineStopHandle,
     /// The window held in front, for the desktop shell.
     foreground_mark: foreground_mark::ForegroundSlot,
     /// Number of currently active computer-use driver calls (guard for the fd 3 Esc listener).
@@ -772,8 +770,6 @@ pub struct CuaAppEngine {
     stage: stage_placement::StageState,
     /// Ids of finished runs for the worker that takes their last picture.
     ended_runs: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
-    /// Live broadcast of `CuaActivityState` for lifecycle status & NDJSON event stream.
-    activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).
     overlay_hide_ack_timeout: std::sync::RwLock<Duration>,
     /// Bound wedged macOS AX calls independently of the cell deadline.
@@ -887,7 +883,8 @@ impl Drop for CuaAppEngine {
             task.abort();
         }
         if let Some(task) = self
-            .activity_expiry_task
+            .activity
+            .expiry_task
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()

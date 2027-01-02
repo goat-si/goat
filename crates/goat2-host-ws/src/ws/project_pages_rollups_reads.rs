@@ -163,6 +163,7 @@ pub(in crate::ws) fn group_page(
             limit,
             before,
         }),
+        event_log_id: None,
     };
     let (host, tx) = (host.clone(), tx.clone());
     tokio::spawn(async move {

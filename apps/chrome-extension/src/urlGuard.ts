@@ -1,5 +1,5 @@
-// Dual-side fail-closed URL, scheme, origin, SSRF, private-IP, DNS-rebinding quarantine,
-// extension-store, UNC, blocked-host, and incognito guard matching GOAT 2 host policy.
+// Dual-side fail-closed URL, scheme, self-origin, SSRF/metadata, DNS-rebinding, UNC, and incognito guard.
+// User-connected browsers permit local/VPN sites while enforcing 3-layer self-origin protection.
 
 import {
   canonicalizeIpLiteral,
@@ -8,7 +8,11 @@ import {
   classifyIpAddress,
   classifyIpv4Uint32,
   extractRawHttpHost,
+  isBuiltInGoatControlHostPort,
+  isMetadataHostname,
+  isNonReachableSpecialIp,
   isStrictDottedQuad,
+  isUserReachableLocalOrVpnHost,
   isWindowsUncPath,
   normalizeHostToken,
   parseIpv4Octets,
@@ -16,12 +20,16 @@ import {
   parseIpv6ToHextets,
   type IpAddressClass,
 } from "./ipHostPolicy.ts";
+import { SelfOriginRegistry } from "./selfOriginRegistry.ts";
 
 export {
   canonicalizeIpLiteral,
   classifyHostname,
   classifyIpAddress,
   classifyIpv4Uint32,
+  isBuiltInGoatControlHostPort,
+  isMetadataHostname,
+  isUserReachableLocalOrVpnHost,
   normalizeHostToken,
   parseIpv4Octets,
   parseIpv4ToUint32,
@@ -52,6 +60,9 @@ const RESTRICTED_SCHEMES = new Set([
   "blob:",
   "view-source:",
   "filesystem:",
+  "goat2:",
+  "goat2-dev:",
+  "goat2-nightly:",
 ]);
 
 const EXTENSION_STORE_RULES: ReadonlyArray<readonly [string, string]> = [
@@ -248,7 +259,14 @@ export class UrlGuard {
   private parsedBlockedRules: ParsedHostRule[] = [];
   private allowlistedPrivateHosts: string[] = [];
   private parsedAllowlistRules: ParsedHostRule[] = [];
+  private readonly selfOrigins = new SelfOriginRegistry();
   private readonly quarantinedHosts = new Map<string, string>();
+
+  setSelfOrigins(originsOrHosts: readonly string[]): void { this.selfOrigins.setOrigins(originsOrHosts); }
+  addSelfOrigin(originOrHost: string): boolean { return this.selfOrigins.addOrigin(originOrHost); }
+  getSelfOrigins(): readonly string[] { return this.selfOrigins.getOrigins(); }
+  isSelfOriginHost(hostname: string, effectivePort: string = ""): boolean { return this.selfOrigins.isSelfOriginHost(hostname, effectivePort); }
+  isSelfOriginUrl(rawUrl: string | undefined): boolean { return this.selfOrigins.isSelfOriginUrl(rawUrl); }
 
   setBlockedHosts(hosts: readonly string[]): void {
     const uniqueRaw = new Set<string>();
@@ -279,6 +297,12 @@ export class UrlGuard {
       const rule = parseHostRule(cleaned);
       if (!rule || rule.host === "") continue;
       if (classifyHostname(rule.host) === "metadata_or_link_local") {
+        continue;
+      }
+      if (isNonReachableSpecialIp(rule.host)) {
+        continue;
+      }
+      if (this.isSelfOriginHost(rule.host, rule.port ?? "")) {
         continue;
       }
       uniqueRaw.add(cleaned);
@@ -337,6 +361,14 @@ export class UrlGuard {
     const targetHost = canonicalIp ?? normalized;
     const isTargetIp = canonicalIp !== null;
 
+    if (this.isSelfOriginHost(targetHost, effectivePort)) {
+      return false;
+    }
+
+    if (isNonReachableSpecialIp(targetHost)) {
+      return false;
+    }
+
     if (this.quarantinedHosts.has(normalized) || this.quarantinedHosts.has(targetHost)) {
       return false;
     }
@@ -351,7 +383,7 @@ export class UrlGuard {
         return true;
       }
     }
-    return false;
+    return isUserReachableLocalOrVpnHost(targetHost);
   }
 
   checkUrl(rawUrl: string | undefined, options: UrlCheckOptions = {}): UrlGuardDecision {
@@ -426,6 +458,12 @@ export class UrlGuard {
       return reject("restricted_url", "Browser extension store pages are restricted.");
     }
 
+    const hostDecision = this.checkHttpHostnamePolicy(trimmed, parsed, scheme);
+    if (hostDecision !== null) return hostDecision;
+    return { allowed: true, normalizedOrigin: parsed.origin };
+  }
+
+  private checkHttpHostnamePolicy(trimmed: string, parsed: URL, scheme: string): UrlGuardDecision | null {
     const rawHostname = normalizeHostToken(parsed.hostname);
     const canonicalIp = canonicalizeIpLiteral(rawHostname);
     const targetHost = canonicalIp ?? rawHostname;
@@ -434,9 +472,7 @@ export class UrlGuard {
 
     if (isTargetIp) {
       const rawAuthHost = extractRawHttpHost(trimmed);
-      if (rawAuthHost === null) {
-        return reject("blocked_host", "Malformed HTTP(S) IP authority rejected.");
-      }
+      if (rawAuthHost === null) return reject("blocked_host", "Malformed HTTP(S) IP authority rejected.");
       if (parseIpv4Octets(rawHostname) !== null) {
         if (!isStrictDottedQuad(rawAuthHost)) {
           return reject("blocked_host", "Obfuscated or non-ASCII IPv4 hostnames are blocked.");
@@ -450,27 +486,30 @@ export class UrlGuard {
     if (hostClass === "metadata_or_link_local") {
       return reject("blocked_host", `Blocked SSRF/metadata host "${rawHostname}".`);
     }
-
+    if (this.isSelfOriginHost(targetHost, effectivePort)) {
+      return reject(
+        "blocked_host",
+        `GOAT control UI origin "${rawHostname}" is protected by self-origin guard and cannot be opened, read, or controlled by agents.`,
+      );
+    }
+    if (isNonReachableSpecialIp(targetHost)) {
+      return reject("blocked_host", `Blocked non-routable or special-use IP "${rawHostname}".`);
+    }
     if (this.quarantinedHosts.has(rawHostname) || this.quarantinedHosts.has(targetHost)) {
       return reject(
         "blocked_host",
         `Host "${rawHostname}" is quarantined after resolving to an internal/private IP (DNS rebinding defense).`,
       );
     }
-
     for (const rule of this.parsedBlockedRules) {
       if (matchesParsedRule(targetHost, isTargetIp, effectivePort, rule, true)) {
         return reject("blocked_host", `Host "${rawHostname}" is blocked by policy.`);
       }
     }
-
-    if (hostClass === "private_or_loopback") {
-      if (!this.isRequestHostAllowlistedForPrivate(rawHostname, effectivePort)) {
-        return reject("blocked_host", privateHostGuidance(rawHostname));
-      }
+    if (hostClass === "private_or_loopback" && !this.isRequestHostAllowlistedForPrivate(rawHostname, effectivePort)) {
+      return reject("blocked_host", privateHostGuidance(rawHostname));
     }
-
-    return { allowed: true, normalizedOrigin: parsed.origin };
+    return null;
   }
 
   checkTab(

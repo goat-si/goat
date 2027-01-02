@@ -297,7 +297,7 @@ struct OwnedBatchCommit {
     reset: bool,
     removed_during_batch: HashSet<String>,
     updated: HashSet<String>,
-    text_touches: HashMap<(String, TextLaneName), LaneTouch>,
+    text_touches: HashMap<String, [Option<LaneTouch>; 2]>,
 }
 
 /// Transactional working state for a single batch. Mutates `FeedReducer` only on `commit`.

@@ -593,15 +593,8 @@ pub(super) fn humanize(raw: &str) -> String {
 }
 
 pub(super) fn cut_utf16(text: &str, max: usize) -> String {
-    let mut units = 0;
-    text.chars()
-        .take_while(|c| {
-            units += c.len_utf16();
-            units <= max
-        })
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+    let end = goat2_host_kit::primitives::utf16_prefix_byte_len(text, max);
+    text[..end].trim_end().to_owned()
 }
 
 /// apps/web/src/themeIdFromName.ts.

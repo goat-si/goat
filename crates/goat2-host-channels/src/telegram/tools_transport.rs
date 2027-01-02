@@ -74,7 +74,21 @@ impl TelegramToolRuntime<'_> {
             let op = match r.op {
                 "send" | "reply" => {
                     if let Some(text) = r.args["text"].as_str() {
-                        args["text"] = json!(strip_inline_marks(text));
+                        let cleaned = strip_inline_marks(text);
+                        let chat = target.chat.to_string();
+                        goat2_host_secrets::scan_outbound_egress(
+                            "telegram_tool",
+                            &chat,
+                            cleaned.as_bytes(),
+                        )
+                        .map_err(|hold| {
+                            Error::new(
+                                Code::FailedPrecondition,
+                                hold.code,
+                                &hold.confirmation_prompt,
+                            )
+                        })?;
+                        args["text"] = json!(cleaned);
                     }
                     if let Some(t) = target.topic {
                         args["messageThreadId"] = json!(t)
@@ -105,13 +119,27 @@ impl TelegramToolRuntime<'_> {
         let text = |k: &str| args[k].as_str().ok_or_else(Error::denied);
         let outcome = match r.op {
             "send" | "reply" => {
+                let cleaned = strip_inline_marks(text("text")?).into_owned();
+                let chat = target.chat.to_string();
+                goat2_host_secrets::scan_outbound_egress(
+                    "telegram_tool",
+                    &chat,
+                    cleaned.as_bytes(),
+                )
+                .map_err(|hold| {
+                    Error::new(
+                        Code::FailedPrecondition,
+                        hold.code,
+                        &hold.confirmation_prompt,
+                    )
+                })?;
                 api.send_message(
                     token,
                     &SendMessageRequest {
                         chat_id: target.chat,
                         message_thread_id: target.topic,
                         reply_to_message_id: r.message,
-                        text: strip_inline_marks(text("text")?).into_owned(),
+                        text: cleaned,
                         parse_mode: None,
                         plain_text_fallback: None,
                         reply_markup: None,
@@ -125,6 +153,29 @@ impl TelegramToolRuntime<'_> {
                     Error::new(Code::FailedPrecondition, "telegram_upload_refused", message)
                 })?;
                 let caption = args["caption"].as_str().map(strip_inline_marks);
+                let chat = target.chat.to_string();
+                if let Some(caption) = caption.as_deref() {
+                    goat2_host_secrets::scan_outbound_egress(
+                        "telegram_tool",
+                        &chat,
+                        caption.as_bytes(),
+                    )
+                    .map_err(|hold| {
+                        Error::new(
+                            Code::FailedPrecondition,
+                            hold.code,
+                            &hold.confirmation_prompt,
+                        )
+                    })?;
+                }
+                goat2_host_secrets::scan_outbound_egress("telegram_tool", &chat, &file.bytes)
+                    .map_err(|hold| {
+                        Error::new(
+                            Code::FailedPrecondition,
+                            hold.code,
+                            &hold.confirmation_prompt,
+                        )
+                    })?;
                 let req = SendMediaRequest {
                     chat_id: target.chat,
                     message_thread_id: target.topic,

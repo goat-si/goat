@@ -2,6 +2,7 @@ use super::*;
 use crate::pi::PiFactory;
 use crate::process::cli_path_fixture::*;
 use goat2_contracts::{EngineConfig, ModelSelection, RuntimeMode};
+use goat2_engine_api::macos_asks::test_support::ask_about;
 use goat2_engine_api::{
     EngineFactory, Instructions, LaunchSpec, McpEndpoint, ProviderTarget, SessionSpec,
     TextGenerationRequest,
@@ -38,14 +39,15 @@ fn target(path: &CliPath) -> ProviderTarget {
 
 #[tokio::test]
 async fn pins_machine_and_folder_catalog_to_first_working_pi() {
-    let path = CliPath::new("pi", &[BROKEN, BAD_VERSION, BAD_RPC, WORKING]);
+    let path = CliPath::new("pi", &[BROKEN, BAD_VERSION, UNREACHABLE, BAD_RPC, WORKING]);
+    let _asks = ask_about(&path.programs[2]);
     let (probe, catalog) = PiFactory::new(PiProfile::Pi)
         .probe_instance_with_catalog(&target(&path), Some(&path.root))
         .await
         .unwrap();
     assert_eq!(probe.status, ServerProviderState::Ready);
     assert_eq!(probe.version.as_deref(), Some("1.2.3"));
-    assert_eq!(probe.binary_path.as_deref(), path.programs[3].to_str());
+    assert_eq!(probe.binary_path.as_deref(), path.programs[4].to_str());
     assert!(matches!(catalog, ProbeCatalogUpdate::Listed(_)));
     assert_eq!(path.marker(), "bad-version\nbad-rpc\ncommands\ncommands\n");
 }
@@ -80,7 +82,9 @@ fn session_spec(path: &CliPath) -> SessionSpec {
 
 #[tokio::test]
 async fn preflights_before_sending_session_instructions() {
-    let path = CliPath::new("pi", &[BROKEN, BAD_VERSION, BAD_RPC, WORKING]);
+    // A person asks for a session, so macOS may ask about its program.
+    let path = CliPath::new("pi", &[BROKEN, BAD_VERSION, UNREACHABLE, BAD_RPC, WORKING]);
+    let _asks = ask_about(&path.programs[2]);
     let spec = session_spec(&path);
     let handle = PiFactory::new(PiProfile::Pi)
         .with_cache_dir(path.root.join("cache"))
@@ -89,7 +93,7 @@ async fn preflights_before_sending_session_instructions() {
         .unwrap();
     assert_eq!(handle.engine_ref.id, "ok");
     handle.session.shutdown().await;
-    assert_eq!(path.marker(), "bad-version\nbad-rpc\n");
+    assert_eq!(path.marker(), "bad-version\nunexpected\nbad-rpc\n");
 }
 
 #[tokio::test]

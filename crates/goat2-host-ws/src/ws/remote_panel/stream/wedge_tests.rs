@@ -636,15 +636,18 @@ async fn resubscribing_same_sub_id_does_not_clobber_replacement_when_old_sub_dro
         conn.terminal_inputs
             .lock()
             .unwrap()
-            .contains_key(&(machine.node_id.clone(), "term-same".into())),
+            .contains_key(&TerminalKey::new(&machine.node_id, "term-same")),
         "aborted T1 TerminalSubGuard::drop must NOT delete replacement T2"
     );
     assert!(
-        conn.preview_controls.lock().unwrap().contains_key(&(
-            machine.node_id.clone(),
-            thread_id.as_str().to_owned(),
-            PreviewFrameSurface::Browser
-        )),
+        conn.preview_controls
+            .lock()
+            .unwrap()
+            .contains_key(&guards::PreviewControlKey::new(
+                &machine.node_id,
+                thread_id.as_str(),
+                PreviewFrameSurface::Browser
+            )),
         "aborted T1 PreviewSubGuard::drop must NOT delete replacement T2"
     );
 

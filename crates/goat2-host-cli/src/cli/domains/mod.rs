@@ -14,6 +14,7 @@ pub mod doctor_storage;
 pub mod history_cmd;
 pub mod mcp_cmd;
 pub mod pr_cmd;
+pub mod prompt_audit_cmd;
 pub mod provider_cmd;
 #[cfg(test)]
 mod provider_cmd_tests;
@@ -25,6 +26,8 @@ pub mod secret_cmd;
 mod sign_in;
 mod sign_in_page;
 pub mod ssh_cmd;
+pub mod stats_cmd;
+pub mod stats_telemetry;
 pub mod storage_build_outputs;
 pub mod storage_cmd;
 pub mod thread_cleanup_cmd;

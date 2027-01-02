@@ -5,6 +5,7 @@ import {
   toErrorMessage,
   type CdpDetachFrame,
   type CdpEventFrame,
+  type HumanResumeFrame,
   type HumanYieldFrame,
   type TabRemovedFrame,
 } from "./protocol.ts";
@@ -58,6 +59,7 @@ export interface DebuggerManagerCallbacks {
   readonly emitCdpEvent: (frame: CdpEventFrame) => void;
   readonly emitCdpDetach: (frame: CdpDetachFrame) => void;
   readonly emitHumanYield: (frame: HumanYieldFrame) => void;
+  readonly emitHumanResume?: (frame: HumanResumeFrame) => void;
   readonly emitTabRemoved: (frame: TabRemovedFrame) => void;
   readonly onAttachedTabsChanged?: (attachedTabIds: readonly number[]) => void;
   readonly onUserCanceledChanged?: (userCanceledTabIds: readonly number[]) => void;

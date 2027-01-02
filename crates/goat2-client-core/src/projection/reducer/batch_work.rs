@@ -14,7 +14,7 @@ pub(super) struct BatchWork<'a> {
     reset: bool,
     removed_during_batch: HashSet<String>,
     updated: HashSet<String>,
-    text_touches: HashMap<(String, TextLaneName), LaneTouch>,
+    text_touches: HashMap<String, [Option<LaneTouch>; 2]>,
 }
 
 impl<'a> BatchWork<'a> {
@@ -212,8 +212,7 @@ impl<'a> BatchWork<'a> {
                                 );
                             }
                         }
-                        let key = (id, lane);
-                        match self.text_touches.get_mut(&key) {
+                        match &mut self.text_touches.entry(id).or_default()[lane.index()] {
                             Some(LaneTouch::Appended {
                                 text: acc,
                                 base: touch_base,
@@ -222,9 +221,8 @@ impl<'a> BatchWork<'a> {
                                 *touch_base = base;
                             }
                             Some(LaneTouch::Replaced) => {}
-                            None => {
-                                self.text_touches
-                                    .insert(key, LaneTouch::Appended { text, base });
+                            slot @ None => {
+                                *slot = Some(LaneTouch::Appended { text, base });
                             }
                         }
                         return Ok(());
@@ -279,8 +277,7 @@ impl<'a> BatchWork<'a> {
                             held.output_units = next_units;
                         }
                     }
-                    let key = (id, lane);
-                    match self.text_touches.get_mut(&key) {
+                    match &mut self.text_touches.entry(id).or_default()[lane.index()] {
                         Some(LaneTouch::Appended {
                             text: acc,
                             base: touch_base,
@@ -289,9 +286,8 @@ impl<'a> BatchWork<'a> {
                             *touch_base = base;
                         }
                         Some(LaneTouch::Replaced) => {}
-                        None => {
-                            self.text_touches
-                                .insert(key, LaneTouch::Appended { text, base });
+                        slot @ None => {
+                            *slot = Some(LaneTouch::Appended { text, base });
                         }
                     }
                 } else {
@@ -302,7 +298,8 @@ impl<'a> BatchWork<'a> {
                     let cut = byte_at_unit(&joined, drop).ok_or(RowBatchRejection::Invalid)?;
                     let trimmed = joined[cut..].to_owned();
                     held.set_lane(lane, TextLane::new(base, trimmed), next_units);
-                    self.text_touches.insert((id, lane), LaneTouch::Replaced);
+                    self.text_touches.entry(id).or_default()[lane.index()] =
+                        Some(LaneTouch::Replaced);
                 }
                 Ok(())
             }
@@ -324,7 +321,7 @@ impl<'a> BatchWork<'a> {
                     return Err(RowBatchRejection::Invalid);
                 }
                 held.set_lane(lane, TextLane::new(base, text), text_units);
-                self.text_touches.insert((id, lane), LaneTouch::Replaced);
+                self.text_touches.entry(id).or_default()[lane.index()] = Some(LaneTouch::Replaced);
                 Ok(())
             }
             RowOp::UpdateItem { mut row } => {

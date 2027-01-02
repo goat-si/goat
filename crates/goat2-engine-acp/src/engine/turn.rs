@@ -344,6 +344,7 @@ impl ActiveTurn {
         self.outgoing_prompt = outgoing_prompt;
         self.consumed_prompt_message_id = None;
         self.consumed_prompt_without_id = false;
+        self.accept_fresh_message_id = false;
     }
 
     pub(super) fn record_permission_decline(&mut self, refusal_reason: Option<String>) {
@@ -388,14 +389,23 @@ impl ActiveTurn {
 
     /// v1 adapter.ts:3911-3929: on negotiated ACP v2, correlate one echoed user prompt by content
     /// and drop its `user_message` / `user_message_chunk` updates so they never feed
-    /// injected-user-text handlers.
+    /// injected-user-text handlers. When a retried prompt's `idempotencyKey` was forgotten across
+    /// restart (`accept_fresh_message_id`), a fresh `messageId` matching the retried content is
+    /// accepted and replaces the prior consumed ID.
     pub(super) fn consumes_echoed_prompt(&mut self, kind: &str, update: &Value) -> bool {
         if !matches!(kind, "user_message" | "user_message_chunk") {
             return false;
         }
         let message_id = str_field(update, "messageId").filter(|id| !id.is_empty());
         if let Some(consumed) = self.consumed_prompt_message_id.as_deref() {
-            return message_id == Some(consumed);
+            if message_id == Some(consumed) {
+                return true;
+            }
+            // If the retried prompt's idempotencyKey was forgotten across restart, the agent
+            // assigns a fresh messageId; accept it if it matches the outgoing prompt content.
+            if !self.accept_fresh_message_id || message_id.is_none() {
+                return false;
+            }
         }
         if self.consumed_prompt_without_id {
             return false;
@@ -412,6 +422,7 @@ impl ActiveTurn {
                 {
                     if let Some(id) = message_id {
                         self.consumed_prompt_message_id = Some(id.to_owned());
+                        self.accept_fresh_message_id = false;
                     } else {
                         self.consumed_prompt_without_id = true;
                     }
@@ -426,6 +437,7 @@ impl ActiveTurn {
                 {
                     if let Some(id) = message_id {
                         self.consumed_prompt_message_id = Some(id.to_owned());
+                        self.accept_fresh_message_id = false;
                     } else {
                         outgoing.remove(0);
                         if outgoing.is_empty() {

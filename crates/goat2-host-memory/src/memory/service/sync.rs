@@ -583,39 +583,6 @@ pub(super) fn save_tombstone_acks(
     memory_root: &Path,
     tracker: &TombstoneAckFile,
 ) -> Result<(), MemoryError> {
-    let abs = resolve_no_symlinks(memory_root, Path::new(TOMBSTONE_ACKS_REL_PATH))?;
     let bytes = serde_json::to_vec_pretty(tracker)?;
-    atomic_write_service_file(&abs, &bytes)
-}
-
-pub(super) fn atomic_write_service_file(abs: &Path, bytes: &[u8]) -> Result<(), MemoryError> {
-    if let Ok(meta) = fs::symlink_metadata(abs)
-        && meta.file_type().is_symlink()
-    {
-        return Err(MemoryError::SymlinkRefused {
-            path: abs.display().to_string(),
-        });
-    }
-    let parent = abs.parent().ok_or_else(|| MemoryError::InvalidPath {
-        path: abs.display().to_string(),
-        reason: "missing parent directory".to_owned(),
-    })?;
-    fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".tmp.{}", Uuid::new_v4().simple()));
-    let res = (|| -> std::io::Result<()> {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, abs)?;
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
-        }
-        Ok(())
-    })();
-    if let Err(err) = res {
-        let _ = fs::remove_file(&tmp);
-        return Err(MemoryError::Io(err));
-    }
-    Ok(())
+    goat2_memory::io::atomic_write(memory_root, Path::new(TOMBSTONE_ACKS_REL_PATH), &bytes)
 }

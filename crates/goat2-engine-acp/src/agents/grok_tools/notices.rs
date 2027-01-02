@@ -133,11 +133,34 @@ fn subagent_status(status: BackgroundStatus) -> TurnItemStatus {
     }
 }
 
+/// Scope a subagent tool call's `native_task_id` by its spawning session ID when it originates
+/// from a nested child session, preventing nested spawn failures from colliding with or erasing
+/// the parent session's subagent link.
+fn scoped_native_task_id(tool: &ToolState) -> String {
+    let is_nested = tool
+        .meta
+        .as_ref()
+        .and_then(|m| m.get(crate::agents::grok::NESTED_SUBAGENT_META_KEY))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if is_nested
+        && let Some(spawning_session) = non_empty(
+            tool.meta
+                .as_ref()
+                .and_then(|m| m.get(crate::agents::grok::SPAWNING_SESSION_META_KEY)),
+        )
+    {
+        return format!("{spawning_session}:{}", tool.tool_call_id);
+    }
+    tool.tool_call_id.clone()
+}
+
 /// v1 `extractXAiAcpSubagentUpdate` (xaiAcpExtension.ts:792-859). Spawn ACKs return at once; the
 /// subagent stays running until a child or hydration terminal.
 pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
     let input = raw_input(tool);
     let output = tool_output_text(tool);
+    let native_task_id = scoped_native_task_id(tool);
 
     if is_stop_subagent_tool(tool, input) {
         if tool.status.as_deref() == Some("failed") {
@@ -170,7 +193,7 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
             TurnItemStatus::Running
         };
         return Some(SubagentUpdate {
-            native_task_id: tool.tool_call_id.clone(),
+            native_task_id,
             prompt: String::new(),
             title: None,
             model: None,
@@ -194,7 +217,7 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
             subagent_status(status_from_get_output(tool, output.as_deref()))
         };
         return Some(SubagentUpdate {
-            native_task_id: tool.tool_call_id.clone(),
+            native_task_id,
             prompt: String::new(),
             title: None,
             model: None,
@@ -222,7 +245,7 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
         _ => TurnItemStatus::Running,
     };
     Some(SubagentUpdate {
-        native_task_id: tool.tool_call_id.clone(),
+        native_task_id,
         prompt: non_empty(input.and_then(|i| i.get("prompt"))).unwrap_or_default(),
         title: non_empty(input.and_then(|i| i.get("description"))),
         model: non_empty(input.and_then(|i| i.get("model"))),

@@ -151,6 +151,8 @@ fn the_fixtures_of_the_companion_app_fit_this_host() {
         let changes = [
             "tap",
             "swipe",
+            "pinch",
+            "rotate",
             "type",
             "press",
             "open_app",

@@ -1,5 +1,6 @@
 {
-  "botChatTools.closedChats": "Conversas fechadas",
+  "botChatTools.allChats": "Todas as conversas",
+  "botChatTools.clearSearch": "Limpar busca",
   "botChatTools.color.blue": "Azul",
   "botChatTools.color.green": "Verde",
   "botChatTools.color.orange": "Laranja",
@@ -9,6 +10,7 @@
   "botChatTools.color.teal": "Verde-azulado",
   "botChatTools.color.yellow": "Amarelo",
   "botChatTools.colored": "{title}, {color}",
+  "botChatTools.currentChat": "Atual",
   "botChatTools.export.app": "App: {name}",
   "botChatTools.export.artifact": "Artefato: {name}",
   "botChatTools.export.attachment": "Anexo: {name}",
@@ -36,10 +38,14 @@
   "botChatTools.export.untitled": "Sem título",
   "botChatTools.export.you": "Você",
   "botChatTools.exportChat": "Exportar conversa…",
-  "botChatTools.noClosedMatch": "Nenhuma conversa fechada corresponde.",
+  "botChatTools.noChatMatch": "Nenhuma conversa corresponde.",
   "botChatTools.noColor": "Sem cor",
   "botChatTools.openLimit": "{count} conversas estão abertas. Feche uma para abrir outra.",
-  "botChatTools.searchClosed": "Buscar conversas fechadas",
+  "botChatTools.searchChats": "Buscar conversas",
+  "botChatTools.sectionClosed": "Conversas fechadas",
+  "botChatTools.sectionOpen": "Conversas abertas",
+  "botChatTools.statusClosed": "Fechada",
+  "botChatTools.statusOpen": "Aberta",
   "botChatTools.tabColor": "Cor da aba",
   "botChatTools.tabMenu": "Aba da conversa"
 }

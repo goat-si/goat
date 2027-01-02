@@ -42,6 +42,7 @@ pub mod live_actions;
 pub mod mcp;
 pub mod overload_alerts;
 mod surface;
+pub mod tool_batch;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use surface::HostMcp;

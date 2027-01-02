@@ -284,6 +284,8 @@ pub enum SlackManagerError {
     ConfigStore(#[from] SlackConfigStoreError),
     #[error("secret store error ({0})")]
     SecretStore(&'static str),
+    #[error("{0}")]
+    EgressSecretHeld(String),
 }
 
 impl From<StoreError> for SlackManagerError {

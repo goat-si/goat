@@ -198,16 +198,7 @@ fn byte_cut(s: &str, units: usize) -> usize {
     s.len()
 }
 // Truncating a Rust string cannot retain half a UTF-16 surrogate pair.
-fn floor_cut(s: &str, units: usize) -> usize {
-    let mut used = 0;
-    for (i, c) in s.char_indices() {
-        if used + c.len_utf16() > units {
-            return i;
-        }
-        used += c.len_utf16();
-    }
-    s.len()
-}
+use goat2_host_kit::primitives::utf16_prefix_byte_len as floor_cut;
 fn boundary(s: &str, limit: usize) -> usize {
     let cut = byte_cut(s, limit);
     if cut >= s.len() {

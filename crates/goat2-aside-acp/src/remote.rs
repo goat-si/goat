@@ -8,6 +8,7 @@
 //!
 //! Every request, the WebSocket upgrade too, carries the token in its `Authorization` header.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -23,8 +24,8 @@ use tokio_tungstenite::tungstenite::http::{HeaderValue, header::AUTHORIZATION};
 use url::Url;
 
 use crate::catalog::{
-    AsideCatalog, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD, SPEED_STANDARD,
-    SessionSelection, split_provider_model,
+    AsideCatalog, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD, SessionSelection,
+    split_provider_model,
 };
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
@@ -38,6 +39,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(17);
 
 /// The host procedures this bridge may call; [RemoteControlClient::trpc_call] refuses every other one.
 const ALLOWED_PROCEDURES: &[&str] = &[
+    "agents.list",
     "models.listAvailable",
     "projects.list",
     "sessions.archive",
@@ -47,7 +49,9 @@ const ALLOWED_PROCEDURES: &[&str] = &[
     "sessions.rejectSuspension",
     "sessions.resolveSuspension",
     "sessions.update",
+    "settings.listAppGrants",
     "settings.listFolderGrants",
+    "settings.revokeAppGrant",
     "settings.revokeFolderGrant",
 ];
 
@@ -89,29 +93,19 @@ where
     Ok(Option::<Value>::deserialize(deserializer)?.and_then(|v| v.as_bool()))
 }
 
+#[path = "remote_grants.rs"]
+mod grants;
+pub use grants::{
+    AppGrant, FolderGrant, validate_agent_id, validate_folder_grant_id, validate_folder_grant_path,
+    validate_grant_id,
+};
+
 #[path = "remote_locality.rs"]
 mod locality;
 pub(crate) use locality::HostLocality;
 use locality::{CachedHostLocality, LocalMachineIdentity, resolve_local_host_id};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FolderGrant {
-    pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grant_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub granted_at: Option<String>,
-}
-
 const MAX_PATH_SEGMENT_LEN: usize = 128;
-const MAX_FOLDER_GRANT_PATH_BYTES: usize = 4096;
-const MAX_FOLDER_GRANT_ID_LEN: usize = 256;
-const MAX_FOLDER_GRANTS: usize = 256;
 
 /// Strictly validate a single URL path segment (`host_id`, `session_id`) before URL assembly.
 pub fn validate_path_segment<'a>(label: &str, raw: &'a str) -> Result<&'a str, AsideError> {
@@ -131,53 +125,6 @@ pub fn validate_path_segment<'a>(label: &str, raw: &'a str) -> Result<&'a str, A
         )));
     }
     Ok(trimmed)
-}
-
-/// Strictly validate a folder grant path before sending it to `settings.revokeFolderGrant`.
-/// Preserves the exact path string (including a meaningful trailing space in a directory name).
-pub fn validate_folder_grant_path(raw: &str) -> Result<String, AsideError> {
-    if raw.is_empty() || raw.trim().is_empty() || raw.len() > MAX_FOLDER_GRANT_PATH_BYTES {
-        return Err(AsideError::invalid_selection(
-            "Invalid folder grant path: must be non-empty and within 4096 bytes.",
-        ));
-    }
-    if raw.contains('\0') || raw.chars().any(char::is_control) {
-        return Err(AsideError::invalid_selection(
-            "Invalid folder grant path: must not contain control characters.",
-        ));
-    }
-    let is_windows_abs = raw.len() >= 3
-        && raw.as_bytes()[0].is_ascii_alphabetic()
-        && raw.as_bytes()[1] == b':'
-        && matches!(raw.as_bytes()[2], b'\\' | b'/');
-    let is_home_rel = raw == "~" || raw.starts_with("~/");
-    let is_unix_abs = raw.starts_with('/');
-    if !is_unix_abs && !is_home_rel && !is_windows_abs {
-        return Err(AsideError::invalid_selection(
-            "Invalid folder grant path: must be an absolute path or start with ~/.",
-        ));
-    }
-    if raw.split(['/', '\\']).any(|segment| segment == "..") {
-        return Err(AsideError::invalid_selection(
-            "Invalid folder grant path: must not contain parent-directory traversal.",
-        ));
-    }
-    Ok(raw.to_owned())
-}
-
-/// Strictly validate an optional folder grant identifier before forwarding to Remote Control.
-pub fn validate_folder_grant_id(raw: &str) -> Result<String, AsideError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_FOLDER_GRANT_ID_LEN
-        || trimmed.contains("..")
-        || trimmed
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'))
-    {
-        return Err(AsideError::invalid_selection("Invalid folder grant id."));
-    }
-    Ok(trimmed.to_owned())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -230,6 +177,7 @@ pub struct RemoteControlClient {
     token: Arc<String>,
     preferred_host: Option<String>,
     host_locality: Arc<Mutex<CachedHostLocality>>,
+    host_agent_ids: Arc<Mutex<HashMap<String, String>>>,
     generic_name_warned: Arc<AtomicBool>,
     #[cfg(test)]
     local_identity_probe: Option<Arc<dyn Fn() -> LocalMachineIdentity + Send + Sync>>,
@@ -248,6 +196,7 @@ impl RemoteControlClient {
             token: Arc::new(token.to_owned()),
             preferred_host: cfg.host.clone(),
             host_locality: Arc::new(Mutex::new(CachedHostLocality::default())),
+            host_agent_ids: Arc::new(Mutex::new(HashMap::new())),
             generic_name_warned: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             local_identity_probe: None,
@@ -336,6 +285,7 @@ impl RemoteControlClient {
             .unwrap_or_default();
         let local = self.probe_local_identity_async().await;
         self.record_host_locality_with(&hosts, &local);
+        self.record_host_agent_ids_from_value(&body);
         Ok(hosts)
     }
 
@@ -475,38 +425,6 @@ impl RemoteControlClient {
             return Err(AsideError::classify(&scrubbed));
         }
         Ok(body.get("result").cloned().unwrap_or(body))
-    }
-
-    /// Read-only list of Aside folder grants via allowlisted `settings.listFolderGrants`.
-    /// Returns `(grants, omitted_count)` and fails closed on unreadable/unexpected payload shapes.
-    pub async fn list_folder_grants(
-        &self,
-        host_id: &str,
-    ) -> Result<(Vec<FolderGrant>, usize), AsideError> {
-        let raw = self
-            .trpc_call(host_id, "settings.listFolderGrants", json!({}))
-            .await?;
-        parse_folder_grants(&raw)
-    }
-
-    /// Explicitly revoke one Aside folder grant via allowlisted `settings.revokeFolderGrant`.
-    pub async fn revoke_folder_grant(
-        &self,
-        host_id: &str,
-        path: &str,
-        grant_id: Option<&str>,
-    ) -> Result<(), AsideError> {
-        let checked_path = validate_folder_grant_path(path)?;
-        let mut body = Map::new();
-        body.insert("path".to_owned(), json!(checked_path));
-        if let Some(id) = grant_id.map(str::trim).filter(|s| !s.is_empty()) {
-            let checked_id = validate_folder_grant_id(id)?;
-            body.insert("id".to_owned(), json!(checked_id));
-        }
-        let reply = self
-            .trpc_call(host_id, "settings.revokeFolderGrant", Value::Object(body))
-            .await?;
-        check_revoke_reply(&reply, self.token.as_str())
     }
 
     /// Probe live dynamic models and billing usage over official Remote Control.
@@ -776,116 +694,6 @@ impl RemoteControlClient {
     }
 }
 
-fn clean_opt_str(val: Option<&Value>, max_len: usize) -> Option<String> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= max_len && !s.chars().any(char::is_control))
-        .map(str::to_owned)
-}
-
-fn check_revoke_reply(reply: &Value, token: &str) -> Result<(), AsideError> {
-    if reply.is_null() {
-        return Err(AsideError::remote_unavailable(
-            "INVALID_REVOKE_RESPONSE",
-            "Aside Remote Control returned an unreadable folder grant revocation response.",
-        ));
-    }
-    if reply.as_bool() == Some(false) {
-        return Err(AsideError::remote_unavailable(
-            "REVOKE_REFUSED",
-            "Aside Remote Control did not revoke the folder grant.",
-        ));
-    }
-    if let Some(obj) = reply.as_object() {
-        if let Some(err_val) = obj.get("error").filter(|v| !v.is_null()) {
-            let msg = err_val
-                .as_str()
-                .or_else(|| err_val.get("message").and_then(Value::as_str))
-                .unwrap_or("Aside Remote Control refused folder grant revocation.");
-            return Err(AsideError::classify(&redact_exact_needles(
-                msg,
-                &[token],
-                replacement(),
-            )));
-        }
-        for flag in ["revoked", "ok", "success"] {
-            if obj.get(flag).and_then(Value::as_bool) == Some(false) {
-                return Err(AsideError::remote_unavailable(
-                    "REVOKE_REFUSED",
-                    "Aside Remote Control did not revoke the folder grant.",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn parse_folder_grants(raw: &Value) -> Result<(Vec<FolderGrant>, usize), AsideError> {
-    let items = raw
-        .as_array()
-        .or_else(|| raw.get("grants").and_then(Value::as_array))
-        .or_else(|| raw.get("folders").and_then(Value::as_array))
-        .or_else(|| raw.get("items").and_then(Value::as_array));
-    let Some(items) = items else {
-        return Err(AsideError::remote_unavailable(
-            "INVALID_FOLDER_GRANTS",
-            "Aside Remote Control returned an unexpected folder grants payload.",
-        ));
-    };
-    let mut out = Vec::new();
-    let mut omitted = items.len().saturating_sub(MAX_FOLDER_GRANTS);
-    for entry in items.iter().take(MAX_FOLDER_GRANTS) {
-        if let Some(path_str) = entry.as_str() {
-            if let Ok(path) = validate_folder_grant_path(path_str) {
-                out.push(FolderGrant {
-                    path,
-                    grant_id: None,
-                    label: None,
-                    scope: None,
-                    granted_at: None,
-                });
-            } else {
-                omitted += 1;
-            }
-            continue;
-        }
-        let Some(obj) = entry.as_object() else {
-            omitted += 1;
-            continue;
-        };
-        let raw_path = obj
-            .get("path")
-            .or_else(|| obj.get("folderPath"))
-            .or_else(|| obj.get("directory"))
-            .and_then(Value::as_str);
-        let Some(Ok(path)) = raw_path.map(validate_folder_grant_path) else {
-            omitted += 1;
-            continue;
-        };
-        let grant_id = obj
-            .get("id")
-            .or_else(|| obj.get("grantId"))
-            .and_then(Value::as_str)
-            .and_then(|s| validate_folder_grant_id(s).ok());
-        let label = clean_opt_str(obj.get("label").or_else(|| obj.get("name")), 128);
-        let scope = clean_opt_str(
-            obj.get("scope")
-                .or_else(|| obj.get("access"))
-                .or_else(|| obj.get("mode")),
-            64,
-        );
-        let granted_at = clean_opt_str(obj.get("grantedAt").or_else(|| obj.get("createdAt")), 64);
-        out.push(FolderGrant {
-            path,
-            grant_id,
-            label,
-            scope,
-            granted_at,
-        });
-    }
-    Ok((out, omitted))
-}
-
 pub fn build_remote_model_selection(selection: &SessionSelection) -> Option<Value> {
     let (provider, model_id) = split_provider_model(&selection.model)?;
     let thinking_level = if selection.effort == EFFORT_ULTRABROWSE {
@@ -893,11 +701,10 @@ pub fn build_remote_model_selection(selection: &SessionSelection) -> Option<Valu
     } else {
         selection.effort.as_str()
     };
-    let speed = if selection.speed.eq_ignore_ascii_case("default") || selection.speed.is_empty() {
-        SPEED_STANDARD
-    } else {
-        selection.speed.as_str()
-    };
+    let speed = goat2_engine_api::service_tier_policy::pinned_aside_speed(
+        &selection.model,
+        &selection.speed,
+    );
     Some(json!({
         "provider": provider,
         "modelId": model_id,
@@ -928,20 +735,6 @@ mod tests {
         assert_eq!(
             w,
             json!({"provider":"opencodex","modelId":"gpt-6.1-terra","thinkingLevel":"max","speed":"ultrafast"})
-        );
-    }
-
-    #[test]
-    fn check_revoke_reply_scrubs_opaque_token_and_diagnostic_secrets() {
-        let tok = "opaque_revoke_tok_4455";
-        let err = format!("401 Unauthorized for {tok} with Bearer abcdefgh12345678");
-        let msg = check_revoke_reply(&json!({"error": err}), tok)
-            .unwrap_err()
-            .to_string();
-        assert!(!msg.contains(tok) && !msg.contains("abcdefgh12345678"));
-        assert_eq!(
-            msg,
-            "401 Unauthorized for [REDACTED] with Bearer [REDACTED]"
         );
     }
 }

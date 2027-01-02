@@ -17,6 +17,8 @@ pub mod ready;
 mod relay;
 /// A session a Streamable-HTTP server ended.
 pub mod session_recovery;
+/// Safe trailing-garbage JSON repair and routing wrapper-key stripping for LLM tool arguments.
+pub mod tool_arg_repair;
 pub mod tool_catalog;
 /// Arguments of a call against the schema the server listed.
 pub mod tool_preflight;
@@ -466,16 +468,17 @@ async fn dispatch(
     let id = value.get("id").cloned();
     let response = id.is_some() && (value.get("result").is_some() || value.get("error").is_some());
     let method = value.get("method").and_then(Value::as_str);
-    // The client cancels a listen: close its HTTP stream here (a forwarded notification would be
-    // a separate stateless request and leave the stream open), whatever the request bound.
+    // Record `notifications/cancelled` request IDs immediately so cancelled in-flight tool calls
+    // are NEVER replayed after bridge session reconnect, and close any matching open listen.
     if id.is_none()
         && method == Some("notifications/cancelled")
-        && let Some(handle) = value
-            .pointer("/params/requestId")
-            .and_then(|request| tasks.listen_ids.remove(&request.to_string()))
+        && let Some(request_id) = value.pointer("/params/requestId")
     {
-        handle.abort();
-        return;
+        relay.record_cancelled_request_id(request_id);
+        if let Some(handle) = tasks.listen_ids.remove(&request_id.to_string()) {
+            handle.abort();
+            return;
+        }
     }
     let listen = !response && id.is_some() && method == Some("subscriptions/listen");
     let listen_key = id.as_ref().map(Value::to_string);
@@ -641,7 +644,7 @@ pub async fn run_acp_mcp_call(
     endpoint: impl Into<String>,
     authorization: impl Into<String>,
     path: &str,
-    args: Value,
+    mut args: Value,
 ) -> Result<String, BridgeError> {
     let path = path.trim();
     if path.is_empty() {
@@ -655,6 +658,18 @@ pub async fn run_acp_mcp_call(
             ErrorKind::Protocol,
             "acp-mcp-call arguments must be a JSON object.",
         ));
+    }
+    let should_strip_envelope = args
+        .get("toolName")
+        .and_then(Value::as_str)
+        .is_some_and(|tn| {
+            tn == path || path.ends_with(&format!(".{tn}")) || path.ends_with(&format!(":{tn}"))
+        });
+    if should_strip_envelope {
+        let stripped = tool_arg_repair::strip_routing_wrapper_keys(&mut args, Some(path), None);
+        if stripped.any_stripped() {
+            eprintln!("acp-mcp-bridge: {}", stripped.to_telemetry_json());
+        }
     }
     let relay = HttpRelay::new(endpoint, authorization);
     let init_request = json!({

@@ -275,3 +275,97 @@ fn a_quote_stays_with_its_queued_input_also_when_the_text_is_edited() {
     }
     assert_eq!(fold.queued_inputs[0].text, "why row two?");
 }
+
+#[test]
+fn deterministic_replay_stress_preserves_snapshot_equivalence_and_bounds() {
+    use crate::test_common as tc;
+    use serde_json::json;
+
+    let created = sample_created();
+    let (mut lines, mut seq) = (Vec::new(), 1u64);
+    let mut add = |at: &str, event: LogEvent| {
+        seq += 1;
+        lines.push(LogLine::new(seq, at, event));
+    };
+    let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+    let intro = [
+        json!({"type":"thread.changed","title":"Stress Title","providerInstanceId":"pi-1"}),
+        json!({"type":"provider.switched","contextHandoffId":"h-1","fromProviderInstanceId":"pi-1","fromModelSelection":{"instanceId":"pi-1","model":"gpt-5"},"providerInstanceId":"pi-2","modelSelection":{"instanceId":"pi-2","model":"gpt-5.1"},"strategy":"full_thread_summary"}),
+        json!({"type":"provider.switched","contextHandoffId":"h-2","fromProviderInstanceId":"pi-2","fromModelSelection":{"instanceId":"pi-2","model":"gpt-5.1"},"providerInstanceId":"pi-3","modelSelection":{"instanceId":"pi-3","model":"gpt-5.2"},"strategy":"checkpoint_summary"}),
+        json!({"type":"google_workspace.data","historyChecked":true,"connectors":["drive","gmail","drive"],"cleared":[]}),
+    ];
+    for (idx, v) in intro.into_iter().enumerate() {
+        add(&format!("2026-12-01T00:00:0{}Z", idx + 1), ev(v));
+    }
+    for i in 0..20u32 {
+        let (run, inp, ch) = (format!("r-{i}"), format!("in-{i}"), format!("ch-{i}"));
+        let at = format!("2026-12-01T00:{:02}:00Z", i + 1);
+        let mut accepted = tc::input(&inp, &format!("msg {i}"));
+        if let LogEvent::InputAccepted(ref mut e) = accepted {
+            e.starts_run = true;
+        }
+        let msg = format!("Answer {i} with <tag>\nline 2");
+        let mid = format!("msg-{i}");
+        for event in [
+            accepted,
+            tc::started(&run, &[&inp]),
+            tc::delivered(&inp, &run, DeliveredAs::Turn, DeliveryOutcome::Accepted),
+            tc::answer(&run, &mid, &msg),
+            ev(json!({"type":"child.started","childThreadId":ch,"task":"work","byItemId":"it-1"})),
+            ev(
+                json!({"type":"child.reported","childThreadId":ch,"childRunId":null,"status":"completed","summary":"ok","childCursor":{"epoch":"e","seq":2}}),
+            ),
+            tc::finished(&run, RunOutcome::Completed),
+        ] {
+            add(&at, event);
+        }
+    }
+    add("2026-12-01T01:00:00Z", tc::started("r-sub", &[]));
+    let sub = |id: &str, sa: &str, status: &str| {
+        let body = json!({"type":"subagent","subagentId":sa,"origin":"provider_native","driver":"codex","providerInstanceId":"codex","childThreadId":null,"prompt":"task","result":null,"status":status,"title":sa});
+        tc::item("r-sub", id, body)
+    };
+    for i in 0..(NATIVE_AGENTS_MAX + 20) {
+        let at = format!("2026-12-01T01:{:02}:{:02}Z", (i / 60) % 60, i % 60);
+        add(&at, sub(&format!("sub-{i}"), &format!("sa-{i}"), "running"));
+    }
+    let last_sa = format!("sa-{}", NATIVE_AGENTS_MAX + 19);
+    add(
+        "2026-12-01T01:59:00Z",
+        sub("sub-upd", &last_sa, "completed"),
+    );
+    add(
+        "2026-12-01T01:59:59Z",
+        tc::finished("r-sub", RunOutcome::Completed),
+    );
+    let old = sub("sub-old", "sa-ancient", "completed");
+    lines.push(LogLine::new(2, "2026-12-01T00:00:05Z", old));
+
+    let replay = || {
+        let (tid, ep) = (ThreadId::new("t-stress"), Epoch::new("ep-s"));
+        let (mut c, mut f) = initial(&tid, &created, &ep, 1, "2026-12-01T00:00:00Z");
+        lines.iter().for_each(|l| apply(&mut c, &mut f, l));
+        (c, f)
+    };
+    let ((mut card_a, fold_a), (card_b, fold_b)) = (replay(), replay());
+    assert_eq!((&card_a, &fold_a), (&card_b, &fold_b));
+    assert_eq!(fold_a.native_agents.len(), NATIVE_AGENTS_MAX);
+    assert!(fold_a.native_agents.capacity() <= NATIVE_AGENTS_MAX);
+    assert_eq!(fold_a.native_agents_truncated, 21);
+    assert_eq!(fold_a.last_settled_turn_id, Some(RunId::new("r-sub")));
+    let origin = &fold_a
+        .pending_handoff
+        .as_ref()
+        .unwrap()
+        .from_provider_instance_id;
+    assert_eq!(origin.as_str(), "pi-1");
+    let drained_cap = fold_a.queued_inputs.capacity()
+        + fold_a.starting_input_ids.capacity()
+        + fold_a.running_child_ids.capacity();
+    assert_eq!(drained_cap, 0);
+    assert!(!refresh_counts(&mut card_a, &fold_a));
+    card_a.effective_cwd = None;
+    assert!(refresh_counts(&mut card_a, &fold_a) && card_a == card_b);
+    let clean = silence::strip_leaked_turn_echo("Clean answer with <tag>\nline 2");
+    assert!(matches!(clean, std::borrow::Cow::Borrowed(_)));
+}

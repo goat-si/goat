@@ -9,15 +9,17 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::indexes::{CardIndexes, ResolvedCardMetadata, ShellCardRecord};
 use crate::ingest::parser_cards::{
-    CardModelOption, FallbackExecution, ParsedCardMetadata, SYNTHETIC_HYDRATED_MARKER,
-    clean_display_name, clean_host_node_id, clean_text, extract_actual_execution,
-    normalize_thread_lookup_key, parse_card_metadata_value, parse_model_options_value,
-    resolve_effective_cwd,
+    CardModelOption, FallbackExecution, clean_display_name, clean_host_node_id,
+    extract_actual_execution, normalize_thread_lookup_key, parse_card_metadata_value,
+};
+use crate::ingest::shell_sync_lines::{
+    apply_fallback_execution, apply_parsed_card_at_seq, apply_provider_switched,
+    apply_thread_changed, apply_thread_created, non_zero, unwrap_page_object,
 };
 
 /// Maximum `read_page` JSON payload accepted for hydration (16 MiB).
@@ -67,32 +69,33 @@ pub struct HydratedThreadMetadata {
 }
 
 impl HydratedThreadMetadata {
-    /// Seeds a [`HydratedThreadMetadata`] baseline from a [`ResolvedCardMetadata`], using
-    /// `card.applied_seq` (per-thread log seq — NEVER global `card_seq`) for seq-monotonic merges.
-    pub fn from_resolved_card(card: &ResolvedCardMetadata) -> Self {
+    /// Seeds a [`HydratedThreadMetadata`] baseline from an owned [`ResolvedCardMetadata`] without
+    /// cloning fields, using `card.applied_seq` (per-thread log seq — NEVER global `card_seq`).
+    pub fn from_resolved_card_owned(card: ResolvedCardMetadata) -> Self {
         let log_seq = card.applied_seq.filter(|&s| s > 0);
         let has_engine = card.model_id.is_some() || card.provider_instance_id.is_some();
         let has_mode = card.interaction_mode.is_some() || card.runtime_mode.is_some();
         let has_ws = card.workspace_cwd.is_some()
             || card.workspace_root.is_some()
             || card.worktree_path.is_some();
+        let title_seq = card.title.as_ref().and(log_seq);
         Self {
-            machine_node_id: Some(card.node_id.clone()),
-            machine_display_name: card.machine_display_name.clone(),
-            raw_thread_id: card.raw_thread_id.clone(),
-            title: card.title.clone(),
-            project_id: card.project_id.clone(),
-            parent_thread_id: card.parent_thread_id.clone(),
-            workspace_cwd: card.workspace_cwd.clone(),
-            workspace_root: card.workspace_root.clone(),
-            worktree_path: card.worktree_path.clone(),
-            branch: card.branch.clone(),
-            provider_instance_id: card.provider_instance_id.clone(),
-            model_id: card.model_id.clone(),
-            model_options: card.model_options.clone(),
-            interaction_mode: card.interaction_mode.clone(),
-            runtime_mode: card.runtime_mode.clone(),
-            title_seq: card.title.as_ref().and(log_seq),
+            machine_node_id: Some(card.node_id),
+            machine_display_name: card.machine_display_name,
+            raw_thread_id: card.raw_thread_id,
+            title: card.title,
+            project_id: card.project_id,
+            parent_thread_id: card.parent_thread_id,
+            workspace_cwd: card.workspace_cwd,
+            workspace_root: card.workspace_root,
+            worktree_path: card.worktree_path,
+            branch: card.branch,
+            provider_instance_id: card.provider_instance_id,
+            model_id: card.model_id,
+            model_options: card.model_options,
+            interaction_mode: card.interaction_mode,
+            runtime_mode: card.runtime_mode,
+            title_seq,
             engine_seq: has_engine.then_some(log_seq).flatten(),
             mode_seq: has_mode.then_some(log_seq).flatten(),
             workspace_seq: has_ws.then_some(log_seq).flatten(),
@@ -100,6 +103,12 @@ impl HydratedThreadMetadata {
             hydrated_from_read_page: card.is_synthetic,
             has_authoritative_card: !card.is_synthetic,
         }
+    }
+
+    /// Seeds a [`HydratedThreadMetadata`] baseline from a [`ResolvedCardMetadata`], using
+    /// `card.applied_seq` (per-thread log seq — NEVER global `card_seq`) for seq-monotonic merges.
+    pub fn from_resolved_card(card: &ResolvedCardMetadata) -> Self {
+        Self::from_resolved_card_owned(card.clone())
     }
 }
 
@@ -136,14 +145,18 @@ pub fn hydrate_thread_metadata_from_read_page(
         page_machine.and_then(|m| clean_display_name(m.get("name").and_then(Value::as_str)));
 
     let page_tid_raw = page_obj.get("threadId").and_then(Value::as_str);
-    let normalized_req = normalize_thread_lookup_key(requested_node_id, requested_thread_id);
-    let normalized_page =
+    let mut normalized_req = normalize_thread_lookup_key(requested_node_id, requested_thread_id);
+    let mut normalized_page =
         page_tid_raw.and_then(|tid| normalize_thread_lookup_key(page_machine_node.as_deref(), tid));
 
     let raw_thread_id = normalized_page
-        .as_ref()
-        .map(|k| k.raw_thread_id.clone())
-        .or_else(|| normalized_req.as_ref().map(|k| k.raw_thread_id.clone()))
+        .as_mut()
+        .map(|k| std::mem::take(&mut k.raw_thread_id))
+        .or_else(|| {
+            normalized_req
+                .as_mut()
+                .map(|k| std::mem::take(&mut k.raw_thread_id))
+        })
         .or_else(|| existing_card.map(|c| c.raw_thread_id.clone()))
         .ok_or(ReadPageHydrationError::MissingThreadId)?;
 
@@ -156,14 +169,14 @@ pub fn hydrate_thread_metadata_from_read_page(
     // Lower-confidence caller `requested_node_id` (often Hub) is applied ONLY after inspecting
     // inline `card`, `checkpoint` lines, and `run.accepted.actualExecution.machine`.
     let decoded_remote_node = normalized_page
-        .as_ref()
+        .as_mut()
         .filter(|k| k.decoded_remote)
-        .and_then(|k| k.node_id.clone())
+        .and_then(|k| k.node_id.take())
         .or_else(|| {
             normalized_req
-                .as_ref()
+                .as_mut()
                 .filter(|k| k.decoded_remote)
-                .and_then(|k| k.node_id.clone())
+                .and_then(|k| k.node_id.take())
         });
     let explicit_req_node = normalized_req
         .as_ref()
@@ -175,7 +188,8 @@ pub fn hydrate_thread_metadata_from_read_page(
     page_hydration.machine_display_name = page_machine_name;
 
     if let Some(inline_card) = page_obj.get("card").and_then(parse_card_metadata_value) {
-        apply_parsed_card_at_seq(&mut page_hydration, &inline_card, inline_card.applied_seq);
+        let seq = inline_card.applied_seq;
+        apply_parsed_card_at_seq(&mut page_hydration, inline_card, seq);
     }
 
     if let Some(lines) = page_obj.get("lines").and_then(Value::as_array) {
@@ -221,13 +235,13 @@ pub fn hydrate_thread_metadata_from_read_page(
                 "checkpoint" => {
                     if let Some(card) = line.get("card").and_then(parse_card_metadata_value) {
                         saw_explicit_provider_model |=
-                            apply_parsed_card_at_seq(&mut page_hydration, &card, non_zero(seq));
+                            apply_parsed_card_at_seq(&mut page_hydration, card, non_zero(seq));
                     }
                 }
                 "run.accepted" => {
-                    if let Some(exec) = extract_actual_execution(line) {
+                    if let Some(mut exec) = extract_actual_execution(line) {
                         if page_hydration.machine_node_id.is_none()
-                            && let Some(machine) = exec.machine_node_id.clone()
+                            && let Some(machine) = exec.machine_node_id.take()
                         {
                             page_hydration.machine_node_id = Some(machine);
                             page_hydration.hydrated_from_read_page = true;
@@ -255,12 +269,130 @@ pub fn hydrate_thread_metadata_from_read_page(
     match existing_card {
         Some(existing) => {
             let base = HydratedThreadMetadata::from_resolved_card(existing);
-            let mut merged = merge_hydrated_thread_metadata(&base, &page_hydration);
+            let mut merged = merge_hydrated_thread_metadata_owned(base, page_hydration);
             resolve_display_name_from_map(&mut merged, machine_names);
             Ok(merged)
         }
         None => Ok(page_hydration),
     }
+}
+
+/// Owned, zero-clone variant of [`merge_hydrated_thread_metadata`].
+pub fn merge_hydrated_thread_metadata_owned(
+    mut out: HydratedThreadMetadata,
+    incoming: HydratedThreadMetadata,
+) -> HydratedThreadMetadata {
+    if out.raw_thread_id.is_empty() && !incoming.raw_thread_id.is_empty() {
+        out.raw_thread_id = incoming.raw_thread_id;
+    }
+    if out.machine_node_id.is_none() {
+        out.machine_node_id = incoming.machine_node_id;
+    }
+    if out.machine_display_name.is_none() {
+        out.machine_display_name = incoming.machine_display_name;
+    }
+    if out.project_id.is_none() {
+        out.project_id = incoming.project_id;
+    }
+    if out.parent_thread_id.is_none() {
+        out.parent_thread_id = incoming.parent_thread_id;
+    }
+
+    if should_replace_field(
+        out.title.is_some(),
+        out.title_seq,
+        incoming.title.is_some(),
+        incoming.title_seq,
+    ) {
+        out.title = incoming.title;
+        out.title_seq = incoming.title_seq.or(out.title_seq);
+    }
+
+    let cur_engine = out.provider_instance_id.is_some() || out.model_id.is_some();
+    let inc_engine = incoming.provider_instance_id.is_some() || incoming.model_id.is_some();
+    if should_replace_field(cur_engine, out.engine_seq, inc_engine, incoming.engine_seq) {
+        if incoming.provider_instance_id.is_some() {
+            out.provider_instance_id = incoming.provider_instance_id;
+        }
+        if incoming.model_id.is_some() {
+            out.model_id = incoming.model_id;
+            out.model_options = incoming.model_options;
+        } else if !incoming.model_options.is_empty() && out.model_options.is_empty() {
+            out.model_options = incoming.model_options;
+        }
+        out.engine_seq = incoming.engine_seq.or(out.engine_seq);
+    } else {
+        if out.provider_instance_id.is_none() {
+            out.provider_instance_id = incoming.provider_instance_id;
+        }
+        if out.model_id.is_none() {
+            out.model_id = incoming.model_id;
+        }
+        if out.model_options.is_empty() && !incoming.model_options.is_empty() {
+            out.model_options = incoming.model_options;
+        }
+    }
+
+    let cur_mode = out.interaction_mode.is_some() || out.runtime_mode.is_some();
+    let inc_mode = incoming.interaction_mode.is_some() || incoming.runtime_mode.is_some();
+    if should_replace_field(cur_mode, out.mode_seq, inc_mode, incoming.mode_seq) {
+        if incoming.interaction_mode.is_some() {
+            out.interaction_mode = incoming.interaction_mode;
+        }
+        if incoming.runtime_mode.is_some() {
+            out.runtime_mode = incoming.runtime_mode;
+        }
+        out.mode_seq = incoming.mode_seq.or(out.mode_seq);
+    } else {
+        if out.interaction_mode.is_none() {
+            out.interaction_mode = incoming.interaction_mode;
+        }
+        if out.runtime_mode.is_none() {
+            out.runtime_mode = incoming.runtime_mode;
+        }
+    }
+
+    let cur_ws =
+        out.workspace_cwd.is_some() || out.workspace_root.is_some() || out.worktree_path.is_some();
+    let inc_ws = incoming.workspace_cwd.is_some()
+        || incoming.workspace_root.is_some()
+        || incoming.worktree_path.is_some();
+    if should_replace_field(cur_ws, out.workspace_seq, inc_ws, incoming.workspace_seq) {
+        if incoming.workspace_cwd.is_some() {
+            out.workspace_cwd = incoming.workspace_cwd;
+        }
+        if incoming.workspace_root.is_some() {
+            out.workspace_root = incoming.workspace_root;
+        }
+        if incoming.worktree_path.is_some() {
+            out.worktree_path = incoming.worktree_path;
+        }
+        if incoming.branch.is_some() {
+            out.branch = incoming.branch;
+        }
+        out.workspace_seq = incoming.workspace_seq.or(out.workspace_seq);
+    } else {
+        if out.workspace_cwd.is_none() {
+            out.workspace_cwd = incoming.workspace_cwd;
+        }
+        if out.workspace_root.is_none() {
+            out.workspace_root = incoming.workspace_root;
+        }
+        if out.worktree_path.is_none() {
+            out.worktree_path = incoming.worktree_path;
+        }
+        if out.branch.is_none() {
+            out.branch = incoming.branch;
+        }
+    }
+
+    out.highest_line_seq = match (out.highest_line_seq, incoming.highest_line_seq) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    out.hydrated_from_read_page = out.hydrated_from_read_page || incoming.hydrated_from_read_page;
+    out.has_authoritative_card = out.has_authoritative_card || incoming.has_authoritative_card;
+    out
 }
 
 /// Merges `incoming` hydration metadata into `current` using per-field seq monotonicity:
@@ -272,118 +404,96 @@ pub fn merge_hydrated_thread_metadata(
     current: &HydratedThreadMetadata,
     incoming: &HydratedThreadMetadata,
 ) -> HydratedThreadMetadata {
-    let mut out = current.clone();
-    if out.raw_thread_id.is_empty() && !incoming.raw_thread_id.is_empty() {
-        out.raw_thread_id = incoming.raw_thread_id.clone();
-    }
-    if out.machine_node_id.is_none() && incoming.machine_node_id.is_some() {
-        out.machine_node_id = incoming.machine_node_id.clone();
-    }
-    if out.machine_display_name.is_none() && incoming.machine_display_name.is_some() {
-        out.machine_display_name = incoming.machine_display_name.clone();
-    }
-    if out.project_id.is_none() && incoming.project_id.is_some() {
-        out.project_id = incoming.project_id.clone();
-    }
-    if out.parent_thread_id.is_none() && incoming.parent_thread_id.is_some() {
-        out.parent_thread_id = incoming.parent_thread_id.clone();
-    }
+    merge_hydrated_thread_metadata_owned(current.clone(), incoming.clone())
+}
 
-    if should_replace_field(
-        out.title.is_some(),
-        out.title_seq,
-        incoming.title.is_some(),
-        incoming.title_seq,
-    ) {
-        out.title = incoming.title.clone();
-        out.title_seq = incoming.title_seq.or(out.title_seq);
-    }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SynthesizedParent<'a> {
+    thread_id: &'a str,
+}
 
-    let cur_engine = out.provider_instance_id.is_some() || out.model_id.is_some();
-    let inc_engine = incoming.provider_instance_id.is_some() || incoming.model_id.is_some();
-    if should_replace_field(cur_engine, out.engine_seq, inc_engine, incoming.engine_seq) {
-        if incoming.provider_instance_id.is_some() {
-            out.provider_instance_id = incoming.provider_instance_id.clone();
-        }
-        if incoming.model_id.is_some() {
-            out.model_id = incoming.model_id.clone();
-            out.model_options = incoming.model_options.clone();
-        } else if !incoming.model_options.is_empty() && out.model_options.is_empty() {
-            out.model_options = incoming.model_options.clone();
-        }
-        out.engine_seq = incoming.engine_seq.or(out.engine_seq);
-    } else {
-        if out.provider_instance_id.is_none() {
-            out.provider_instance_id = incoming.provider_instance_id.clone();
-        }
-        if out.model_id.is_none() {
-            out.model_id = incoming.model_id.clone();
-        }
-        if out.model_options.is_empty() && !incoming.model_options.is_empty() {
-            out.model_options = incoming.model_options.clone();
-        }
-    }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SynthesizedMachine<'a> {
+    node_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+}
 
-    let cur_mode = out.interaction_mode.is_some() || out.runtime_mode.is_some();
-    let inc_mode = incoming.interaction_mode.is_some() || incoming.runtime_mode.is_some();
-    if should_replace_field(cur_mode, out.mode_seq, inc_mode, incoming.mode_seq) {
-        if incoming.interaction_mode.is_some() {
-            out.interaction_mode = incoming.interaction_mode.clone();
-        }
-        if incoming.runtime_mode.is_some() {
-            out.runtime_mode = incoming.runtime_mode.clone();
-        }
-        out.mode_seq = incoming.mode_seq.or(out.mode_seq);
-    } else {
-        if out.interaction_mode.is_none() {
-            out.interaction_mode = incoming.interaction_mode.clone();
-        }
-        if out.runtime_mode.is_none() {
-            out.runtime_mode = incoming.runtime_mode.clone();
-        }
-    }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SynthesizedWorkspace<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worktree_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<&'a str>,
+}
 
-    let cur_ws =
-        out.workspace_cwd.is_some() || out.workspace_root.is_some() || out.worktree_path.is_some();
-    let inc_ws = incoming.workspace_cwd.is_some()
-        || incoming.workspace_root.is_some()
-        || incoming.worktree_path.is_some();
-    if should_replace_field(cur_ws, out.workspace_seq, inc_ws, incoming.workspace_seq) {
-        if incoming.workspace_cwd.is_some() {
-            out.workspace_cwd = incoming.workspace_cwd.clone();
-        }
-        if incoming.workspace_root.is_some() {
-            out.workspace_root = incoming.workspace_root.clone();
-        }
-        if incoming.worktree_path.is_some() {
-            out.worktree_path = incoming.worktree_path.clone();
-        }
-        if incoming.branch.is_some() {
-            out.branch = incoming.branch.clone();
-        }
-        out.workspace_seq = incoming.workspace_seq.or(out.workspace_seq);
-    } else {
-        if out.workspace_cwd.is_none() {
-            out.workspace_cwd = incoming.workspace_cwd.clone();
-        }
-        if out.workspace_root.is_none() {
-            out.workspace_root = incoming.workspace_root.clone();
-        }
-        if out.worktree_path.is_none() {
-            out.worktree_path = incoming.worktree_path.clone();
-        }
-        if out.branch.is_none() {
-            out.branch = incoming.branch.clone();
-        }
-    }
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SynthesizedOptionValue<'a> {
+    Bool(bool),
+    Str(&'a str),
+}
 
-    out.highest_line_seq = match (out.highest_line_seq, incoming.highest_line_seq) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
-    };
-    out.hydrated_from_read_page = out.hydrated_from_read_page || incoming.hydrated_from_read_page;
-    out.has_authoritative_card = out.has_authoritative_card || incoming.has_authoritative_card;
-    out
+#[derive(Serialize)]
+struct SynthesizedModelOption<'a> {
+    id: &'a str,
+    value: SynthesizedOptionValue<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SynthesizedModelSelection<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    options: Vec<SynthesizedModelOption<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SynthesizedEngine<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_instance_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interaction_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_selection: Option<SynthesizedModelSelection<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SynthesizedCardPayload<'a> {
+    id: &'a str,
+    #[serde(rename = "_hydratedFromReadPage")]
+    hydrated_from_read_page: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<SynthesizedParent<'a>>,
+    machine: SynthesizedMachine<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_cwd: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<SynthesizedWorkspace<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interaction_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine: Option<SynthesizedEngine<'a>>,
 }
 
 /// Synthesizes a canonical [`ShellCardRecord`] from a [`HydratedThreadMetadata`] snapshot so a
@@ -402,107 +512,76 @@ pub fn synthesize_shell_card_record(
         return None;
     }
 
-    let mut payload = Map::new();
-    payload.insert("id".into(), Value::String(hydrated.raw_thread_id.clone()));
-    payload.insert(SYNTHETIC_HYDRATED_MARKER.into(), Value::Bool(true));
-    if let Some(seq) = hydrated.highest_line_seq.filter(|&s| s > 0) {
-        payload.insert("appliedSeq".into(), Value::from(seq));
-    }
-    if let Some(title) = &hydrated.title {
-        payload.insert("title".into(), Value::String(title.clone()));
-    }
-    if let Some(project_id) = &hydrated.project_id {
-        payload.insert("projectId".into(), Value::String(project_id.clone()));
-    }
-    if let Some(parent_id) = &hydrated.parent_thread_id {
-        payload.insert("parent".into(), json!({ "threadId": parent_id }));
-    }
-
-    let mut machine_obj = Map::new();
-    machine_obj.insert("nodeId".into(), Value::String(node_id.clone()));
-    if let Some(display_name) = hydrated
+    let display_name = hydrated
         .machine_display_name
         .as_deref()
-        .and_then(|n| clean_display_name(Some(n)))
-    {
-        machine_obj.insert("name".into(), Value::String(display_name));
-    }
-    payload.insert("machine".into(), Value::Object(machine_obj));
+        .and_then(|n| clean_display_name(Some(n)));
 
-    if let Some(cwd) = &hydrated.workspace_cwd {
-        payload.insert("effectiveCwd".into(), Value::String(cwd.clone()));
-    }
-    if hydrated.workspace_root.is_some()
+    let workspace = (hydrated.workspace_root.is_some()
         || hydrated.worktree_path.is_some()
-        || hydrated.branch.is_some()
-    {
-        let mut ws = Map::new();
-        if let Some(root) = &hydrated.workspace_root {
-            ws.insert("root".into(), Value::String(root.clone()));
-        }
-        if let Some(wt) = &hydrated.worktree_path {
-            ws.insert("worktreePath".into(), Value::String(wt.clone()));
-        }
-        if let Some(branch) = &hydrated.branch {
-            ws.insert("branch".into(), Value::String(branch.clone()));
-        }
-        payload.insert("workspace".into(), Value::Object(ws));
-    }
-    if hydrated.provider_instance_id.is_some()
+        || hydrated.branch.is_some())
+    .then_some(SynthesizedWorkspace {
+        root: hydrated.workspace_root.as_deref(),
+        worktree_path: hydrated.worktree_path.as_deref(),
+        branch: hydrated.branch.as_deref(),
+    });
+
+    let engine = (hydrated.provider_instance_id.is_some()
         || hydrated.model_id.is_some()
         || hydrated.runtime_mode.is_some()
         || hydrated.interaction_mode.is_some()
-        || hydrated.workspace_cwd.is_some()
-    {
-        let mut engine = Map::new();
-        if let Some(provider) = &hydrated.provider_instance_id {
-            engine.insert("providerInstanceId".into(), Value::String(provider.clone()));
-        }
-        if let Some(cwd) = &hydrated.workspace_cwd {
-            engine.insert("cwd".into(), Value::String(cwd.clone()));
-        }
-        if let Some(runtime_mode) = &hydrated.runtime_mode {
-            engine.insert("runtimeMode".into(), Value::String(runtime_mode.clone()));
-        }
-        if let Some(interaction_mode) = &hydrated.interaction_mode {
-            engine.insert(
-                "interactionMode".into(),
-                Value::String(interaction_mode.clone()),
-            );
-            payload.insert(
-                "interactionMode".into(),
-                Value::String(interaction_mode.clone()),
-            );
-        }
-        if hydrated.model_id.is_some() || !hydrated.model_options.is_empty() {
-            let mut sel = Map::new();
-            if let Some(provider) = &hydrated.provider_instance_id {
-                sel.insert("instanceId".into(), Value::String(provider.clone()));
-            }
-            if let Some(model) = &hydrated.model_id {
-                sel.insert("model".into(), Value::String(model.clone()));
-            }
-            if !hydrated.model_options.is_empty() {
-                let opts: Vec<Value> = hydrated
+        || hydrated.workspace_cwd.is_some())
+    .then(|| {
+        let model_selection = (hydrated.model_id.is_some() || !hydrated.model_options.is_empty())
+            .then(|| {
+                let options = hydrated
                     .model_options
                     .iter()
-                    .map(|opt| {
-                        let val = if opt.is_bool {
-                            Value::Bool(opt.value == "true")
+                    .map(|opt| SynthesizedModelOption {
+                        id: opt.id.as_str(),
+                        value: if opt.is_bool {
+                            SynthesizedOptionValue::Bool(opt.value == "true")
                         } else {
-                            Value::String(opt.value.clone())
-                        };
-                        json!({ "id": opt.id, "value": val })
+                            SynthesizedOptionValue::Str(opt.value.as_str())
+                        },
                     })
                     .collect();
-                sel.insert("options".into(), Value::Array(opts));
-            }
-            engine.insert("modelSelection".into(), Value::Object(sel));
+                SynthesizedModelSelection {
+                    instance_id: hydrated.provider_instance_id.as_deref(),
+                    model: hydrated.model_id.as_deref(),
+                    options,
+                }
+            });
+        SynthesizedEngine {
+            provider_instance_id: hydrated.provider_instance_id.as_deref(),
+            cwd: hydrated.workspace_cwd.as_deref(),
+            runtime_mode: hydrated.runtime_mode.as_deref(),
+            interaction_mode: hydrated.interaction_mode.as_deref(),
+            model_selection,
         }
-        payload.insert("engine".into(), Value::Object(engine));
-    }
+    });
 
-    let payload_bytes = serde_json::to_vec(&Value::Object(payload)).ok()?;
+    let payload = SynthesizedCardPayload {
+        id: hydrated.raw_thread_id.as_str(),
+        hydrated_from_read_page: true,
+        applied_seq: hydrated.highest_line_seq.filter(|&s| s > 0),
+        title: hydrated.title.as_deref(),
+        project_id: hydrated.project_id.as_deref(),
+        parent: hydrated
+            .parent_thread_id
+            .as_deref()
+            .map(|thread_id| SynthesizedParent { thread_id }),
+        machine: SynthesizedMachine {
+            node_id: node_id.as_str(),
+            name: display_name.as_deref(),
+        },
+        effective_cwd: hydrated.workspace_cwd.as_deref(),
+        workspace,
+        interaction_mode: hydrated.interaction_mode.as_deref(),
+        engine,
+    };
+
+    let payload_bytes = serde_json::to_vec(&payload).ok()?;
     Some(ShellCardRecord {
         machine_id: node_id,
         thread_id: hydrated.raw_thread_id.clone(),
@@ -541,16 +620,16 @@ pub fn reconcile_hydrated_into_index(
         transport_environment_id,
         machine_names,
     );
-    let mut final_meta = match &existing {
+    let has_authoritative = existing.as_ref().is_some_and(|c| !c.is_synthetic);
+    let mut final_meta = match existing {
         Some(card) => {
-            let base = HydratedThreadMetadata::from_resolved_card(card);
-            merge_hydrated_thread_metadata(&base, &hydrated)
+            let base = HydratedThreadMetadata::from_resolved_card_owned(card);
+            merge_hydrated_thread_metadata_owned(base, hydrated)
         }
         None => hydrated,
     };
     resolve_display_name_from_map(&mut final_meta, machine_names);
 
-    let has_authoritative = existing.as_ref().is_some_and(|c| !c.is_synthetic);
     if !has_authoritative
         && final_meta.hydrated_from_read_page
         && let Some(record) = synthesize_shell_card_record(&final_meta, updated_at_ms)
@@ -587,19 +666,6 @@ pub fn hydrate_read_page_into_index(
     ))
 }
 
-fn unwrap_page_object(root: &Value) -> Option<&Map<String, Value>> {
-    let obj = root.as_object()?;
-    if obj.contains_key("lines") || obj.contains_key("threadId") || obj.contains_key("card") {
-        return Some(obj);
-    }
-    for key in ["page", "result", "value"] {
-        if let Some(nested) = obj.get(key).and_then(Value::as_object) {
-            return Some(nested);
-        }
-    }
-    Some(obj)
-}
-
 fn resolve_display_name_from_map(
     meta: &mut HydratedThreadMetadata,
     machine_names: &BTreeMap<String, String>,
@@ -612,306 +678,6 @@ fn resolve_display_name_from_map(
     {
         meta.machine_display_name = Some(name);
     }
-}
-
-fn apply_parsed_card_at_seq(
-    out: &mut HydratedThreadMetadata,
-    card: &ParsedCardMetadata,
-    seq: Option<u64>,
-) -> bool {
-    let mut touched_any = false;
-    let mut touched_provider_model = false;
-
-    if out.machine_node_id.is_none()
-        && let Some(node) = clean_host_node_id(card.machine_node_id.as_deref())
-    {
-        out.machine_node_id = Some(node);
-        touched_any = true;
-    }
-    if out.machine_display_name.is_none() && card.machine_display_name.is_some() {
-        out.machine_display_name = card.machine_display_name.clone();
-        touched_any = true;
-    }
-    if let Some(title) = &card.title {
-        out.title = Some(title.clone());
-        out.title_seq = seq.or(out.title_seq);
-        touched_any = true;
-    }
-    if let Some(project_id) = &card.project_id {
-        out.project_id = Some(project_id.clone());
-        touched_any = true;
-    }
-    if let Some(parent) = &card.parent_thread_id {
-        out.parent_thread_id = Some(parent.clone());
-        touched_any = true;
-    }
-    if card.workspace_cwd.is_some()
-        || card.workspace_root.is_some()
-        || card.worktree_path.is_some()
-        || card.branch.is_some()
-    {
-        out.workspace_cwd = card.workspace_cwd.clone();
-        out.workspace_root = card.workspace_root.clone();
-        out.worktree_path = card.worktree_path.clone();
-        out.branch = card.branch.clone();
-        out.workspace_seq = seq.or(out.workspace_seq);
-        touched_any = true;
-    }
-    if let Some(provider) = &card.provider_instance_id {
-        out.provider_instance_id = Some(provider.clone());
-        touched_provider_model = true;
-    }
-    if let Some(model) = &card.model_id {
-        out.model_id = Some(model.clone());
-        out.model_options = card.model_options.clone();
-        touched_provider_model = true;
-    } else if !card.model_options.is_empty() && out.model_options.is_empty() {
-        out.model_options = card.model_options.clone();
-        touched_any = true;
-    }
-    if touched_provider_model {
-        out.engine_seq = seq.or(out.engine_seq);
-        touched_any = true;
-    }
-    if card.interaction_mode.is_some() || card.runtime_mode.is_some() {
-        if let Some(im) = &card.interaction_mode {
-            out.interaction_mode = Some(im.clone());
-        }
-        if let Some(rm) = &card.runtime_mode {
-            out.runtime_mode = Some(rm.clone());
-        }
-        out.mode_seq = seq.or(out.mode_seq);
-        touched_any = true;
-    }
-    if touched_any {
-        out.hydrated_from_read_page = true;
-    }
-    touched_provider_model
-}
-
-fn apply_thread_created(
-    out: &mut HydratedThreadMetadata,
-    seq: u64,
-    line: &Map<String, Value>,
-) -> bool {
-    let mut touched_any = false;
-    let mut touched_provider_model = false;
-    let mut touched_mode = false;
-
-    if let Some(title) = clean_text(line.get("title").and_then(Value::as_str)) {
-        out.title = Some(title);
-        out.title_seq = non_zero(seq);
-        touched_any = true;
-    }
-    if let Some(project_id) = clean_text(line.get("projectId").and_then(Value::as_str)) {
-        out.project_id = Some(project_id);
-        touched_any = true;
-    }
-    if let Some(parent_id) = line
-        .get("parent")
-        .and_then(Value::as_object)
-        .and_then(|p| clean_text(p.get("threadId").and_then(Value::as_str)))
-    {
-        out.parent_thread_id = Some(parent_id);
-        touched_any = true;
-    }
-
-    let ws_obj = line.get("workspace").and_then(Value::as_object);
-    if let Some(workspace) = ws_obj {
-        apply_workspace_fields(out, workspace);
-        out.workspace_seq = non_zero(seq);
-        touched_any = true;
-    }
-
-    let mut engine_cwd = None;
-    if let Some(engine) = line.get("engine").and_then(Value::as_object) {
-        engine_cwd = clean_text(engine.get("cwd").and_then(Value::as_str));
-        if let Some(provider) = clean_text(engine.get("providerInstanceId").and_then(Value::as_str))
-        {
-            out.provider_instance_id = Some(provider);
-            touched_provider_model = true;
-        }
-        if let Some(runtime_mode) = clean_text(engine.get("runtimeMode").and_then(Value::as_str)) {
-            out.runtime_mode = Some(runtime_mode);
-            touched_mode = true;
-        }
-        if let Some(interaction_mode) =
-            clean_text(engine.get("interactionMode").and_then(Value::as_str))
-        {
-            out.interaction_mode = Some(interaction_mode);
-            touched_mode = true;
-        }
-        if let Some(selection) = engine.get("modelSelection").and_then(Value::as_object)
-            && apply_model_selection(out, selection)
-        {
-            touched_provider_model = true;
-        }
-    }
-
-    if ws_obj.is_some() || engine_cwd.is_some() {
-        out.workspace_cwd = resolve_effective_cwd(None, ws_obj, engine_cwd);
-        out.workspace_seq = non_zero(seq);
-        touched_any = true;
-    }
-    if touched_provider_model {
-        out.engine_seq = non_zero(seq);
-        touched_any = true;
-    }
-    if touched_mode {
-        out.mode_seq = non_zero(seq);
-        touched_any = true;
-    }
-    if touched_any {
-        out.hydrated_from_read_page = true;
-    }
-    touched_provider_model
-}
-
-fn apply_thread_changed(
-    out: &mut HydratedThreadMetadata,
-    seq: u64,
-    line: &Map<String, Value>,
-) -> bool {
-    let mut touched_any = false;
-    let mut touched_provider_model = false;
-    let mut touched_mode = false;
-
-    if let Some(title) = clean_text(line.get("title").and_then(Value::as_str)) {
-        out.title = Some(title);
-        out.title_seq = non_zero(seq);
-        touched_any = true;
-    }
-    if let Some(provider) = clean_text(line.get("providerInstanceId").and_then(Value::as_str)) {
-        out.provider_instance_id = Some(provider);
-        touched_provider_model = true;
-    }
-    if let Some(selection) = line.get("modelSelection").and_then(Value::as_object)
-        && apply_model_selection(out, selection)
-    {
-        touched_provider_model = true;
-    }
-    if let Some(runtime_mode) = clean_text(line.get("runtimeMode").and_then(Value::as_str)) {
-        out.runtime_mode = Some(runtime_mode);
-        touched_mode = true;
-    }
-    if let Some(interaction_mode) = clean_text(line.get("interactionMode").and_then(Value::as_str))
-    {
-        out.interaction_mode = Some(interaction_mode);
-        touched_mode = true;
-    }
-    if let Some(ws_val) = line.get("workspace") {
-        if let Some(ws_obj) = ws_val.as_object() {
-            apply_workspace_fields(out, ws_obj);
-            out.workspace_cwd = resolve_effective_cwd(None, Some(ws_obj), None);
-            out.workspace_seq = non_zero(seq);
-            touched_any = true;
-        } else if ws_val.is_null() {
-            out.workspace_root = None;
-            out.worktree_path = None;
-            out.branch = None;
-            out.workspace_seq = non_zero(seq);
-            touched_any = true;
-        }
-    }
-    if touched_provider_model {
-        out.engine_seq = non_zero(seq);
-        touched_any = true;
-    }
-    if touched_mode {
-        out.mode_seq = non_zero(seq);
-        touched_any = true;
-    }
-    if touched_any {
-        out.hydrated_from_read_page = true;
-    }
-    touched_provider_model
-}
-
-fn apply_provider_switched(
-    out: &mut HydratedThreadMetadata,
-    seq: u64,
-    line: &Map<String, Value>,
-) -> bool {
-    let mut touched_provider_model = false;
-    if let Some(provider) = clean_text(line.get("providerInstanceId").and_then(Value::as_str)) {
-        out.provider_instance_id = Some(provider);
-        touched_provider_model = true;
-    }
-    if let Some(selection) = line.get("modelSelection").and_then(Value::as_object)
-        && apply_model_selection(out, selection)
-    {
-        touched_provider_model = true;
-    }
-    if touched_provider_model {
-        out.engine_seq = non_zero(seq);
-        out.hydrated_from_read_page = true;
-    }
-    touched_provider_model
-}
-
-fn apply_fallback_execution(out: &mut HydratedThreadMetadata, seq: u64, exec: FallbackExecution) {
-    let mut touched = false;
-    if out.provider_instance_id.is_none() && exec.provider_instance_id.is_some() {
-        out.provider_instance_id = exec.provider_instance_id;
-        touched = true;
-    }
-    if out.model_id.is_none() && exec.model_id.is_some() {
-        out.model_id = exec.model_id;
-        touched = true;
-    }
-    if out.model_options.is_empty() && !exec.model_options.is_empty() {
-        out.model_options = exec.model_options;
-        touched = true;
-    }
-    if touched {
-        if out.engine_seq.is_none() {
-            out.engine_seq = non_zero(seq);
-        }
-        out.hydrated_from_read_page = true;
-    }
-}
-
-fn apply_workspace_fields(out: &mut HydratedThreadMetadata, ws: &Map<String, Value>) {
-    if let Some(root) = clean_text(ws.get("root").and_then(Value::as_str)) {
-        out.workspace_root = Some(root);
-    }
-    if let Some(wt_val) = ws.get("worktreePath") {
-        if wt_val.is_null() {
-            out.worktree_path = None;
-        } else if let Some(wt) = clean_text(wt_val.as_str()) {
-            out.worktree_path = Some(wt);
-        }
-    }
-    if let Some(br_val) = ws.get("branch") {
-        if br_val.is_null() {
-            out.branch = None;
-        } else if let Some(branch) = clean_text(br_val.as_str()) {
-            out.branch = Some(branch);
-        }
-    }
-}
-
-fn apply_model_selection(out: &mut HydratedThreadMetadata, selection: &Map<String, Value>) -> bool {
-    let mut touched_provider_model = false;
-    if let Some(instance) = clean_text(selection.get("instanceId").and_then(Value::as_str)) {
-        out.provider_instance_id = Some(instance);
-        touched_provider_model = true;
-    }
-    if let Some(model) = clean_text(selection.get("model").and_then(Value::as_str)) {
-        out.model_id = Some(model);
-        out.model_options = selection
-            .get("options")
-            .map(parse_model_options_value)
-            .unwrap_or_default();
-        touched_provider_model = true;
-    } else if let Some(opts) = selection.get("options") {
-        out.model_options = parse_model_options_value(opts);
-    }
-    touched_provider_model
-}
-
-fn non_zero(seq: u64) -> Option<u64> {
-    (seq > 0).then_some(seq)
 }
 
 fn should_replace_field(

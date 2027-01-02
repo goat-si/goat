@@ -36,6 +36,13 @@ use super::grok_slots::{
 };
 use super::{grok_model, grok_notifications, grok_skills, grok_tools, xai_requests};
 
+#[path = "grok/session_state.rs"]
+mod session_state;
+pub use session_state::{
+    GrokSessionState, INTERJECT_METHOD, SessionContextLimits, hook_denied_failure,
+};
+pub(crate) use session_state::{NESTED_SUBAGENT_META_KEY, SPAWNING_SESSION_META_KEY};
+
 /// v1 `GROK_OAUTH2_REFERRER_ENV` / `GOAT_OAUTH_REFERRER` (acpSupport.ts:30-31).
 const GROK_OAUTH2_REFERRER_ENV: &str = "GROK_OAUTH2_REFERRER";
 const GOAT_OAUTH_REFERRER: &str = "goat2";
@@ -61,6 +68,9 @@ pub struct Grok {
     pub target_instance_id: Option<String>,
     /// Which workspaces may offer skills of their own.
     pub workspace_trust: super::skill_access::WorkspaceTrust,
+    /// Strictly per-session runtime state (context limits, root session ids, interject support,
+    /// and spawning-session-scoped subagent links).
+    pub sessions: Arc<GrokSessionState>,
 }
 
 impl std::fmt::Debug for Grok {
@@ -162,6 +172,13 @@ fn prompt_completion(
     payload: &Value,
 ) -> FlavorEvent {
     let session_id = session_id.to_owned();
+    if let Some(message) = session_state::hook_denied_failure(payload) {
+        return FlavorEvent::PromptFailed {
+            session_id,
+            prompt_id,
+            message,
+        };
+    }
     match stop_reason {
         Some("rate_limit") => {
             let text = grok_tools::non_empty(agent_result).unwrap_or_default();
@@ -706,6 +723,146 @@ impl AcpFlavor for Grok {
     fn is_wake_notification(&self, params: &Value) -> bool {
         grok_notifications::is_task_completed_wake(params)
     }
+    fn steers_with_interject(&self, session_id: &str, init: &InitializeInfo) -> bool {
+        session_state::supports_interject(init)
+            && (session_id.is_empty() || !self.sessions.is_interject_unsupported(session_id))
+    }
+    fn session_update_events(&self, params: &Value) -> Vec<FlavorEvent> {
+        grok_notifications::retry_state_event("session/update", params)
+            .into_iter()
+            .collect()
+    }
+    fn interject_request(
+        &self,
+        session_id: &str,
+        prompt_id: &str,
+        blocks: &[Value],
+    ) -> Option<(&'static str, Value)> {
+        if self.sessions.is_interject_unsupported(session_id) {
+            return None;
+        }
+        Some((
+            INTERJECT_METHOD,
+            session_state::build_interject_params(session_id, prompt_id, blocks),
+        ))
+    }
+    fn interject_rejected(&self, response: &Value) -> Option<String> {
+        session_state::interject_rejection_reason(response)
+    }
+    fn interject_unsupported(&self, session_id: &str) {
+        self.sessions.mark_interject_unsupported(session_id);
+    }
+    fn prompt_response_failure(&self, response: &Value) -> Option<String> {
+        session_state::hook_denied_failure(response)
+    }
+    fn session_model_context_limit(&self, session_id: &str, model_id: Option<&str>) -> Option<u64> {
+        self.sessions.context_limit(session_id, model_id)
+    }
+    fn resets_absent_cached_input_tokens(&self) -> bool {
+        true
+    }
+    fn session_started_for_instance_with_init(
+        &self,
+        _instance_id: &str,
+        setup: &SessionSetup,
+        _resumed: bool,
+        init: &InitializeInfo,
+    ) {
+        self.sessions.open_session(setup, init);
+    }
+    fn session_started_with_init(
+        &self,
+        setup: &SessionSetup,
+        _resumed: bool,
+        init: &InitializeInfo,
+    ) {
+        self.sessions.open_session(setup, init);
+    }
+    fn release_runtime(&self, session_id: &str) {
+        self.sessions.release_session(session_id);
+    }
+    fn session_config_options_updated(&self, session_id: &str, options: &[Value]) {
+        self.sessions
+            .update_session_config_options(session_id, options);
+    }
+    fn normalize_update(&self, mut params: Value) -> Value {
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let Some(session_id) = session_id else {
+            return params;
+        };
+        let Some(update) = params.get_mut("update").and_then(Value::as_object_mut) else {
+            return params;
+        };
+        let kind = update
+            .get("sessionUpdate")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        match kind.as_str() {
+            "config_option_update" => {
+                if let Some(options) = update.get("configOptions").and_then(Value::as_array) {
+                    self.sessions
+                        .update_session_config_options(&session_id, options);
+                }
+            }
+            "tool_call" | "tool_call_update" => {
+                let is_child = self.sessions.is_child_session(&session_id);
+                let tool_call_id = update
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                // Only stamp nested child sessions (and skip `_meta`-less follow-up updates once
+                // stamped) so `ToolState::merge` never wipes earlier `_meta` keys like `x.ai/tool`.
+                // Any explicit `_meta` key (including `_meta: null`) MUST be re-stamped so
+                // `ToolState::merge` cannot clear the spawning-session stamp.
+                let should_stamp_child = is_child
+                    && (kind == "tool_call"
+                        || update.contains_key("_meta")
+                        || tool_call_id.as_deref().is_none_or(|id| {
+                            self.sessions.mark_child_tool_stamped(&session_id, id)
+                        }));
+                if should_stamp_child {
+                    if let Some(id) = tool_call_id.as_deref() {
+                        self.sessions.mark_child_tool_stamped(&session_id, id);
+                    }
+                    let meta = update
+                        .entry("_meta")
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if !meta.is_object() {
+                        *meta = Value::Object(Map::new());
+                    }
+                    if let Some(meta_obj) = meta.as_object_mut() {
+                        meta_obj.insert(SPAWNING_SESSION_META_KEY.into(), json!(session_id));
+                        meta_obj.insert(NESTED_SUBAGENT_META_KEY.into(), json!(true));
+                    }
+                }
+                if let Some(call_id) = tool_call_id {
+                    let mut preview = ToolState {
+                        tool_call_id: call_id.clone(),
+                        ..Default::default()
+                    };
+                    preview.merge(&Value::Object(update.clone()));
+                    if preview.title.as_deref().is_none_or(str::is_empty)
+                        && self.sessions.has_spawn_call(&session_id, &call_id)
+                    {
+                        preview.title = Some("Task".into());
+                    }
+                    if let Some(sub) = grok_tools::subagent_update(&preview) {
+                        self.sessions.record_spawn_call(
+                            &session_id,
+                            &call_id,
+                            sub.child_session_id,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        params
+    }
     fn ext_notification(&self, method: &str, p: &Value) -> Vec<FlavorEvent> {
         if grok_notifications::SESSION_NOTIFICATION_METHODS.contains(&method) {
             // v1 xaiAcpExtension.ts:1464-1482: the completion fallback first, then the registered
@@ -724,6 +881,10 @@ impl AcpFlavor for Grok {
                 ));
             }
             events.extend(grok_notifications::subagent_finished_event(p));
+            events.extend(grok_notifications::retry_state_event(method, p));
+            events.extend(grok_notifications::workflow_stop_or_exit_drain_events(
+                method, p,
+            ));
             return events;
         }
         if method == "x.ai/session/prompt_complete" || method == "_x.ai/session/prompt_complete" {
@@ -744,6 +905,13 @@ impl AcpFlavor for Grok {
                 p.get("agentResult"),
                 p,
             )];
+        }
+        if let Some(retry) = grok_notifications::retry_state_event(method, p) {
+            return vec![retry];
+        }
+        let lifecycle = grok_notifications::workflow_stop_or_exit_drain_events(method, p);
+        if !lifecycle.is_empty() {
+            return lifecycle;
         }
         grok_notifications::background_task_event(method, p)
             .into_iter()

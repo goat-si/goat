@@ -503,6 +503,7 @@ fn alpha18_to_20_refusal_codes_never_collapse_to_generic_phone_refused_or_policy
             "scroll_keyboard_occludes_surface",
             "scroll_keyboard_occludes_surface",
         ),
+        ("keyboard_occludes_target", "keyboard_occludes_target"),
         ("operator_only", "operator_only"),
         ("ax_timeout", "ax_timeout"),
         ("device_locked", "device_locked"),
@@ -549,6 +550,16 @@ fn alpha18_to_20_refusal_codes_never_collapse_to_generic_phone_refused_or_policy
             );
         }
     }
+
+    let mut after_swipes = receipt("keyboard_occludes_target", json!({ "swipesPerformed": 1 }));
+    after_swipes.effect = ActionEffect::Done;
+    after_swipes.nothing_sent = false;
+    let started = map_receipt(after_swipes, true).unwrap_err();
+    assert_eq!(
+        (started.code(), started.effect(), started.nothing_sent()),
+        ("keyboard_occludes_target", Effect::Started, false)
+    );
+    assert!(started.next_step().is_some());
 
     // AdapterError::Busy for input_injector_busy must preserve input_injector_busy (not device_busy).
     let busy_err = map_adapter_error(

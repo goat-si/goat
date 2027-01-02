@@ -148,11 +148,32 @@ pub fn validate_dream_target_path(path: &str) -> Result<(), String> {
             "slug '{stem}' is rejected as a fragment, stopword, or invalid identifier; choose a concrete canonical noun slug"
         ));
     }
-    if parts.len() == 3 && !is_clean_taxonomy_slug(parts[1]) {
+    if goat2_memory::paths::validate_slug(stem, path).is_err() {
         return Err(format!(
-            "parent slug '{}' is rejected as invalid; choose a concrete canonical noun slug",
-            parts[1]
+            "slug '{stem}' contains forbidden or OS-reserved filename characters"
         ));
+    }
+    if parts.len() == 3 {
+        if !is_clean_taxonomy_slug(parts[1]) {
+            return Err(format!(
+                "parent slug '{}' is rejected as invalid; choose a concrete canonical noun slug",
+                parts[1]
+            ));
+        }
+        if goat2_memory::paths::validate_slug(parts[1], path).is_err() {
+            return Err(format!(
+                "parent slug '{}' contains forbidden or OS-reserved filename characters",
+                parts[1]
+            ));
+        }
+    }
+    if dir == "sites" {
+        let site_host = if parts.len() == 3 { parts[1] } else { stem };
+        if !is_allowed_site_host(site_host) {
+            return Err(format!(
+                "sites/ target '{site_host}' must be a real public domain (no localhost, relay/IP-DNS hosts like sslip.io/nip.io, or prose titles); file non-site facts under concepts/, entities/, or work/"
+            ));
+        }
     }
     Ok(())
 }
@@ -227,6 +248,11 @@ pub fn filter_episodic_bullet_for_agent(raw: &str, is_user: bool) -> Option<Stri
     Some(bounded)
 }
 
+/// Maximum bullets and total characters kept from a single episodic entry in an agentic prompt
+/// so one oversized entry cannot bypass the 24,000-char prompt budget.
+const DREAM_AGENTIC_MAX_BULLETS_PER_ENTRY: usize = 30;
+const DREAM_AGENTIC_MAX_CHARS_PER_ENTRY: usize = 8_000;
+
 /// Converts raw collected episodic entries into sanitized, garbage-filtered digests for the agent.
 pub(in crate::memory::dream) fn build_agentic_episodic_digests(
     entries: &[CollectedEpisodicEntry],
@@ -236,7 +262,11 @@ pub(in crate::memory::dream) fn build_agentic_episodic_digests(
     for entry in entries {
         let is_user = entry.provenance.is_user();
         let mut bullets = Vec::new();
+        let mut entry_chars = 0usize;
         for b in &entry.bullets {
+            if bullets.len() >= DREAM_AGENTIC_MAX_BULLETS_PER_ENTRY {
+                break;
+            }
             let Some(clean) = filter_episodic_bullet_for_agent(b, is_user) else {
                 continue;
             };
@@ -246,6 +276,13 @@ pub(in crate::memory::dream) fn build_agentic_episodic_digests(
             {
                 continue;
             }
+            let b_chars = clean.chars().count();
+            if !bullets.is_empty()
+                && entry_chars.saturating_add(b_chars) > DREAM_AGENTIC_MAX_CHARS_PER_ENTRY
+            {
+                break;
+            }
+            entry_chars = entry_chars.saturating_add(b_chars);
             bullets.push(clean);
         }
         if bullets.is_empty() {

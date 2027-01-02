@@ -172,7 +172,8 @@ fn guard_error(err: FetchError) -> McpOAuthErrorCode {
     match err {
         FetchError::Guard(
             GuardRefusal::Address | GuardRefusal::InsecureScheme | GuardRefusal::Shape,
-        ) => McpOAuthErrorCode::UnsafeEndpoint,
+        )
+        | FetchError::ForbiddenHeader => McpOAuthErrorCode::UnsafeEndpoint,
         FetchError::Guard(GuardRefusal::Resolve) | FetchError::Network | FetchError::TooLarge => {
             McpOAuthErrorCode::Discovery
         }

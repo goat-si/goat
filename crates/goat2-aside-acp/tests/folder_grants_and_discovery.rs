@@ -78,6 +78,7 @@ fn validates_path_segments_and_folder_grant_paths_strictly() {
 
 #[tokio::test]
 async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversal() {
+    const AGENT_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
     type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
     let calls = Calls::default();
     let app = Router::new()
@@ -105,6 +106,9 @@ async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversa
                         .await
                         .push((host_id, procedure.clone(), payload));
                     match procedure.as_str() {
+                        "agents.list" => {
+                            Json(json!({ "result": [{ "id": AGENT_UUID, "isActive": true }] }))
+                        }
                         "settings.listFolderGrants" => Json(json!({
                             "result": {
                                 "grants": [
@@ -125,7 +129,7 @@ async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversa
                             }
                         })),
                         "settings.revokeFolderGrant" => Json(json!({
-                            "result": { "revoked": true }
+                            "result": { "removed": true }
                         })),
                         _ => Json(json!({ "error": "unexpected" })),
                     }
@@ -158,6 +162,7 @@ async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversa
             &RevokeFolderGrantRequest {
                 path: "/Users/dev/../etc/passwd".to_owned(),
                 grant_id: None,
+                agent_id: None,
                 host_id: None,
             },
         )
@@ -178,20 +183,23 @@ async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversa
         &RevokeFolderGrantRequest {
             path: "/Users/dev/work/goat".to_owned(),
             grant_id: Some("grant-1".to_owned()),
+            agent_id: None,
             host_id: Some("host-studio-1".to_owned()),
         },
     )
     .await
     .expect("revoke grant");
-    assert!(revoked.revoked);
+    assert!(revoked.removed && revoked.revoked);
     assert_eq!(revoked.path, "/Users/dev/work/goat");
 
     let recorded = calls.lock().await;
-    assert_eq!(recorded.len(), 2);
-    assert_eq!(recorded[0].1, "settings.listFolderGrants");
-    assert_eq!(recorded[1].1, "settings.revokeFolderGrant");
-    assert_eq!(recorded[1].2["path"], "/Users/dev/work/goat");
-    assert_eq!(recorded[1].2["id"], "grant-1");
+    assert!(recorded.iter().any(
+        |(_, p, b)| p == "settings.listFolderGrants" && *b == json!({ "agentId": AGENT_UUID })
+    ));
+    assert!(recorded.iter().any(|(_, p, b)| {
+        p == "settings.revokeFolderGrant"
+            && *b == json!({ "agentId": AGENT_UUID, "grantId": "grant-1" })
+    }));
     server.abort();
 }
 
@@ -202,8 +210,15 @@ async fn folder_grants_fails_closed_on_unknown_shape_and_false_revoke_reply() {
         post(
             |AxumPath((_host_id, procedure)): AxumPath<(String, String)>| async move {
                 match procedure.as_str() {
-                    "settings.listFolderGrants" => Json(json!({ "result": { "unexpected": 123 } })),
-                    "settings.revokeFolderGrant" => Json(json!({ "result": { "revoked": false } })),
+                    "agents.list" => Json(
+                        json!({ "result": [{ "id": "550e8400-e29b-41d4-a716-446655440000", "active": true }] }),
+                    ),
+                    "settings.listFolderGrants" | "settings.listAppGrants" => {
+                        Json(json!({ "result": { "unexpected": 123 } }))
+                    }
+                    "settings.revokeFolderGrant" | "settings.revokeAppGrant" => {
+                        Json(json!({ "result": { "removed": false } }))
+                    }
                     _ => Json(json!({})),
                 }
             },
@@ -212,17 +227,10 @@ async fn folder_grants_fails_closed_on_unknown_shape_and_false_revoke_reply() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (cfg, server) = serve_remote(dir.path(), app).await;
     let client = RemoteControlClient::from_config(&cfg).expect("client");
-    assert!(
-        client.list_folder_grants("host-1").await.is_err(),
-        "unknown folder grants payload must error instead of reporting empty"
-    );
-    assert!(
-        client
-            .revoke_folder_grant("host-1", "/Users/dev/work", None)
-            .await
-            .is_err(),
-        "revoked: false must be rejected"
-    );
+    assert!(client.list_folder_grants("host-1").await.is_err());
+    assert!(client.list_app_grants("host-1").await.is_err());
+    assert!(client.revoke_folder_grant("host-1", "g1").await.is_err());
+    assert!(client.revoke_app_grant("host-1", "ag1").await.is_err());
     server.abort();
 }
 

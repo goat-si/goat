@@ -135,6 +135,21 @@ fn network_idle_waits_for_the_main_frame_and_the_pages_own_origin_only() {
         feed(&mut recorder, "Network.requestWillBeSent", &params, start);
         assert_eq!(!recorder.is_quiet(later(60_000)), holds, "{url} {kind}");
     }
+
+    for (id, doc, frame, hk, hv) in [
+        ("sw", PAGE_URL, "main", "Service-Worker", "script"),
+        ("shw", PAGE_URL, "main", "Sec-Fetch-Dest", "sharedworker"),
+        ("w", PAGE_URL, "main", "Sec-Fetch-Dest", "worker"),
+        ("pf", PAGE_URL, "main", "Sec-Purpose", "prefetch"),
+        ("x", "https://ads.example/e", "oopif-child", "X", "1"),
+    ] {
+        let mut recorder = NetworkRecorder::default();
+        let mut params = request(id, "https://app.example/w.js", frame, "Fetch");
+        params["documentURL"] = json!(doc);
+        params["request"]["headers"] = json!({ hk: hv });
+        feed(&mut recorder, "Network.requestWillBeSent", &params, start);
+        assert!(recorder.is_quiet(later(60_000)), "{id}");
+    }
 }
 
 #[test]

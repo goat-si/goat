@@ -419,16 +419,20 @@ pub(super) fn read_policy_stamps(data_dir: &Path) -> PolicyStamps {
 pub(super) fn write_policy_stamps(data_dir: &Path, stamps: &PolicyStamps) {
     use std::io::Write as _;
     let path = data_dir.join(WITHDRAWAL_EPOCH_FILE);
-    let tmp = data_dir.join(format!("{WITHDRAWAL_EPOCH_FILE}.tmp"));
+    let tmp = data_dir.join(format!(
+        ".{WITHDRAWAL_EPOCH_FILE}.tmp.{}",
+        Uuid::new_v4().simple()
+    ));
     let written = std::fs::create_dir_all(data_dir)
         .and_then(|()| serde_json::to_vec(stamps).map_err(std::io::Error::other))
         .and_then(|bytes| {
-            let mut file = std::fs::File::create(&tmp)?;
+            let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             file.write_all(&bytes)?;
             file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&tmp, &path));
+        .and_then(|()| goat2_memory::io::rename_atomic(&tmp, &path));
     if let Err(err) = written {
+        let _ = std::fs::remove_file(&tmp);
         tracing::warn!(target: "goat2_host_memory::memory::service", %err, "failed to record the memory revocation stamps");
     }
 }

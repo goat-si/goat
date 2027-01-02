@@ -487,7 +487,7 @@ impl Host {
                     project_scripts,
                 ),
                 text_jobs: Default::default(),
-                sched: Scheduler::new(opts.max_runs, opts.max_starts),
+                sched: Scheduler::new_with_hardware_limit(opts.max_runs, opts.max_starts),
                 pressure: host_pressure::PressureState::new(&opts),
                 mesh: host_mesh::MeshState::new(&opts.data_dir, pen_links, device_id_res),
                 fleet_updater: Mutex::new(default_fleet_updater),

@@ -1,14 +1,26 @@
+// discipline-allow: test-bloat-ratio pinned JSON schema and wire contract integration tests
+mod support;
+
+use goat2_contracts::{ModelSelection, ProviderInstanceId, ProviderOptionDescriptor};
+use goat2_engine_api::service_tier_policy::{
+    ERR_SERVICE_TIER_POLICY_DENIED, is_priority_tier_disallowed_model,
+    normalize_saved_model_selection, validate_model_selection,
+};
+use goat2_engine_codex::probe::model_from_codex;
 use goat2_engine_codex::protocol::client::{
-    ThreadOpenResponse, ThreadStatusWire, TurnStartResponse,
+    GatewayOAuthLoginParams, GatewayOAuthReadParams, GatewayOAuthStatus, GatewayOAuthTarget,
+    ThreadOpenResponse, ThreadOptions, ThreadStatusWire, TurnStartResponse,
 };
 use goat2_engine_codex::protocol::server::{
     CommandDecision, Notification, ParsedRequest, ServerRequest, ThreadItem, parse_notification,
     parse_server_request,
 };
 use goat2_engine_codex::protocol::{
-    Incoming, RpcId, notification_frame, parse_incoming, request_frame,
+    Incoming, RpcId, methods, notification_frame, parse_incoming, request_frame,
 };
-use serde_json::json;
+use goat2_engine_codex::runtime;
+use serde_json::{Value, json};
+use support::schema::SchemaBook;
 
 #[test]
 fn classifies_the_four_frame_kinds() {
@@ -127,5 +139,253 @@ fn server_requests_decode_or_are_unknown() {
     assert!(matches!(
         parse_server_request("item/fileChange/requestApproval", json!({"threadId": 1})),
         ParsedRequest::Malformed(_)
+    ));
+}
+
+#[test]
+fn codex_catalog_and_wire_pin_default_and_validate_against_schema() {
+    let mut book = SchemaBook::load();
+    for raw_model in [
+        "gpt-6.3-astra",
+        "openai/GPT-6.3-Astra",
+        "openai.gpt-6.3-astra",
+    ] {
+        assert!(is_priority_tier_disallowed_model(raw_model));
+        let entry = json!({
+            "id": raw_model, "model": raw_model, "displayName": "GPT-6.3-Astra",
+            "description": "Guarded model", "hidden": false, "isDefault": false,
+            "defaultReasoningEffort": "high",
+            "supportedReasoningEfforts": [{"reasoningEffort": "high", "description": "High"}],
+            "defaultServiceTier": "priority",
+            "serviceTiers": [
+                {"id": "priority", "name": "Priority", "description": "Fast"},
+                {"id": "fast", "name": "Fast", "description": "Fast"},
+                {"id": "ultrafast", "name": "Ultrafast", "description": "Ultra"},
+                {"id": "flex", "name": "Flex", "description": "Batch"}
+            ],
+            "additionalSpeedTiers": ["fast", "ultrafast"]
+        });
+        let caps = model_from_codex(&entry)
+            .expect("parsed")
+            .capabilities
+            .expect("caps");
+        assert_eq!(caps.supports_fast_mode, None);
+        let tier = caps
+            .option_descriptors
+            .expect("descs")
+            .into_iter()
+            .find_map(|d| match d {
+                ProviderOptionDescriptor::Select {
+                    id,
+                    options,
+                    current_value,
+                    ..
+                } if id == "serviceTier" => Some((options, current_value)),
+                _ => None,
+            })
+            .expect("serviceTier descriptor");
+        assert_eq!(tier.1.as_deref(), Some("default"));
+        assert_eq!(
+            tier.0.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["default", "flex"]
+        );
+        assert_eq!(tier.0[0].is_default, Some(true));
+    }
+
+    let sel = ModelSelection {
+        instance_id: ProviderInstanceId::new("codex"),
+        model: "openai/GPT-6.3-Astra".into(),
+        options: None,
+    };
+    assert_eq!(runtime::service_tier(&sel).as_deref(), Some("default"));
+    let opts = ThreadOptions {
+        model: Some(sel.model.clone()),
+        service_tier: runtime::service_tier(&sel),
+        cwd: "/tmp/goat2".into(),
+        ..Default::default()
+    };
+    for (method, params) in [
+        (
+            methods::THREAD_START,
+            serde_json::to_value(opts.start_params()).unwrap(),
+        ),
+        (
+            methods::THREAD_RESUME,
+            serde_json::to_value(opts.resume_params("01a22232-ada4-7c81-9bb6-b71d391de842"))
+                .unwrap(),
+        ),
+        (
+            methods::THREAD_FORK,
+            serde_json::to_value(opts.fork_params("01a22232-ada4-7c81-9bb6-b71d391de842")).unwrap(),
+        ),
+    ] {
+        assert_eq!(params["serviceTier"], json!("default"));
+        let frame = request_frame(&RpcId::Int(1), method, params);
+        book.validate("ClientRequest", &frame)
+            .unwrap_or_else(|e| panic!("{method}: {e}"));
+    }
+
+    let mut legacy = ModelSelection {
+        instance_id: ProviderInstanceId::new("codex"),
+        model: "gpt-6.3-astra".into(),
+        options: Some(vec![
+            goat2_contracts::ProviderOptionSelection {
+                id: "serviceTier".into(),
+                value: goat2_contracts::ProviderOptionSelectionValue::Text("priority".into()),
+            },
+            goat2_contracts::ProviderOptionSelection {
+                id: "fastMode".into(),
+                value: goat2_contracts::ProviderOptionSelectionValue::Flag(true),
+            },
+        ]),
+    };
+    assert_eq!(
+        validate_model_selection(&legacy).unwrap_err().code,
+        ERR_SERVICE_TIER_POLICY_DENIED
+    );
+    assert!(normalize_saved_model_selection(&mut legacy, false));
+    assert!(validate_model_selection(&legacy).is_ok());
+}
+
+#[test]
+fn gateway_oauth_and_auth_recovery_protocol_frames_match_pinned_schema() {
+    let mut book = SchemaBook::load();
+    let requests = [
+        request_frame(
+            &RpcId::Int(10),
+            methods::ACCOUNT_GATEWAY_OAUTH_READ,
+            serde_json::to_value(GatewayOAuthReadParams {
+                model_provider: Some("enterprise-gw".into()),
+            })
+            .unwrap(),
+        ),
+        request_frame(
+            &RpcId::Int(11),
+            methods::ACCOUNT_GATEWAY_OAUTH_LOGIN,
+            serde_json::to_value(GatewayOAuthLoginParams {
+                device_auth: Some(true),
+                model_provider: Some("enterprise-gw".into()),
+                target: None,
+            })
+            .unwrap(),
+        ),
+        request_frame(
+            &RpcId::Int(12),
+            methods::ACCOUNT_GATEWAY_OAUTH_LOGIN,
+            serde_json::to_value(GatewayOAuthLoginParams {
+                device_auth: Some(false),
+                model_provider: None,
+                target: Some(GatewayOAuthTarget::ConfigServer),
+            })
+            .unwrap(),
+        ),
+        request_frame(
+            &RpcId::Int(13),
+            methods::ACCOUNT_GATEWAY_OAUTH_CANCEL,
+            Value::Null,
+        ),
+    ];
+    for frame in requests {
+        book.validate("ClientRequest", &frame)
+            .unwrap_or_else(|e| panic!("{}: {e}", frame["method"]));
+    }
+
+    let changed = json!({
+        "method": methods::ACCOUNT_GATEWAY_OAUTH_CHANGED,
+        "params": { "providerId": "enterprise-gw", "status": "started", "authUrl": "https://auth.example.com/oauth", "loginId": "login-1", "error": null }
+    });
+    book.validate("ServerNotification", &changed)
+        .expect("gatewayOAuth/changed");
+    match parse_notification(
+        methods::ACCOUNT_GATEWAY_OAUTH_CHANGED,
+        changed["params"].clone(),
+    ) {
+        Notification::GatewayOAuthChanged(n) => {
+            assert_eq!(
+                (n.provider_id.as_str(), n.status, n.login_id.as_deref()),
+                (
+                    "enterprise-gw",
+                    GatewayOAuthStatus::Started,
+                    Some("login-1")
+                )
+            );
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    for method in [
+        methods::MODEL_PROVIDER_AUTH_RECOVERY_STARTED,
+        methods::MODEL_PROVIDER_AUTH_RECOVERY_COMPLETED,
+    ] {
+        let notif = json!({"method": method, "params": {"threadId": "thr-1", "turnId": "turn-1", "provider": "enterprise-gw", "message": "Refreshing"}});
+        book.validate("ServerNotification", &notif)
+            .unwrap_or_else(|e| panic!("{method}: {e}"));
+        assert_eq!(
+            parse_notification(method, notif["params"].clone()).turn_id(),
+            Some("turn-1")
+        );
+    }
+    assert!(matches!(
+        parse_notification(methods::MODEL_LIST_CHANGED, json!({ "modelProvider": "openai" })),
+        Notification::ModelListChanged(n) if n.model_provider.as_deref() == Some("openai")
+    ));
+}
+
+#[test]
+fn terminal_resume_strips_fast_pins_default_and_rejects_priority_for_guarded_model() {
+    use goat2_contracts::{EngineConfig, EngineDriver, EngineRef, RuntimeMode};
+    use goat2_engine_api::{EngineError, EngineFactory, ProviderTarget};
+    use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
+
+    let factory = CodexEngineFactory::new(CodexEngineOptions {
+        extra_args: vec!["--fast".into(), "-c".into(), "service_tier=\"fast\"".into()],
+        ..CodexEngineOptions::default()
+    });
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::new("codex"),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let eref = EngineRef {
+        driver: EngineDriver::Codex,
+        id: "thr-1".into(),
+    };
+    let sel = |options| ModelSelection {
+        instance_id: ProviderInstanceId::new("codex"),
+        model: "gpt-6.3-astra".into(),
+        options,
+    };
+    let mut cfg = EngineConfig {
+        provider_instance_id: ProviderInstanceId::new("codex"),
+        model_selection: sel(None),
+        runtime_mode: RuntimeMode::FullAccess,
+        interaction_mode: None,
+        cwd: "/tmp".into(),
+        additional_workspace_roots: None,
+    };
+    let launch = factory
+        .terminal_resume(&target, &eref, &cfg)
+        .expect("allowed");
+    let args: Vec<_> = launch
+        .args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(!args.iter().any(|a| a == "--fast"), "{args:?}");
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["-c", "service_tier=\"default\""]),
+        "{args:?}"
+    );
+    cfg.model_selection = sel(Some(vec![goat2_contracts::ProviderOptionSelection {
+        id: "serviceTier".into(),
+        value: goat2_contracts::ProviderOptionSelectionValue::Text("priority".into()),
+    }]));
+    assert!(matches!(
+        factory.terminal_resume(&target, &eref, &cfg),
+        Err(EngineError::NotAllowed(_))
     ));
 }

@@ -16,7 +16,13 @@ mod tests;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-pub use config::{Config, ConfigError, ENDPOINT_ENV, HEADERS_ENV, take_env};
+pub use crate::otlp_config::{
+    OtlpConfigError, OtlpExportConfig, OtlpProtocol, OtlpSignals, ValidatedOtlpExport,
+};
+pub use config::{
+    Config, ConfigError, ENDPOINT_ENV, HEADERS_ENV, PROTOCOL_ENV, RESOURCE_ATTRIBUTES_ENV,
+    SIGNALS_ENV, take_env,
+};
 pub use layer::OtlpLayer;
 pub use worker::{Running, Worker};
 
@@ -41,6 +47,7 @@ struct Counters {
 /// Install the subscriber layer and call [Worker::spawn] once a runtime is available.
 pub fn exporter(config: Config) -> (OtlpLayer, Worker) {
     ON.store(true, Ordering::Relaxed);
+    goat2_engine_api::process::set_telemetry_export_enabled(true);
     let counters = Arc::new(Counters::default());
     let (sender, receiver) = tokio::sync::mpsc::channel(QUEUE_SPANS);
     (

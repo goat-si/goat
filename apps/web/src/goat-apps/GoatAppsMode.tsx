@@ -14,6 +14,7 @@ import { GoatAppsSidebar } from "./GoatAppsSidebar.tsx";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { GoatAppsTabBar } from "./GoatAppsTabBar.tsx";
 import { InstalledAppCard } from "./InstalledAppCard.tsx";
+import { updateApp } from "./updateApp.ts";
 import { openGoatAppInRightPanel } from "./navigation.ts";
 import { PublishRemixDrawer } from "./PublishRemixDrawer.tsx";
 import { isValidCommitSha, type InstalledGoatApp } from "./types.ts";
@@ -56,11 +57,12 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
   };
 
   const handleShaCommit = async () => {
-    if (!shaEdit || !isValidCommitSha(shaEdit.value)) return;
+    const app = shaEdit && installedById.get(shaEdit.appId);
+    if (!app || !isValidCommitSha(shaEdit.value)) return;
     setBusyAppId(shaEdit.appId);
-    const res = await goatAppsStore.updateSha(shaEdit.appId, shaEdit.value);
+    const res = await updateApp(app, shaEdit.value);
     setBusyAppId(null);
-    if (res.ok) setShaEdit(null);
+    if (res?.ok) setShaEdit(null);
   };
 
   const uninstall = async (app: InstalledGoatApp) => {
@@ -85,7 +87,15 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
 
   const main = (
     <main className="goat-apps-well" data-goat-apps-mode="" aria-label={t("goatApps.nav")}>
-      <GoatAppsTabBar openTabIds={snap.openTabIds} activeTabId={snap.activeTabId} installedById={installedById} />
+      <GoatAppsTabBar
+        openTabIds={snap.openTabIds}
+        activeTabId={snap.activeTabId}
+        installedById={installedById}
+        onOpenPermissions={(app, mode = "toggle") =>
+          setPermissionsAppId((prev) => (mode === "open" ? app.manifest.id : prev === app.manifest.id ? null : app.manifest.id))
+        }
+        onOpenInRightDock={openInRightDock}
+      />
 
       {activeTabApp ? (
         <div className="goat-apps-fulltab-stage" data-fulltab-stage={activeTabApp.manifest.id}>
@@ -101,8 +111,6 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
                 <p className="goat-app-dock-empty-body">{t("goatApps.headless")}</p>
               </div>
             )}
-            onOpenPermissions={() => setPermissionsAppId(activeTabApp.manifest.id)}
-            onOpenInRightDock={() => openInRightDock(activeTabApp)}
           />
           {permissionsApp && permissionsApp.manifest.id === activeTabApp.manifest.id ? (
             <div className="goat-apps-inline-side">

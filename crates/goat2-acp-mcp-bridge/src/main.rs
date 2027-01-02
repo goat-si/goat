@@ -65,12 +65,12 @@ async fn read_call_args(raw_arg: Option<&str>) -> Result<Value, String> {
         }
         Some(arg) => arg.to_owned(),
     };
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("acp-mcp-call arguments must be valid JSON: {e}"))?;
-    if !parsed.is_object() {
-        return Err("acp-mcp-call arguments must be a JSON object.".to_owned());
+    let outcome = goat2_acp_mcp_bridge::tool_arg_repair::parse_and_repair_tool_args(&raw)
+        .map_err(|e| format!("acp-mcp-call arguments invalid: {e}"))?;
+    if outcome.repaired {
+        eprintln!("acp-mcp-bridge: {}", outcome.to_telemetry_json(None));
     }
-    Ok(parsed)
+    Ok(outcome.value)
 }
 
 #[tokio::main(flavor = "current_thread")]

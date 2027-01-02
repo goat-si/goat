@@ -7,6 +7,12 @@ pub enum StoreError {
     Io(#[from] io::Error),
     #[error("card index: {0}")]
     Index(#[from] rusqlite::Error),
+    #[error("card index open failed: {source} ({diagnostic})")]
+    IndexOpen {
+        #[source]
+        source: rusqlite::Error,
+        diagnostic: Box<crate::sqlite_open_diag::SqliteOpenDiagnostic>,
+    },
     #[error("sqlite migration preflight: {0}")]
     MigrationPreflight(#[from] crate::sqlite_space::MigrationPreflightError),
     #[error("json: {0}")]
@@ -49,6 +55,29 @@ pub enum StoreError {
 pub type Result<T> = std::result::Result<T, StoreError>;
 
 impl StoreError {
+    /// Wraps a SQLite open error with a non-mutating `statfs` + `W_OK` diagnostic probe when the
+    /// underlying SQLite error is `CANTOPEN` or `IOERR`.
+    pub fn index_open(path: &std::path::Path, source: rusqlite::Error) -> Self {
+        if crate::sqlite_open_diag::is_open_storage_error(&source) {
+            let diagnostic = crate::sqlite_open_diag::probe_sqlite_open_failure(path, &source);
+            Self::IndexOpen {
+                source,
+                diagnostic: Box::new(diagnostic),
+            }
+        } else {
+            Self::Index(source)
+        }
+    }
+
+    /// Structured storage diagnostic metadata attached when opening the card index failed with
+    /// `SQLITE_CANTOPEN` or `SQLITE_IOERR`.
+    pub fn sqlite_open_diagnostic(&self) -> Option<&crate::sqlite_open_diag::SqliteOpenDiagnostic> {
+        match self {
+            Self::IndexOpen { diagnostic, .. } => Some(diagnostic),
+            _ => None,
+        }
+    }
+
     /// The store refused a write before it touched the thread: an event broke a rule (a value
     /// this build does not know, a line over the size limit, a transition the fold forbids).
     /// Nothing was written, the thread's health is unchanged and the next valid write succeeds.

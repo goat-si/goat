@@ -736,7 +736,7 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
 static VAULT_TOOL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(concat!(
         r"(?i)^(?:(?:mcp__?|@)?goat(?:-[a-z0-9_-]+|_direct)?(?:__|[./:_]))?(?:goat_)?",
-        r"(?:vault[._][a-z0-9_.-]+|secret[._](?:set|save|create|rotate|delete|revoke))$"
+        r"(?:vault[._][a-z0-9_.-]+|secret[._](?:set|save|create|rotate|update|delete|revoke))$"
     ))
     .unwrap()
 });

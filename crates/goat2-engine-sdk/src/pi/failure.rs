@@ -206,6 +206,8 @@ pub(super) fn code_of(message: &str) -> Option<(&'static str, bool)> {
             Some((api::POLICY_REFUSAL, false))
         } else if message == api::empty_thinking_failure(name).message {
             Some((api::EMPTY_THINKING_LOOP, true))
+        } else if message == api::echo_loop_failure(name).message {
+            Some((api::ECHO_LOOP_BROKEN, true))
         } else {
             None
         }

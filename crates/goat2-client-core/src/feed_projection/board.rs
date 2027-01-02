@@ -234,10 +234,6 @@ fn parse_board_receipt(val: &Value) -> Option<ProjectedBoardReceipt> {
     })
 }
 
-fn str_array(obj: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
-    json_string_array(obj, key)
-}
-
 /// Only a provenance the host calls `trusted` counts. A missing, damaged or unknown one marks outside data.
 fn untrusted_source(event: &serde_json::Map<String, Value>) -> Option<String> {
     let provenance = event.get("provenance");
@@ -279,7 +275,7 @@ fn parse_board_event(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
-        to: str_array(obj, "to"),
+        to: json_string_array(obj, "to"),
         broadcast: obj
             .get("broadcast")
             .and_then(Value::as_bool)
@@ -356,7 +352,7 @@ fn parse_board_member(val: &Value) -> Option<ProjectedBoardMember> {
             .and_then(Value::as_str)
             .map(str::to_owned),
         status: obj.get("status").and_then(Value::as_str).map(str::to_owned),
-        channels: str_array(obj, "channels"),
+        channels: json_string_array(obj, "channels"),
     })
 }
 
@@ -378,7 +374,7 @@ fn parse_board_plan(val: &Value) -> Option<ProjectedBoardPlan> {
                             .unwrap_or_default()
                             .to_owned(),
                         channel: oo.get("channel").and_then(Value::as_str).map(str::to_owned),
-                        members: str_array(oo, "members"),
+                        members: json_string_array(oo, "members"),
                     })
                 })
                 .collect()
@@ -538,7 +534,7 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
                                     .get("archived")
                                     .and_then(Value::as_bool)
                                     .unwrap_or(false),
-                                subscribers: str_array(co, "subscribers"),
+                                subscribers: json_string_array(co, "subscribers"),
                                 created_at: co
                                     .get("createdAt")
                                     .and_then(Value::as_str)

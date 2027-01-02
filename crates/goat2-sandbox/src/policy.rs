@@ -430,7 +430,13 @@ impl SandboxPolicy {
             if is_dangerous_inherited_env_key(key) {
                 continue;
             }
-            if self.env.scrub_all && !self.env.allow_keys.iter().any(|allowed| allowed == key) {
+            let explicitly_allowed = self.env.allow_keys.iter().any(|allowed| allowed == key);
+            if self.env.scrub_all && !explicitly_allowed {
+                continue;
+            }
+            if !explicitly_allowed
+                && crate::launch::is_default_stripped_inherited_agent_env_key(key, false)
+            {
                 continue;
             }
             result.insert(key.clone(), value.clone());

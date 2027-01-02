@@ -9,6 +9,8 @@ pub(super) struct CardsClient {
     /// The cursor of the last `cards_caught_up` sent: the client's resume cursor (live frames do
     /// not move it). `None` until the first answer of a subscription without a cursor.
     pub(super) cursor: Option<CardCursor>,
+    /// Client's event-log lineage ID on resume (replaced with the host's active ID once caught up).
+    pub(super) event_log_id: Option<String>,
     /// Bots the client may still show: every bot sent, less the removals that were queued.
     pub(super) bots: HashSet<BotId>,
     /// push/1: the connection's policy (None on a host without push/1 and on peer streams).
@@ -247,6 +249,7 @@ pub(super) fn flush_push(
                         sub_id: sub_id.to_owned(),
                         cursor: next.clone(),
                         delta: false,
+                        event_log_id: client.event_log_id.clone(),
                     },
                 );
                 if !tx.behind() {

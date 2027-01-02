@@ -11,11 +11,9 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Stdio;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goat2_engine_api::vault_fence::{FenceScope, FencedCommand};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -317,8 +315,6 @@ pub fn setup_script_env(project_root: &Path, worktree: Option<&Path>) -> Vec<(St
 pub struct SetupScriptEnvOptions<'a> {
     /// Per-worktree scratch folder (`GOAT_SCRATCH`), kept under `~/.cache/goat2/scratch/`.
     pub scratch_dir: Option<&'a Path>,
-    /// User home directory used to locate the single machine-shared `pnpm` store.
-    pub home: Option<&'a Path>,
 }
 
 /// Controls cancellation, repository policy revalidation, and start acknowledgment.
@@ -329,123 +325,7 @@ pub struct SetupScriptGuardOptions<'a> {
     pub started_tx: Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>,
 }
 
-static PROBED_PNPM_STORE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-
-/// The answer of a pnpm behind the Vault fence. It is kept apart, because agents can change that pnpm, and what it says must
-/// not reach a script that runs without the fence later.
-static FENCED_PNPM_STORE_DIR: OnceLock<PathBuf> = OnceLock::new();
-
-fn probe_pnpm_store_path() -> Option<PathBuf> {
-    let pnpm =
-        goat2_engine_api::vault_fence::program::find("pnpm", None, Some(FenceScope::Startup));
-    let output = pnpm.and_then(|pnpm| match pnpm.fence {
-        Some(request) => FencedCommand::new(request, pnpm.path)
-            .args(["store", "path"])
-            .spawn_std()?
-            .confirm_blocking()?
-            .wait_with_output(),
-        None => {
-            let mut pnpm = std::process::Command::new(pnpm.path);
-            use goat2_engine_api::spawn_guard::NoConsoleWindow;
-            pnpm.no_console_window();
-            pnpm.args(["store", "path"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
-            // the wait runs outside it.
-            goat2_engine_api::spawn_guard::spawn_locked(|| pnpm.spawn())
-                .and_then(std::process::Child::wait_with_output)
-        }
-    });
-    // Without a store folder a script runs all the same and pnpm uses its own.
-    let output = output
-        .inspect_err(|error| goat2_host_kit::fenced_start::log_refusal("pnpm store path", error))
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(trimmed))
-    }
-}
-
-/// Resolves the shared `pnpm` store directory from explicit environment overrides
-/// (`npm_config_store_dir` / `PNPM_STORE_DIR`) or falls back to probing `pnpm store path`.
-/// Returns `None` when neither environment overrides nor a probed store path are available.
-pub fn resolve_pnpm_store_dir_from_env_or_probe<F>(
-    npm_config_store_dir: Option<&str>,
-    pnpm_store_dir: Option<&str>,
-    probe: F,
-) -> Option<PathBuf>
-where
-    F: FnOnce() -> Option<PathBuf>,
-{
-    if let Some(dir) = npm_config_store_dir
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(PathBuf::from(dir));
-    }
-    if let Some(dir) = pnpm_store_dir.map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    probe().filter(|p| !p.as_os_str().is_empty())
-}
-
-/// Returns the single machine-shared `pnpm` store directory.
-///
-/// Preserves `npm_config_store_dir` or `PNPM_STORE_DIR` when already set in the environment;
-/// otherwise probes `pnpm store path` once and caches the result. Returns `None` when `pnpm`
-/// is unavailable instead of guessing a store path.
-pub fn shared_pnpm_store_dir(_home: Option<&Path>) -> Option<PathBuf> {
-    let env_npm = std::env::var("npm_config_store_dir").ok();
-    let env_pnpm = std::env::var("PNPM_STORE_DIR").ok();
-    resolve_pnpm_store_dir_from_env_or_probe(env_npm.as_deref(), env_pnpm.as_deref(), || {
-        if goat2_engine_api::vault_fence::installed().is_some() {
-            // A failure is not kept, because the fence can be the reason and may work next time.
-            let known = FENCED_PNPM_STORE_DIR.get().cloned();
-            return known.or_else(|| {
-                let found = probe_pnpm_store_path()?;
-                Some(FENCED_PNPM_STORE_DIR.get_or_init(|| found).clone())
-            });
-        }
-        PROBED_PNPM_STORE_DIR
-            .get_or_init(probe_pnpm_store_path)
-            .clone()
-    })
-}
-
-/// [setup_script_env_with_options] for async code. With a fence the question for the store folder can wait for the launcher.
-pub async fn setup_script_env_off_runtime(
-    project_root: &Path,
-    worktree: Option<&Path>,
-    opts: &SetupScriptEnvOptions<'_>,
-) -> std::io::Result<Vec<(String, String)>> {
-    if goat2_engine_api::vault_fence::installed().is_none() {
-        return Ok(setup_script_env_with_options(project_root, worktree, opts));
-    }
-    let (root, worktree) = (project_root.to_path_buf(), worktree.map(Path::to_path_buf));
-    let scratch = opts.scratch_dir.map(Path::to_path_buf);
-    let home = opts.home.map(Path::to_path_buf);
-    goat2_host_kit::fenced_start::off_the_runtime(move || {
-        let opts = SetupScriptEnvOptions {
-            scratch_dir: scratch.as_deref(),
-            home: home.as_deref(),
-        };
-        Ok(setup_script_env_with_options(
-            &root,
-            worktree.as_deref(),
-            &opts,
-        ))
-    })
-    .await
-}
-
-/// Builds the full setup script environment including `GOAT_SCRATCH` and the shared `pnpm` store.
+/// Builds the full setup script environment including `GOAT_SCRATCH`.
 pub fn setup_script_env_with_options(
     project_root: &Path,
     worktree: Option<&Path>,
@@ -457,11 +337,6 @@ pub fn setup_script_env_with_options(
             "GOAT_SCRATCH".into(),
             scratch.to_string_lossy().into_owned(),
         ));
-    }
-    if let Some(store) = shared_pnpm_store_dir(opts.home) {
-        let store_str = store.to_string_lossy().into_owned();
-        env.push(("npm_config_store_dir".into(), store_str.clone()));
-        env.push(("PNPM_STORE_DIR".into(), store_str));
     }
     env
 }

@@ -91,6 +91,7 @@ async fn a_peer_never_gets_the_frame() {
         "s".into(),
         "t".into(),
         None,
+        None,
         TailBudget::from_subscribe(None, None, None),
         false,
         false,
@@ -126,4 +127,69 @@ async fn a_peer_never_gets_the_frame() {
         "{kinds:?}"
     );
     feed.abort();
+}
+
+#[tokio::test]
+async fn thread_feed_emits_event_log_id_and_forces_reset_on_invalid_event_log_id() {
+    let (_dir, host, _url) = setup().await;
+    let store = host.store();
+    let active_id = store.event_log_id().unwrap();
+    let card = store.card(&ThreadId::from("t")).unwrap();
+    let cursor = ThreadCursor {
+        epoch: card.epoch,
+        seq: card.applied_seq,
+    };
+    let opts = WsOptions::default();
+
+    let run = |sub: &str, id: Option<String>| {
+        let (host, cursor, sub) = (host.clone(), cursor.clone(), sub.to_owned());
+        async move {
+            let (raw, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (_r, resync) = tokio::sync::mpsc::unbounded_channel();
+            let c = Coalesce {
+                every: opts.coalesce,
+                bytes: opts.coalesce_bytes,
+            };
+            let feed = tokio::spawn(super::super::thread(
+                host,
+                Tx::new(raw, opts.queue_cap_bytes),
+                sub,
+                "t".into(),
+                Some(cursor),
+                id,
+                TailBudget::from_subscribe(None, None, None),
+                false,
+                false,
+                resync,
+                c,
+                super::super::prompt_suggestion::Reader::Client,
+            ));
+            let mut frames = Vec::new();
+            loop {
+                let f = tokio::time::timeout(Duration::from_secs(10), sent.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let val: Value = serde_json::from_str(&f.into_text()).unwrap();
+                let done = val["type"] == "thread_caught_up";
+                frames.push(val);
+                if done {
+                    break;
+                }
+            }
+            feed.abort();
+            frames
+        }
+    };
+
+    let ok = run("s1", Some(active_id.clone())).await;
+    assert!(!ok.iter().any(|f| f["type"] == "thread_reset"));
+    assert!(ok.last().unwrap().get("eventLogId").is_none());
+
+    let rst = run("s2", Some("deadbeefdeadbeef".into())).await;
+    assert_eq!(
+        rst.iter().find(|f| f["type"] == "thread_reset").unwrap()["reason"],
+        "epoch_changed"
+    );
+    assert_eq!(rst.last().unwrap()["eventLogId"], active_id);
 }

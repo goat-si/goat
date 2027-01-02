@@ -2,21 +2,99 @@
   var started = Date.now();
   function norm(s) { return String(s).replace(/\s+/g, " ").trim(); }
   var needle = typeof args.text === "string" ? norm(args.text) : null;
+  function styleOf(el, pseudo) {
+    var win = el && el.ownerDocument && el.ownerDocument.defaultView;
+    var fn = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle : getComputedStyle;
+    return pseudo ? fn(el, pseudo) : fn(el);
+  }
   function visible(el) {
     if (!el.isConnected) return false;
     if (typeof el.checkVisibility === "function") {
       if (!el.checkVisibility({ visibilityProperty: true })) return false;
     } else {
-      var st = getComputedStyle(el);
+      var st = styleOf(el);
       if (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
     }
     var r = el.getBoundingClientRect();
     return r.width > 0 || r.height > 0;
   }
-  // The <iframe> around the document an element is in; null in the page itself.
+  // The <iframe> around the document an element is in; null in the page itself or inside an isolated OOPIF.
   function hostFrame(el) {
-    var win = el.ownerDocument && el.ownerDocument !== document ? el.ownerDocument.defaultView : null;
-    return win ? win.frameElement : null;
+    var win = el && el.ownerDocument && el.ownerDocument !== document ? el.ownerDocument.defaultView : null;
+    if (!win) return null;
+    try { return win.frameElement || null; } catch (e) { return null; }
+  }
+  function normalizeHttpOrigin(raw) {
+    if (typeof raw !== "string" || !raw) return null;
+    try {
+      var parsed = new URL(raw, typeof document.baseURI === "string" ? document.baseURI : undefined);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+      return parsed.origin.toLowerCase();
+    } catch (e) {
+      return null;
+    }
+  }
+  var admittedOrigins = new Set();
+  var admittedFrames = [];
+  if (Array.isArray(args.admittedOrigins)) {
+    for (var ao = 0; ao < args.admittedOrigins.length; ao += 1) {
+      var normOrigin = normalizeHttpOrigin(args.admittedOrigins[ao]);
+      if (normOrigin) admittedOrigins.add(normOrigin);
+    }
+  }
+  if (Array.isArray(args.admittedFrames)) {
+    for (var af = 0; af < args.admittedFrames.length; af += 1) {
+      var entry = args.admittedFrames[af];
+      if (typeof entry === "string") {
+        var entryOrigin = normalizeHttpOrigin(entry);
+        if (entryOrigin) admittedOrigins.add(entryOrigin);
+      } else if (entry && typeof entry === "object") {
+        admittedFrames.push({
+          origin: normalizeHttpOrigin(entry.origin || entry.url || entry.src || ""),
+          src: typeof entry.src === "string" ? entry.src : typeof entry.url === "string" ? entry.url : null,
+          id: typeof entry.id === "string" && entry.id ? entry.id : null,
+          name: typeof entry.name === "string" && entry.name ? entry.name : null,
+        });
+      }
+    }
+  }
+  var pageOrigin = (function () {
+    if (typeof window !== "undefined" && typeof window.origin === "string" && window.origin && window.origin !== "null") {
+      return window.origin.toLowerCase();
+    }
+    return document.defaultView && typeof document.defaultView.origin === "string" && document.defaultView.origin !== "null"
+      ? document.defaultView.origin.toLowerCase()
+      : null;
+  })();
+  var allowSameOriginFrames = args.allowSameOriginFrames !== false;
+  // Enters a child iframe's document when it is accessible and either same-origin (unless host-restricted) or admitted.
+  function admittedFrameDoc(frameEl) {
+    if (!frameEl || (frameEl.tagName !== "IFRAME" && frameEl.tagName !== "FRAME")) return null;
+    var doc = null;
+    try { doc = frameEl.contentDocument; } catch (e) { return null; }
+    if (!doc) return null;
+    var winOrigin = null;
+    try {
+      var rawOrigin = doc.defaultView && doc.defaultView.origin;
+      if (typeof rawOrigin === "string" && rawOrigin && rawOrigin !== "null") winOrigin = rawOrigin.toLowerCase();
+    } catch (e) {
+      winOrigin = null;
+    }
+    var docUrl = "";
+    try { docUrl = typeof doc.URL === "string" ? doc.URL : ""; } catch (e) { docUrl = ""; }
+    var frameSrc = attr(frameEl, "src") || "";
+    var frameOrigin = winOrigin || normalizeHttpOrigin(docUrl) || normalizeHttpOrigin(frameSrc);
+    if (allowSameOriginFrames && pageOrigin !== null && winOrigin === pageOrigin) return doc;
+    if (frameOrigin && admittedOrigins.has(frameOrigin)) return doc;
+    for (var i = 0; i < admittedFrames.length; i += 1) {
+      var rule = admittedFrames[i];
+      if (rule.origin && frameOrigin !== rule.origin) continue;
+      if (rule.id && frameEl.id !== rule.id) continue;
+      if (rule.name && attr(frameEl, "name") !== rule.name) continue;
+      if (rule.src && (docUrl ? docUrl !== rule.src : frameSrc !== rule.src)) continue;
+      if (rule.origin || rule.id || rule.name || rule.src) return doc;
+    }
+    return null;
   }
   // An element of a frame shows only while every frame around it does.
   function shows(el) {
@@ -63,16 +141,25 @@
   function securityOf(style) { return String(style.getPropertyValue("-webkit-text-security") || "").trim().toLowerCase(); }
   // Text right in a <details> is drawn by its content part, which can show dots of its own.
   function dottedDetails(el) {
-    return el.tagName === "DETAILS" && !/^(none)?$/.test(securityOf(getComputedStyle(el, "::details-content")));
+    return el.tagName === "DETAILS" && !/^(none)?$/.test(securityOf(styleOf(el, "::details-content")));
   }
   // A masked or credential-labelled editable region's text never counts (observe() omits it too).
+  var SENSITIVE_AUTOCOMPLETE = /^(?:current-password|new-password|one-time-code|cc-(?:number|csc|exp|exp-month|exp-year))$/i;
+  var BUTTON_INPUT_TYPE = /^(?:submit|button|reset)$/i;
   function sensitiveEl(el) {
     if (sensitiveCache.has(el)) return sensitiveCache.get(el);
-    var st = getComputedStyle(el);
+    var st = styleOf(el);
     var sec = securityOf(st);
-    var editable = el.isContentEditable === true || attr(el, "role") === "textbox";
+    var inputType = el.tagName === "INPUT" ? String(attr(el, "type") || "text").trim().toLowerCase() : "";
+    var ac = String(attr(el, "autocomplete") || "").trim().toLowerCase();
+    var isSecretField = inputType === "password" || (ac !== "" && SENSITIVE_AUTOCOMPLETE.test(ac));
+    var editable =
+      el.isContentEditable === true ||
+      attr(el, "role") === "textbox" ||
+      el.tagName === "TEXTAREA" ||
+      (el.tagName === "INPUT" && !/^(?:submit|button|reset|checkbox|radio|hidden)$/i.test(inputType));
     var hints = [el.id || "", attr(el, "name") || "", attr(el, "aria-label") || "", attr(el, "placeholder") || "", attr(el, "title") || ""].join(" ");
-    var out = (sec !== "" && sec !== "none") || (editable && hintRe.test(hints));
+    var out = isSecretField || (sec !== "" && sec !== "none") || (editable && hintRe.test(hints));
     var up = flatUp(el);
     if (!out && up) out = sensitiveEl(up);
     sensitiveCache.set(el, out);
@@ -95,8 +182,8 @@
       for (var k = kids.length - 1; k >= 0; k -= 1) stack.push(kids[k]);
     }
   }
-  // What a selector matches: elements of the page, else those in open shadow roots and in frames of the page's own
-  // origin, as query_selector.js finds them. "hidden" asks about all of them together. partial: the page is too large
+  // What a selector matches: elements of the page, else those in open shadow roots and in accessible same-origin
+  // or host-admitted cross-origin frames. "hidden" asks about all of them together. partial: the page is too large
   // to look at every element, so what was not found may still be there.
   function matchesOf(selector, want) {
     var list = Array.from(document.querySelectorAll(selector));
@@ -107,11 +194,7 @@
       for (var e = 0; e < all.length; e += 1) {
         looked += 1;
         if (looked > 200000) return { list: list, partial: true };
-        var doc = null;
-        if (!all[e].shadowRoot && (all[e].tagName === "IFRAME" || all[e].tagName === "FRAME") && roots[r].frames < 5) {
-          try { doc = all[e].contentDocument; } catch (err) { doc = null; }
-          if (doc && !(doc.defaultView && doc.defaultView.origin === window.origin)) doc = null;
-        }
+        var doc = !all[e].shadowRoot && roots[r].frames < 5 ? admittedFrameDoc(all[e]) : null;
         var inside = all[e].shadowRoot || doc;
         if (!inside) continue;
         list.push.apply(list, inside.querySelectorAll(selector));
@@ -120,32 +203,104 @@
     }
     return { list: list, partial: false };
   }
-  // The document and every open shadow root under it (nested ones too).
-  function openRoots() {
-    var roots = [document];
+  // The document, open shadow roots, and accessible admitted frame documents under it (nested ones too).
+  function accessibleRoots(onlyVisibleFrames) {
+    var roots = [{ root: document, doc: document, frames: 0 }];
+    var docs = [document];
+    var docSet = new Set([document]);
     for (var r = 0; r < roots.length && roots.length < 1000; r += 1) {
-      var all = roots[r].querySelectorAll("*");
-      for (var e = 0; e < all.length && e < 50000; e += 1) if (all[e].shadowRoot) roots.push(all[e].shadowRoot);
+      var all = roots[r].root.querySelectorAll("*");
+      for (var e = 0; e < all.length && e < 50000 && roots.length < 1000; e += 1) {
+        var el = all[e];
+        if (el.shadowRoot) roots.push({ root: el.shadowRoot, doc: roots[r].doc, frames: roots[r].frames });
+        else if (roots[r].frames < 5) {
+          var doc = admittedFrameDoc(el);
+          if (doc && !docSet.has(doc) && (!onlyVisibleFrames || shows(el))) {
+            docSet.add(doc);
+            docs.push(doc);
+            roots.push({ root: doc, doc: doc, frames: roots[r].frames + 1 });
+          }
+        }
+      }
     }
-    return roots;
+    return { roots: roots, docs: docs };
+  }
+  var oopifClip = args.clip && typeof args.clip === "object" && typeof args.clip.left === "number" && typeof args.clip.top === "number" && typeof args.clip.right === "number" && typeof args.clip.bottom === "number" ? args.clip : null;
+  var oopifScale = typeof args.scale === "number" && args.scale > 0 ? args.scale : 1;
+  var oopifOffsetX = typeof args.offsetX === "number" ? args.offsetX : 0;
+  var oopifOffsetY = typeof args.offsetY === "number" ? args.offsetY : 0;
+  function hasViewport(doc) {
+    if (oopifClip) return true;
+    var win = doc && doc !== document ? doc.defaultView : null;
+    if (win) return typeof win.innerWidth === "number" && win.innerWidth > 0 && typeof win.innerHeight === "number" && win.innerHeight > 0;
+    return typeof innerWidth === "number" && innerWidth > 0 && innerHeight > 0;
+  }
+  function mapFrameBox(box, frame) {
+    var fr = frame.getBoundingClientRect();
+    if (typeof fr.left !== "number" || typeof fr.top !== "number") return null;
+    var fstyle = styleOf(frame);
+    var sx = typeof frame.offsetWidth === "number" && frame.offsetWidth > 0 ? fr.width / frame.offsetWidth : 1;
+    var sy = typeof frame.offsetHeight === "number" && frame.offsetHeight > 0 ? fr.height / frame.offsetHeight : 1;
+    var padL = parseFloat(fstyle.paddingLeft) || 0, padT = parseFloat(fstyle.paddingTop) || 0;
+    var padR = parseFloat(fstyle.paddingRight) || 0, padB = parseFloat(fstyle.paddingBottom) || 0;
+    var ox = fr.left + ((typeof frame.clientLeft === "number" ? frame.clientLeft : 0) + padL) * sx;
+    var oy = fr.top + ((typeof frame.clientTop === "number" ? frame.clientTop : 0) + padT) * sy;
+    var out = { left: ox + box.left * sx, top: oy + box.top * sy, right: ox + box.right * sx, bottom: oy + box.bottom * sy };
+    if (typeof frame.clientWidth === "number" && frame.clientWidth > 0 && typeof frame.clientHeight === "number" && frame.clientHeight > 0) {
+      out.left = Math.max(out.left, ox);
+      out.top = Math.max(out.top, oy);
+      out.right = Math.min(out.right, ox + (frame.clientWidth - padL - padR) * sx);
+      out.bottom = Math.min(out.bottom, oy + (frame.clientHeight - padT - padB) * sy);
+    }
+    return out;
+  }
+  // Maps a rect from a document's viewport into top-window coordinates (or OOPIF clip space) and tests intersection.
+  function boxInView(r, doc) {
+    if (r === null) return true;
+    var box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    var curDoc = doc || document;
+    for (var depth = 0; curDoc && curDoc !== document && depth < 8; depth += 1) {
+      var win = curDoc.defaultView;
+      if (win && typeof win.innerWidth === "number" && win.innerWidth > 0 && typeof win.innerHeight === "number" && win.innerHeight > 0) {
+        box.left = Math.max(box.left, 0); box.top = Math.max(box.top, 0);
+        box.right = Math.min(box.right, win.innerWidth); box.bottom = Math.min(box.bottom, win.innerHeight);
+        if (box.right <= box.left || box.bottom <= box.top) return false;
+      }
+      var frame = null;
+      try { frame = win ? win.frameElement : null; } catch (e) { frame = null; }
+      if (!frame) break;
+      var mapped = mapFrameBox(box, frame);
+      if (!mapped) break;
+      if (mapped.right <= mapped.left || mapped.bottom <= mapped.top) return false;
+      box = mapped;
+      curDoc = frame.ownerDocument;
+    }
+    if (oopifClip) {
+      var sl = oopifOffsetX + box.left * oopifScale, sr = oopifOffsetX + box.right * oopifScale;
+      var st = oopifOffsetY + box.top * oopifScale, sb = oopifOffsetY + box.bottom * oopifScale;
+      return sr > oopifClip.left && sb > oopifClip.top && sl < oopifClip.right && st < oopifClip.bottom;
+    }
+    if (!(typeof innerWidth === "number" && innerWidth > 0 && innerHeight > 0)) return true;
+    return box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
   }
   // Whether an element is inside the viewport, by the rule observe() uses for "offscreen". A page that reports no viewport
   // or no geometry cannot be judged, so everything counts as inside.
   function inView(el) {
-    if (!(typeof innerWidth === "number" && innerWidth > 0 && innerHeight > 0)) return true;
+    var doc = (el && el.ownerDocument) || document;
+    if (!hasViewport(doc)) return true;
     var r = el.getBoundingClientRect();
-    return typeof r.left !== "number" || typeof r.top !== "number" || boxInView(r);
+    return typeof r.left !== "number" || typeof r.top !== "number" || boxInView(r, doc);
   }
   // The box of characters [from, to) of a text node, or null when this page has no viewport or geometry to judge by.
   function boxOf(node, from, to) {
-    if (!(typeof innerWidth === "number" && innerWidth > 0 && innerHeight > 0) || typeof document.createRange !== "function") return null;
-    var range = document.createRange();
+    var doc = (node && node.ownerDocument) || document;
+    if (!hasViewport(doc) || typeof doc.createRange !== "function") return null;
+    var range = doc.createRange();
     range.setStart(node, from);
     range.setEnd(node, to);
     var r = range.getBoundingClientRect();
     return typeof r.left === "number" && typeof r.top === "number" ? r : null;
   }
-  function boxInView(r) { return r === null || (r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight); }
   // Rendered text outside sensitive regions, inline runs joined as innerText joins them (one space between blocks): the
   // text nodes in order, and { node: null } for the space between two blocks.
   function safeParts(root) {
@@ -154,7 +309,7 @@
     var blockOf = function (el) {
       var cur = el;
       while (cur && cur !== root) {
-        var d = getComputedStyle(cur).display;
+        var d = styleOf(cur).display;
         if (d !== "inline" && d !== "contents") return cur;
         cur = cur.parentElement;
       }
@@ -175,7 +330,7 @@
   }
   // Whether some occurrence of the needle has a part inside the viewport. Only the occurrences are measured, never the
   // text around them, so a long log costs no more than a short one.
-  function needleInView(parts) {
+  function needleInView(parts, doc) {
     if (needle === "") return true;
     // The text as norm() writes it, with the part and the offset each character came from.
     var chars = [], partAt = [], offsetAt = [], space = true;
@@ -200,7 +355,7 @@
         var node = parts[partAt[a]].node;
         if (node) {
           var box = boxOf(node, offsetAt[a], offsetAt[b] + 1);
-          if (boxInView(box)) return 0;
+          if (boxInView(box, doc)) return 0;
           if (place === null) place = box.bottom <= 0 ? -1 : 1;
         }
         a = b + 1;
@@ -236,20 +391,30 @@
     sensitiveCache = new Map();
     // innerText is the cheap negative, but it leaves out shadow trees: with open shadow roots the walk always runs.
     // A positive is confirmed without the text of sensitive regions.
-    var roots = openRoots();
-    if (roots.length > 1 || norm(root.innerText || "").indexOf(needle) !== -1) {
-      var parts = safeParts(root);
-      if (norm(parts.map(function (part) { return part.text; }).join("")).indexOf(needle) !== -1) {
-        if (needleInView(parts)) return "yes";
-        place = "offscreen";
+    var found = accessibleRoots(true);
+    var roots = found.roots;
+    var docs = found.docs;
+    for (var d = 0; d < docs.length; d += 1) {
+      var doc = docs[d];
+      var docRoot = doc.body || doc.documentElement;
+      if (!docRoot) continue;
+      var hasShadow = roots.some(function (item) { return item.doc === doc && item.root !== doc; });
+      if (hasShadow || norm(docRoot.innerText || "").indexOf(needle) !== -1) {
+        var parts = safeParts(docRoot);
+        if (norm(parts.map(function (part) { return part.text; }).join("")).indexOf(needle) !== -1) {
+          if (needleInView(parts, doc)) return "yes";
+          place = "offscreen";
+        }
       }
     }
     for (var r = 0, seen = 0; r < roots.length && seen < 5000; r += 1) {
-      var named = roots[r].querySelectorAll("[aria-label],input[type=submit],input[type=button],input[type=reset],img[alt]");
+      var named = roots[r].root.querySelectorAll("[aria-label],input[type=submit],input[type=button],input[type=reset],img[alt]");
       for (var i = 0; i < named.length && seen < 5000; i += 1, seen += 1) {
         var el = named[i];
-        var label = el.tagName === "INPUT" ? el.value : el.tagName === "IMG" ? attr(el, "alt") : attr(el, "aria-label");
-        if (label && norm(label).indexOf(needle) !== -1 && visible(el) && !sensitiveEl(el)) {
+        if (!shows(el) || sensitiveEl(el)) continue;
+        var isButtonInput = el.tagName === "INPUT" && BUTTON_INPUT_TYPE.test(attr(el, "type") || "");
+        var label = isButtonInput ? el.value : el.tagName === "IMG" ? attr(el, "alt") : attr(el, "aria-label");
+        if (label && norm(label).indexOf(needle) !== -1) {
           if (inView(el)) return "yes";
           place = "offscreen";
         }
@@ -354,9 +519,11 @@
     }
     mo = new MutationObserver(schedule);
     mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-    // A document observer does not see inside shadow trees: observe the open roots there now (the poll covers later ones and frames).
-    var shadowRoots = openRoots();
-    for (var o = 1; o < shadowRoots.length; o += 1) mo.observe(shadowRoots[o], { subtree: true, childList: true, attributes: true, characterData: true });
+    // A document observer does not see inside shadow trees or child frames: observe accessible roots now (poll covers later ones).
+    var extraRoots = accessibleRoots(false).roots;
+    for (var o = 1; o < extraRoots.length; o += 1) {
+      try { mo.observe(extraRoots[o].root, { subtree: true, childList: true, attributes: true, characterData: true }); } catch (e) {}
+    }
     poll = setInterval(schedule, 100);
     timer = setTimeout(function () { finish(check()); }, Math.min(args.timeoutMs, 120000));
   });
