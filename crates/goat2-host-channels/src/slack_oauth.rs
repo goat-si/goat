@@ -779,7 +779,7 @@ mod tests {
         use goat2_host_secrets::{EgressHoldStatus, decide_egress_hold, list_pending_egress_holds};
         let (dir, now) = (tempfile::tempdir().unwrap(), crate::util::now_ms());
         let p = dir.path();
-        let lb = std::sync::Arc::new(crate::lease::InMemoryControlLeaseBackend::new());
+        let lb = std::sync::Arc::new(crate::slack::lease::InMemoryControlLeaseBackend::new());
         let mgr = std::sync::Arc::new(SlackChannelManager::open_at(p, p.join("s"), lb).unwrap());
         let convs = SlackConversationStore::open(p.join("state.sqlite")).unwrap();
         let _ = mgr

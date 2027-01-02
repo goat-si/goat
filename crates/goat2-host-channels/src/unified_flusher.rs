@@ -171,9 +171,18 @@ pub(super) fn attach_telegram_egress_replay(
                         max_attempts: None,
                     };
                     let res = if managed {
-                        deps_r.telegram.store().enqueue_outbox(req, ts).map(|_| ())
+                        deps_r
+                            .telegram
+                            .store()
+                            .enqueue_outbox(req, ts)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
                     } else {
-                        deps_r.telegram.enqueue_reply(req, ts).map(|_| ())
+                        deps_r
+                            .telegram
+                            .enqueue_reply(req, ts)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
                     };
                     if let Err(err) = res {
                         tracing::warn!(connection_id = %conv_r.connection_id, error = %err, "approved Telegram egress replay failed to enqueue");
