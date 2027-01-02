@@ -15,8 +15,8 @@ pub(crate) use dispatch::WebhookFiring;
 pub(crate) use thread_defaults::resolve_gate_context;
 
 use std::ops::Deref;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;

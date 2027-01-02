@@ -53,14 +53,7 @@ impl Runner {
                         return false;
                     }
                 };
-                finish_watched_run(
-                    &watch_host,
-                    &runner,
-                    &firing,
-                    run_id.as_ref(),
-                    outcome,
-                )
-                .await;
+                finish_watched_run(&watch_host, &runner, &firing, run_id.as_ref(), outcome).await;
                 true
             };
             if settle_from_store(&input_id, tracked_run_id.as_ref()).await {

@@ -6,8 +6,9 @@ use std::time::Duration;
 use goat2_contracts::{BotRole, LogEvent, ThreadId};
 use goat2_host_ports::scheduled_tasks::{
     CreateTaskRequest, DISABLED_OWNER_NOTICE_INTERVAL_MS, FAILURE_STREAK_AUTO_DISABLE_THRESHOLD,
-    LastRunStatus, OverrunPolicy, RunSettlement, ScheduleClock, ScheduledTaskService,
-    StoredNotificationPolicy, StoredSchedule, UpdateTaskRequest,
+    LastRunRecord, LastRunStatus, OverrunPolicy, RoutineResilience, RunSettlement, ScheduleClock,
+    ScheduledTaskService, StoredNotificationPolicy, StoredSchedule, UpdateTaskRequest,
+    format_rfc3339_ms,
 };
 
 use crate::api::ThreadLive;
@@ -26,7 +27,26 @@ fn persistent_service(dir: &Path, now: &Arc<AtomicI64>) -> Arc<ScheduledTaskServ
     ScheduledTaskService::open(dir, Some(clock)).unwrap()
 }
 
-fn interval_req(title: &str, prompt: &str, bound: Option<&str>, every_ms: u64) -> CreateTaskRequest {
+fn state(svc: &ScheduledTaskService, id: &str) -> RoutineResilience {
+    svc.resilience_state(id).unwrap().unwrap()
+}
+
+fn due_ms(svc: &ScheduledTaskService, id: &str) -> i64 {
+    svc.get_task(id).unwrap().unwrap().next_run_at_ms.unwrap()
+}
+
+async fn fire_next(svc: &Arc<ScheduledTaskService>, host: &Host, now: &AtomicI64, id: &str) {
+    let due = due_ms(svc, id);
+    now.store(due, Ordering::SeqCst);
+    assert_eq!(svc.fire_due_for_test(host, due).await, 1);
+}
+
+fn interval_req(
+    title: &str,
+    prompt: &str,
+    bound: Option<&str>,
+    every_ms: u64,
+) -> CreateTaskRequest {
     CreateTaskRequest {
         project_id: "default".to_owned(),
         title: title.to_owned(),
@@ -84,7 +104,8 @@ fn auto_disable_notices(host: &Host, thread: &ThreadId) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn failure_streak_persists_across_restart_auto_disables_at_ten_and_throttles_daily_owner_notices() {
+async fn failure_streak_persists_across_restart_auto_disables_at_ten_and_throttles_daily_owner_notices()
+ {
     let (_dir, host, _fake) = open_test_host(true).await;
     let db_dir = tempfile::tempdir().unwrap();
     let main_bot_tid = host
@@ -107,36 +128,30 @@ async fn failure_streak_persists_across_restart_auto_disables_at_ten_and_throttl
         .scheduled_task_id;
 
     for expected in 1..=6_u32 {
-        let due = svc.get_task(&task_id).unwrap().unwrap().next_run_at_ms.unwrap();
-        now.store(due, Ordering::SeqCst);
-        assert_eq!(svc.fire_due_for_test(&host, due).await, 1);
-        let state = svc.resilience_state(&task_id).unwrap().unwrap();
-        assert_eq!(state.consecutive_failures, expected);
+        fire_next(&svc, &host, &now, &task_id).await;
+        assert_eq!(state(&svc, &task_id).consecutive_failures, expected);
         assert!(svc.get_task(&task_id).unwrap().unwrap().enabled);
     }
     drop(svc);
 
     let svc = persistent_service(db_dir.path(), &now);
-    assert_eq!(
-        svc.resilience_state(&task_id).unwrap().unwrap().consecutive_failures,
-        6
-    );
+    assert_eq!(state(&svc, &task_id).consecutive_failures, 6);
 
     for expected in 7..=FAILURE_STREAK_AUTO_DISABLE_THRESHOLD {
-        let due = svc.get_task(&task_id).unwrap().unwrap().next_run_at_ms.unwrap();
-        now.store(due, Ordering::SeqCst);
-        assert_eq!(svc.fire_due_for_test(&host, due).await, 1);
-        let state = svc.resilience_state(&task_id).unwrap().unwrap();
-        assert_eq!(state.consecutive_failures, expected);
+        fire_next(&svc, &host, &now, &task_id).await;
+        assert_eq!(state(&svc, &task_id).consecutive_failures, expected);
     }
 
     let disabled_task = svc.get_task(&task_id).unwrap().unwrap();
     assert!(!disabled_task.enabled);
     assert_eq!(disabled_task.next_run_at_ms, None);
-    let state = svc.resilience_state(&task_id).unwrap().unwrap();
-    assert_eq!(state.consecutive_failures, FAILURE_STREAK_AUTO_DISABLE_THRESHOLD);
-    assert!(state.auto_disabled_at_ms.is_some());
-    assert!(state.last_failure_notice_at_ms.is_some());
+    let res = state(&svc, &task_id);
+    assert_eq!(
+        res.consecutive_failures,
+        FAILURE_STREAK_AUTO_DISABLE_THRESHOLD
+    );
+    assert!(res.auto_disabled_at_ms.is_some());
+    assert!(res.last_failure_notice_at_ms.is_some());
     assert_eq!(auto_disable_notices(&host, &main_bot_tid).len(), 1);
 
     // Within 24h (even across a restart), no duplicate daily notice is emitted.
@@ -158,7 +173,8 @@ async fn failure_streak_persists_across_restart_auto_disables_at_ten_and_throttl
 }
 
 #[tokio::test]
-async fn prior_failure_summary_injects_into_next_prompt_and_resets_only_on_completion_or_quiet_check() {
+async fn prior_failure_summary_injects_into_next_prompt_and_resets_only_on_completion_or_quiet_check()
+ {
     let (dir, host, fake) = open_test_host(false).await;
     let db_dir = tempfile::tempdir().unwrap();
     let tid = start_user_thread(&host, "prior-fail").await;
@@ -166,23 +182,23 @@ async fn prior_failure_summary_injects_into_next_prompt_and_resets_only_on_compl
     let now = Arc::new(AtomicI64::new(BASE_MS));
     let svc = persistent_service(db_dir.path(), &now);
 
-    let mut req = interval_req("Health Watch", "Check service health", Some(tid.as_str()), (10 * MIN_MS) as u64);
+    let mut req = interval_req(
+        "Health Watch",
+        "Check service health",
+        Some(tid.as_str()),
+        (10 * MIN_MS) as u64,
+    );
     req.creator_runtime_mode = Some(goat2_contracts::RuntimeMode::FullAccess);
     req.creator_cwd = Some(dir.path().display().to_string());
     let task_id = svc.create_task(req).unwrap().scheduled_task_id;
 
     // Two engine failures persist across SQLite reopen.
     for expected in 1..=2_u32 {
-        let due = svc.get_task(&task_id).unwrap().unwrap().next_run_at_ms.unwrap();
-        now.store(due, Ordering::SeqCst);
-        assert_eq!(svc.fire_due_for_test(&host, due).await, 1);
+        fire_next(&svc, &host, &now, &task_id).await;
         await_run_started(&mut live_rx, &fake, &tid).await;
         assert!(fake.crash(&tid, "upstream timeout 504"));
         await_settled(&svc, &task_id).await;
-        assert_eq!(
-            svc.resilience_state(&task_id).unwrap().unwrap().consecutive_failures,
-            expected
-        );
+        assert_eq!(state(&svc, &task_id).consecutive_failures, expected);
     }
     drop(svc);
 
@@ -194,15 +210,10 @@ async fn prior_failure_summary_injects_into_next_prompt_and_resets_only_on_compl
         ..Default::default()
     })
     .unwrap();
-    assert_eq!(
-        svc.resilience_state(&task_id).unwrap().unwrap().consecutive_failures,
-        2
-    );
+    assert_eq!(state(&svc, &task_id).consecutive_failures, 2);
 
     // Next firing injects the concise prior-failure summary into the prompt.
-    let due = svc.get_task(&task_id).unwrap().unwrap().next_run_at_ms.unwrap();
-    now.store(due, Ordering::SeqCst);
-    assert_eq!(svc.fire_due_for_test(&host, due).await, 1);
+    fire_next(&svc, &host, &now, &task_id).await;
     await_run_started(&mut live_rx, &fake, &tid).await;
     let inputs = fake.turn_inputs(&tid);
     let injected = &inputs
@@ -212,41 +223,35 @@ async fn prior_failure_summary_injects_into_next_prompt_and_resets_only_on_compl
         .text;
     assert!(injected.starts_with("Check service health"), "{injected}");
     assert!(injected.contains("<prior-failure-summary-"), "{injected}");
-    assert!(injected.contains("Consecutive failures: 2/10"), "{injected}");
+    assert!(
+        injected.contains("Consecutive failures: 2/10"),
+        "{injected}"
+    );
     assert!(injected.contains("upstream timeout 504"), "{injected}");
 
     // Eligible completion resets the failure streak to 0.
     assert!(fake.finish_turn(&tid, "All healthy now"));
     await_settled(&svc, &task_id).await;
-    assert_eq!(
-        svc.resilience_state(&task_id).unwrap().unwrap().consecutive_failures,
-        0
-    );
+    assert_eq!(state(&svc, &task_id).consecutive_failures, 0);
 
-    // Next failure starts streak at 1; a 0-token quiet gate check resets it to 0.
-    let due = svc.get_task(&task_id).unwrap().unwrap().next_run_at_ms.unwrap();
-    now.store(due, Ordering::SeqCst);
-    assert_eq!(svc.fire_due_for_test(&host, due).await, 1);
+    // Next failure starts streak at 1; cancelled and duplicate settlements keep streak at 1.
+    fire_next(&svc, &host, &now, &task_id).await;
     await_run_started(&mut live_rx, &fake, &tid).await;
     assert!(fake.crash(&tid, "transient error"));
     await_settled(&svc, &task_id).await;
-    assert_eq!(
-        svc.resilience_state(&task_id).unwrap().unwrap().consecutive_failures,
-        1
-    );
+    assert_eq!(state(&svc, &task_id).consecutive_failures, 1);
 
-    // Non-failure settlement (cancelled/stopped) and duplicate settlement keep streak at 1.
     {
         let mut store = svc.store().lock().unwrap();
         let ts = now.load(Ordering::SeqCst) + 500;
-        let running = goat2_host_ports::scheduled_tasks::LastRunRecord {
+        let running = LastRunRecord {
             firing_id: "fire_cancelled".to_owned(),
             run_id: None,
             thread_id: Some(tid.as_str().to_owned()),
             status: "running".to_owned(),
             dispatch_status: "accepted".to_owned(),
-            requested_at: goat2_host_ports::scheduled_tasks::format_rfc3339_ms(ts),
-            dispatched_at: Some(goat2_host_ports::scheduled_tasks::format_rfc3339_ms(ts)),
+            requested_at: format_rfc3339_ms(ts),
+            dispatched_at: Some(format_rfc3339_ms(ts)),
             completed_at: None,
             error: None,
             notification_suppressed: None,
@@ -255,42 +260,27 @@ async fn prior_failure_summary_injects_into_next_prompt_and_resets_only_on_compl
         store
             .record_dispatch_started(&task_id, ts, None, running)
             .unwrap();
-        store
-            .record_run_settled(
-                &task_id,
-                "fire_cancelled",
-                None,
-                RunSettlement {
-                    succeeded: false,
-                    nothing_to_do: false,
-                    finished_at_ms: ts + 500,
-                    error: Some("cancelled".into()),
-                    notification_suppressed: Some(true),
-                    counts_as_failure: false,
-                },
-            )
-            .unwrap();
-        // Duplicate settlement for an already-settled firing must be idempotent.
-        store
-            .record_run_settled(
-                &task_id,
-                "fire_cancelled",
-                None,
-                RunSettlement {
-                    succeeded: false,
-                    nothing_to_do: false,
-                    finished_at_ms: ts + 600,
-                    error: Some("duplicate".into()),
-                    notification_suppressed: Some(true),
-                    counts_as_failure: true,
-                },
-            )
-            .unwrap();
+        for (offset, err, counts_as_failure) in
+            [(500, "cancelled", false), (600, "duplicate", true)]
+        {
+            store
+                .record_run_settled(
+                    &task_id,
+                    "fire_cancelled",
+                    None,
+                    RunSettlement {
+                        succeeded: false,
+                        nothing_to_do: false,
+                        finished_at_ms: ts + offset,
+                        error: Some(err.into()),
+                        notification_suppressed: Some(true),
+                        counts_as_failure,
+                    },
+                )
+                .unwrap();
+        }
     }
-    assert_eq!(
-        svc.resilience_state(&task_id).unwrap().unwrap().consecutive_failures,
-        1
-    );
+    assert_eq!(state(&svc, &task_id).consecutive_failures, 1);
 
     // Quiet check (`gate_script` exit 1 -> gate_skipped) resets streak to 0.
     svc.update_task(UpdateTaskRequest {
@@ -299,19 +289,15 @@ async fn prior_failure_summary_injects_into_next_prompt_and_resets_only_on_compl
         ..Default::default()
     })
     .unwrap();
-    let due = svc.get_task(&task_id).unwrap().unwrap().next_run_at_ms.unwrap();
-    now.store(due, Ordering::SeqCst);
-    assert_eq!(svc.fire_due_for_test(&host, due).await, 1);
-    assert_eq!(
-        svc.resilience_state(&task_id).unwrap().unwrap().consecutive_failures,
-        0
-    );
+    fire_next(&svc, &host, &now, &task_id).await;
+    assert_eq!(state(&svc, &task_id).consecutive_failures, 0);
 
     host.shutdown().await;
 }
 
 #[tokio::test]
-async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persist_across_restart() {
+async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persist_across_restart()
+{
     let (_dir, host, fake) = open_test_host(false).await;
     let db_dir = tempfile::tempdir().unwrap();
     let tid_skip = start_user_thread(&host, "overrun-skip").await;
@@ -321,7 +307,6 @@ async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persi
     let now = Arc::new(AtomicI64::new(BASE_MS));
     let svc = persistent_service(db_dir.path(), &now);
 
-    // Periodic routines default to `skip_next_run`.
     let skip_id = svc
         .create_task(interval_req(
             "Skip Overlap",
@@ -341,19 +326,22 @@ async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persi
         .unwrap()
         .scheduled_task_id;
     assert_eq!(
-        svc.resilience_state(&skip_id).unwrap().unwrap().overrun_policy,
+        state(&svc, &skip_id).overrun_policy,
         OverrunPolicy::SkipNextRun
     );
     let updated_coal = svc
         .set_overrun_policy(&coal_id, None, OverrunPolicy::CoalesceOne)
         .unwrap();
-    assert_eq!(updated_coal.overrun_policy, Some(OverrunPolicy::CoalesceOne));
+    assert_eq!(
+        updated_coal.overrun_policy,
+        Some(OverrunPolicy::CoalesceOne)
+    );
 
     // Reopen SQLite to confirm persisted overrun_policy survives restart.
     drop(svc);
     let svc = persistent_service(db_dir.path(), &now);
     assert_eq!(
-        svc.resilience_state(&coal_id).unwrap().unwrap().overrun_policy,
+        state(&svc, &coal_id).overrun_policy,
         OverrunPolicy::CoalesceOne
     );
 
@@ -371,23 +359,23 @@ async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persi
         now.store(tick, Ordering::SeqCst);
         assert_eq!(svc.fire_due_for_test(&host, tick).await, 2);
     }
-
-    // Neither routine admitted a second concurrent input while in flight.
     assert_eq!(fake.turn_inputs(&tid_skip).len(), 1);
     assert_eq!(fake.turn_inputs(&tid_coal).len(), 1);
 
-    let skip_state = svc.resilience_state(&skip_id).unwrap().unwrap();
+    let skip_state = state(&svc, &skip_id);
     assert_eq!(skip_state.skipped_overrun_count, 2);
     assert_eq!(skip_state.consecutive_failures, 0);
-    let skip_rec = skip_state.last_overrun_skip.expect("skip telemetry recorded");
+    let skip_rec = skip_state.last_overrun_skip.expect("skip telemetry");
     assert_eq!(skip_rec.policy, OverrunPolicy::SkipNextRun);
     assert_eq!(skip_rec.reason, "in_flight_run_active");
     assert!(skip_rec.active_firing_id.is_some());
 
-    let coal_state = svc.resilience_state(&coal_id).unwrap().unwrap();
+    let coal_state = state(&svc, &coal_id);
     assert!(coal_state.coalesced_pending_at_ms.is_some());
     assert_eq!(coal_state.skipped_overrun_count, 1);
-    let coal_rec = coal_state.last_overrun_skip.expect("second overlap skipped");
+    let coal_rec = coal_state
+        .last_overrun_skip
+        .expect("second overlap skipped");
     assert_eq!(coal_rec.policy, OverrunPolicy::CoalesceOne);
     assert_eq!(coal_rec.reason, "coalesce_one_slot_occupied");
 
@@ -399,15 +387,9 @@ async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persi
     await_settled(&svc, &skip_id).await;
     await_settled(&svc, &coal_id).await;
 
-    // `skip_next_run` stays on its regular future slot; `coalesce_one` promotes one immediate run.
-    let skip_next = svc.get_task(&skip_id).unwrap().unwrap().next_run_at_ms.unwrap();
-    assert!(skip_next > settle_at);
-    let coal_next = svc.get_task(&coal_id).unwrap().unwrap().next_run_at_ms.unwrap();
-    assert_eq!(coal_next, settle_at);
-    assert_eq!(
-        svc.resilience_state(&coal_id).unwrap().unwrap().coalesced_pending_at_ms,
-        None
-    );
+    assert!(due_ms(&svc, &skip_id) > settle_at);
+    assert_eq!(due_ms(&svc, &coal_id), settle_at);
+    assert_eq!(state(&svc, &coal_id).coalesced_pending_at_ms, None);
 
     // Firing at `settle_at` dispatches ONLY the single coalesced catch-up run.
     assert_eq!(svc.fire_due_for_test(&host, settle_at).await, 1);
@@ -418,8 +400,7 @@ async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persi
     await_settled(&svc, &coal_id).await;
     assert_eq!(svc.fire_due_for_test(&host, settle_at).await, 0);
 
-    // Telemetry and policy persist after reopening SQLite; a coalesced slot left by a crash
-    // mid-dispatch is promoted on restart rather than stranded.
+    // Telemetry persists and a crash-stranded coalesced slot promotes on restart.
     {
         let mut store = svc.store().lock().unwrap();
         let _ = store
@@ -436,15 +417,10 @@ async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persi
     let restart_at = settle_at + 2000;
     now.store(restart_at, Ordering::SeqCst);
     let svc = persistent_service(db_dir.path(), &now);
-    let skip_after = svc.resilience_state(&skip_id).unwrap().unwrap();
-    let coal_after = svc.resilience_state(&coal_id).unwrap().unwrap();
-    assert_eq!(skip_after.skipped_overrun_count, 2);
-    assert_eq!(coal_after.skipped_overrun_count, 1);
-    assert_eq!(coal_after.coalesced_pending_at_ms, None);
-    assert_eq!(
-        svc.get_task(&coal_id).unwrap().unwrap().next_run_at_ms,
-        Some(restart_at)
-    );
+    assert_eq!(state(&svc, &skip_id).skipped_overrun_count, 2);
+    assert_eq!(state(&svc, &coal_id).skipped_overrun_count, 1);
+    assert_eq!(state(&svc, &coal_id).coalesced_pending_at_ms, None);
+    assert_eq!(due_ms(&svc, &coal_id), restart_at);
 
     host.shutdown().await;
 }

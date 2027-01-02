@@ -318,7 +318,9 @@ fn resilience_columns_migrate_on_older_db_and_reject_overrun_policy_on_webhooks(
     let dir = tempfile::tempdir().unwrap();
     {
         let mut store = ScheduleStore::open(dir.path()).unwrap();
-        store.insert_task(&sample_due_task("periodic", 1000)).unwrap();
+        store
+            .insert_task(&sample_due_task("periodic", 1000))
+            .unwrap();
         let mut wh = sample_due_task("hook", 1000);
         wh.schedule = StoredSchedule::Webhook {
             signature: None,
@@ -348,7 +350,10 @@ fn resilience_columns_migrate_on_older_db_and_reject_overrun_policy_on_webhooks(
     let mut store = ScheduleStore::open(dir.path()).unwrap();
     let state = store.resilience_state("periodic").unwrap().unwrap();
     assert_eq!(state.consecutive_failures, 0);
-    assert_eq!(state.overrun_policy, super::super::OverrunPolicy::SkipNextRun);
+    assert_eq!(
+        state.overrun_policy,
+        super::super::OverrunPolicy::SkipNextRun
+    );
     assert!(matches!(
         store.set_overrun_policy("hook", super::super::OverrunPolicy::CoalesceOne, 2000),
         Err(ScheduleError::InvalidRequest(_))

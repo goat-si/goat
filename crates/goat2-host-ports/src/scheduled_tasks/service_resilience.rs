@@ -2,7 +2,10 @@
 //! outside `service.rs` to stay below the file-size ratchet.
 
 use super::time::format_rfc3339_ms;
-use super::{OverrunPolicy, RoutineResilience, ScheduleError, ScheduleStore, ScheduledTaskService, TaskRecord, TaskView};
+use super::{
+    OverrunPolicy, RoutineResilience, ScheduleError, ScheduleStore, ScheduledTaskService,
+    TaskRecord, TaskView,
+};
 
 pub(super) fn attach_resilience_view(
     store: &ScheduleStore,
