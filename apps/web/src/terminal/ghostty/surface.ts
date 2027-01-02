@@ -193,7 +193,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.metricsDevicePixelRatio = metricsDevicePixelRatio;
     this.options = options;
     this.visible = options.visible ?? true;
-    this.theme = options.theme;
+    this.theme = enforceTerminalThemeContrast(options.theme);
     this.fontFamily = fontFamily;
     this.requestedFontFamily = options.font?.family;
     this.fontSize = terminalFontSize(options.font?.size);
@@ -315,7 +315,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
         metrics,
         initialDpr,
         fontFamily,
-        { ...options, theme },
+        options,
         stopObservingI18n,
         presentation,
       );

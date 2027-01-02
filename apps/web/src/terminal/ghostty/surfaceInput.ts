@@ -25,7 +25,6 @@ import {
 import { hangulControl } from "./hangulKeys";
 import {
   installTerminalDropHandlers,
-  TERMINAL_INPUT_BATCH_MS,
   TerminalInputBatcher,
 } from "../terminalInputBatcher";
 
@@ -196,7 +195,7 @@ export abstract class SurfaceInput {
 
   private batcher(): TerminalInputBatcher {
     return (this.inputBatcher ??= new TerminalInputBatcher((chunk) => this.writeInputNow(chunk), {
-      batchMs: this.options.inputBatchMs ?? TERMINAL_INPUT_BATCH_MS,
+      batchMs: this.options.inputBatchMs ?? 0,
     }));
   }
 
