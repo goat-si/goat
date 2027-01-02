@@ -116,6 +116,8 @@ impl EngineSession for AcpSession {
                 outgoing_prompt,
                 consumed_prompt_message_id: None,
                 consumed_prompt_without_id: false,
+                prompt_idempotency_key: None,
+                accept_fresh_message_id: false,
                 schedule_tool_calls: HashSet::new(),
                 schedule_settle_ready: false,
                 background_command_tasks: HashSet::new(),
@@ -660,15 +662,8 @@ impl EngineSession for AcpSession {
                 ..
             } => {
                 let response = match (answer.outcome, form) {
-                    (
-                        RequestOutcome::Answered | RequestOutcome::Accept,
-                        Some(QuestionForm::Parsed(form)),
-                    ) => {
-                        let answers = answer.answers.unwrap_or_default();
-                        match form.content(&answers) {
-                            Some(content) => json!({"action": "accept", "content": content}),
-                            None => json!({"action": "cancel"}),
-                        }
+                    (outcome, Some(QuestionForm::Parsed(form))) => {
+                        form.resolve_response(outcome, answer.answers.as_ref())
                     }
                     (
                         RequestOutcome::Answered | RequestOutcome::Accept,

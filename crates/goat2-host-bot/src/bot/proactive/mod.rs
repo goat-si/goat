@@ -18,6 +18,9 @@ pub(crate) mod migrate;
 mod run_words;
 pub mod scheduler;
 pub(crate) mod silence;
+pub mod stewardship;
+#[cfg(test)]
+mod stewardship_tests;
 pub mod store;
 pub(crate) mod synthesis;
 #[cfg(test)]

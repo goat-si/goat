@@ -1,7 +1,7 @@
 # PRD: Worktree cleanup answers at once, runs in the background, and spawns far fewer git processes
 
 Owner request: 2026-12-07 (coordinator thread thr_2f1197e5f6e0487b836f91a95745931b). Base: origin/goat2 6910655fb7a.
-Status: approved for implementation (lane WC). Commit this file as docs/design/worktree-cleanup-async.md first (docs-first).
+Status: shipped 2026-12-07 in three slices (lane WC: #4189, #4223, #4230). Section 1 describes the base commit; the run now lives in crates/goat2-host-worktree-runtime/src/worktree/cleanup_run/.
 
 ## 1. Problem (observed)
 

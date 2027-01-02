@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, MutexGuard, OnceCell, mpsc, oneshot, watch};
 
 use crate::catalog::{AsideCatalog, EFFORT_ULTRABROWSE, SessionSelection, TransportMode};
@@ -500,7 +500,7 @@ where
 
 async fn run_server_with_timeouts<R, W>(
     config: AsideAcpConfig,
-    reader: R,
+    mut reader: R,
     mut writer: W,
     timeouts: ServerTimeouts,
 ) -> std::io::Result<()>
@@ -538,8 +538,7 @@ where
     // Recover orphaned sessions BEFORE accepting turns so new prompts never race orphan cleanup.
     ctx.sweep_orphaned_sessions().await;
 
-    let mut lines = reader.lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    while let Ok(Some(line)) = crate::framing::read_bounded_line(&mut reader).await {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

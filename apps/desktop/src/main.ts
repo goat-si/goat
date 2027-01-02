@@ -98,7 +98,7 @@ import { appOwnerId } from "./app/appOwnerId.ts";
 import { readBuildInfo, versionLabelOf } from "./app/readBuildInfo.ts";
 import { hostReady, windowTitle } from "./app/hostWindowTitle.ts";
 import { createScreenRelayTargetLookup } from "./app/screenRelayTarget.ts";
-import { attachMacSwipe, attachMainWindowBounds, attachMainWindowLifecycleLogs, attachPreviewWebviews, createHiddenWindowTracker, displayBounds, reveal as revealWindow, createInitialWindowReveal } from "./window/attachMainWindow.ts";
+import { attachMacSwipe, attachMainWindowBounds, attachMainWindowLifecycle, attachPreviewWebviews, createHiddenWindowTracker, displayBounds, reveal as revealWindow, createInitialWindowReveal } from "./window/attachMainWindow.ts";
 import { createFullscreenExitController } from "./window/fullscreenExit.ts";
 import { attachAppWindowLifecycle, requestAppZoom, zoomAppWindow } from "./window/appWindowLifecycle.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
@@ -530,12 +530,12 @@ function createWindow(): BrowserWindow {
   mainIpc.threadPopoutsMainWindowChanged();
   idleReclaim.attach(win);
   const contentsId = win.webContents.id;
-  attachMainWindowLifecycleLogs(win, {
+  attachMainWindowLifecycle(win, {
     stayHidden, liveWindowCount: () => liveAppWindows().length, log,
     onClosed: () => {
       appWindows.delete(win); hiddenWindows.clear(win); backgroundThrottling.detachWindow(win); powerGuard.releaseOwner(contentsId);
-      mainIpc.closeThreadPopouts();
     },
+    closeWhenStored: lazy.closeWhenStored, hasWaited: () => mainQuit.hasWaited(), onAway: () => { hiddenWindows.noteAway(win); mainIpc.closeThreadPopouts(); }, onShown: () => backgroundThrottling.reconcile(win),
   });
   attachPreviewWebviews(win, {
     guestPreload: GUEST_PRELOAD,
@@ -638,7 +638,7 @@ const mainIpc = createMainIpcHandlers({
   supervisor: () => supervisor,
   permissionDock: () => permissionDock,
   promptBridge: () => promptBridge,
-  isHiddenBackgroundWindow: (win) => hiddenWindows.isHidden(win),
+  isHiddenBackgroundWindow: (win) => hiddenWindows.isToReveal(win),
   localPreviewProtocol: () => localPreviewProtocol,
   externalLauncher: () => externalLauncher,
   lazy: () => lazy,
@@ -691,7 +691,8 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
     livePermissionDockContents: () => mainIpc.livePermissionDockContents(), livePromptContents: () => mainIpc.livePromptContents(),
     reclaimRenderersOnPressure: (severity) => idleReclaim.reclaimOnMemoryPressure(severity),
     getAvailableEditors: () => externalLauncher.getAvailableEditors(),
-    dataDir: DATA_DIR, popupPreload: join(HERE, "preview", "popupPreload.cjs"),
+    // Electron gives up a quit when the person stays on a page. Before the host has ended, such an answer does not stop the quit.
+    dataDir: DATA_DIR, popupPreload: join(HERE, "preview", "popupPreload.cjs"), onUnloadAnswered: (leaves) => { if (!leaves && mainQuit.hasWaited()) mainQuit.bringBack(); return leaves; },
   };
 }
 
@@ -856,7 +857,7 @@ const mainQuit = createMainQuit({
   abandonSubsystems: () => { subsystemsAbandoned = true; },
   supervisor,
   dataDir: DATA_DIR,
-  appWindows: allAppWindows,
+  appWindows: allAppWindows, putWindowsAway: async (windows) => subsystemsInstalled ? lazy.putWindowsAway(windows) : () => {},
   powerGuard,
   backgroundThrottling,
   updater: () => desktopUpdaterBackend,

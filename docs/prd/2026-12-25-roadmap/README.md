@@ -1,6 +1,7 @@
 # GOAT 2 Roadmap PRD — 2026-12-25 (P0 / P1 / P2)
 
 > **Audited baseline:** `origin/goat2 @ e7168acd8a8a2929fe41827ebed43528faf96bf0` (PR `#7279`, 2026-12-25)  
+> **Status 2027-01-02:** dated plan. The wave pull requests merged by 2026-12-27; the `Status` lines in the tier files name them and what is open. The summaries, shipped and in-flight lists below describe 2026-12-25. Live work is in [GitHub issues](https://github.com/goat-si/goat/issues) and the [backlog](../../backlog/README.md).  
 > **Verification mode:** Static source inspection (`git show` / `git grep`) against `origin/goat2`. Runtime builds, tests, and hardware checks are tracked per implementation PR.  
 > **Architecture guardrails:** Never raise ratchet caps in `scripts/ratchets.json`. Place new reusable host logic in `crates/goat2-host-kit` or cohesive domain crates to preserve `host-core-src-lines` (`88,000` cap) and `goat2-host-src-lines` (`8,000` cap) headroom.
 

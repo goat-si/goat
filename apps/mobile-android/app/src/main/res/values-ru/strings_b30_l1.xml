@@ -2,6 +2,18 @@
 <resources>
     <string name="b30_account_change">Сменить аккаунт</string>
     <string name="b30_picker_favorites">Избранное</string>
+    <string name="b30_cap_image">Изобр.</string>
+    <string name="b30_cap_video">Видео</string>
+    <string name="b30_cap_audio">Аудио</string>
+    <string name="b30_cap_pdf">PDF</string>
+    <string name="b30_cap_reasoning">Мышл.</string>
+    <string name="b30_cap_fast">Быстр.</string>
+    <string name="b30_cap_web">Веб</string>
+    <string name="b30_cap_multi">Мульти</string>
+    <string name="b30_cap_max_output">выв. %1$s</string>
+    <string name="b30_cap_retiring">Устаревает</string>
+    <string name="b30_cap_retiring_upgrade">Устаревает · %1$s</string>
+    <string name="b30_cap_upgrade">Обновить · %1$s</string>
     <string name="b30_picker_default">По умолчанию</string>
     <string name="b30_picker_legacy">Устаревшая</string>
     <string name="b30_picker_hidden">Скрыта</string>

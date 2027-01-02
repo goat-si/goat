@@ -1,5 +1,7 @@
 # Mesh startup: connections and round trips (R-G)
 
+**Status 2027-01-02:** GOAT 2 rows, paths and runs below describe the commits they name. The Go Pen node and its `relaytest` fleet were removed in #7588 (2026-12-28), so the real-Pen runs cannot be repeated from this tree.
+
 ## Pins and counting boundary
 
 - v1: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`, export `/tmp/goat-v1-916b5cc` (the export has no Git metadata; its identity depends on its preparation).
@@ -64,7 +66,8 @@ real Pen node and relaytest fleet. `--pen-only` leaves the host stopped and meas
 mesh-sync floor. This mode uses prebuilt `relaytest` and `goat2-pen` at
 `~/.cache/goat2/scratch/goat2_parity/rg1b-build/` and the worktree's `target/debug/goat2-host`.
 
-Build both Go binaries from `pen/` into that folder before running; the shell runs disk preflight.
+Both were Go binaries built from `pen/`. `relaytest` has no replacement in the tree, so the mode runs only with
+binaries kept from before #7588; the shell runs disk preflight.
 Every process uses a scratch HOME; the Pen state is the host data directory's `pen/`. Relaytest
 maps each `#i` to a distinct listener and writes the node IDs in `members.txt`. Each listener
 serves the same WebSocket and stable machine identity as the fake-Pen mode. Child readiness is

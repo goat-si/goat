@@ -46,7 +46,10 @@ const PRELUDE: &str = include_str!("prelude.js");
 const GOAT_PRELUDE: &str = include_str!("goat_prelude.js");
 const NOTES: &str = include_str!("notes.js");
 const APP_BATCH: &str = include_str!("app_batch.js");
-const LOCATORS: &str = include_str!("prelude_locators.js");
+const LOCATORS: &str = concat!(
+    include_str!("element_box.js"),
+    include_str!("prelude_locators.js")
+);
 const LOCATOR_PAGE: &str = include_str!("locator_page.js");
 const COLLECT: &str = include_str!("prelude_collect.js");
 const EXTRACT_PAGE: &str = include_str!("extract_page.js");

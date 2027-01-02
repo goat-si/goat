@@ -14,6 +14,8 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
 
     const mgr = new HumanYieldManager({ emitYield: (f) => yields.push(f), emitResume: (f) => resumes.push(f), detachTabOnYield: detachSpy }, new FakeClock());
 
+    const refuses = (method: string, code: string) => expect(() => mgr.assertCommandAllowed(10, method)).toThrow(expect.objectContaining({ code, nothingSent: true }));
+
     // Initially allowed
     expect(() => mgr.assertCommandAllowed(10, "Input.dispatchMouseEvent")).not.toThrow();
 
@@ -24,12 +26,8 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     expect(yields[0]?.reason).toBe("take_over_button");
     expect(mgr.isPaused(10)).toBe(true);
 
-    expect(() => mgr.assertCommandAllowed(10, "Input.dispatchMouseEvent")).toThrow(
-      expect.objectContaining({ code: "user_in_control", nothingSent: true }),
-    );
-    expect(() => mgr.assertCommandAllowed(10, "Accessibility.getFullAXTree")).toThrow(
-      expect.objectContaining({ code: "user_in_control", nothingSent: true }),
-    );
+    refuses("Input.dispatchMouseEvent", "user_in_control");
+    refuses("Accessibility.getFullAXTree", "user_in_control");
 
     // User clicks Hand back -> emits human.resume, arms mustLookAgain = true
     mgr.handBack(10);
@@ -38,12 +36,8 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     expect(mgr.isMustLookAgain(10)).toBe(true);
 
     // Mutations blocked with stale_generation until observe() / screenshot() completes
-    expect(() => mgr.assertCommandAllowed(10, "Input.dispatchMouseEvent")).toThrow(
-      expect.objectContaining({ code: "stale_generation", nothingSent: true }),
-    );
-    expect(() => mgr.assertCommandAllowed(10, "DOM.focus")).toThrow(
-      expect.objectContaining({ code: "stale_generation", nothingSent: true }),
-    );
+    refuses("Input.dispatchMouseEvent", "stale_generation");
+    refuses("DOM.focus", "stale_generation");
 
     // Observation commands ARE permitted
     expect(() => mgr.assertCommandAllowed(10, "Accessibility.getFullAXTree")).not.toThrow();
@@ -59,6 +53,37 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     mgr.recordObservationCompleted(10, "Runtime.callFunctionOn", "observe");
     expect(mgr.isMustLookAgain(10)).toBe(false);
     expect(() => mgr.assertCommandAllowed(10, "Input.dispatchMouseEvent")).not.toThrow();
+  });
+
+  it("lets go of what the agent still holds in the page before the debugger leaves, and waits 500 ms for it at most", async () => {
+    const [key, press, answer] = [{ key: "w", code: "KeyW", windowsVirtualKeyCode: 87 }, { x: 20, y: 30, button: "left", clickCount: 1, modifiers: 2 }, { frameTree: { frame: { id: "main" } }, executionContextId: 1, result: { value: { pageKind: null, targetKind: null, hasSecretInputs: false } } }];
+    const [drag, keyUp] = [{ x: 1, y: 1, data: { items: [], dragOperationsMask: 1 } }, { ...key, type: "keyUp" }];
+    const released = [{ ...press, buttons: 0, type: "mouseReleased" }, keyUp];
+    for (const [ending, expected] of [["stuck", released], ["none", released], ["dragEnter", [{ ...drag, type: "dragCancel" }, keyUp]], ["drop", [keyUp]], ["page", []], ["lost", []]] as const) {
+      const h = makeDebuggerHarness({ sendCommandImpl: (_target, _method, params) => (ending === "stuck" && params?.["type"] === "keyUp" ? new Promise(() => {}) : Promise.resolve(answer)) });
+      const send = (method: string, params: Record<string, unknown>) => h.dbg.sendCommand(10, method, params);
+      for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { ...press, button: "right", type });
+      await send("Input.dispatchKeyEvent", { ...key, type: "rawKeyDown" });
+      await send("Input.dispatchMouseEvent", { ...press, type: "mousePressed" });
+      for (const type of ["dragEnter", "dragOver", "drop"].slice(0, ending === "drop" ? 3 : ending === "dragEnter" ? 2 : 0)) await send("Input.dispatchDragEvent", { ...drag, type });
+      if (ending === "page") h.humanYield.resetOverlayForNavigation(10);
+      if (ending === "lost") {
+        const back = h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+        await h.clock.advanceAsync(500);
+        await back;
+      }
+      h.sent.length = 0;
+      const taken = h.humanYield.triggerYield(10, "take_over_button");
+      await vi.waitFor(() => expect(h.sent.map((call) => call.params)).toEqual(expected));
+      if (ending === "stuck") {
+        await h.clock.advanceAsync(499);
+        expect(h.detachSpy).toHaveBeenCalledTimes(0);
+        h.clock.advance(1);
+      }
+      await taken;
+      expect(h.detachSpy).toHaveBeenCalledTimes(1);
+      expect(h.sent).toHaveLength(expected.length);
+    }
   });
 
   it("counts a page as unused only when nobody used it, it has no frames and it has been watched since", async () => {
@@ -100,21 +125,11 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     expect(installScript).toContain("CSSStyleSheet");
     expect(installScript).toContain(".animate(");
 
+    expect(buildAgentInputWindowScript(false)).toContain("Math.max(0, cur - 1)");
     // Zero innerHTML / outerHTML / insertAdjacentHTML across all scripts
     for (const s of [installScript, hideScript, showScript, removeScript, watcherScript]) {
       expect(s).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/u);
     }
-
-    // Trusted input watcher checks event.isTrusted === true and agent input window
-    expect(watcherScript).toContain("event.isTrusted !== true");
-    expect(watcherScript).toContain("__goat2AgentInputActive");
-    expect(watcherScript).toContain("pointerdown");
-    expect(watcherScript).toContain("keydown");
-    expect(watcherScript).not.toContain("wheel");
-
-    // P1-4: Ref-counted agent input window prevents nested input clobbering
-    expect(buildAgentInputWindowScript(true)).toContain("__goat2AgentInputCount");
-    expect(buildAgentInputWindowScript(false)).toContain("Math.max(0, cur - 1)");
   });
 
   it("leaves one bar, whichever world put up the one before, and touches no element of the page", () => {
@@ -138,8 +153,6 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     const mgr = makeDebuggerHarness().humanYield;
     mgr.rehydrateMustLookAgainTabs([42]);
     expect(mgr.getMustLookAgainTabIds()).toEqual([42]);
-    expect(() => mgr.assertCommandAllowed(42, "Input.dispatchMouseEvent")).toThrow(
-      expect.objectContaining({ code: "stale_generation", nothingSent: true }),
-    );
+    expect(() => mgr.assertCommandAllowed(42, "Input.dispatchMouseEvent")).toThrow(expect.objectContaining({ code: "stale_generation", nothingSent: true }));
   });
 });

@@ -1,8 +1,8 @@
 // Finds the elements a locator chain names, read-only, inside the page. compileLin is the cell's
-// linear regular expression matcher, or null when no step has a pattern. The chain starts from
+// linear regular expression matcher, or null when no step has a pattern, and boxOf is __elementBox or null. The chain starts from
 // [document], and the evaluate guard treats a list holding document as document itself (so
 // a[0].cookie stays refused). Never index into nodes: use slice and destructuring.
-(function (spec, compileLin) {
+(function (spec, compileLin, boxOf) {
   const norm = (s) => {
     const raw = String(s ?? '');
     const nfc = typeof raw.normalize === 'function' ? raw.normalize('NFC') : raw;
@@ -78,25 +78,18 @@
     }
     return found;
   };
+  // The same names as in observe().
+  const rolesOfTags = new Map(('button:button textarea:textbox li:listitem tr:row td:cell th:columnheader main:main nav:navigation dialog:dialog ' +
+    'img:img table:table fieldset:group figure:figure ul:list ol:list article:article section:region form:form aside:complementary ' +
+    'header:banner footer:contentinfo canvas:canvas p:paragraph').split(' ').map((pair) => pair.split(':')));
   const implicitRole = (el) => {
     const explicit = el.getAttribute && el.getAttribute('role');
     if (explicit && explicit.trim()) return explicit.trim().split(/\s+/)[0].toLowerCase();
     const tag = (el.tagName || '').toLowerCase();
-    if (tag === 'button') return 'button';
+    const isEditor = /^(p|section|article)$/.test(tag) && /^(true)?$/.test(el.getAttribute('contenteditable') ?? 'no');
+    if (rolesOfTags.has(tag) && !isEditor) return rolesOfTags.get(tag);
     if (tag === 'a' && el.hasAttribute && el.hasAttribute('href')) return 'link';
-    if (tag === 'textarea') return 'textbox';
     if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
-    if (tag === 'li') return 'listitem';
-    if (tag === 'tr') return 'row';
-    if (tag === 'td') return 'cell';
-    if (tag === 'th') return 'columnheader';
-    if (tag === 'main') return 'main';
-    if (tag === 'nav') return 'navigation';
-    if (tag === 'dialog') return 'dialog';
-    if (tag === 'img') return 'img';
-    if (tag === 'table') return 'table';
-    if (tag === 'fieldset') return 'group';
-    if (tag === 'figure') return 'figure';
     if (/^h[1-6]$/.test(tag)) return 'heading';
     if (tag === 'input') {
       const t = (el.getAttribute('type') || 'text').toLowerCase();
@@ -308,6 +301,7 @@
   }
   const [only] = nodes;
   if (spec.mode === 'text') return { status: 'ok', text: formsOf(rawText(only)) };
+  if (spec.mode === 'box') return only.ownerDocument === document ? boxOf(only, isVisibleEl) : { status: 'unreachable' };
   const sel = uniqueSelector(only);
   return sel ? { status: 'ok', selector: sel } : { status: 'unreachable' };
 })

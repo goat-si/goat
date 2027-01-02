@@ -20,5 +20,5 @@ build without kache; kache only makes lane machines faster.
 
 ## Toolchains
 
-Rust, Go, Node and Xcode are installed or upgraded by the machine's owner while no build runs, never from a task.
+Rust, Node and Xcode are installed or upgraded by the machine's owner while no build runs, never from a task.
 Global config (`~/.cargo/config.toml`, `~/.npmrc`, kache config) is the owner's; tasks only report what is missing.

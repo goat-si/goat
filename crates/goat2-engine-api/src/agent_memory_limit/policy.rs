@@ -245,6 +245,13 @@ fn scope_ids(unit: &str) -> Option<&str> {
         .strip_suffix(".scope")
 }
 
+/// The scope that the host `host` made for the agent `pid`, when `path` lies in it.
+pub(super) fn scope_of(path: &str, host: u32, pid: u32) -> Option<&str> {
+    let made = format!("{UNIT_PREFIX}{host}-{pid}-");
+    path.split('/')
+        .find(|part| part.starts_with(&made) && scope_ids(part).is_some())
+}
+
 /// The service unit of the user's own manager that this cgroup `path` belongs to
 /// (`/user.slice/user-<uid>.slice/user@<uid>.service/<slices>/<unit>.service`). None for anything
 /// else: a session, a scope, the system manager or another user's manager.
@@ -450,6 +457,24 @@ pub(super) fn descendants(root: u32, processes: &[(u32, u32, i32)]) -> Vec<u32> 
     }
     found.sort_unstable();
     found
+}
+
+/// Which of the `members` of the scope of `agent` left its process tree: no live parent leads from
+/// them to the agent or to the host `host` that started it, and they are not in the agent's process
+/// group, which every stop ends. From (pid, parent, process group) rows.
+pub(super) fn detached(
+    agent: u32,
+    host: u32,
+    members: &[u32],
+    processes: &[(u32, u32, i32)],
+) -> Vec<u32> {
+    let owned = [descendants(agent, processes), descendants(host, processes)].concat();
+    let is_owned = |pid: &u32| *pid == agent || *pid == host || owned.contains(pid);
+    members
+        .iter()
+        .copied()
+        .filter(|pid| !is_owned(pid))
+        .collect()
 }
 
 /// The wait before checking again after the `failures`-th answer that may change: 30 s,

@@ -424,6 +424,12 @@ struct ActiveTurn {
     consumed_prompt_message_id: Option<String>,
     /// True once an echoed prompt without a `messageId` was dropped for the current prompt.
     consumed_prompt_without_id: bool,
+    /// ACP v2 `idempotencyKey` keyed by `prompt_seq` so retries of the same submission reuse the
+    /// key while steers generate a distinct key.
+    prompt_idempotency_key: Option<(u64, String)>,
+    /// True after a prompt retry/restart: permits accepting a fresh `messageId` when the agent
+    /// forgot the retried prompt's `idempotencyKey`.
+    accept_fresh_message_id: bool,
     /// Active or completed non-failed native turn-holding schedule tool call ids (e.g. Antigravity
     /// `schedule`), which `agy` leaves `in_progress` until the timer fires.
     schedule_tool_calls: HashSet<String>,
@@ -604,6 +610,16 @@ struct State {
     /// Native background commands still running after their run ended
     /// (src/engine/outliving.rs): the process is kept for them.
     outliving_commands: outliving::OutlivingCommands,
+    /// ACP v2 `session/resume` activation & held live-update state machine.
+    v2_resume: v2_resume::V2ResumeState,
+    /// Latest ACP `quota/status` / `quota/status_update` snapshot (updated idempotently).
+    quota_snapshot: Option<quota::QuotaSnapshot>,
+    /// Monotonic counter of inbound `session/update` notifications for rewind cursor ordering.
+    update_seq: u64,
+    /// Recorded ACP v2 cursor IDs mapped to their `update_seq` for `session/rewind` pruning.
+    cursor_sequences: HashMap<String, u64>,
+    /// Active background work items reported by ACP v2 `state.background` updates.
+    v2_background_work: Vec<rewind::BackgroundWorkItem>,
 }
 
 struct HeldWake {
@@ -655,6 +671,14 @@ struct Shared {
     stopping: AtomicBool,
     /// Signalled once the single teardown owner finishes reaping the child and calling `on_exit`.
     teardown_done: watch::Sender<bool>,
+    /// Set when a `Force` stop arrives so an in-flight graceful `session/close` drain interrupts
+    /// immediately and finishes within the force-stop budget.
+    force_requested: AtomicBool,
+    force_stop_notify: tokio::sync::Notify,
+    /// `mcpServers` and `additionalDirectories` sent when opening this session, preserved for
+    /// ACP v2 `-32602` full-replay `session/resume` recovery.
+    setup_mcp_servers: Mutex<Vec<agent_client_protocol::v1::schema::McpServer>>,
+    setup_additional_directories: Mutex<Vec<PathBuf>>,
     /// True while `session/load` is in flight; all non-metadata `session/update` replay frames
     /// are dropped before touching projector, call records, or subagents.
     loading_session: AtomicBool,
@@ -800,6 +824,8 @@ mod launch;
 mod mcp_ready;
 mod outliving;
 mod prompt_usage;
+pub(crate) mod quota;
+pub(crate) mod rewind;
 mod session;
 mod session_engine;
 mod signin;
@@ -810,6 +836,11 @@ mod support;
 mod test_support;
 mod turn;
 mod url_completion;
+mod v2_resume;
+pub(crate) mod wire_safety;
+
+pub use quota::QuotaSnapshot;
+pub use rewind::{BackgroundWorkItem, RewindOutcome};
 
 use idle::*;
 use launch::*;

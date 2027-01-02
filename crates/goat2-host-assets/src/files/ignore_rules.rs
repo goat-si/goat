@@ -541,10 +541,10 @@ type CachedIgnore = (Option<Stamp>, Option<Arc<Gitignore>>);
 type CachedIndex = (Stamp, IndexState);
 
 /// Shared caches of parsed ignore files and indexes.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct IgnoreCache {
-    files: Mutex<HashMap<IgnoreKey, CachedIgnore>>,
-    indexes: Mutex<HashMap<PathBuf, CachedIndex>>,
+    files: Arc<Mutex<HashMap<IgnoreKey, CachedIgnore>>>,
+    indexes: Arc<Mutex<HashMap<PathBuf, CachedIndex>>>,
 }
 
 impl IgnoreCache {

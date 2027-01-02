@@ -246,7 +246,12 @@
         "timing": { "type": ["object", "null"] },
         "startsAt": { "type": "string" },
         "expiresAt": { "type": "string" },
-        "webhookRouting": { "type": ["object", "null"] }
+        "webhookRouting": { "type": ["object", "null"] },
+        "overrunPolicy": { "type": ["string", "null"], "enum": ["skip_next_run", "coalesce_one", null] },
+        "consecutiveFailures": { "type": ["integer", "null"] },
+        "autoDisabledAt": { "type": ["string", "null"] },
+        "skippedOverrunCount": { "type": ["integer", "null"] },
+        "lastOverrunSkip": { "type": ["object", "null"] }
       },
       "required": [
         "scheduledTaskId",
@@ -595,7 +600,12 @@
         "timing": { "type": ["object", "null"] },
         "startsAt": { "type": "string" },
         "expiresAt": { "type": "string" },
-        "webhookRouting": { "type": ["object", "null"] }
+        "webhookRouting": { "type": ["object", "null"] },
+        "overrunPolicy": { "type": ["string", "null"], "enum": ["skip_next_run", "coalesce_one", null] },
+        "consecutiveFailures": { "type": ["integer", "null"] },
+        "autoDisabledAt": { "type": ["string", "null"] },
+        "skippedOverrunCount": { "type": ["integer", "null"] },
+        "lastOverrunSkip": { "type": ["object", "null"] }
       },
       "required": [
         "scheduledTaskId",

@@ -12,6 +12,7 @@
 mod open_enum;
 pub(crate) use open_enum::open_enum;
 
+pub mod activity_stats;
 pub mod limits;
 pub mod serde_util;
 pub mod time;

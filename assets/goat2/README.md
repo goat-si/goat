@@ -35,8 +35,7 @@ template take their colour from the system and look the same on every channel.
 
 Regenerate the macOS icon and menu bar template with `scripts/render-macos-icons.sh` (Google Chrome headless renders
 the SVGs at 1024 px, Pillow downsamples, `iconutil` builds the icns, `scripts/embed-tray-assets.mjs` re-embeds the tray
-PNGs); the output is byte-for-byte stable on one machine and `apps/desktop/src/tray/macIconAssets.test.ts` checks its
-geometry. The other files: render the SVGs with `rsvg-convert`, Pillow for the `.ico`.
+PNGs); the output is byte-for-byte stable on one machine. The other files: render the SVGs with `rsvg-convert`, Pillow for the `.ico`.
 
 The Android vector was exported by the React Native app's icon script (tag `archive-rn-mobile-legacy-20261223`); edit it by
 hand when the GOAT head changes.

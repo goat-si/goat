@@ -8,8 +8,11 @@ import { buildPopupView, type PopupView } from "./popupView.ts";
 const REFRESH_MS = 1_500;
 
 const BROWSER_NAMES: Readonly<Record<string, string>> = {
+  arc: "Arc",
   aside: "Aside",
+  brave: "Brave",
   chrome: "Chrome",
+  chromium: "Chromium",
   edge: "Edge",
   firefox: "Firefox",
   opera: "Opera",

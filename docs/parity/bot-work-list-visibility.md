@@ -1,5 +1,10 @@
 # Bot work in thread lists
 
+Status (2027-01-02): the mobile paths below are the React Native app's, removed on 2026-12-23 (#7118). The native apps keep
+the "Show GOAT Bot threads" setting with their own code: iOS `hidesGoatBotThreads`
+(`apps/mobile-ios/Sources/Features/Threads/List/ThreadListPartitionModels.swift`), Android `threadsHiddenUnderBots`
+(`apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/list/ThreadParentMove.kt`).
+
 GOAT 2 keeps every thread a bot dispatched out of the Threads list while "Show GOAT Bot threads" (mobile) or "Show
 bot conversations in Threads" (web) is off, coding work included, running or finished. GOAT 1 listed coding a bot
 sent to a worktree as people's work. This is a deliberate difference (owner, 2026-12-09, web #4739 and its mobile

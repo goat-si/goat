@@ -1,4 +1,5 @@
 import type { GhosttyTerminalSurfaceOptions } from "../../terminal/ghostty/surface";
+import { TERMINAL_INPUT_BATCH_MS } from "../../terminal/terminalInputBatcher";
 
 export function withLiveVisibility(
   visibleRef: { readonly current: boolean },
@@ -6,6 +7,7 @@ export function withLiveVisibility(
 ): GhosttyTerminalSurfaceOptions {
   return {
     ...options,
+    inputBatchMs: options.inputBatchMs ?? TERMINAL_INPUT_BATCH_MS,
     get visible() {
       return visibleRef.current;
     },

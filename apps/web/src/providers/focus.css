@@ -136,21 +136,38 @@
   color: var(--fg-muted);
 }
 
-[data-model-chip-popup] [data-model-fav="false"],
-[data-model-chip-popup] [data-model-cap-modalities] {
+[data-model-chip-popup] [data-model-fav="false"] {
   opacity: 0;
   transition: opacity 90ms ease-out;
 }
 
-[data-model-chip-popup] :is([data-model-row-item]:hover, [data-model-row-item]:focus-within) :is([data-model-fav="false"], [data-model-cap-modalities]),
+/* Collapse hover-only capability details to 0px at rest so long model names never get squeezed inside the 420px picker. */
+[data-model-chip-popup] [data-model-cap-modalities] {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: opacity 90ms ease-out;
+}
+
+[data-model-chip-popup] :is([data-model-row-item]:hover, [data-model-row-item]:focus-within) [data-model-fav="false"],
 [data-model-chip-popup] [data-model-fav="false"]:focus-visible {
   opacity: 1;
   transition-duration: 0ms;
 }
 
+[data-model-chip-popup] :is([data-model-row-item]:hover, [data-model-row-item]:focus-within) [data-model-cap-modalities] {
+  max-width: 170px;
+  opacity: 1;
+  transition-duration: 0ms;
+}
+
 @media (hover: none) {
-  [data-model-chip-popup] [data-model-fav="false"],
+  [data-model-chip-popup] [data-model-fav="false"] {
+    opacity: 1;
+  }
+
   [data-model-chip-popup] [data-model-cap-modalities] {
+    max-width: 132px;
     opacity: 1;
   }
 }

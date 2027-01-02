@@ -13,6 +13,7 @@ pub mod config;
 pub mod errors;
 mod expired_sign_ins;
 pub mod ext;
+mod framing;
 pub mod goat_tools;
 mod jsonc;
 mod local_media;

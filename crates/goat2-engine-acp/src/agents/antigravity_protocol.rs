@@ -428,6 +428,9 @@ pub fn elicitation_form(request: &Value) -> Option<NativeElicitationForm> {
     let schema = request.get("requestedSchema").unwrap_or(&Value::Null);
     let message = str_at(request, "message").unwrap_or_default();
     let mut form = parse_elicitation_form(schema, message, false)?;
+    if form.is_zero_field() {
+        return None;
+    }
     let questions = elicitation_questions(request, std::mem::take(&mut form.questions));
     Some(NativeElicitationForm {
         questions,

@@ -21,12 +21,14 @@ pub mod guards;
 mod mcp_event;
 pub mod pending_rotations;
 pub mod quiet_endings;
+pub mod resilience;
 pub mod run_log;
 pub mod scope;
 pub mod semantic_filter;
 pub mod service;
 mod service_delete;
 mod service_pause;
+mod service_resilience;
 pub mod starts;
 pub mod store;
 mod thread_event;
@@ -49,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use mcp_event::*;
+pub use resilience::*;
 pub use service::ScheduledTaskService;
 pub use store::{RunSettlement, ScheduleStore, TimerClaim};
 pub use thread_event::*;
@@ -296,6 +299,11 @@ impl StoredSchedule {
     /// a timer: no `next_run_at_ms`, no catch-up and no timed failure-backoff retry.
     pub fn is_event_triggered(&self) -> bool {
         self.is_webhook() || self.is_app_event() || self.is_mcp_event() || self.is_thread_event()
+    }
+
+    /// Periodic timer schedule (`interval` or `fixed_time`).
+    pub fn is_periodic(&self) -> bool {
+        !self.is_event_triggered()
     }
 
     pub fn webhook_signature(&self) -> Option<&StoredWebhookSignature> {
@@ -588,6 +596,11 @@ impl TaskRecord {
             expires_at: self.expires_at_ms.map(format_rfc3339_ms),
             webhook_routing: None,
             webhook_public_address: None,
+            overrun_policy: None,
+            consecutive_failures: None,
+            auto_disabled_at: None,
+            skipped_overrun_count: None,
+            last_overrun_skip: None,
         }
     }
 }
@@ -650,6 +663,21 @@ pub struct TaskView {
     /// Webhook routing (semantic filter, delivery mode), present only when set (B-06).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_routing: Option<StoredWebhookRouting>,
+    /// Periodic overlap policy (`skip_next_run` default vs `coalesce_one`), present for periodic routines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrun_policy: Option<OverrunPolicy>,
+    /// Persisted consecutive failure streak when non-zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive_failures: Option<u32>,
+    /// RFC 3339 timestamp when the failure-streak circuit breaker disabled this routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_disabled_at: Option<String>,
+    /// Total overlapping periodic ticks skipped under `overrun_policy` when non-zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_overrun_count: Option<u64>,
+    /// Structured telemetry for the most recent skipped periodic overrun tick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_overrun_skip: Option<OverrunSkipRecord>,
 }
 
 /// Immediate outcome returned by `ScheduledTaskService::run_now`.
@@ -822,6 +850,8 @@ pub struct UpdateTaskRequest {
     pub expires_at_ms: Option<Option<i64>>,
     /// Whether somebody other than the owner gave the new prompt or script (`None` = keep what is noted).
     pub is_outside: Option<bool>,
+    /// Optional periodic overrun policy update (`None` = keep stored policy).
+    pub overrun_policy: Option<OverrunPolicy>,
 }
 
 impl std::fmt::Debug for UpdateTaskRequest {

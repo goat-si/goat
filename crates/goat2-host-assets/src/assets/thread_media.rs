@@ -386,10 +386,11 @@ fn verify_thread_media_fd(
     file: &mut File,
     name: &std::path::Path,
     len: u64,
-) -> Result<&'static str, AssetError> {
+) -> Result<(&'static str, u64), AssetError> {
     match super::host_media::verify_host_media_fd(file, name, len) {
-        Ok("image/svg+xml") | Err(_) => Err(AssetError::Outside),
-        Ok(mime) => Ok(mime),
+        Ok(v) if v.mime == "image/svg+xml" => Err(AssetError::Outside),
+        Ok(v) => Ok((v.mime, v.actual_len)),
+        Err(_) => Err(AssetError::Outside),
     }
 }
 
@@ -508,7 +509,7 @@ impl AssetService {
         &self,
         thread_id: &ThreadId,
         raw: &str,
-    ) -> Result<(File, String), AssetError> {
+    ) -> Result<(File, String, u64), AssetError> {
         use super::thread_folder_media::{is_asked_file, names_below};
         use super::{sha256_hex, thread_folder};
         use goat2_contracts::EngineDriver;
@@ -645,8 +646,8 @@ impl AssetService {
         if !self.thread_media_links_ok(thread_id, name, blobs, &mut file) {
             return Err(AssetError::Outside);
         }
-        let mime = verify_thread_media_fd(&mut file, name, file_len)?;
-        Ok((file, mime.to_owned()))
+        let (mime, actual_len) = verify_thread_media_fd(&mut file, name, file_len)?;
+        Ok((file, mime.to_owned(), actual_len))
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -654,7 +655,7 @@ impl AssetService {
         &self,
         _thread_id: &ThreadId,
         _requested_path: &str,
-    ) -> Result<(File, String), AssetError> {
+    ) -> Result<(File, String, u64), AssetError> {
         Err(AssetError::Outside)
     }
 
@@ -663,8 +664,8 @@ impl AssetService {
         &self,
         thread_id: &ThreadId,
         raw: &str,
-    ) -> Result<(File, String), AssetError> {
-        use super::{MAX_WORKSPACE_FILE, sha256_hex, thread_folder};
+    ) -> Result<(File, String, u64), AssetError> {
+        use super::{sha256_hex, thread_folder};
         use crate::files::anchored;
         use crate::files::policy::{AccessPurpose, is_sensitive_path};
         use goat2_contracts::EngineDriver;
@@ -756,15 +757,15 @@ impl AssetService {
             let mut file = anchored::open_file_at(&dir, parts[parts.len() - 1])
                 .map_err(|_| AssetError::Outside)?;
             let meta = file.metadata().map_err(|_| AssetError::Outside)?;
-            if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_WORKSPACE_FILE {
+            if !meta.is_file() {
                 return Err(AssetError::Outside);
             }
             let name = Path::new(parts[parts.len() - 1]);
             if !self.thread_media_links_ok(thread_id, name, blobs, &mut file) {
                 return Err(AssetError::Outside);
             }
-            let mime = verify_thread_media_fd(&mut file, name, meta.len())?;
-            return Ok((file, mime.to_owned()));
+            let (mime, actual_len) = verify_thread_media_fd(&mut file, name, meta.len())?;
+            return Ok((file, mime.to_owned(), actual_len));
         }
         Err(AssetError::Outside)
     }
@@ -787,7 +788,7 @@ impl AssetService {
         {
             return false;
         }
-        if let Ok((_, mime)) = self.open_thread_media_file(thread_id, trimmed) {
+        if let Ok((_, mime, _)) = self.open_thread_media_file(thread_id, trimmed) {
             // A viewed PDF or clip cannot be drawn in place of the tool's image.
             return mime.starts_with("image/");
         }
@@ -840,7 +841,14 @@ impl AssetService {
         else {
             return false;
         };
-        if !std::fs::metadata(&resolved).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        let Ok(mut opened) = File::open(&resolved) else {
+            return false;
+        };
+        if !opened.metadata().is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+        let mut probe = [0u8; 1];
+        if !matches!(std::io::Read::read(&mut opened, &mut probe), Ok(1)) {
             return false;
         }
         matches!(

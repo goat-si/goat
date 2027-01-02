@@ -1,5 +1,7 @@
 # 71 Inbox: what reaches the person, and when it leaves
 
+Status 2027-01-02: this is the 2026-11-29 audit. Of the gaps in §9, I-1 to I-5, I-9 and I-11 have since been built; the others were not re-checked.
+
 Audit 2026-11-29 of GOAT v1 (`~/Developer/goat` `origin/dev` `916b5ccc1b2`) against `goat2` and the PRD
 (`part2/bot.md` §4, `ux.md`). Rule above everything: follow v1 unless a written GOAT 2 decision differs. Where they
 disagree and no decision exists, the item is listed under **Owner decision needed**, not decided here.

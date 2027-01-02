@@ -1,6 +1,6 @@
 # Connecting Computers and Mobile Devices
 
-GOAT lets you link multiple computers (Mac, Windows, Linux) and mobile devices (iPhone, iPad) so you can view status, switch machines, and dispatch work from one place.
+GOAT lets you link multiple computers (Mac, Windows, Linux) and mobile devices (iPhone, iPad, Android) so you can view status, switch machines, and dispatch work from one place.
 
 ## Recommended Way: Pair GOAT to GOAT (No SSH Needed)
 
@@ -18,9 +18,9 @@ When both computers have GOAT 2 installed, you do **not** need to configure SSH,
 - **Running a thread locally on Machine B** uses Machine B's own providers and accounts.
 - Signing into the same GOAT account on two computers does not automatically pair them until you complete the **Add a machine** pairing flow.
 
-## Connecting iPhone or iPad
+## Connecting a Phone or Tablet
 
-1. Install the GOAT 2 mobile app on your iPhone or iPad.
+1. Install the GOAT 2 mobile app on your iPhone, iPad or Android device. The [download page](https://trygoat.ai/download/) has the links.
 2. On your computer, open **Settings › Machines › Devices that can connect › Pair a device** to generate a QR pairing code (also available under **Settings › Phone & Devices**).
 3. Scan the QR code from the mobile app and confirm the 6-digit verification code to link the device.
 

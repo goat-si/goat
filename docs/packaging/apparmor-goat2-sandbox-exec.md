@@ -1,13 +1,13 @@
 # AppArmor profile for goat2-sandbox-exec
 
-**Not needed yet.** No agent uses the Vault fence, and `workflow.run` always takes the launcher beside `goat2-host`, which this
+**Not needed yet.** The Vault fence and `workflow.run` always take the launcher beside `goat2-host`, which this
 profile does not cover. Only sandboxed project scripts can use the copy below, when the host runs with
 `GOAT2_SANDBOX_EXEC_BIN=/usr/lib/goat2/goat2-sandbox-exec`. For anything else the profile only gives up protection.
 
 Ubuntu 23.10 and later stop ordinary programs from creating user namespaces
 (`kernel.apparmor_restrict_unprivileged_userns=1`). GOAT's sandbox launcher needs one for two things:
 
-- the Vault fence, which hides GOAT's credentials from agents with full access. It is off by default
+- the Vault fence, which hides GOAT's credentials from Codex sessions with full access. It is off by default
 - the ordinary sandbox when it may write to a workspace
 
 Without the profile, a full-access agent will still start, but without the fence. GOAT then reports
@@ -74,8 +74,8 @@ The launcher refuses to start an agent that could change the launcher's own fold
 sudo aa-status | grep goat2-sandbox-exec
 ```
 
-No session shows a fence status yet. Once agents use the fence, a new session with full access should no longer report
-`user_namespace_blocked`.
+This shows that the profile is loaded. It does not change what the Vault fence reports, because GOAT starts the fence from the
+launcher beside `goat2-host`.
 
 ## Remove
 
