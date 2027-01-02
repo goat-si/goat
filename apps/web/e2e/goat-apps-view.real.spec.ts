@@ -177,17 +177,23 @@ test("agents work in the page of an app while the person types, and the person g
       await expect(field, "the person left the text").not.toBeFocused();
       await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
     };
+    /** Between the two halves of an agent's press, the step cannot know what it did and says only that. The next one is refused. */
+    const isStopped = async (answer: Promise<string>, what: string) => {
+      const text = await answer;
+      if (!text.includes("unknown_outcome")) expect(text, what).toContain("user_in_control");
+      expect(await cell(a, 'return "let in";'), what).toContain("user_in_control");
+    };
     for (const step of ["keydown", "mousedown"] as const) {
       const interrupted = await atWork(a, ofA!, step);
       await intoField();
-      expect(await interrupted.answer, step).toContain("user_in_control");
+      await isStopped(interrupted.answer, step);
       await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
       await agentComesBack();
     }
     // The keyboard is still in the app. A key of the person there ends the agent's work as well.
     const overtaken = await atWork(a, ofA!);
     await pressKey("Escape");
-    expect(await overtaken.answer).toContain("user_in_control");
+    await isStopped(overtaken.answer, "Escape");
     await intoField();
     await typeText("the person goes on", 28);
     await expect(field).toHaveValue("the person goes on");
