@@ -39,6 +39,7 @@
   "goatApps.frame.endedNotStored": "GOAT가 여기의 {name}을(를) 닫았습니다. 마지막 변경 내용이 저장되지 않았습니다.",
   "goatApps.frame.endedUnsaved": "GOAT가 여기의 {name}을(를) 닫았습니다. 마지막에 입력한 내용 일부가 저장되지 않았습니다.",
   "goatApps.frame.saving": "GOAT가 앱을 저장하고 있습니다…",
+  "goatApps.frame.stopped": "이 페이지가 중단되었습니다. 계속하려면 앱을 새로고침하세요.",
   "goatApps.headless": "헤드리스",
   "goatApps.hub.subtitle": "GitHub나 로컬 폴더에서 앱을 가져오고 권한과 도구를 관리하세요.",
   "goatApps.hub.title": "GOAT 앱",

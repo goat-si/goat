@@ -177,23 +177,47 @@ impl AppVault {
 }
 
 impl AppsHub {
+    /// The same for the page of an app, which an agent uses without a tool.
+    pub async fn has_secrets(self: &Arc<Self>, app_id: &str) -> bool {
+        let app_id = app_id.to_owned();
+        let find = move |hub: &Self| {
+            let app = hub.store.get(&app_id).map_err(store_refusal)?;
+            Ok(!app.secret_bindings().is_empty())
+        };
+        self.blocking(find).await.unwrap_or(true)
+    }
+
     /// Whether a call is about one app that the owner bound secrets for. Who may use these stays stricter than who may use
     /// an app. An app that cannot be read counts as one with secrets. The answer can be out of date once the call gets to
     /// the app, so it goes along ([super::AppUser]).
     pub async fn touches_secrets(self: &Arc<Self>, path: &str, args: &Value) -> bool {
-        let named = [Some(path), args["path"].as_str(), args["query"].as_str()];
-        let named = (named.into_iter().flatten())
-            .find_map(|text| Some(split_app_tool(&text.trim().to_lowercase())?.0.to_owned()));
-        let Some(slug) = named else {
+        let Some(slug) = slug_in(path, args) else {
             return false;
         };
         let find = move |hub: &Self| {
-            let (apps, _) = hub.store.list().map_err(store_refusal)?;
-            let app = apps.into_iter().find(|app| app.manifest.slug == slug);
+            let app = hub.by_slug(&slug)?;
             Ok(app.is_some_and(|app| !app.secret_bindings().is_empty()))
         };
         self.blocking(find).await.unwrap_or(true)
     }
+
+    /// The id of the app whose slug a call names ([slug_in]).
+    pub async fn id_of(self: &Arc<Self>, slug: String) -> Option<String> {
+        let find = move |hub: &Self| Ok(hub.by_slug(&slug)?.map(|app| app.app_id().to_owned()));
+        self.blocking(find).await.ok().flatten()
+    }
+
+    fn by_slug(&self, slug: &str) -> Result<Option<AppRecord>, Box<SurfaceError>> {
+        let (apps, _) = self.store.list().map_err(store_refusal)?;
+        Ok(apps.into_iter().find(|app| app.manifest.slug == slug))
+    }
+}
+
+/// The slug of the app whose tool a call names.
+pub fn slug_in(path: &str, args: &Value) -> Option<String> {
+    let named = [Some(path), args["path"].as_str(), args["query"].as_str()];
+    (named.into_iter().flatten())
+        .find_map(|text| Some(split_app_tool(&text.trim().to_lowercase())?.0.to_owned()))
 }
 
 /// Takes given values out of texts, in every form an answer may repeat them by accident. Whoever sends a value back in

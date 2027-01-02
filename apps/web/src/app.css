@@ -701,10 +701,16 @@ html[data-high-contrast="true"] .goat2-segmented { box-shadow: inset 0 0 0 1px v
   .goat2-segment { transition: none; }
 }
 
+/* These two cover the window or a panel also while they are empty. Hidden, they cover only what is in them: the menus,
+   dialogs and toasts, and what GOAT draws over a browser tab. goat-apps/appPageView.ts asks what covers an app. */
+@layer base {
+  :is([data-v1-portal], [data-browser-surface-overlay]) { visibility: hidden; }
+  :where([data-v1-portal], [data-browser-surface-overlay]) > :where(*) { visibility: visible; }
+}
 /* OS-native window chrome & material guards (Windows Fluent/Mica solid neutral & Linux GTK/Wayland opaque safety).
    DESIGN.md §3.1: [data-main-well] stays strictly free of box-shadow and backdrop-filter across all platforms. */
 /* One box for each edge. A single one would lie over the whole window, and Chromium would take everything under it for covered.
-   They lie above what dims the window behind an open panel, which is at 35. */
+   They lie above the scrims of the sidebar and of the bot's panel, which are at 35. */
 html:is([data-platform="win32"], [data-platform="linux"]) :where(body:has([data-host-shell]), [data-host-shell])::before,
 html:is([data-platform="win32"], [data-platform="linux"]) :where(body:has([data-host-shell]), [data-host-shell])::after {
   content: "";

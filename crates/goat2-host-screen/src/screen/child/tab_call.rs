@@ -416,7 +416,7 @@ impl CellState<'_> {
         let mut body = reply_outcome.body;
         if person_took_over(&body)
             && let Some(lanes) = env.lanes
-            && let Some(tab) = screen::tabs::named_tab(&frame, bindings)
+            && let Some(tab) = screen::tabs::named_tab(&frame, env.thread, bindings)
         {
             lanes.leave(&screen::lanes::Surface::Tab(tab));
         }

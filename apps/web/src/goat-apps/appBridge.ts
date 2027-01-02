@@ -14,6 +14,12 @@ import { tellKeyboard } from "./keepTypingFocus.ts";
 import type { ComposerAppChip, KvChangedEvent } from "./types.ts";
 import { type LastChange, UnsavedInput, type Unsaved } from "./unsavedInput.ts";
 
+/** Main tells this of a page in a view: an agent uses its mouse and keyboard, or the person came in between (appPageView.ts). */
+export const AGENT_STEP = "goat:agent-step";
+export type AgentStep = "stepStarts" | "stepEnds" | "personActs";
+/** The window tells the view whether its page only finishes. */
+export const PAGE_FINISHES = "goat:page-finishes";
+
 /** The host waits 15 seconds for an answer (FRAME_PATIENCE in tools.rs). */
 const CALL_MS = 16_000;
 
@@ -124,6 +130,15 @@ export function attachGoatAppBridge(
     });
   };
 
+  const steps: (() => void)[] = [];
+  const onStep = (event: Event) => {
+    const step = (event as CustomEvent<AgentStep>).detail;
+    if (step === "stepStarts") steps.push(options.onCall?.() ?? (() => undefined));
+    if (step === "stepEnds") steps.pop()?.();
+    unsaved[step]();
+  };
+  iframe.addEventListener(AGENT_STEP, onStep);
+
   const render: ArtifactRender = {
     renderUrl: `/api/artifacts/render/${encodeURIComponent(options.appId)}/index.html`,
     expiresAt: 0,
@@ -217,6 +232,8 @@ export function attachGoatAppBridge(
     stopEventsPoll = null;
     detachExternalKv?.();
     kvListeners.clear();
+    iframe.removeEventListener(AGENT_STEP, onStep);
+    for (const over of steps.splice(0)) over();
     detachBridge();
   };
 }

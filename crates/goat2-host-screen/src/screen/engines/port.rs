@@ -7,6 +7,7 @@
 //! open in another engine, and its choice then names every engine skipped and the engine the
 //! thread used before.
 
+use super::app_pages::AppPageAuthorizer;
 use super::chrome::family::pinned_profile;
 use super::chrome_authorizer::{
     ChromeAction, ChromeAuthContext, ChromeExecutionAuthorizer, authorize_chrome_access,
@@ -101,6 +102,7 @@ pub struct RoutingTabPort {
     policy_source: OnceLock<Arc<dyn BrowserPolicySource>>,
     sent_policy: tokio::sync::Mutex<Option<ScreenBrowserPolicy>>,
     chrome_authorizer: Mutex<Option<Arc<dyn ChromeExecutionAuthorizer>>>,
+    pub(super) app_pages: OnceLock<Arc<dyn AppPageAuthorizer>>,
 }
 
 impl std::fmt::Debug for RoutingTabPort {
@@ -132,6 +134,7 @@ impl RoutingTabPort {
             policy_source: OnceLock::new(),
             sent_policy: tokio::sync::Mutex::new(None),
             chrome_authorizer: Mutex::new(None),
+            app_pages: OnceLock::new(),
         }
     }
 
@@ -212,6 +215,15 @@ impl RoutingTabPort {
             (Some(port), Some(key)) => port.send(&key, request, until).await,
             _ => TabSend::Unavailable,
         }
+    }
+
+    pub fn has_app_pages(&self) -> bool {
+        self.app_pages.get().is_some()
+    }
+
+    /// Lets agents into the pages of apps. Without it there are none for them.
+    pub fn set_app_pages(&self, authorizer: impl FnOnce() -> Arc<dyn AppPageAuthorizer>) {
+        self.app_pages.get_or_init(authorizer);
     }
 
     pub fn set_chrome_authorizer(&self, authorizer: Arc<dyn ChromeExecutionAuthorizer>) {

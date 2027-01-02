@@ -14,7 +14,7 @@ pub async fn scope<F: Future>(run_id: &str, fut: F) -> F::Output {
 }
 
 /// The run the current task claims for, if any.
-pub(crate) fn current() -> Option<String> {
+pub fn current() -> Option<String> {
     RUN.try_with(Clone::clone)
         .ok()
         .filter(|run| !run.is_empty())

@@ -3375,7 +3375,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
   }),
   tab: async (query = {}) =>
     __tab(await __call('select_tab', __tabQuery(query))),
-  openTab: async (arg = {}) => __tab(await __call('open_tab', __only('openTab', arg, ['url', 'profileId', 'incognito', 'engine', 'profile']))),
+  openTab: async (arg = {}) => __tab(await (arg?.app === undefined ? __call('open_tab', __only('openTab', arg, ['url', 'profileId', 'incognito', 'engine', 'profile'])) : __call('claim_external_tab', { engine: 'builtin', tabId: 'app:' + String(__only('openTab', arg, ['app']).app) }))),
   listTabs: (arg = {}) => __call('list_tabs', __only('listTabs', arg, ['engine', 'profile'])),
   claimTab: async (arg = {}) => __tab(await __call('claim_external_tab', __only('claimTab', arg, ['engine', 'tabId', 'profile', 'expectedOrigin', 'expectedUrl']))),
   ...Object.fromEntries([

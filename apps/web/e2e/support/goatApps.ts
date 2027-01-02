@@ -1,9 +1,10 @@
-// discipline-allow: test-bloat-ratio What the suites of GOAT Apps on a real host share, in a browser and in the window of the desktop app. It drives crates/goat2-host and apps/web together.
+// discipline-allow: test-bloat-ratio What the suites of GOAT Apps on a real host share, in a browser and in the window of the desktop app. It drives crates/goat2-host and apps/web together, and apps/desktop with the views of apps.
 // The public apps at their pinned commits, a window with GOAT in it, and the pages of apps in that window.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test as base, type Browser, type BrowserContextOptions, type Frame, type Page } from "@playwright/test";
+import { expect, test as base, type Browser, type BrowserContextOptions, type ElectronApplication, type Frame, type Page, type WebSocketRoute } from "@playwright/test";
 import { AppsRig, type AgentAnswer } from "./goatAppsHost.ts";
+import { personAt } from "./person.ts";
 
 export type App = { readonly id: string; readonly name: string; readonly repoUrl: string; readonly commitSha: string };
 /** GOAT2_E2E_CANVAS=<commit> tries another GOAT Canvas before it is pinned. */
@@ -11,12 +12,21 @@ export const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "h
 export const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "f6771f11af89dc5630ec8436922c156a30ba5992" };
 const SHOTS = join(import.meta.dirname, "../.results/goat-apps-shots");
 
-/** GOAT2_E2E_WINDOW=electron shows the same cases in the window of the desktop app, whose host they then use. */
+/**
+ * GOAT2_E2E_WINDOW=electron shows the same cases in the window of the desktop app, whose host they then use.
+ * GOAT2_E2E_VIEWS=1 gives the apps of threads a view of their own there instead of an iframe.
+ */
 const inElectron = process.env.GOAT2_E2E_WINDOW === "electron";
+export const inViews = inElectron && process.env.GOAT2_E2E_VIEWS === "1";
+const desktopEnv = { ...(process.env.DISPLAY && { DISPLAY: process.env.DISPLAY }), ...(inViews && { GOAT2_APP_PAGE_VIEWS: "1" }) };
+let desktop: ElectronApplication | undefined;
+/** The person at this window. */
+export const person = (page: Page) => personAt(page, inViews ? desktop : undefined);
 export const test = base.extend<{ rig: AppsRig }>({
   rig: async ({}, use) => {
     const rig = new AppsRig(process.env.GOAT2_E2E_BESIDE ? "beside" : "run");
-    await (inElectron ? rig.startDesktop() : rig.start());
+    await (inElectron ? rig.startDesktop(desktopEnv) : rig.start());
+    desktop = rig.desktop;
     await use(rig);
     await rig.stop();
   },
@@ -50,6 +60,28 @@ export async function goat(page: Page, rig: AppsRig) {
   await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
   await page.locator("[data-rail-apps]").waitFor();
 }
+/**
+ * Takes the host away from the window and gives it back. The desktop app starts another host by itself and loads its window
+ * again for it, so there the window loses only the connection, with and without a word. To be called before goat().
+ */
+export async function connectionOf(page: Page, rig: AppsRig) {
+  if (!rig.desktop) return { end: (signal: "SIGTERM" | "SIGKILL") => rig.stopHost(signal), back: () => rig.startHost() };
+  let isCut = false;
+  const sides = new Set<WebSocketRoute>();
+  await page.routeWebSocket(/\/ws/, (socket) => {
+    if (isCut) return void socket.close();
+    sides.add(socket).add(socket.connectToServer());
+  });
+  await page.reload();
+  return {
+    async end(signal: "SIGTERM" | "SIGKILL") {
+      isCut = true;
+      await Promise.all([...sides].map((side) => side.close({ code: signal === "SIGTERM" ? 1001 : 4000 }).catch(() => undefined)));
+      sides.clear();
+    },
+    async back() { isCut = false; },
+  };
+}
 export async function newWindow(browser: Browser, rig: AppsRig, options: BrowserContextOptions = {}) {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options })).newPage();
   await goat(page, rig);
@@ -59,11 +91,13 @@ export async function newWindow(browser: Browser, rig: AppsRig, options: Browser
 export const drawn = (page: Page) => page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => { requestAnimationFrame(() => { done(); }); }); }));
 export const hub = (page: Page) => page.locator("[data-rail-apps]").click();
 /** The page of the app on screen. GOAT keeps those of other threads, where nobody reaches them. */
-export const frameSelector = (app: App) => 'iframe[data-goat-app-frame="' + app.id + '"]:not([inert] *)';
+export const frameSelector = (app: App) => '.goat-app-iframe[data-goat-app-frame="' + app.id + '"]:not([inert] *)';
 /** The page of the app itself, which a host may wrap in a page of its own. */
 export const frameOf = (page: Page, app: App) => pageIn(page, frameSelector(app) + '[data-shown="true"]');
 export async function pageIn(page: Page, selector: string, state: "visible" | "attached" = "visible"): Promise<Frame> {
   await page.locator(selector).first().waitFor({ state });
+  // An app with the network permission or rows in the sidebar stays in an iframe there.
+  if (await page.locator(selector).first().evaluate((element) => element.tagName !== "IFRAME")) return inView(page);
   const outer = await (await page.locator(selector).first().elementHandle())?.contentFrame();
   if (!outer) throw new Error("the app has no frame");
   let found: Frame | undefined;
@@ -73,6 +107,27 @@ export async function pageIn(page: Page, selector: string, state: "visible" | "a
   }).toBe(true);
   if (!found) throw new Error("the app has no page of its own");
   return found;
+}
+/** The app in the view that the desktop app draws now. Main may have put it away for a moment. */
+async function inView(page: Page): Promise<Frame> {
+  const app = desktop;
+  if (!app) throw new Error("the desktop app has not started");
+  let found: Frame | undefined;
+  await expect.poll(async () => {
+    const urls = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().flatMap((win) => win.contentView.children)
+      .filter((view) => view.getVisible()).map((view) => (view as Electron.WebContentsView).webContents?.getURL()));
+    const drawn = page.context().pages().filter((each) => each !== page && urls.includes(each.url()));
+    found = (await appFrames(drawn))[0];
+    return drawn.length === 1 && found !== undefined;
+  }).toBe(true);
+  if (!found) throw new Error("the app has no page of its own");
+  return found;
+}
+/** The pages of apps, on screen or not. */
+export async function appFrames(pages: readonly Page[]): Promise<Frame[]> {
+  const frames = pages.flatMap((each) => each.frames());
+  const isApp = await Promise.all(frames.map((frame) => frame.evaluate(() => window !== window.top && "goat" in window).catch(() => false)));
+  return frames.filter((_frame, n) => isApp[n]);
 }
 export async function openTab(page: Page, app: App): Promise<Frame> {
   await hub(page);

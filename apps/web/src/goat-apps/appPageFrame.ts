@@ -9,7 +9,7 @@ import { composerDraftKeyForThread } from "../composer/composerDraftStore.ts";
 import { hostedHttp, isHostedWeb } from "../hosted/hostedHttp.ts";
 import { GOAT2_NEW_THREAD_DRAFT_ID } from "../newThreadDraft.ts";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
-import { attachGoatAppBridge } from "./appBridge.ts";
+import { attachGoatAppBridge, PAGE_FINISHES } from "./appBridge.ts";
 import type { FrameSession } from "./appEvents.ts";
 import { APPS_PAGE, noteAppPageCall, noteAppPageDead, noteAppPageHeard, noteAppPageHost, noteAppPageSettles, noteAppPageVisibility, noteUnsavedInput, pageKey, type AppPage } from "./appPages.ts";
 import { closeGoatAppRender, finishGoatAppRender, getGoatApp, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
@@ -78,6 +78,7 @@ function attachBridge(iframe: HTMLIFrameElement, page: AppPage, render: AppOpenR
   const transport = resolveAppsHttpTransport();
   let told = Promise.resolve<boolean | null>(true);
   const tellsHost = () => noteAppPageHost(id, load, (finishing) => {
+    iframe.dispatchEvent(new CustomEvent(PAGE_FINISHES, { detail: finishing }));
     // One after the other: the person can open the page again while the host still hears that it ends.
     told = told.then(() => session.generation === null || finishGoatAppRender(app.manifest.id, session.generation, finishing, transport));
     return told;

@@ -39,7 +39,7 @@ export type AutomationPorts = ReturnType<typeof createAutomationPorts>;
 export function createAutomationPorts(deps: {
   readonly tabs: AutomationTabSource;
   readonly renderer: AgentTabRenderer;
-  readonly epoch?: string;
+  readonly epoch?: string | undefined;
   readonly newTabId?: () => string;
   readonly now?: () => number;
   readonly openWaitMs?: number;

@@ -1,7 +1,10 @@
+import { isAppContents } from "../appPages/appPageContents.ts";
+import { forwardCommand, shortcutsOf, stopReload } from "../appPages/appPageShortcuts.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { withAppShortcuts } from "./appShortcuts.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
-import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
+import { isInputOverCdp, PERSON_ACTS } from "./cdpInput.ts";
+import { popupMouseInput } from "./previewGuest.ts";
 import {
   HUMAN_INPUT_CHANNEL,
   PAGE_UNHANDLED_SHORTCUT_CHANNEL,
@@ -12,6 +15,7 @@ import { attempt } from "./ManagerErrors.ts";
 import type { PreviewForwardedShortcut } from "./previewContracts.ts";
 import { isPreviewEditingShortcut } from "./previewEditingShortcut.ts";
 import type { PreviewPort } from "./previewPort.ts";
+import { findForwardedShortcut, keysOf } from "./previewForwardedShortcut.ts";
 import { isPreviewHardReloadShortcut } from "./previewHardReload.ts";
 import { isPreviewRefreshShortcut } from "./previewRefresh.ts";
 import {
@@ -455,36 +459,36 @@ export const createGuestInput = (deps: {
   };
   const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
     if (input.type !== "keyDown" || (!input.meta && !input.control && isImeComposingInput(input))) return;
+    // GOAT's menu works in the page of an app, where the system shows it the keys. What GOAT forwards never gets that far.
+    if (isAppContents(contents)) return applyIgnoreMenuShortcuts(contents, false);
     applyIgnoreMenuShortcuts(
       contents,
       !isPreviewEditingShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
     );
   };
-  const findForwardedShortcut = (keys: Parameters<typeof matchesKeybindingShortcut>[0]) =>
-    !(
-      hostPlatform !== "darwin" &&
-      keys.ctrlKey &&
-      keys.altKey &&
-      /^(?:[^a-zA-Z0-9]|Dead)$/u.test(keys.key)
-    ) &&
-    forwardedShortcuts.find(({ shortcut }) =>
-      matchesKeybindingShortcut(keys, shortcut, hostPlatform === "darwin" ? "MacIntel" : hostPlatform),
-    );
+  const forwardedCommandOf = (input: Electron.Input, wc: Electron.WebContents) =>
+    findForwardedShortcut(keysOf(input), shortcutsOf(wc, forwardedShortcuts), hostPlatform);
 
-  const forwardedCommandOf = (input: Electron.Input) =>
-    findForwardedShortcut({
-      key: input.key,
-      code: input.code,
-      metaKey: input.meta,
-      ctrlKey: input.control,
-      shiftKey: input.shift,
-      altKey: input.alt,
-    });
+  /** Hands a shortcut of GOAT that the person pressed in a page to the window around it. Whether the key was one. */
+  const passShortcut = (event: Electron.Event, input: Electron.Input, wc: Electron.WebContents): boolean => {
+    syncMenuShortcuts(wc, input);
+    const host = wc.hostWebContents;
+    const forwarded = input.type === "keyDown" && host && !host.isDestroyed() && holdsKeyboardFocus(wc) && forwardedCommandOf(input, wc);
+    if (!forwarded || !host) return false;
+    if (!isAppContents(wc) && pageFirstShortcuts.has(forwarded.command)) return true;
+    event.preventDefault();
+    if (!input.isAutoRepeat) forwardCommand(host, wc, forwarded.command);
+    return true;
+  };
+
+  /** The contents whose keys `attach` listens to. */
+  const attached = new WeakSet<Electron.WebContents>();
 
   const attach = (tabId: string, wc: Electron.WebContents): (() => void) => {
     let humanInputTimer: unknown;
     let humanInputDeadline = 0;
     let listening = true;
+    attached.add(wc);
     applyIgnoreMenuShortcuts(wc, true);
     const publishHumanController = (controller: "human" | "none", force = false): void => {
       const now = port.now();
@@ -581,12 +585,7 @@ export const createGuestInput = (deps: {
       if (agent) return;
       // Managed popups intentionally load without guestPreload; capture human pointer/wheel events in main.
       if (!store.get().get(tabId)) {
-        const rawMouse =
-          mouse.type === "mouseDown"
-            ? { kind: "pointer", x: mouse.x, y: mouse.y, button: mouse.button === "right" ? 2 : mouse.button === "middle" ? 1 : 0, sentAt: wallNow() }
-            : mouse.type === "mouseWheel"
-              ? { kind: "wheel", x: mouse.x, y: mouse.y, sentAt: wallNow() }
-              : null;
+        const rawMouse = popupMouseInput(mouse, wallNow());
         if (rawMouse && !isSuppressedByAgentInput(tabId, wc, rawMouse) && !consumeRemoteEcho(tabId, wc, rawMouse)) {
           handleHumanInput(rawMouse);
         }
@@ -613,13 +612,18 @@ export const createGuestInput = (deps: {
       }
     };
     // A popup has no window of GOAT that could get a forwarded shortcut.
-    const beforeInput = withAppShortcuts(port, (input) => !isAgentInjectingInput(tabId) && holdsKeyboardFocus(wc) && !(wc.hostWebContents && forwardedCommandOf(input)), (event, input) => {
-      // In a tab the keys of an agent do not come here. In a popup those of the debugger do.
+    const beforeInput = withAppShortcuts(port, (input) => !isInputOverCdp(wc) && (isAppContents(wc) || !isAgentInjectingInput(tabId)) && holdsKeyboardFocus(wc) && !(wc.hostWebContents && forwardedCommandOf(input, wc)), (event, input) => {
+      if (isInputOverCdp(wc)) {
+        // The last key of the person may have left the menu open to the page. An agent's key has no business there.
+        if (isAppContents(wc)) applyIgnoreMenuShortcuts(wc, true);
+        return;
+      }
+      stopReload(event, input, wc, hostPlatform);
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
         const host = wc.hostWebContents;
-        const forwarded = input.type === "keyDown" && !input.isAutoRepeat && forwardedCommandOf(input);
-        if (forwarded && host && !host.isDestroyed()) forwardPreviewCommand(host, forwarded.command);
+        const forwarded = input.type === "keyDown" && !input.isAutoRepeat && forwardedCommandOf(input, wc);
+        if (forwarded && host && !host.isDestroyed()) forwardCommand(host, wc, forwarded.command);
         return;
       }
       if (isAgentInjectingInput(tabId)) return;
@@ -638,20 +642,7 @@ export const createGuestInput = (deps: {
         }
       }
       if (!input.meta && !input.control && isImeComposingInput(input)) return;
-      syncMenuShortcuts(wc, input);
-      const host = wc.hostWebContents;
-      const forwarded =
-        input.type === "keyDown" &&
-        host &&
-        !host.isDestroyed() &&
-        holdsKeyboardFocus(wc) &&
-        forwardedCommandOf(input);
-      if (forwarded && host) {
-        if (pageFirstShortcuts.has(forwarded.command)) return;
-        event.preventDefault();
-        if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
-        return;
-      }
+      if (passShortcut(event, input, wc)) return;
       if (isPreviewHardReloadShortcut(input, hostPlatform)) {
         event.preventDefault();
         if (input.isAutoRepeat) return;
@@ -676,7 +667,7 @@ export const createGuestInput = (deps: {
         return;
       const keys = decodePageShortcut(input);
       if (keys === undefined) return;
-      const forwarded = findForwardedShortcut(keys);
+      const forwarded = findForwardedShortcut(keys, forwardedShortcuts, hostPlatform);
       if (forwarded && pageFirstShortcuts.has(forwarded.command))
         forwardPreviewCommand(host, forwarded.command);
     };
@@ -686,12 +677,14 @@ export const createGuestInput = (deps: {
     wc.ipc.on(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
     wc.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
     wc.ipc.on(RECORDING_INPUT_CHANNEL, recordingInput);
+    wc.on(PERSON_ACTS, handleHumanInput);
     wc.on("before-input-event", beforeInput);
     wc.on("before-mouse-event", beforeMouse);
     wc.on("blur", onBlur);
     return () => {
       if (humanInputTimer !== undefined) port.clearTimeout(humanInputTimer);
       humanInputTimer = undefined;
+      attached.delete(wc);
       ignoreMenuShortcutsByContents.delete(wc);
       remoteEchoesByTab.delete(tabId);
       agentInjectionDepthByTab.delete(tabId);
@@ -703,6 +696,7 @@ export const createGuestInput = (deps: {
       tabControlHooks.delete(tabId);
       try {
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
+        wc.off(PERSON_ACTS, handleHumanInput);
         wc.off("before-input-event", beforeInput);
         wc.off("before-mouse-event", beforeMouse);
         wc.off("blur", onBlur);
@@ -719,6 +713,14 @@ export const createGuestInput = (deps: {
 
   return {
     attach,
+    /** For a page that no agent has. In the others `attach` does it. */
+    passShortcut: (event: Electron.Event, input: Electron.Input, wc: Electron.WebContents): void => {
+      if (attached.has(wc)) return;
+      withAppShortcuts(port, () => holdsKeyboardFocus(wc) && !forwardedCommandOf(input, wc), () => {
+        stopReload(event, input, wc, hostPlatform);
+        passShortcut(event, input, wc);
+      })(event, input);
+    },
     noteRemoteInput,
     withRemotePointerInput,
     withAgentInputInjection,

@@ -48,3 +48,21 @@
     transition: none;
   }
 }
+.goat-app-view {
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  position: relative;
+}
+.goat-app-view-inside {
+  inset: 2px;
+  position: absolute;
+}
+/* Clear of the edge of the window, which GOAT draws itself there. */
+html:is([data-platform="win32"], [data-platform="linux"]) .goat-app-view {
+  height: calc(100% - var(--hairline-width, 1px));
+  margin-right: var(--hairline-width, 1px);
+}
+/* Clear of the handle that resizes the right panel. It reaches over the edge of whatever the panel shows. */
+.goat-app-page:not([data-goat-app-place="apps-page"]) .goat-app-view {
+  margin-left: 6px;
+}

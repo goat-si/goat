@@ -105,3 +105,19 @@ async fn a_tab_has_one_cell_at_a_time_and_leaves_nothing_behind() {
     assert!(next.enter(tab("tab-2"), soon()).await);
     assert_eq!(lanes.tabs.locked().len(), 1, "only the tab in use");
 }
+
+#[test]
+fn two_threads_work_in_their_own_pages_of_an_app_at_once() {
+    let tabs = Mutex::default();
+    let claimed = |tab_id: &str, thread: &str| {
+        let frame = json!({"method": "claim_external_tab", "args": [{"engine": "builtin", "tabId": tab_id}]});
+        crate::screen::tabs::named_tab(&frame, thread, &tabs).expect("a tab")
+    };
+    let app = "app:goat-canvas";
+    assert_ne!(claimed(app, "thr_1"), claimed(app, "thr_2"));
+    assert_eq!(claimed(app, "thr_1"), claimed(app, "thr_1"));
+    // The desktop answers with the long id, and a batch has one turn in the page by either.
+    let long = json!(["env", "thr_1", null, app]).to_string();
+    assert_eq!(claimed(&long, "thr_1"), claimed(app, "thr_1"));
+    assert_eq!(claimed("tab-1", "thr_1"), claimed("tab-1", "thr_2"));
+}

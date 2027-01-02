@@ -1,3 +1,4 @@
+import { isGuestOf } from "./previewGuest.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { alignUserAgentWithRequests } from "./BrowserClientHints.ts";
 import { createBrowserJavaScriptDialogs, type BeforeUnloadPrompt, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
@@ -631,14 +632,10 @@ export const createTabLife = (deps: {
     const tab = store.get().get(tabId);
     if (!tab || isStale(tabId, expectedGeneration)) throw new PreviewTabNotFoundError({ tabId });
     const wc = port.fromId(webContentsId);
-    const mainWindow = deps.mainWindow();
     if (
       !wc ||
       wc.isDestroyed() ||
-      wc.getType() !== "webview" ||
-      (mainWindow !== undefined &&
-        !mainWindow.isDestroyed() &&
-        wc.hostWebContents !== mainWindow.webContents)
+      !isGuestOf(wc, deps.mainWindow())
     ) {
       throw new PreviewWebContentsNotFoundError({ tabId, webContentsId });
     }
@@ -966,7 +963,8 @@ export const createTabLife = (deps: {
     zoomIn: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "in")),
     zoomOut: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "out")),
     resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
-    setZoomFactor: (tabId: string, zoomFactor: number) => applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
+    /** Exact for a page of GOAT, because GOAT's window has other steps than a browser tab. */
+    setZoomFactor: (tabId: string, zoomFactor: number, isExact = false) => applyZoom(tabId, () => isExact ? zoomFactor : normalizeZoomFactor(zoomFactor)),
     setAudioMuted, setColorScheme,
     answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.answer(id, answer) : false; },
     giveDialogsBack: (tabId: string): void => { const id = dialogWcId(tabId); if (id != null) jsDialogs.giveToPerson(id); },

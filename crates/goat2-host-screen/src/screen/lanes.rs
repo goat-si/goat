@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::app_port::AppMethod;
+use super::engines::app_pages;
 use super::engines::chrome::parse_external_tab_id;
 use super::phone_port::PhoneMethod;
 use super::tabs::TabMethod;
@@ -29,6 +30,14 @@ pub(super) enum TabLane {
 }
 
 impl TabLane {
+    /// Each thread has a page of its own of an app, under the same id. Agents of two threads work in theirs at once.
+    pub(super) fn in_thread(tab_id: &str, thread: &str) -> Self {
+        app_pages::app_named(tab_id).map_or_else(
+            || Self::of(tab_id),
+            |app| Self::Other(format!("{thread}/{app}")),
+        )
+    }
+
     pub(super) fn of(tab_id: &str) -> Self {
         parse_external_tab_id(tab_id).map_or_else(|| Self::Other(tab_id.to_owned()), Self::Chrome)
     }

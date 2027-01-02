@@ -13,6 +13,7 @@
 //! [EngineSelection::Default] keeps every tab in GOAT browser; `GOAT2_BROWSER_ENGINE=auto` turns
 //! the automatic order on. It stays opt-in until Aside serves observe, click and type.
 
+pub mod app_pages;
 pub mod aside;
 pub mod chrome;
 pub mod chrome_authorizer;

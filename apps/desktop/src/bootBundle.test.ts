@@ -46,8 +46,8 @@ describe("desktop boot bundle", async () => {
 describe("desktop preload bundles", async () => {
   const preloads = await bundlePreloads(false);
 
-  it("builds the four preloads at the paths main.ts and the permission guide load", () => {
-    assert.deepEqual(preloads.map(([file]) => file), ["preload.cjs", "mac-permission-preload.cjs", "preview/guestPreload.cjs", "preview/popupPreload.cjs"]);
+  it("builds the five preloads at the paths from which they are loaded", () => {
+    assert.deepEqual(preloads.map(([file]) => file), ["preload.cjs", "mac-permission-preload.cjs", "preview/guestPreload.cjs", "preview/popupPreload.cjs", "appPages/appPagePreload.cjs"]);
   });
 
   it("parses each preload as Electron runs a sandboxed preload: the body of a function with these parameters", () => {

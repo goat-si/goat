@@ -8,6 +8,8 @@ export interface PreviewNativeImage {
 export interface PreviewPort {
   readonly fromId: (webContentsId: number) => Electron.WebContents | null | undefined;
   readonly platform: NodeJS.Platform;
+  /** The run of this desktop that the host knows, for every manager on this port. */
+  readonly epoch?: string;
   readonly windowInBackground?: (contents: Electron.WebContents) => boolean;
   /** An action of the app's menu on macOS, by its system name. */
   readonly sendAppAction?: (action: string) => void;

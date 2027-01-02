@@ -16,12 +16,15 @@ async function run(sessionId: string, text: string) {
   const say = (words: string) => write({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: words } } } });
   const asked = [...text.matchAll(/E2E_CALLS ([A-Za-z0-9+/=]+) END/g)].at(-1)?.[1];
   if (!asked) return say("Nothing to call.");
-  const { calls } = JSON.parse(Buffer.from(asked, "base64").toString("utf8")) as { calls: Array<{ path: string; args?: unknown }> };
+  const { calls } = JSON.parse(Buffer.from(asked, "base64").toString("utf8")) as { calls: Array<{ path: string; args?: unknown; beside?: true }> };
+  const sent: Promise<void>[] = [];
   for (const [n, call] of calls.entries()) {
-    const answer = await callGoatTool(sessions.get(sessionId) ?? [], "goat_call", { path: call.path, args: call.args ?? {} })
-      .then(result => ({ ok: true, text: JSON.stringify(result) }), (error: unknown) => ({ ok: false, text: String(error) }));
-    say("E2E_ANSWER " + Buffer.from(JSON.stringify({ id: randomUUID(), n, path: call.path, ...answer })).toString("base64") + " END\n");
+    if (!call.beside) await Promise.all(sent.splice(0));
+    sent.push(callGoatTool(sessions.get(sessionId) ?? [], "goat_call", { path: call.path, args: call.args ?? {} })
+      .then(result => ({ ok: true, text: JSON.stringify(result) }), (error: unknown) => ({ ok: false, text: String(error) }))
+      .then(answer => { say("E2E_ANSWER " + Buffer.from(JSON.stringify({ id: randomUUID(), n, path: call.path, ...answer })).toString("base64") + " END\n"); }));
   }
+  await Promise.all(sent);
 }
 
 createInterface({ input: process.stdin }).on("line", line => {

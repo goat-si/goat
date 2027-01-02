@@ -24,6 +24,7 @@ const PRELOADS = [
   { input: "mac-permission-preload.cts", file: "mac-permission-preload.cjs" },
   { input: "preview/guestPreload.cts", file: "preview/guestPreload.cjs" },
   { input: "preview/popupPreload.cts", file: "preview/popupPreload.cjs" },
+  { input: "appPages/appPagePreload.cts", file: "appPages/appPagePreload.cjs" },
 ] as const;
 
 const shared = {

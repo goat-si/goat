@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Frame, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
-import { CANVAS, frameOf, goat, install, localApp, NOVEL, openTab, ready, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
+import { CANVAS, frameOf, goat, inViews, install, localApp, NOVEL, openTab, person, ready, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 const FIRST = "First thread", SECOND = "Second thread";
 const open = { path: "goat_apps.manage", args: { action: "open", args: { appId: CANVAS.id }, clientRequestId: "open-canvas" } };
@@ -27,9 +27,14 @@ async function twoThreads(page: Page, rig: AppsRig, where: string, canvas = CANV
   await goat(page, rig);
   await page.getByRole("button", { name: "Threads" }).first().click();
   await rig.tell(first!, [open]);
-  const [, found] = await rig.tell(second!, [open, find("Connect a repository")]);
-  const layer = /\\*"id\\*":\\*"([^"\\]+)/.exec(found?.text ?? "")?.[1];
-  expect(layer, said(found)).toBeTruthy();
+  await rig.tell(second!, [open]);
+  let layer: string | undefined;
+  // Canvas answers before it has read its design, and finds nothing then.
+  await expect(async () => {
+    const [found] = await rig.tell(second!, [find("Connect a repository")]);
+    layer = /\\*"id\\*":\\*"([^"\\]+)/.exec(found?.text ?? "")?.[1];
+    expect(layer, said(found)).toBeTruthy();
+  }).toPass();
   const shown = where === "on screen" ? SECOND : FIRST;
   await show(page, shown);
   return { first: first!, second: second!, layer: layer!, shown };
@@ -233,13 +238,15 @@ const GOES = {
     expect(existsSync(isAway) && readFileSync(isAway, "utf8")).toBe("true");
   },
 };
-/** Fields of an app that the person is in, and what they write goes in. */
+/** Fields of an app that the person is in, and what they write goes in. Answers the page that has the field: an app in a view has its own. */
 const FIELDS = {
   "GOAT Canvas": async (page: Page, rig: AppsRig) => {
     const { second, layer } = await twoThreads(page, rig, "on screen");
     await storedDesign(page, rig, second, layer);
-    await (await canvasOnScreen(page)).locator("[data-layer-id]", { hasText: "Stored before" }).last().dblclick({ force: true });
-    await page.keyboard.press("ControlOrMeta+a");
+    const canvas = await canvasOnScreen(page);
+    await canvas.locator("[data-layer-id]", { hasText: "Stored before" }).last().dblclick({ force: true });
+    await canvas.page().keyboard.press("ControlOrMeta+a");
+    return canvas.page();
   },
   "GOAT Novel": async (page: Page, rig: AppsRig) => {
     await install(rig, NOVEL);
@@ -247,6 +254,7 @@ const FIELDS = {
     const novel = await openTab(page, NOVEL);
     await novel.getByRole("button", { name: "쓰기", exact: true }).click();
     await novel.getByLabel("원고 본문").click();
+    return novel.page();
   },
 };
 const inElectron = process.env.GOAT2_E2E_WINDOW === "electron";
@@ -262,10 +270,10 @@ for (const [how, goes] of inElectron ? Object.entries(GOES) : []) {
 
   for (const [what, opens] of Object.entries(FIELDS)) {
     test("words in a text field of " + what + " that is still open are kept when " + how, async ({ page, rig }, info) => {
-      await opens(page, rig);
-      await page.keyboard.insertText("아직 쓰는 중인 ");
+      const written = await opens(page, rig);
+      await written.keyboard.insertText("아직 쓰는 중인 ");
       // The last syllable is not finished either.
-      const keys = await page.context().newCDPSession(page);
+      const keys = await written.context().newCDPSession(written);
       for (const text of ["ㅁ", "무", "문"]) await keys.send("Input.imeSetComposition", { text, selectionStart: 1, selectionEnd: 1 });
       await page.waitForTimeout(info.repeatEachIndex % 2 ? 1_500 : 0);
       await goes(rig);
@@ -273,6 +281,17 @@ for (const [how, goes] of inElectron ? Object.entries(GOES) : []) {
     });
   }
 }
+
+if (inElectron) test("an agent goes on in an app while the window of GOAT is hidden", async ({ page, rig }) => {
+  const { second, layer } = await twoThreads(page, rig, "on screen");
+  await storedDesign(page, rig, second, layer);
+  await rig.desktop!.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]!.hide(); });
+  isOk((await rig.tell(second, [rename(layer, "Nobody looks.")]))[0]);
+  expect(await becomesStored(page, rig, "Nobody looks.")).toBe(true);
+  // Playwright keeps a page running that is frozen for a person. Main slows such a page down too, which can be seen.
+  const isSlow = await rig.desktop!.evaluate(({ webContents }) => webContents.getAllWebContents().filter((each) => each.getURL().includes("/app-page?")).map((each) => each.getBackgroundThrottling()));
+  expect(isSlow).toEqual(inViews ? [false, false] : []);
+});
 
 if (inElectron && process.platform === "darwin") {
   for (const [how, opens] of Object.entries({
@@ -348,9 +367,10 @@ for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     const { first, second, layer } = await twoThreads(page, rig, "on screen", FORMER);
     await storedDesign(page, rig, second, layer);
-    await (await canvasOnScreen(page)).locator("[data-layer-id]", { hasText: "Stored before" }).last().dblclick({ force: true });
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.type("Words in an open field");
+    const former = await canvasOnScreen(page);
+    await former.locator("[data-layer-id]", { hasText: "Stored before" }).last().dblclick({ force: true });
+    await former.page().keyboard.press("ControlOrMeta+a");
+    await former.page().keyboard.type("Words in an open field");
     await page.locator("[data-rail-apps]").click();
     await shot(page, "app-update-" + colorScheme);
     await offer(page).click();
@@ -362,7 +382,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await toThread(page, SECOND);
     const canvas = await canvasOnScreen(page);
     await canvas.getByText("Words in an open field").first().click();
-    await page.keyboard.press("Enter");
+    await canvas.page().keyboard.press("Enter");
     expect(await becomesStored(page, rig, "Words in an open field")).toBe(true);
     // The agent of the other thread changes something at the moment of the click.
     await page.locator("[data-rail-apps]").click();
@@ -397,9 +417,10 @@ test("an update that fails leaves the page as it is, and one that works leaves e
   await expect(page.locator("[data-goat-app-page]:not([inert])").getByRole("status")).toHaveText("Updating...");
   await expect(page.locator("[data-goat-app-page]:not([inert]) > .goat-app-page-body")).toHaveAttribute("inert", "");
   await shot(page, "app-updating");
-  const at = (await text.boundingBox())!;
-  await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
-  await page.keyboard.type("Typed too late");
+  const presses = await person(page).aim(text);
+  await presses();
+  await presses();
+  await person(page).type("Typed too late");
   await Promise.all([page.waitForRequest((sent) => sent.url().endsWith("/rpc/finish") && sent.postDataJSON().finishing === true), rig.rpc("update_sha", { appId: CANVAS.id, commitSha: FORMER.commitSha })]);
   const call = rig.tell(first, [find("Stored before")]);
   await page.locator("[data-rail-apps]").click();

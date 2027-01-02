@@ -39,6 +39,7 @@
   "goatApps.frame.endedNotStored": "GOATがここの{name}を閉じました。最後の変更は保存されませんでした。",
   "goatApps.frame.endedUnsaved": "GOATがここの{name}を閉じました。最後に入力した内容の一部は保存されていませんでした。",
   "goatApps.frame.saving": "GOATがアプリを保存しています…",
+  "goatApps.frame.stopped": "このページは停止しました。続けるにはアプリを再読み込みしてください。",
   "goatApps.headless": "ヘッドレス",
   "goatApps.hub.subtitle": "GitHub またはローカルフォルダからアプリを読み込み、権限とツールを管理します。",
   "goatApps.hub.title": "GOAT アプリ",

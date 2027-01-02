@@ -1,12 +1,12 @@
 // discipline-allow: test-no-duplicate-sibling-file The cases of two threads. The other suite of apps is at its size limit.
-// discipline-allow: test-bloat-ratio It proves host, window, agents and the page of an app together, also in the desktop app, where a press into that page and its focus cross processes. No unit suite can.
+// discipline-allow: test-bloat-ratio It proves host, window, agents and the page of an app together, also in the desktop app, where a press into that page and its focus cross processes. No unit suite can. The person's input is real there.
 // An app belongs to the thread it was opened in, on a real host with two threads and GOAT Canvas at its pinned commit.
 // The small headless browser of Playwright proves nothing about focus, visibility or frames: an app has no process of its own
 // there. Those cases count in the window of the desktop app (GOAT2_E2E_WINDOW=electron) and in a full Google Chrome
 // (GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH).
-import { type CDPSession, expect, type Frame, type Locator, type Page } from "@playwright/test";
+import { expect, type Frame, type Locator, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
-import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, openTab, pageIn, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
+import { type App, appFrames, CANVAS, canvasSaved, connectionOf, frameOf, goat, hub, install, localApp, openTab, person, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 test.describe("threads", () => {
   const DRAWING = "Drawing thread", OTHER = "Other thread";
@@ -61,13 +61,13 @@ test.describe("threads", () => {
   }
 
   /** Types without a pause, as fast as a person who types very fast, and then a syllable with an input method. */
-  async function types(page: Page, keys: CDPSession, words: string) {
-    for (const letter of words) { await page.keyboard.type(letter); await page.waitForTimeout(8); }
-    for (const text of ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"]) {
-      await keys.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
-      await page.waitForTimeout(12);
-    }
-    await keys.send("Input.insertText", { text: "한글" });
+  async function types(page: Page, words: string) {
+    await person(page).type(words);
+    await person(page).compose(["ㅎ", "하", "한", "한ㄱ", "한그", "한글"], "한글");
+  }
+  /** Playwright pretends that every page has the focus, which would hide the fault. */
+  async function realFocus(page: Page) {
+    for (const each of new Set([page, ...page.context().pages()])) await (await page.context().newCDPSession(each)).send("Emulation.setFocusEmulationEnabled", { enabled: false });
   }
   const all = "ControlOrMeta+a";
   const textOf = async (message: Locator) => (await message.textContent())?.replaceAll("\u00a0", " ");
@@ -96,6 +96,7 @@ test.describe("threads", () => {
 
   test("an app goes on while the person is elsewhere, and is there again with what was typed", async ({ page, rig }) => {
     await scratchpad(rig);
+    const connection = await connectionOf(page, rig);
     const { drawing } = await twoThreads(page, rig);
     await show(page, DRAWING);
     await hub(page);
@@ -109,35 +110,32 @@ test.describe("threads", () => {
       await page.getByRole("button", { name: "Threads" }).first().click();
       await show(page, DRAWING);
       expect(await pad.getByLabel("Draft").inputValue()).toBe("typed and never saved");
-      await expect(page.locator(frameSelector(PAD))).toBeVisible();
+      expect(await frameOf(page, PAD) === pad, "the same page is on screen").toBe(true);
     }
     // Nor does it end when the window loses its host, in order or not. The page works again by itself once the host is back.
-    // The desktop app starts a host of its own again, and then draws the window again (@desktop).
-    for (const end of rig.desktop ? [] : ["SIGTERM", "SIGKILL"] as const) {
-      await rig.stopHost(end);
+    for (const end of ["SIGTERM", "SIGKILL"] as const) {
+      await connection.end(end);
       await expect(page.getByText("Reconnecting").first()).toBeVisible();
       expect(await pad.getByLabel("Draft").inputValue(), end).toBe("typed and never saved");
-      await rig.startHost();
+      await connection.back();
       await expect.poll(() => pad.evaluate((note) => window.goat.storage.set("note", note, {}).then(() => "saved", (error: Error) => error.message), end)).toBe("saved");
       const [said_] = await rig.tell(drawing, [{ path: "app.scratchpad.echo", args: { text: "after " + end } }]);
       expect(said_!.text, said(said_)).toContain("after " + end);
       expect(await pad.getByLabel("Draft").inputValue(), end).toBe("typed and never saved");
-      await expect(page.locator(frameSelector(PAD))).toBeVisible();
+      expect(await frameOf(page, PAD) === pad, "the same page is on screen").toBe(true);
     }
   });
 
   test("an app that grabs the focus all the time gets nothing of what the person types in another thread", async ({ page, rig }) => {
     await grabber(rig);
     const { drawing } = await twoThreads(page, rig);
-    const keys = await page.context().newCDPSession(page);
-    // Playwright pretends that every page has the focus, which would hide the fault.
-    await keys.send("Emulation.setFocusEmulationEnabled", { enabled: false });
-    const composer = page.getByRole("textbox", { name: "Message" });
+    await realFocus(page);
+    const composer = page.getByRole("textbox", { name: "Message" }), me = person(page);
     const words = "the person types on and on while the app wants the keyboard ";
     const typesOn = async (when: string) => {
-      await composer.click();
-      await page.keyboard.press(all);
-      await types(page, keys, words);
+      await me.press(composer);
+      await me.key(all);
+      await types(page, words);
       expect(await textOf(composer), when).toBe(words + "한글");
     };
     const opened = rig.tell(drawing, [{ path: "app.grabber.echo", args: { text: "there" } }]);
@@ -149,23 +147,24 @@ test.describe("threads", () => {
     await show(page, DRAWING);
     await page.getByRole("button", { name: "Toggle right panel" }).click();
     const beside = await frameOf(page, { ...PAD, id: "grabber" });
-    await beside.getByRole("button", { name: "later" }).click();
-    await composer.click();
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.type("one");
+    await realFocus(page);
+    await me.press(beside.getByRole("button", { name: "later" }));
+    await me.press(composer);
+    await me.key("ControlOrMeta+a");
+    await me.type("one");
     await expect(beside.locator("#box")).toBeVisible();
-    await page.keyboard.type(" two");
+    await me.type(" two");
     await expect(composer).toHaveText("one two");
-    await beside.locator("#box input").click();
-    await page.keyboard.type("for the app");
+    await me.press(beside.locator("#box input"));
+    await me.type("for the app");
     await expect(beside.locator("#box input")).toHaveValue("for the app");
     await expect(composer).toHaveText("one two");
-    await page.keyboard.press("Escape");
+    await me.key("Escape");
     for (const way of ["focus", "window", "label", "validity", "dialog", "forged"]) {
       await show(page, DRAWING);
       const frame = await frameOf(page, { ...PAD, id: "grabber" });
       const got = () => frame.evaluate(() => (window as unknown as { got: string }).got);
-      await frame.getByRole("button", { name: way }).click();
+      await me.press(frame.getByRole("button", { name: way }));
       await typesOn("beside the app, right after the person pressed " + way + " in it");
       expect(await got(), way).toBe("");
       await show(page, OTHER);
@@ -179,47 +178,47 @@ test.describe("threads", () => {
   test("the keys of the person go where they clicked last, into an app beside the thread and back into the message", async ({ page, rig }) => {
     await grabber(rig);
     await twoThreads(page, rig);
-    const keys = await page.context().newCDPSession(page);
-    await keys.send("Emulation.setFocusEmulationEnabled", { enabled: false });
     await hub(page);
     await page.locator('[data-open-dock="grabber"]').click();
     const app = await frameOf(page, { ...PAD, id: "grabber" }), field = app.locator("#field");
-    const composer = page.getByRole("textbox", { name: "Message" });
-    await app.getByRole("button", { name: "nothing" }).click();
+    await realFocus(page);
+    const composer = page.getByRole("textbox", { name: "Message" }), me = person(page);
+    await me.press(app.getByRole("button", { name: "nothing" }));
     for (const wait of [0, 300, 1_000]) {
       const when = wait + " ms after the last letter";
-      await composer.click();
-      await page.keyboard.press(all);
-      await types(page, keys, "one two ");
+      await me.press(composer);
+      await me.key(all);
+      await types(page, "one two ");
       await page.waitForTimeout(wait);
-      await field.click();
-      await page.keyboard.press(all);
-      await types(page, keys, "for the app ");
+      await me.press(field);
+      await me.key(all);
+      await types(page, "for the app ");
       expect.soft(await field.inputValue(), when).toBe("for the app 한글");
       expect.soft(await textOf(composer), when).toBe("one two 한글");
-      await composer.click();
-      await page.keyboard.press(all);
-      await types(page, keys, "and back ");
+      await me.press(composer);
+      await me.key(all);
+      await types(page, "and back ");
       expect.soft(await textOf(composer), when).toBe("and back 한글");
       expect.soft(await field.inputValue(), when).toBe("for the app 한글");
     }
     // An app that is busy when the person presses it gets the keys from then on.
-    const place = await field.boundingBox();
-    await composer.click();
-    await page.keyboard.type("x");
+    const pressField = await me.aim(field);
+    await me.press(composer);
+    await me.type("x");
     await app.evaluate(() => { requestAnimationFrame((start) => { while (performance.now() < start + 500); }); });
-    await page.mouse.click(place!.x + 20, place!.y + 5);
-    await page.keyboard.type("early");
+    await pressField();
+    await me.type("early");
     await app.evaluate(() => undefined);
-    await field.press(all);
-    await types(page, keys, "late ");
+    await me.press(field);
+    await me.key(all);
+    await types(page, "late ");
     expect(await field.inputValue()).toBe("late 한글");
     // Without a pointer: the person types, goes into the app with Tab alone and types on.
-    await app.getByRole("button", { name: "nothing" }).click();
+    await me.press(app.getByRole("button", { name: "nothing" }));
     await page.getByRole("tab", { name: /Notes grabber/ }).first().click();
     const isThere = () => field.evaluate((element) => document.hasFocus() && document.activeElement === element);
-    for (let n = 0; n < 60 && !await isThere(); n++) await page.keyboard.press("Tab");
-    await types(page, keys, "by key ");
+    for (let n = 0; n < 60 && !await isThere(); n++) await me.key("Tab");
+    await types(page, "by key ");
     expect(await field.inputValue()).toBe("by key 한글");
   });
 
@@ -228,7 +227,7 @@ test.describe("threads", () => {
     const { drawing } = await twoThreads(page, rig);
     await rig.tell(drawing, [open(CANVAS.id)]);
     await show(page, DRAWING);
-    const team = layer(await ready(await frameOf(page, CANVAS), CANVAS), "Choose Team").first();
+    const canvas = await ready(await frameOf(page, CANVAS), CANVAS), team = layer(canvas, "Choose Team").first();
     /** The picture of a layer as the agent gets it. */
     const picture = async () => {
       const [answer] = await rig.tell(drawing, [{ path: "app.goat_canvas.screenshot", args: { id: "demo-46" } }]);
@@ -261,7 +260,7 @@ test.describe("threads", () => {
       }).observe(element, { attributeFilter: ["style"] });
     });
     for (let n = 0; n < 3; n++) {
-      await page.locator(frameSelector(CANVAS)).click({ position: { x: 300, y: 400 } });
+      await person(page).press(canvas.locator("body"), { x: 300, y: 400 });
       const before = await team.boundingBox();
       await show(page, OTHER);
       // After a press the page is not drawn for five seconds, so that it cannot take the focus. All of this is within them.
@@ -287,7 +286,7 @@ test.describe("threads", () => {
     await expect(dock(page)).toHaveCount(0);
     const [mine] = await rig.tell(drawing, [find("Choose Team")]);
     expect(mine!.ok, said(mine)).toBe(true);
-    await expect(page.locator('iframe[data-goat-app-frame="goat-canvas"]')).toHaveCount(2);
+    await expect(page.locator('[data-goat-app-frame="goat-canvas"]')).toHaveCount(2);
     await expect(dock(page)).toHaveCount(0);
   });
 
@@ -297,9 +296,9 @@ test.describe("threads", () => {
     const mine = await openTab(page, CANVAS);
     const [[team], [repository]] = [await rig.tell(drawing, [find("Choose Team")]), await rig.tell(other, [find("Connect a repository")])];
     const pages = async () => {
-      const all: Frame[] = [];
-      for (const thread of [drawing, other]) all.push(await pageIn(page, '[data-goat-app-thread="' + thread + '"] iframe', "attached"));
-      return [mine, ...all];
+      for (const thread of [drawing, other]) await expect(page.locator('[data-goat-app-thread="' + thread + '"] .goat-app-iframe')).toBeAttached();
+      await expect.poll(async () => (await appFrames(page.context().pages())).length).toBe(3);
+      return appFrames(page.context().pages());
     };
     const everywhere = async (...texts: string[]) => {
       for (const frame of await pages()) for (const text of texts) await expect(layer(frame, text), text).toHaveCount(1);

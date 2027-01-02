@@ -13,7 +13,7 @@ use goat2_contracts::{
 use goat2_host_core::core::Host;
 use goat2_host_mcp::goat_app_servers::GoatAppServers;
 use goat2_host_mcp::goat_app_sidecars::GoatAppSidecars;
-use goat2_host_ports::apps::secrets::AppVault;
+use goat2_host_ports::apps::secrets::{AppVault, slug_in};
 use goat2_host_ports::apps::source::GitHub;
 use goat2_host_ports::apps::webhooks::AppWaker;
 use goat2_host_ports::apps::{AppParts, AppUser, AppsHub, ONE_MORE_MESSAGE, caller_of};
@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::sync::{OwnedMutexGuard, oneshot};
 
 use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost as _};
+use crate::app_page_control;
 use crate::auth::{active_outside_client, active_remote_mcp};
 use crate::bot::capabilities::{
     authorize_local_owner, effective_bot_capabilities, effective_thread_capabilities,
@@ -61,7 +62,7 @@ fn refusal(code: ErrorCode, reason: &str, message: &str) -> Box<SurfaceError> {
     Box::new(SurfaceError::new(code, reason, message, false))
 }
 
-fn hub(host: &Host) -> Result<Arc<AppsHub>, Box<SurfaceError>> {
+pub(crate) fn hub(host: &Host) -> Result<Arc<AppsHub>, Box<SurfaceError>> {
     let message = "GOAT apps are not running on this host.";
     let gone = || refusal(ErrorCode::Unavailable, "not_supported", message);
     AppsHub::of(&host.options().data_dir).ok_or_else(gone)
@@ -189,7 +190,9 @@ async fn call(
         user = user_of(host, apps, caller, path, &args).await;
     }
     still_runs(host, caller)?;
-    let (value, images) = apps.dispatch(user, thread, path, args).await?;
+    let slug = slug_in(path, &args);
+    let done = apps.dispatch(user, thread, path, args).await;
+    let (value, images) = app_page_control::or_directly(host, apps, caller, slug, done).await?;
     Ok(SurfaceResult::Ok {
         value,
         meta: None,
@@ -257,6 +260,19 @@ async fn user_of(
     AppUser {
         caller,
         with_secrets,
+    }
+}
+
+/// The same for the page of an app.
+pub(crate) async fn user_of_page(
+    host: &Host,
+    apps: &Arc<AppsHub>,
+    caller: &Caller,
+    app_id: &str,
+) -> GoatAppCaller {
+    match apps.has_secrets(app_id).await {
+        true => behind_run(host, caller).await,
+        false => who(host, caller).await,
     }
 }
 

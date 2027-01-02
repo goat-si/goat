@@ -1,5 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file apps have no other test on the whole host to extend
-// discipline-allow: test-bloat-ratio only this crate sees the MCP router, the HTTP routes, the frames and a whole bridge
+// discipline-allow: test-bloat-ratio only this crate sees the MCP router, the HTTP routes, the frames, a whole bridge and who may work in a page
 //! GOAT apps on the live host: the person's HTTP routes and their token, and a tool call from the MCP
 //! router through an open frame and back, for each kind of caller. `goat_apps/bridge.rs` has the bridge.
 
@@ -53,16 +53,20 @@ struct Repository;
 #[async_trait]
 impl AppSource for Repository {
     async fn archive(&self, source: &GoatAppSource) -> Result<Vec<u8>, Box<SurfaceError>> {
-        let manifest = json!({
-            "schemaVersion": 1, "id": "canvas", "slug": "canvas", "name": "Canvas", "level": 1,
+        let id = &source.repo;
+        let mut manifest = json!({
+            "schemaVersion": 1, "id": id, "slug": id, "name": "Canvas", "level": 1,
             "runtime": {"entry": "dist/index.html", "wasm": true},
             "ui": {
                 "slots": ["tab"], "defaultSlot": "tab",
                 "sidebar": {"mode": "micro_frame", "entry": "dist/panel.html"}
             },
             "permissions": {"storage": true},
-            "mcp": {"namespace": "app.canvas", "tools": [{"name": "read_layers"}]}
+            "mcp": {"namespace": format!("app.{id}"), "tools": [{"name": "read_layers"}]}
         });
+        if id == "sketch" {
+            manifest["ui"].as_object_mut().unwrap().remove("sidebar");
+        }
         let files: [(&str, &[u8]); 3] = [
             ("goat-app.json", &manifest.to_string().into_bytes()),
             (
@@ -532,6 +536,61 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
     let close = json!({"appId": "canvas", "frameGeneration": frame["frameGeneration"]});
     r.rpc("close", close).await;
     assert_eq!(call().await, Err("app_not_open".into()));
+}
+
+struct OpenToAll;
+
+#[async_trait]
+impl goat2_host_core::screen::engines::app_pages::AppPageAuthorizer for OpenToAll {
+    async fn open(&self, _: &ThreadId, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn check(&self, _: &ThreadId, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// An agent whose tool fails hears that it can work in the page itself, and only where it can: an app with a sidebar of its
+/// own stays in an iframe.
+#[tokio::test]
+async fn a_tool_that_fails_names_the_way_into_the_page() {
+    let r = rig().await;
+    r.install().await;
+    let sketch = json!({"repoUrl": "https://github.com/goat-si/sketch", "commitSha": SHA});
+    r.rpc("install_github", sketch).await;
+    let fails = async |app: &str| {
+        let shell = json!({"kind": "desktop", "origin": "goat2://app"});
+        let open = json!({"appId": app, "shell": shell, "threadId": r.grant.thread_id});
+        let frame = r.rpc("open", open).await;
+        let events = async |since: Value| {
+            let body = json!({"frameGeneration": frame["frameGeneration"], "since": since});
+            let handle = frame["bridgeHandle"].as_str().unwrap();
+            let news = r.post("/api/artifacts/storage/events", handle, body).await;
+            news.1["value"].clone()
+        };
+        let since = events(Value::Null).await["seq"].clone();
+        let page = async {
+            let asked = events(since).await["events"][0].clone();
+            let answer = json!({"callId": asked["callId"], "ok": false, "code": "broken", "message": "no canvas"});
+            r.rpc("tool_result", answer).await;
+        };
+        let tool = format!("app.{app}.read_layers");
+        let (answer, ()) = tokio::join!(r.ask(&r.grant, &tool, json!({})), page);
+        let SurfaceResult::Error { error, .. } = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(error.reason, "app_tool_failed");
+        error.message
+    };
+    assert!(!fails("sketch").await.contains("openTab"));
+    let pages = || Arc::new(OpenToAll) as Arc<_>;
+    r.host.screen_state().engine_router().set_app_pages(pages);
+    let told = fails("sketch").await;
+    assert!(
+        told.contains("screen.openTab({ app: \"sketch\" })"),
+        "{told}"
+    );
+    assert!(!fails("canvas").await.contains("openTab"));
 }
 
 /// The main bot of this host asks as itself: the host knows its thread, whatever the call says. It has the rights of its

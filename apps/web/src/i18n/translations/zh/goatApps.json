@@ -39,6 +39,7 @@
   "goatApps.frame.endedNotStored": "GOAT 已关闭此处的 {name}。最后的更改未保存。",
   "goatApps.frame.endedUnsaved": "GOAT 已关闭此处的 {name}。您最后输入的部分内容尚未保存。",
   "goatApps.frame.saving": "GOAT 正在保存您的应用…",
+  "goatApps.frame.stopped": "此页面已停止。请重新加载应用以继续。",
   "goatApps.headless": "无界面",
   "goatApps.hub.subtitle": "从 GitHub 或本地文件夹导入应用，管理权限和工具。",
   "goatApps.hub.title": "GOAT 应用",

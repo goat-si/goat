@@ -258,6 +258,18 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         "not_in_control" => {
             "The tab is no longer under active human control. Call tab.claim() to regain control, then tab.observe() before acting."
         }
+        "app_not_available" => {
+            "No app of this id is open to you, or this desktop cannot show it to agents. goat_apps.discover lists the apps that are."
+        }
+        "app_not_open" => {
+            "The page of an app needs a GOAT window on this computer. Ask the person to open GOAT here, then call again."
+        }
+        "app_has_unsaved_input" | "app_page_outdated" => {
+            "The page holds something of the person that is not stored yet. Ask the person to save or close it."
+        }
+        "app_page_closing" => {
+            "The page was closed and only stores its last change; nothing was sent. If you still need it, open it again with screen.openTab({app}) and observe."
+        }
         "tab_closed" => "The tab is closed; open a new one with screen.openTab({url}).",
         "blocked_host" => {
             "This browser host is closed to this call: a person blocked it for agents, or it is an identity-provider sign-in or payment host. Do not try another address for it; ask the person, who can remove a blocked host in Settings."

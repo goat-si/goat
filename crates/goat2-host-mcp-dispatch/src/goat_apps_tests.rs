@@ -1,5 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file goat_apps.rs had no tests of its own, and the live host tests cannot write a run's log
-// discipline-allow: test-bloat-ratio each kind of sender and lineage is its own way around an authorization check
+// discipline-allow: test-bloat-ratio each kind of sender and lineage, and each late or archived run, is its own way around an authorization check
 use goat2_contracts::{LogEvent, RunId, ThreadKind};
 use serde_json::json;
 
@@ -267,4 +267,30 @@ async fn a_launch_from_the_owners_other_machine_uses_apps() {
     // The owner takes the trust in that machine back.
     secrets.set_peer_access(None);
     assert_eq!(who(&r.host, &runs[0]).await, GoatAppCaller::ExternalAcp);
+}
+
+/// A step that a batch sent too late is not judged by the run that came after it.
+#[tokio::test]
+async fn the_page_of_an_app_is_open_to_the_run_of_the_batch_and_closed_with_its_thread() {
+    use crate::app_page_control::caller;
+    use crate::screen::claim_run::scope;
+    let rig = Rig::open().await;
+    let thread = rig.thread(RuntimeMode::FullAccess, |_| {});
+    let older = rig.run(&thread, &[person()]).run_id;
+    let now = rig.run(&thread, &[person()]).run_id;
+    let asks = async |run: &RunId| {
+        let found = scope(run.as_str(), async { caller(&rig.host, &thread) }).await;
+        found.map(|caller| caller.run_id)
+    };
+    assert_eq!(asks(&now).await, Some(now.clone()));
+    assert_eq!(asks(&older).await, None);
+    assert!(
+        caller(&rig.host, &thread).is_none(),
+        "a batch without a run"
+    );
+    let archived = json!([{"type": "thread.changed", "archivedAt": "2027-01-01T00:00:00.000Z"}]);
+    rig.host
+        .append(&thread, serde_json::from_value(archived).unwrap())
+        .unwrap();
+    assert_eq!(asks(&now).await, None);
 }

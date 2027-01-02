@@ -26,6 +26,7 @@ export const SHIPPED_ENTRIES: readonly string[] = [
   "apps/desktop/src/mac-permission-preload.cts",
   "apps/desktop/src/preview/guestPreload.cts",
   "apps/desktop/src/preview/popupPreload.cts",
+  "apps/desktop/src/appPages/appPagePreload.cts",
   "apps/chrome-extension/src/background.ts",
   "apps/chrome-extension/src/popup/popup.ts",
   "apps/chrome-extension/src/options/options.ts",

@@ -23,6 +23,7 @@
 // Adapted from GOAT v1 @ 916b5ccc1b2: the cell-budget rule of apps/server/src/screenCode/PreviewTargetHost.ts:763-773
 // (input operations carry the cell's remaining budget to the browser broker). No Electron imports: runs under
 // node --test.
+import { servedOp } from "../appPages/appPageRelay.ts";
 import { cancelRelayRequest, deadlineClock, relayRequestSeq, settleRelayRequest, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
 import { diffObservations, scopeObservation, type Observation } from "../preview/automation/Observation.ts";
 import type { ScreenTabOutcome } from "./ScreenTabOps.ts";
@@ -252,10 +253,10 @@ export async function serveRequest(
     return refused(now() >= deadline ? "expired" : "unavailable");
   }
   const [{ EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveOpenWithProfileOp, serveTablessOp }, { attachVerification, captureActionSnapshot, capturePostActionSnapshot, classifyBrowserActionOutcome }] = modules;
-  const op = request["op"];
+  const op = servedOp(request, KNOWN_OPS);
   const tabRef = request["tabRef"];
   const url = request["url"];
-  if (typeof op !== "string" || !KNOWN_OPS.has(op)) return refused("unsupported_op");
+  if (op === null) return refused("unsupported_op");
   // The last check before anything is dispatched: past the cell's budget nothing is sent.
   if (now() >= deadline) return refused("expired");
   const effecting = EFFECTING_OPS.has(op);
@@ -678,12 +679,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     // (this clock behind the host's, or a step) fails closed.
     const left = wallLeft > budgetMs + 50 ? 0 : Math.min(budgetMs, wallLeft);
     const deadline = arrived + Math.max(0, left);
-    if (knownExpired(id)) {
-      reply(refused("expired"));
-      return;
-    }
     // The host never repeats an id it is still waiting for; a repeat is refused and the first keeps its entry.
-    if (serving.has(id)) {
+    if (knownExpired(id) || serving.has(id)) {
       reply(refused("expired"));
       return;
     }
@@ -692,7 +689,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     serving.set(id, entry);
     const clock = () => (entry.cancelled ? Number.POSITIVE_INFINITY : monotonic());
     const reqObj = request as Record<string, unknown>;
-    void serveRequest(port, id, reqObj, deadline, clock, deps.log).then((outcome) => {
+    const stepEnds = port.stepStarts?.(reqObj);
+    void serveRequest(port, id, reqObj, deadline, clock, deps.log).finally(stepEnds).then((outcome) => {
       if (serving.get(id) === entry) {
         serving.delete(id);
         settleRelayRequest(id);

@@ -92,6 +92,7 @@ async fn an_agent_has_the_page_of_its_own_thread() {
     for finishing in [true, false, true] {
         assert_eq!(finish(finishing).await.unwrap()["isThere"], true);
         assert_eq!(r.hub.page_is_open("goat-canvas", Some("thr_1")), !finishing);
+        assert_eq!(r.hub.page_is_finishing("goat-canvas", "thr_1"), finishing);
         if finishing {
             let call = (r.hub).dispatch(user(LocalAgent), Some("thr_1"), read, json!({}));
             assert!(call.await.unwrap_err().retryable, "it comes again");

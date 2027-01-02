@@ -418,7 +418,7 @@ impl CellState<'_> {
         // cell answers without it.
         if self.cell_halted_by.is_none()
             && let Some(surface) = screen::lanes::input_surface(method_name, tab_target, || {
-                screen::tabs::named_tab(&frame, env.bindings)
+                screen::tabs::named_tab(&frame, env.thread, env.bindings)
             })
             && (surface != screen::lanes::Surface::Desktop || extract_batch_meta(&frame).is_none())
             && !env.enter_lane(surface.clone()).await

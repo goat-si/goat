@@ -82,6 +82,9 @@ impl TabPort for RoutingTabPort {
         let Some(thread_key) = self.builtin.thread_key(thread) else {
             return TabSend::Unavailable;
         };
+        if let Err(reason) = self.admit_to_app_page(thread, &request, deadline).await {
+            return refused(reason);
+        }
         self.apply_external_browser_policy().await;
         let request = match self.pin_profile(thread, request) {
             Ok(request) => request,

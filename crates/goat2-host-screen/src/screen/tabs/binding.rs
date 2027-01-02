@@ -27,11 +27,12 @@ impl Drop for ReservedSiteNote<'_> {
 /// The tab a call names: the one it claims by id, or the one behind its target.
 pub(in crate::screen) fn named_tab(
     frame: &Value,
+    thread: &str,
     tabs: &Mutex<crate::screen::child::Bindings>,
 ) -> Option<TabLane> {
     if frame["method"] == "claim_external_tab" {
         return match first_arg(frame).get("tabId")? {
-            Value::String(id) => Some(TabLane::of(id)),
+            Value::String(id) => Some(TabLane::in_thread(id, thread)),
             Value::Number(id) => Some(TabLane::of(&id.to_string())),
             _ => None,
         };
@@ -40,7 +41,7 @@ pub(in crate::screen) fn named_tab(
     let stored = table
         .tabs
         .get(frame.get("targetRef")?.get("id")?.as_str()?)?;
-    Some(TabLane::of(stored.tab.tab_id.as_str()))
+    Some(TabLane::in_thread(stored.tab.tab_id.as_str(), thread))
 }
 
 /// Returns `true` when `args` targets a raw `(x, y)` coordinate point (CSS or screenshot space)

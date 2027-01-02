@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio The order of an agent's steps, the person's keys and the app's writes decides whose a change is. Only a whole sequence shows that.
 import { afterEach, expect, it, vi } from "vitest";
 import { type LastChange, UnsavedInput, type Unsaved } from "./unsavedInput.ts";
 
@@ -18,6 +19,42 @@ it("takes what the person typed for stored only after a write of their own", asy
   await vi.advanceTimersByTimeAsync(5_000);
   expect(await write(false)).toBe("yes");
   expect(await write(true)).toBe("no");
+});
+
+it("takes what an agent does in the page itself for a call, until the person comes in between", async () => {
+  vi.useFakeTimers();
+  let at = 0, last: LastChange = "stored", unsaved: Unsaved = "no";
+  const input = new UnsavedInput((is) => { unsaved = is; }, (until, change) => { at = until; last = change; });
+  input.stepStarts();
+  expect([at, last]).toEqual([Infinity, "open"]);
+  input.input(true);
+  input.stepEnds();
+  // A busy page tells what the agent typed long after the word that it is done, and a script that sets a value tells nothing.
+  await vi.advanceTimersByTimeAsync(2_000);
+  input.input(true);
+  expect([at - Date.now(), last, unsaved], "a change to wait for, and no words of the person").toEqual([2_500, "open", "no"]);
+  input.personActs();
+  input.input(true);
+  expect(unsaved, "the person typed").toBe("yes");
+  await vi.advanceTimersByTimeAsync(5_000);
+  input.write("doc", Promise.resolve({ ok: true }));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect([last, unsaved]).toEqual(["stored", "no"]);
+  input.stepStarts();
+  input.personActs();
+  input.input(true);
+  expect(unsaved, "in the middle of a step").toBe("yes");
+  input.stepEnds();
+  input.stepStarts();
+  input.stepEnds();
+  expect([at - Date.now(), last], "and every step is over").toEqual([2_500, "open"]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  input.personActs();
+  input.input(true);
+  await vi.advanceTimersByTimeAsync(900);
+  input.write("doc", Promise.resolve({ ok: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(unsaved, "the words of the person are stored, soon after the agent's step").toBe("no");
 });
 
 it("says until when the last change may still have to be stored", async () => {

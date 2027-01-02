@@ -180,6 +180,27 @@ impl AppsHub {
         Ok(true)
     }
 
+    /// Whether this caller may work in the page of an app directly: the switch for its tools counts for that as well.
+    pub async fn may_control(
+        self: &Arc<Self>,
+        caller: GoatAppCaller,
+        app_id: &str,
+    ) -> Result<(), Box<SurfaceError>> {
+        let lock = self.lock(app_id);
+        let _unchanged = lock.read().await;
+        let id = app_id.to_owned();
+        let find = move |hub: &Self| {
+            let app = hub.store.get(&id).map_err(|_| not_available(caller))?;
+            // Only an app without the network and without rows in the sidebar has a page of its own in the desktop app.
+            let ui = app.manifest.ui.as_ref();
+            let has_own_page =
+                ui.is_some_and(|ui| ui.sidebar.is_none()) && !app.permissions.network;
+            let may = has_own_page && app.permissions.allows(caller);
+            may.then_some(()).ok_or_else(|| not_available(caller))
+        };
+        self.blocking(find).await
+    }
+
     /// A tool the person starts in a window, such as the button of an app's rows.
     pub(super) async fn call_for_person(
         self: &Arc<Self>,

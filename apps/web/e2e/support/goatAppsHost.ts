@@ -130,11 +130,11 @@ export class AppsRig {
   }
 
   /** The desktop app, which starts a host of its own in the data folder. */
-  async startDesktop() {
+  async startDesktop(env: Record<string, string> = {}) {
     await this.prepare();
     const desktop = join(root, "apps/desktop");
     // The cases look for English labels, and GOAT follows the language of the system.
-    this.desktop = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop, "--lang=en-US"], env: this.desktopEnv() });
+    this.desktop = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop, "--lang=en-US"], env: { ...this.desktopEnv(), ...env } });
     const page = await this.desktop.firstWindow();
     // The window is there before its host listens.
     await expect.poll(() => fetch(this.base).then(() => true, () => false)).toBe(true);
@@ -306,7 +306,8 @@ function answered(lines: ReadonlyArray<string>): AgentAnswer[] {
   return [...new Set(found)].map(answer => JSON.parse(answer) as AgentAnswer).sort((a, b) => a.n - b.n);
 }
 
-export type AgentCall = { readonly path: string; readonly args?: Record<string, unknown> };
+/** `beside` is sent without waiting for the answer to the call before it, as an agent does with several calls at once. */
+export type AgentCall = { readonly path: string; readonly args?: Record<string, unknown>; readonly beside?: true };
 export type AgentAnswer = { readonly id: string; readonly n: number; readonly path: string; readonly ok: boolean; readonly text: string };
 
 export function prompt(calls: ReadonlyArray<AgentCall>) {

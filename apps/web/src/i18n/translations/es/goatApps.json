@@ -39,6 +39,7 @@
   "goatApps.frame.endedNotStored": "GOAT cerró {name} aquí. El último cambio no se guardó.",
   "goatApps.frame.endedUnsaved": "GOAT cerró {name} aquí. Algo de lo último que escribiste todavía no se había guardado.",
   "goatApps.frame.saving": "GOAT está guardando tus apps…",
+  "goatApps.frame.stopped": "Esta página se ha detenido. Vuelve a cargar la aplicación para continuar.",
   "goatApps.headless": "Sin interfaz",
   "goatApps.hub.subtitle": "Importa aplicaciones desde GitHub o una carpeta local y gestiona permisos y herramientas.",
   "goatApps.hub.title": "GOAT Apps",

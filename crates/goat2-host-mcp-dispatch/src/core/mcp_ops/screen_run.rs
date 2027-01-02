@@ -145,6 +145,7 @@ impl McpSurface {
             serde_json::to_value(args.limits.unwrap_or_default()).expect("screen limits serialize");
         crate::bot::capabilities::install_vault_policy(self);
         crate::chrome_authorizer::install(&self.0);
+        crate::app_page_control::install(&self.0);
         self.install_screen_surface_policy();
         if let Some(secrets) = self.secret_requests() {
             self.screen_state()

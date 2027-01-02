@@ -1,5 +1,5 @@
 import { redactAxTreePasswords } from "@goat2/browser-core";
-import { createAgentTabIdleThrottle } from "./AgentTabIdleThrottle.ts";
+import { alwaysOr, createAgentTabIdleThrottle } from "./AgentTabIdleThrottle.ts";
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
 import type { BeforeUnloadPrompt, JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
@@ -64,7 +64,7 @@ export const createPreviewManager = (
   port: PreviewPort,
   options?: {
     readonly artifacts?: PreviewArtifactPort;
-    readonly backgroundThrottling?: BackgroundThrottlingController;
+    readonly backgroundThrottling?: BackgroundThrottlingController; /** Its pages are never frozen or slowed down. Agents reach an app through its page, also while GOAT's window is hidden. */ readonly staysAwake?: boolean;
     readonly popupPreload?: string;
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
     readonly onBeforeUnload?: BeforeUnloadPrompt;
@@ -100,7 +100,7 @@ export const createPreviewManager = (
     store.set(tabId, next);
     store.emitIfCurrent(tabId, next);
   };
-  const idleThrottle = createAgentTabIdleThrottle({ port, store, busy: (tabId) => input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId) });
+  const idleThrottle = createAgentTabIdleThrottle({ port, store, busy: alwaysOr(options?.staysAwake, (tabId) => input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId)) });
   const axWarm = new Map<string, ReturnType<typeof setTimeout>>();
   const clearAgentActivity = (tabId: string, emitFalse = false): void => {
     idleThrottle.forget(tabId);
@@ -153,8 +153,8 @@ export const createPreviewManager = (
       }, AGENT_RENDERING_GRACE_MS),
     );
   };
-  const mustStayAwake = (tabId: string): boolean =>
-    automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId);
+  const mustStayAwake = alwaysOr(options?.staysAwake, (tabId) =>
+    automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId));
   const control = createControlSessions({ port, store, mustStayAwake });
   let recording: Recording | undefined;
   const keyboardShield = createAgentKeyboardShield({ store, now: port.now, isHeldByAgent: (id) => automation.agentHoldsTab(id), isTakenOver: (id) => input.isExplicitHumanTakeover(id), isPersonActive: (id) => input.isHumanControlling(id) });
@@ -314,12 +314,12 @@ export const createPreviewManager = (
   const agentTabListeners = new Set<(request: DesktopPreviewAgentTabRequest) => void>();
   const lifecycleEnabled = new WeakSet<object>();
   const MAX_OBSERVE_NODES = 250_000;
-  const sessionFor = async (tabId: string) => {
+  const contentsOf = (tabId: string) => {
     const webContentsId = store.get().get(tabId)?.webContentsId;
-    const wc =
-      webContentsId != null
-        ? port.fromId(webContentsId)
-        : tabs.getPopup(tabId)?.webContents;
+    return webContentsId != null ? port.fromId(webContentsId) : tabs.getPopup(tabId)?.webContents;
+  };
+  const sessionFor = async (tabId: string) => {
+    const wc = contentsOf(tabId);
     if (!wc || wc.isDestroyed()) return null;
     if (wc.isDevToolsOpened()) return "devtools_open" as const;
     try {
@@ -361,7 +361,7 @@ export const createPreviewManager = (
   const domHelpers = createAutomationDomHelpers(domSession);
   const inPage = createInPageRunner(domSession);
   const automation = createAutomationPorts({
-    egress,
+    egress, epoch: port.epoch,
     onAgentActivityChange: handleAgentActivityChange, onAgentHoldChange: keyboardShield.sync, onRemotePersonActs: keyboardShield.agentActed, onAgentTouch: idleThrottle.touch,
     tabs: {
       state: (tabId) => {
@@ -454,8 +454,7 @@ export const createPreviewManager = (
       observedDialog: (tabId) => tabs.observedDialog(tabId),
       recentAlerts: (tabId) => tabs.recentAlerts(tabId),
       readCookies: async (tabId) => {
-        const webContentsId = store.get().get(tabId)?.webContentsId;
-        const wc = webContentsId != null ? port.fromId(webContentsId) : tabs.getPopup(tabId)?.webContents;
+        const wc = contentsOf(tabId);
         if (!wc || wc.isDestroyed()) return [];
         const url = wc.getURL();
         if (!/^https?:\/\//i.test(url)) return [];
@@ -799,6 +798,7 @@ export const createPreviewManager = (
       currentMainWindow === undefined || currentMainWindow.isDestroyed()
         ? undefined
         : currentMainWindow.webContents,
+    passShortcut: input.passShortcut,
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void =>
       input.setForwardedShortcuts(shortcuts),
     createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => tabs.createTab(tabId, defaults),

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { withAppPages } from "./appPages/installAppPages.ts";
+import { electronPreviewPort } from "./preview/electronPreviewPort.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { desktopHome } from "./app/desktopChannel.ts";
 import { homedir, hostname } from "node:os";
@@ -11,7 +13,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
-  Menu, MessageChannelMain,
+  MessageChannelMain,
   nativeImage,
   net,
   powerMonitor,
@@ -165,18 +167,9 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     mainWindow,
     notice: (webContentsId, message) => previewManager.recordPageNotice(webContentsId, message),
   });
-  const previewManager = createPreviewManager(
-    {
-      fromId: (id) => webContents.fromId(id),
-      platform: process.platform,
-      // The action comes later, because it can close the page that is still handing over the key.
-      windowInBackground: guestWindowInBackground, sendAppAction: (action) => void setImmediate(() => Menu.sendActionToFirstResponder(action)),
-      now: () => Date.now(),
-      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      log,
-      imageFromBuffer: (buffer) => nativeImage.createFromBuffer(Buffer.from(buffer)),
-    },
+  const previewPort = electronPreviewPort({ log, windowInBackground: guestWindowInBackground });
+  const previewManager = withAppPages(createPreviewManager(
+    previewPort,
     {
       backgroundThrottling,
       popupPreload: deps.popupPreload,
@@ -236,7 +229,10 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
           clipboard.write([new ClipboardItem({ "image/png": new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }) })]),
       },
     },
-  );
+  ), {
+    dist: join(deps.popupPreload, "../.."), applicationUrl: deps.applicationUrl, trustedInvoke, log, port: previewPort, backgroundThrottling,
+    windowOf: (contents) => liveAppWindows().find((win) => win.webContents === contents) ?? null,
+  });
   // The host has no command that saves a login yet. Without a writer no page is asked for one.
   const loginOffers = m.installBrowserLoginOffers({ ipcMain, app, platform: process.platform, clipboard, createClipboardItem: (items) => new ClipboardItem(items), touchId: systemPreferences, manager: previewManager, trustedInvoke, isAppUrl, contentsOf: (id) => webContents.fromId(id), writer: null, log });
   const screenRelay = createScreenRelay({
