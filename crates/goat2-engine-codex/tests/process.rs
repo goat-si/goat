@@ -1,4 +1,11 @@
+// discipline-allow: test-bloat-ratio only a real scope shows what the idle stop in src/engine/actor_timers.rs spares
 #![cfg(unix)]
+
+#[cfg(target_os = "linux")]
+mod support;
+#[cfg(target_os = "linux")]
+#[path = "../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
 
 use std::time::{Duration, Instant};
 
@@ -32,9 +39,13 @@ fn priority_of(pid: i32) -> i32 {
 }
 
 async fn wait_gone(pid: i32) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    within(Duration::from_secs(5), || !alive(pid)).await
+}
+
+async fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
-        if !alive(pid) {
+        if done() {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -179,4 +190,58 @@ async fn the_host_ui_token_is_not_inherited_but_other_host_settings_are() {
         "[][][][][][][][][][][][/tmp/parity]"
     );
     child.shutdown().await;
+}
+
+/// goat-si/goat#8154: what a command left running on its own outlives Codex's own stop for idleness too. A machine
+/// without memory scopes has nothing to show here.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_command_left_running_outlives_the_idle_stop() {
+    use goat2_contracts::RuntimeMode::ApprovalRequired;
+    use goat2_engine_api::agent_memory_limit::{LimitState, status};
+    use goat2_engine_api::{EngineEvent, EngineFactory};
+    use support::fake;
+
+    let state = tokio::task::spawn_blocking(status).await.unwrap().state;
+    let required = std::env::var_os("GOAT2_TEST_REQUIRE_MEMORY_SCOPES").is_some_and(|v| v == "1");
+    assert!(!required || state == LimitState::Available, "{state:?}");
+    if state != LimitState::Available {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let (codex, left) = (scratch.path().join("codex"), scratch.path().join("left"));
+    let mut options = fake::fake_options(&fake::load("codex-0.167.0/basic.json"));
+    options.idle_timeout = Some(Duration::from_millis(300));
+    // Codex starts once it has its scope and something in there has left its tree.
+    let script = format!(
+        "#!/bin/sh\nn=0\nwhile ! grep -q goat2-agent- /proc/self/cgroup && [ $n -lt 500 ]; do n=$((n+1)); sleep 0.02; done\n\
+         (setsid sleep 60 </dev/null >/dev/null 2>&1 & echo \"$! $(cut -d: -f3 /proc/self/cgroup)\" >'{}')\nexec '{}' \"$@\"\n",
+        left.display(),
+        options.program.display(),
+    );
+    test_script::write_script(&codex, &script);
+    options.program = codex;
+    let factory = goat2_engine_codex::CodexEngineFactory::new(options);
+    let mut h = factory
+        .start(fake::basic_spec(ApprovalRequired, None))
+        .await
+        .unwrap();
+    let message = fake::text_input("goat-input-1", "Reply with exactly: GOAT2-OK");
+    let settings = fake::basic_settings(ApprovalRequired);
+    fake::accepted(h.session.start_turn(message, &settings).await);
+    fake::until_event(&mut h, fake::is_finished).await;
+    let last = fake::next_event(&mut h).await;
+    assert!(matches!(last, EngineEvent::Exited { reason } if reason == "idle"));
+
+    let line = std::fs::read_to_string(&left).unwrap();
+    let (pid, scope) = line.trim().split_once(' ').unwrap();
+    let of_codex = std::path::PathBuf::from(format!("/sys/fs/cgroup{scope}"));
+    let ended = within(Duration::from_secs(10), || !of_codex.exists()).await;
+    // One that ended with Codex can still be listed, in the scope of Codex.
+    let now = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    // SAFETY: a plain signal to the process that the script started, which sleeps for a minute.
+    unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+    assert!(scope.contains("/goat2-agent-") && ended, "{line}");
+    let has_its_own = now.contains("/goat2-agent-") && !now.contains(scope);
+    assert!(has_its_own, "it ended with Codex: {now:?}");
 }

@@ -81,6 +81,15 @@ test("agents work in the page of an app while the person types, and the person g
       return { answer };
     };
 
+    // An app hears that nobody sees it only when its page is about to end, and not when it is covered or out of sight.
+    await ofA!.evaluate(() => {
+      const heard: string[] = [];
+      Object.assign(window, { heard });
+      document.addEventListener("visibilitychange", () => heard.push(document.visibilityState));
+    });
+    const sight = () => ofA!.evaluate(() => [document.visibilityState, ...(window as unknown as { heard: string[] }).heard]);
+    expect(await sight(), "out of sight").toEqual(["visible"]);
+
     // The thread of agent A, with its app on screen beside the message box.
     await page.locator("[data-rail-threads], button").filter({ hasText: /^(Threads|스레드)$/ }).or(page.getByRole("button", { name: /^(Threads|스레드)$/ })).first().click();
     await page.getByText("Agent A", { exact: true }).first().click();
@@ -146,6 +155,7 @@ test("agents work in the page of an app while the person types, and the person g
     // Whatever GOAT draws over the app, the app goes away for it.
     await page.keyboard.press("ControlOrMeta+k");
     await expect.poll(async () => (await drawn(app)).length).toBe(0);
+    expect(await sight(), "covered").toEqual(["visible"]);
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
 
@@ -283,10 +293,12 @@ test("agents work in the page of an app while the person types, and the person g
     const closing = await atWork(a, ofA!, "mousedown");
     await page.locator("[data-right-panel-tab]", { hasText: CANVAS.name }).locator('button[aria-label^="Close"]').click();
     expect(await closing.answer).toContain("app_page_closing");
+    expect(await sight(), "about to end").toEqual(["hidden", "hidden"]);
     expect(await cell(a, 'return "let in";')).toContain("let in");
     // discipline-allow: test-fixed-sleep longer than any page that ends goes on
     await page.waitForTimeout(5_000);
     expect(ofA!.isDetached(), "the page goes on").toBe(false);
+    expect(await sight()).toEqual(["visible", "hidden", "visible"]);
     expect(await cell(a, "await t.observe(); await t.click({ x: 8, y: 320 });")).toMatch(/status\W+completed/);
 
     // An agent that closes the app right after its own step loses nothing of it, here in the page where the person never typed.
@@ -397,6 +409,8 @@ test("the full tab of an app passes GOAT's shortcuts, and says when the app stop
     const threads = (await page.getByRole("button", { name: "Threads" }).first().boundingBox())!;
     await pressAt(app, threads.x + threads.width / 2, threads.y + threads.height / 2);
     await expect.poll(isElsewhere).toBe(false);
+    // macOS uses up the first press to bring the window to the front.
+    if (process.platform === "darwin") await pressAt(app, threads.x + threads.width / 2, threads.y + threads.height / 2);
     await typeText("zz", 100);
     expect(await field.inputValue(), "nothing of it goes into the app").toBe("one two");
     expect(await keyboardAt(app)).toBe(page.url());

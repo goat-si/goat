@@ -210,6 +210,9 @@ export interface ArtifactBridgeOptions {
   /** What the page says of the keyboard, where its app cannot say it: the milliseconds since the person pressed it, or that it
    * has the focus now. Null: its host is an older one, whose pages never say it. */
   readonly onKeyboard?: ((said: KeyboardReport) => void) | undefined;
+  /** Gives what tells the page whether anybody sees it, and hears when it knows. */
+  readonly onVisibility?: ((tell: (hidden: boolean) => void) => void) | undefined;
+  readonly onVisibilityHeard?: (() => void) | undefined;
   /** The frame went to another document, which gets no bridge. */
   readonly onLeft?: (() => void) | undefined;
   /** The host of this page is an older one, whose pages do not say so. */
@@ -332,6 +335,7 @@ export function attachArtifactBridge(
     const reply: PortReply = (message) => { if (port === own) own.postMessage(message); };
     // The page sends no write with a revision to a window that does not say this, because an older one drops the revision.
     if (grants.storage) reply({ type: "goat.shell", storage: 2 });
+    options?.onVisibility?.((hidden) => reply({ type: "goat.page.visibility", hidden }));
     if (options?.registerToolPort) {
       unregisterToolPort = options.registerToolPort(own);
     }
@@ -342,6 +346,7 @@ export function attachArtifactBridge(
     }
     own.onmessage = ({ data }) => {
       if (data?.type === "goat.page.input") return options?.onInput?.(data.changed === true);
+      if (data?.type === "goat.page.visibility.heard") return options?.onVisibilityHeard?.();
       if (takeToolResult(data, options) || takeAiCall(data, ai, reply)) return;
       if (grants.composerChip && takeComposerCall(data, options, reply)) return;
       const message = grants.storage ? readBridgeMessage(data) : null;

@@ -73,6 +73,17 @@ impl CuaDriver {
         }
     }
 
+    /// Probes the running driver's advertised `tools/list` schemas and resolves its wire
+    /// [manifest::ToolSet] dynamically (falling back to [manifest::ToolSet::of_version] without
+    /// poisoning the cache if the probe fails).
+    pub async fn probe_tool_set(&self) -> manifest::ToolSet {
+        let _ = self
+            .advertised_tool_params
+            .get_or_try_init(|| self.fetch_advertised_tool_params())
+            .await;
+        self.tool_set()
+    }
+
     /// Negotiates `v0.79.2-goat.1` additive capabilities against the live driver's semver and
     /// advertised `tools/list` schemas. Fails closed (`DriverCapabilities::default()`) on older
     /// versions or failed schema probes without poisoning the cache.

@@ -1,5 +1,7 @@
 # 100% Open Issue Coverage Ledger (99 / 99)
 
+> **Status 2027-01-02:** historical record of 2026-12-04. Paths and states below are from that date; open work is in the [backlog](../../backlog/README.md).
+>
 > **As of**: 2026-12-04 · **Repository**: `goat-si/goat` · **Coverage**: 99 / 99 open issues (`#275`–`#4034`) mapped 1:1 into GOAT 2 Catchup PRD (`P0`: 19 · `P1`: 34 · `P2`: 32 · `P3`: 14).
 > **Related**: [`README.md`](./README.md) · [`P0.md`](./P0.md) · [`P1.md`](./P1.md) · [`P2.md`](./P2.md) · [`P3.md`](./P3.md)
 

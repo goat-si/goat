@@ -77,6 +77,13 @@ const NAMED_KEYS: Readonly<Record<string, { readonly key: string; readonly code:
   PageDown: { key: "PageDown", code: "PageDown", vk: 34 },
 };
 
+/** How long an input stays down, or null for a wrong value. The lease lets go of it when the call ends early. */
+export const parseHoldMs = (raw: unknown): number | undefined | null =>
+  raw === undefined || (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 10_000) ? raw : null;
+/** Whether the call would end before the hold and the look at what it did. */
+export const holdTooLong = (holdMs: number | undefined, deadline: number, now: () => number): boolean =>
+  holdMs !== undefined && now() + holdMs + 1_000 > deadline;
+
 /** Derives a valid ledger sub-requestId from the host's `<epoch>.<client>:<seq>` without exceeding 95 client chars. */
 export function stepRequestId(baseId: string, step: string): string {
   const dot = baseId.indexOf(".");

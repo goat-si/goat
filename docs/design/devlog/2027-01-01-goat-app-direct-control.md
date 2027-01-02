@@ -221,7 +221,7 @@ From the root of a checkout of `feat/perm-4b2-app-pages`:
 
 ```sh
 scripts/disk-preflight.sh && pnpm install --frozen-lockfile
-cargo build --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-pen-cli
+cargo build --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-pen-cli -p goat2-screen-cell
 (cd apps/web && pnpm build) && (cd apps/desktop && pnpm build)
 ```
 
@@ -276,7 +276,7 @@ To be sure that the app has a view, open the command palette over it: the app tu
 | Resize the panel and the window, zoom GOAT in and out, enter and leave full screen. | The app stays inside its panel, without an edge beside it, and at GOAT's zoom. |
 | Two screens with different scale. Drag the window from one to the other, and leave it across both. | The app is sharp and in place. Presses land where they are made. |
 | Type Korean in the app, think for ten seconds, look at another program, come back and type on, while an agent works there all the time. | The agent waits. Every syllable is in the person's text, in one piece. |
-| Come back to GOAT with a press into the message box. | The next words are in the message box. |
+| Come back to GOAT with a press into the message box. | The next words are in the message box, after the second press on a Mac. The first one only brings the window to the front there, as with an iframe. |
 | Light and dark, changed while the app is open, and GOAT set to the other one than the system. | GOAT and the app change, without a flash of the other one. |
 | Minimize, hide with Cmd+H, and put the Mac to sleep for a minute, each with text in the app that is not saved. | The text is still there, and the app answers. |
 | Menus, toasts, the find bar, a question and an approval card of GOAT over the app. | GOAT is always on top and can be pressed. |

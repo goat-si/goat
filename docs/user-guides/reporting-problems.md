@@ -16,7 +16,7 @@ It looks at GOAT itself, its databases, the provider tools (Codex, Claude Code a
 
 - Click your **account avatar** at the bottom-left of the sidebar and choose **Report a problem**.
 - Or open **Help & docs** from the same menu and click **Report a problem**.
-- Or open **Settings → General** (Related links) or **Settings → Security & System → About**.
+- Or open **Settings → General** (Related links).
 
 ## What You Can Include
 

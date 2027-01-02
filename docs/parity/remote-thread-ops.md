@@ -1,5 +1,9 @@
 # Threads on another machine: operation matrix
 
+**Status 2027-01-02:** the matrix is a record of 2026-12-04. Many operations it shows as refused are now forwarded, each behind a
+host status flag (queue edits, model changes, settle, snooze, rename, fork, side chat, checkpoints, workspace, computer use).
+`REMOTE_THREAD_OPS` in `packages/contracts-rs/src/remoteThreadOps.ts` is the current list. The React Native phone app was removed.
+
 Status 2026-12-04, goat2 26f675b8b8b plus lane goat2_remote_composer_fix (8a356e69, 450448d9, 65f518ab). Owner report
 2026-12-04: a GOAT 2 client looking at a thread that runs on machine X often had the operation served by the host the
 client is connected to. Sources: five read-only terra xhigh audits (composer, timeline, right panel, sidebar and
@@ -7,20 +11,21 @@ navigation, settings and providers; lane thread, 2026-12-04) and the hub researc
 
 ## The rule now in code
 
-A client talks to one host. That host forwards a thread-scoped frame to the thread's machine only for:
+A client talks to one host. That host forwards a thread-scoped frame to the thread's machine only when `REMOTE_THREAD_OPS` marks it
+`owner`, among others:
 
 - control: `send_input`, `stop_thread`, `resolve_request`, `mark_read`, `archive_thread`, `delete_thread` (`crates/goat2-host-core/src/core/commands.rs` `is_remote_control` →
   `crates/goat2-host-core/src/mcp/remote_dispatch.rs` `ui_thread_control`; peer allowlist `crates/goat2-host-peer/src/rpc.rs` `deserialize_ui_thread_control`);
 - the thread view: `subscribe_thread`, `read_page` (ui_thread_view/1);
 - panels: workspace, terminal, git/VCS, pull requests (`crates/goat2-host-peer/src/remote_panel.rs` `panel_thread_id` → `ui_thread_panel`;
-  streams in `crates/goat2-host-ws/src/ws/remote_panel/stream.rs`), except `workspace_asset_url`, which that router refuses.
+  streams in `crates/goat2-host-ws/src/ws/remote_panel/stream.rs`).
 
 Every other thread-scoped frame reaches the client's own host, which refuses it (`thread_not_found`) or, when a local
 thread has the same id, acts on the wrong thread. `packages/contracts-rs/src/remoteThreadOps.ts` (`REMOTE_THREAD_OPS`)
-declares this for all 79 thread-scoped `ClientFrame` types; the typecheck fails for a new one without an entry, and
-`apps/web/src/host/remoteThreadOps.test.ts` ties it to `ClientFrame.schema.json`. Web (`HostClient.command`
-`remoteThreadOpBlock`) and phone (`wire.command` `scopeRemoteThreadCommand`) refuse unsupported ones with the reason
-and send forwarded ones with the thread's machine.
+declares this for every thread-scoped `ClientFrame` type; the typecheck fails for a new one without an entry, and
+`apps/web/src/host/remoteThreadOps.test.ts` ties it to `ClientFrame.schema.json`. The web client (`remoteThreadOpBlock`
+in `packages/goat2-client/src/commandDispatch.ts`) refuses unsupported ones with the reason
+and sends forwarded ones with the thread's machine.
 
 GOAT 1 had no such gap by construction: one RPC connection per environment (v1 `packages/client-runtime/src/connection/catalogHost.ts:36`), so every
 operation on a thread went to the thread's own server, directly or through the hub proxy (v1 `docs/internals/hub-proxy.md:3`).

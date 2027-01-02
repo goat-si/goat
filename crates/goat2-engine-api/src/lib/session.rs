@@ -505,6 +505,16 @@ pub trait EngineSession: Send + Sync {
     async fn background_work_now(&self) -> bool {
         self.has_pending_background_work()
     }
+    /// Asked right before the host stops this idle process to save memory (goat-si/goat#8154). What its
+    /// commands left running on their own (`nohup`, `setsid`, a daemon) has to outlive that stop. An
+    /// error: it would not, so the host keeps the process and asks again later. Default: see
+    /// [crate::agent_memory_limit::keep_detached].
+    async fn keep_detached(&self) -> Result<Option<crate::agent_memory_limit::AgentScope>, String> {
+        match self.root_process_id() {
+            Some(agent) => crate::agent_memory_limit::keep_detached(agent).await,
+            None => Ok(None),
+        }
+    }
     /// What to tell the person when this process ends, or has ended, before background work that would
     /// have woken the thread did: one or more full sentences. The host asks when it lets go of the
     /// session and writes the answer to the thread. Answered once, because a host that shuts down can

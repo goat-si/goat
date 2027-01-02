@@ -49,7 +49,7 @@ Across machines GOAT 1 forwards the call to the other machine's own tool and let
 | caller narrowed or stopped while a remote send connects | refused, `caller_changed` (v1 `apps/server/src/sshRemote/SshRemoteDispatch.ts:1775-1790`) | **not rechecked**: live run and mode were read once before the handshake | live run, runtime mode and Plan mode read again after the handshake, right before the frame leaves; a narrowed caller or one now in Plan mode answers `caller_changed` |
 | remote read | any thread | full peer: any thread; worker and voter: launched threads only (`remote_dispatch.rs:5647`) | unchanged |
 | remote status | any thread | **launcher only**, no live-run check on the caller | full peer: any thread; worker and voter: launched threads only; the caller's run must be live (`remote_dispatch.rs:3494`, `:5695`) |
-| remote wait | supported | `not_supported` | unchanged (P2 backlog row) |
+| remote wait | supported | `not_supported` | unchanged in this lane; supported since (`thread_wait_remote`) |
 | local and remote interrupt, stop | interrupt: any thread with the send gates | parent or launcher only (`mcp_ops.rs:5563`, `:5641`; `remote_dispatch.rs:5730`, `:5771`) | unchanged: not asked; a separate decision |
 
 **Peer trust.** GOAT 2's `PeerCapability::RemoteThreads` is true for every full peer (`PeerRole::Peer`, the default role)

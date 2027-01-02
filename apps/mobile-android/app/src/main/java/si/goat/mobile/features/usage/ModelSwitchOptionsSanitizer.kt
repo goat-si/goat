@@ -20,6 +20,8 @@ internal data class ModelOptionDescriptorSpec(
     val label: String = "",
     /** Choices that only change the prompt (Ultrathink). No control offers them, as in RN `selectableProviderOptionChoices`. */
     val promptOnlyValues: Set<String> = emptySet(),
+    /** Wire IDs explicitly marked `isDefault: true` on their choice objects. */
+    val defaultChoiceIds: Set<String> = emptySet(),
 ) {
     val isBoolean: Boolean get() = type.equals("boolean", ignoreCase = true)
 
@@ -38,7 +40,10 @@ internal data class ModelDescriptorsRecord(
     fun reasoningDescriptor(): ModelOptionDescriptorSpec? =
         descriptors.firstOrNull { d ->
             // A boolean "thinking" is a switch of its own, not a list of levels.
-            !d.isBoolean && (d.role.equals("reasoning", ignoreCase = true) || d.id in ModelSwitchOptionsSanitizer.REASONING_WIRE_OPTION_IDS)
+            !d.isBoolean && (
+                d.role.equals("reasoning", ignoreCase = true) ||
+                    d.id.lowercase(Locale.US) in ModelSwitchOptionsSanitizer.REASONING_WIRE_OPTION_IDS_LOWER
+                )
         }
 
     fun persistenceDescriptor(): ModelOptionDescriptorSpec? =
@@ -66,8 +71,19 @@ internal data class ModelDescriptorsRecord(
         }
     }
 
+    private fun reasoningSelectableValues(reasoning: ModelOptionDescriptorSpec): List<String> {
+        val hideLegacyPersistent = persistenceDescriptor() != null &&
+            reasoning.id.equals("reasoningEffort", ignoreCase = true)
+        return reasoning.selectableValues().filterNot {
+            hideLegacyPersistent && it.equals("persistent", ignoreCase = true)
+        }
+    }
+
     /** The effort the model uses when none is chosen. */
-    fun defaultEffortLabel(): String? = reasoningDescriptor()?.let { d -> d.defaultValue?.takeIf { it in d.selectableValues() }?.let(d::labelOf) }
+    fun defaultEffortLabel(): String? = reasoningDescriptor()?.let { d ->
+        val values = reasoningSelectableValues(d)
+        d.defaultValue?.takeIf { it in values }?.let(d::labelOf)
+    }
 
     /** Speeds, then the ordinary mode. Plan is left out: the host refuses it, and the whole change with it. */
     fun uiModes(): List<String> {
@@ -96,7 +112,7 @@ internal data class ModelDescriptorsRecord(
     fun uiEffortLabels(): List<String> {
         val reasoning = reasoningDescriptor()
         if (reasoning != null) {
-            return reasoning.selectableValues().map(reasoning::labelOf).filter { it.isNotEmpty() }
+            return reasoningSelectableValues(reasoning).map(reasoning::labelOf).filter { it.isNotEmpty() }
         }
         if (hasExplicitDescriptors) return emptyList()
         return if (supportsReasoningLegacy) listOf("Low", "Medium", "High") else emptyList()
@@ -116,13 +132,19 @@ internal object ModelSwitchOptionsSanitizer {
     internal val REASONING_WIRE_OPTION_IDS = setOf(
         "reasoningEffort",
         "effort",
+        "reasoning",
         "thought_level",
+        "thoughtLevel",
+        "thinking_level",
         "thinkingLevel",
         "reasoning_effort",
         "thinking",
         OPENCODE_REASONING_ID,
     )
 
+    internal val REASONING_WIRE_OPTION_IDS_LOWER = REASONING_WIRE_OPTION_IDS.mapTo(HashSet()) { it.lowercase(Locale.US) }
+
+    private val IMPLICIT_BOOLEAN_OPTION_IDS = setOf("fastmode", "persistencemode", "ultracode", "thinking")
     /** OpenCode names its reasoning levels `variant` and gives them no role (crates/goat2-engine-opencode/src/v1/probe.rs). */
     private const val OPENCODE_REASONING_ID = "variant"
 
@@ -147,10 +169,12 @@ internal object ModelSwitchOptionsSanitizer {
     fun parseModelDescriptors(rawModel: JSONObject): ModelDescriptorsRecord {
         val capsObj = rawModel.optJSONObject("capabilities")
         val capsDescriptors = capsObj?.optJSONArray("optionDescriptors")
+        val topDescriptors = rawModel.optJSONArray("optionDescriptors")
         val topOptions = rawModel.optJSONArray("options")
         val hasExplicit = (capsObj != null && capsObj.has("optionDescriptors") && !capsObj.isNull("optionDescriptors")) ||
+            (rawModel.has("optionDescriptors") && !rawModel.isNull("optionDescriptors")) ||
             (rawModel.has("options") && !rawModel.isNull("options"))
-        val rawArray = capsDescriptors ?: topOptions
+        val rawArray = capsDescriptors ?: topDescriptors ?: topOptions
         val parsed = ArrayList<ModelOptionDescriptorSpec>()
         if (rawArray != null) {
             for (i in 0 until rawArray.length()) {
@@ -158,12 +182,18 @@ internal object ModelSwitchOptionsSanitizer {
                 val id = obj.optNonNull("id").trim()
                 if (id.isEmpty()) continue
                 val role = obj.optNonNull("role").trim()
-                val type = obj.optNonNull("type").trim().ifEmpty { "select" }
+                val choices = obj.optJSONArray("options") ?: obj.optJSONArray("values")
+                val rawType = obj.optNonNull("type").trim()
+                val type = when {
+                    rawType.isNotEmpty() -> rawType
+                    choices == null && (obj.opt("currentValue") is Boolean || id.lowercase(Locale.US) in IMPLICIT_BOOLEAN_OPTION_IDS) -> "boolean"
+                    else -> "select"
+                }
                 var defaultValue = obj.optNonNull("defaultValue").trim().ifEmpty { obj.optNonNull("currentValue").trim() }
                 val allowedValues = ArrayList<String>()
+                val defaultChoiceIds = HashSet<String>()
                 val labelToWire = LinkedHashMap<String, String>()
                 val wireToLabel = LinkedHashMap<String, String>()
-                val choices = obj.optJSONArray("options") ?: obj.optJSONArray("values")
                 if (choices != null) {
                     for (j in 0 until choices.length()) {
                         val choiceObj = choices.optJSONObject(j)
@@ -181,7 +211,10 @@ internal object ModelSwitchOptionsSanitizer {
                         }
                         if (wireVal.isEmpty()) continue
                         allowedValues.add(wireVal)
-                        if (defaultValue.isEmpty() && choiceObj?.optBoolean("isDefault", false) == true) defaultValue = wireVal
+                        if (choiceObj?.optBoolean("isDefault", false) == true) {
+                            defaultChoiceIds.add(wireVal)
+                            if (defaultValue.isEmpty()) defaultValue = wireVal
+                        }
                         val wireLower = wireVal.lowercase(Locale.US)
                         val labelLower = displayLabel.lowercase(Locale.US)
                         labelToWire.putIfAbsent(wireLower, wireVal)
@@ -207,6 +240,7 @@ internal object ModelSwitchOptionsSanitizer {
                         label = obj.optNonNull("label").trim(),
                         promptOnlyValues = obj.optJSONArray("promptInjectedValues")
                             ?.let { values -> (0 until values.length()).mapTo(HashSet()) { values.optString(it) } }.orEmpty(),
+                        defaultChoiceIds = defaultChoiceIds,
                     ),
                 )
             }

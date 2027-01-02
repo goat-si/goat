@@ -33,6 +33,7 @@ import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
 import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.ThreadPendingRequestsState
 import si.goat.mobile.features.threads.detail.ThreadUiState
+import si.goat.mobile.features.threads.ComposerModelCapabilitiesResolver
 import si.goat.mobile.features.threads.detail.canRespondToApproval
 import si.goat.mobile.features.threads.detail.ComposerPlaceholder
 import si.goat.mobile.features.threads.detail.composerPlaceholder
@@ -341,5 +342,17 @@ class ThreadSheetsParityTest {
         assertEquals(mapOf("q2" to listOf("Compact", "Comfortable")), multiState.answersOrNull(multiRequest))
         multiState.selectUserInputOption("req-2", multiQuestion, "Compact")
         assertEquals(listOf("Comfortable"), multiState.selectedValues("req-2", "q2"))
+    }
+
+    @Test
+    fun formatContextWindowTokensMatchesClientCoreRules() {
+        assertNull(ComposerModelCapabilitiesResolver.formatContextWindowTokens(null))
+        assertNull(ComposerModelCapabilitiesResolver.formatContextWindowTokens(0L))
+        assertEquals("512", ComposerModelCapabilitiesResolver.formatContextWindowTokens(512L))
+        assertEquals("64K", ComposerModelCapabilitiesResolver.formatContextWindowTokens(65_536L))
+        assertEquals("200K", ComposerModelCapabilitiesResolver.formatContextWindowTokens(200_000L))
+        assertEquals("512K", ComposerModelCapabilitiesResolver.formatContextWindowTokens(524_288L))
+        assertEquals("1M", ComposerModelCapabilitiesResolver.formatContextWindowTokens(1_048_576L))
+        assertEquals("1.5M", ComposerModelCapabilitiesResolver.formatContextWindowTokens(1_500_000L))
     }
 }

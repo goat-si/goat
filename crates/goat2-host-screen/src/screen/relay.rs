@@ -65,6 +65,9 @@ pub const CAPTURE_REDACTION_CAPABILITY: &str = "browser_capture_redaction";
 /// the `replace` of a request and would add to the text, so without it these requests are refused before they are sent.
 pub const FIELD_WRITES_CAPABILITY: &str = "browser_field_writes";
 
+/// The desktop's capability to keep a key or a mouse button down. An older one would only tap it.
+pub const HOLDS_CAPABILITY: &str = "browser_holds";
+
 /// Advertised by an attached desktop when it cannot host or bootstrap browser tabs (e.g. quitting or hidden-window
 /// bootstrap failed; #7090). `is_attached()` stays true for non-tab capabilities like permission guides, while
 /// `tabs_available()` returns false so `availability.tab` never falsely reports available.
@@ -865,6 +868,16 @@ impl TabPort for TabRelay {
                     ..
                 }
         );
+        let holds = matches!(
+            request,
+            ScreenTabRequest::Click {
+                hold_ms: Some(_),
+                ..
+            } | ScreenTabRequest::PressKey {
+                hold_ms: Some(_),
+                ..
+            }
+        );
         let claims = matches!(request, ScreenTabRequest::ClaimExternalTab { .. });
         let claim_run = claims.then(super::claim_run::current).flatten();
         let claim_thread = thread_key.as_str().to_owned();
@@ -890,7 +903,9 @@ impl TabPort for TabRelay {
                     if unsupported && current.is_some_and(|a| !a.caps.blocked_hosts) {
                         return Some(refused(ScreenTabRefusalReason::BlockedHostsUnsupported));
                     }
-                    if writes_field && current.is_some_and(|a| !a.caps.field_writes) {
+                    if current.is_some_and(|a| {
+                        (writes_field && !a.caps.field_writes) || (holds && !a.caps.holds)
+                    }) {
                         return Some(refused(ScreenTabRefusalReason::UnsupportedOp));
                     }
                     if claims && !state.claims.admit(&claim_thread, claim_run.as_deref()) {

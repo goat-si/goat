@@ -1,5 +1,7 @@
 # Registry agent session behavior
 
+Status (2027-01-02): a record of the original port. Later work moved files and closed some of the gaps listed here; the code decides what is true now.
+
 Reference: GOAT v1 commit `916b5ccc1b2` (`~/Developer/goat`). One row per GOAT 2 file.
 
 | GOAT 2 path | v1 path@916b5ccc1b2 (lines) | Lift |
