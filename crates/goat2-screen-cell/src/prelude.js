@@ -2097,18 +2097,15 @@ const __target = (binding, note, owner, extraProps = {}) => {
     },
     // One screenshot call, whatever its options (no observation snapshot is taken for it);
     // element numbers retire so they wait for the next observe().
-    screenshot: async (arg = {}) => {
+    screenshot: __withShotTarget(locate, async (arg) => {
       const opts = __shotOptions(arg, 'screenshot options', [...__shotKeys, 'fullPage', 'path', 'includeImage']);
       const image = await call('screenshot', opts);
       seen.observation = undefined;
       observationScope = undefined;
-      if (opts.fullPage || opts.includeImage === false) {
-        retire();
-      } else if (image && typeof image === 'object') {
-        holdShot(image);
-      }
+      if (opts.fullPage || opts.includeImage === false) retire();
+      else if (image && typeof image === 'object') holdShot(image);
       return __shownShot(image);
-    },
+    }),
     batch: async (steps, opts = {}) => {
       if (!Array.isArray(steps) || steps.length < 1 || steps.length > 25)
         throw new ScreenError('invalid_argument', 'tab.batch(steps, opts?) requires an array of 1 to 25 steps; nothing was sent.', true);
@@ -2440,7 +2437,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     return out;
   };
-  Object.assign(locatorPage.own, { paste: surface.paste, select: surface.select });
+  Object.assign(locatorPage.own, { paste: surface.paste, select: surface.select, screenshot: surface.screenshot });
   // Each method's arguments are checked before normalizing could drop anything; a handle only fills a target slot.
   const targetSlots = { click: [0], hover: [0], type: [1], paste: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], selectOption: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
   for (const key of Object.keys(surface)) {

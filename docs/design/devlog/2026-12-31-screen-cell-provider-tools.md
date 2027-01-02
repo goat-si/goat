@@ -176,6 +176,19 @@ Crawling a site (twelfth pull request):
 - A result stays below 60,000 bytes of the 64 KB that a cell returns. A continued crawl returns only its new pages and the addresses of
   the earlier ones. A page that does not fit any more is left for the next call.
 
+Picture of one element (thirteenth pull request):
+
+- `tab.screenshot({ target })` and `locator.screenshot()` are a crop. The locator script says where the element lies, after it scrolled it into view
+  when needed. So all browsers can do it, and the whole window is masked before it is cut. The `target` field of the screenshot request stays
+  unused, since no host reads it.
+- An element number is refused. Its place is the one of the last observation, and after a scroll the picture would show something else.
+- The box of an element says nothing about what shows there. In a list that scrolls, the box of a hidden row lies over whatever comes after the
+  list. So the script cuts the box with every container that cuts its content, and scrolls when a part is missing.
+- In a page without a doctype the html element is as high as the page. The size of the window comes from `visualViewport`, which also holds
+  in a page that is zoomed with two fingers.
+- The locator script had grown to 332 characters under what Desktop takes. It is now sent without comments and indentation, and the
+  part for a picture (`element_box.js`) goes along only when it is needed.
+
 Collecting rows (tenth pull request):
 
 - `tab.collect` repeats the read of extract while it scrolls. The page script says how far the last row lies below the edge, and the scroll

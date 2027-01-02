@@ -447,17 +447,18 @@ fn screenshot_failure_after_observation_reports_both_calls() {
     p.cell("shot-fail", "const app = await screen.app(); try { await app.observe({screenshot:true}); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
     let reference = target_ref("app", "one");
     p.reply_to_bind("shot-fail", &reference);
-    let observe = p.next_work();
-    p.send(json!({"t":"reply","cellId":"shot-fail","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[]}}}));
-    let screenshot = p.next_work();
-    assert_eq!(screenshot["method"], "screenshot", "{screenshot}");
-    p.send(json!({"t":"reply","cellId":"shot-fail","callId":screenshot["callId"],"error":{"code":"refused","effectStarted":false}}));
+    let script = json!([
+        ["get_accessibility_tree", {"targetRef": reference}, {"v":{"targetRef":reference,"observationId":"obs","elements":[]}}],
+        ["screenshot", {}, {"code":"refused","effectStarted":false}]
+    ]);
+    play(&mut p, "shot-fail", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["value"]["code"], "unknown_outcome", "{result}");
     assert_eq!(result["value"]["nothingSent"], false, "{result}");
+    // The first call of the cell bound the app.
     assert_eq!(
         result["value"]["detail"]["dispatchedCallIds"],
-        json!([observe["callId"], screenshot["callId"]])
+        json!([2, 3])
     );
 }
 
@@ -1907,7 +1908,9 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           const bad = [];
           for (const target of ['li >> nth=x', 'text=/a/', 'li >> ', 'nth=0', 'a >>> b', 'ul >> role=button', 'role=button >> nth=1']) bad.push((await refusal(() => tab.click(target)))[0]);
           bad.push((await refusal(() => tab.locator('nth=0')))[0], (await refusal(() => tab.locator('.row').click({ timeoutMs: -1 })))[0]);
-          return { late, several, many, gone: gone[0], none: none[0], bad };
+          for (const options of [{ target: 3 }, { target: '.a', crop: {} }]) bad.push((await refusal(() => tab.screenshot(options)))[0]);
+          const shots = [await tab.screenshot({ target: { role: 'img' }, scale: 0.5 }), await tab.locator('.row').first().screenshot()];
+          return { said: several[2], all: [late, several[0], several[1], many[2], gone[0], none[0], bad, shots.map((shot) => shot.cutOff)] };
         })()"##,
     );
     let bound = json!({"v":{"targetRef":target_ref("tab", "tab-1"),"tab":{"tabId":"t1"}}});
@@ -1934,23 +1937,19 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           ["click", {"selector":"[href*=\"/cart\"]"}, {"code":"field_mismatch","effectStarted":false}],
           ["wait_for", {}, {"code":"params_not_allowed","effectStarted":false}],
           ["click", {}, {"code":"field_mismatch","effectStarted":false}],
-          ["click", {"selector":"[href*=\"/cart\"]"}, {"v":{},"c":"confirmed"}]
+          ["click", {"selector":"[href*=\"/cart\"]"}, {"v":{},"c":"confirmed"}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","box":{"x":1,"y":2,"width":3,"height":4,"whole":false}}}}],
+          ["screenshot", {"crop":{"x":1,"y":2,"width":3,"height":4,"whole":null},"scale":0.5,"target":null}, {"v":{"imageRef":"a"}}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","box":{"x":0,"y":0,"width":9,"height":9,"whole":true}}}}],
+          ["screenshot", {"crop":{"width":9}}, {"v":{"imageRef":"b"}}]
         ]"##,
     );
     let value = p.next_work()["value"].take();
-    let said = value["several"][2].as_str().unwrap();
+    let said = value["said"].as_str().unwrap();
     assert!(said.starts_with("7 elements match locator"), "{said}");
     assert!(said.contains(r#": row "Row 1", element and 5 more; narrow with .first()"#));
     assert_eq!(
-        json!([
-            value["late"],
-            value["several"][0],
-            value["several"][1],
-            value["many"][2],
-            value["gone"],
-            value["none"],
-            value["bad"]
-        ]),
+        value["all"],
         json!([
             "Ready",
             "target_ambiguous",
@@ -1958,7 +1957,8 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
             "Several elements match locator [{\"kind\":\"css\",\"selector\":\".row\"}]; narrow with .first(), .nth(i), or .filter({ hasText }). Nothing was sent.",
             "target_missing",
             "field_mismatch",
-            vec!["invalid_argument"; 9]
+            vec!["invalid_argument"; 11],
+            [true, null]
         ]),
     );
 }
@@ -2901,35 +2901,22 @@ fn find_text_reads_once_first_and_returns_a_target_click_takes() {
     let bind = p.next_work();
     let reference = target_ref("app", "app-1");
     p.send(json!({"t":"reply","cellId":"find-text","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
-    let read = p.next_work();
-    assert_eq!(read["method"], "get_accessibility_tree", "{read}");
-    p.send(json!({"t":"reply","cellId":"find-text","callId":read["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXGroup","elements":[
-        {"index":1,"role":"AXGroup","name":"","ref":{"id":"e1","targetId":"app-1","observationId":"obs","surfaceGeneration":1}}
-    ]}}}));
-    let find = p.next_work();
-    assert_eq!(find["method"], "find_text", "{find}");
-    assert_eq!(find["args"][0]["query"], "Save", "{find}");
-    assert_eq!(find["args"][0]["languages"], json!(["ko-KR"]), "{find}");
-    assert_eq!(find["args"][0]["timeoutMs"], 900, "{find}");
-    p.send(json!({"t":"reply","cellId":"find-text","callId":find["callId"],"result":{"v":{
-        "unique":true,"total":1,"truncated":false,"timedOut":false,"warming":false,
-        "matches":[{"text":"Save","line":"Save","confidence":0.5,"exact":true,"target":{"window":[220,106]}}]
-    }}}));
-    let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
-    assert_eq!(click["args"][0]["x"], 220, "{click}");
-    assert_eq!(click["args"][0]["y"], 106, "{click}");
-    assert_eq!(
-        click["args"][0]["coordinate_space"], "window_points",
-        "{click}"
-    );
-    p.send(json!({"t":"reply","cellId":"find-text","callId":click["callId"],"result":{"v":{},"c":"confirmed","e":[]}}));
-    let again = p.next_work();
-    assert_eq!(again["method"], "find_text", "one read is enough: {again}");
-    p.send(json!({"t":"reply","cellId":"find-text","callId":again["callId"],"result":{"v":null,"c":"refused","e":[],"r":{
-        "recoverable":true,"effectStarted":false,"nothingSent":true,"code":"unsupported",
-        "refusalCode":"find_text_unsupported","recoveryAction":"use_different_tool","reason":"r","nextStep":"n"
-    }}}));
+    // One read is enough for both searches.
+    let script = json!([
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXGroup","elements":[
+            {"index":1,"role":"AXGroup","name":"","ref":{"id":"e1","targetId":"app-1","observationId":"obs","surfaceGeneration":1}}
+        ]}}],
+        ["find_text", {"query":"Save","languages":["ko-KR"],"timeoutMs":900}, {"v":{
+            "unique":true,"total":1,"truncated":false,"timedOut":false,"warming":false,
+            "matches":[{"text":"Save","line":"Save","confidence":0.5,"exact":true,"target":{"window":[220,106]}}]
+        }}],
+        ["click", {"x":220,"y":106,"coordinate_space":"window_points"}, {"v":{},"c":"confirmed","e":[]}],
+        ["find_text", {}, {"v":null,"c":"refused","e":[],"r":{
+            "recoverable":true,"effectStarted":false,"nothingSent":true,"code":"unsupported",
+            "refusalCode":"find_text_unsupported","recoveryAction":"use_different_tool","reason":"r","nextStep":"n"
+        }}]
+    ]);
+    play(&mut p, "find-text", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["status"], "completed", "{result}");
     let value = &result["value"];
