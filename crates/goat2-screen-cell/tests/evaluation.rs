@@ -420,7 +420,10 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
         .filter(|line| !line.trim_start().starts_with("//"))
         .map(|line| line.trim_start().len() + 1)
         .sum();
-    assert!(stripped_len <= 15_000, "stripped extract_page.js grew too large: {stripped_len}");
+    assert!(
+        stripped_len <= 15_000,
+        "stripped extract_page.js grew too large: {stripped_len}"
+    );
     let eval = run(&mut cell, &script);
     assert_eq!(eval.status, Status::Completed, "{eval:?}");
     assert_eq!(

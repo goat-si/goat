@@ -603,12 +603,20 @@ async fn probe_admitted_oopifs(
         child_args.timeout_ms = 0;
         child_args.allow_same_origin_frames = Some(false);
         child_args.admitted_origins = None;
-        child_args.admitted_frames = (!frame.admitted_subframes.is_empty()).then(|| frame.admitted_subframes.clone());
+        child_args.admitted_frames =
+            (!frame.admitted_subframes.is_empty()).then(|| frame.admitted_subframes.clone());
         child_args.offset_x = Some(frame.offset_x);
         child_args.offset_y = Some(frame.offset_y);
         child_args.scale = Some(frame.scale);
-        child_args.clip = frame.clip.map(|[left, top, right, bottom]| PageWaitClip { left, top, right, bottom });
-        let Ok(val) = serde_json::to_value(&child_args) else { continue };
+        child_args.clip = frame.clip.map(|[left, top, right, bottom]| PageWaitClip {
+            left,
+            top,
+            right,
+            bottom,
+        });
+        let Ok(val) = serde_json::to_value(&child_args) else {
+            continue;
+        };
         let Some(res) = frame
             .handle
             .call_world(scripts::PAGE_WAIT_FN, &[val])
@@ -759,10 +767,7 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             let mut fenced_now = text_fenced(pre_secrets);
             let mut probed_child = false;
             let mut matched_child: Option<String> = None;
-            if !fenced_now
-                && !admitted.is_empty()
-                && (negative_state == res.met)
-            {
+            if !fenced_now && !admitted.is_empty() && (negative_state == res.met) {
                 probed_child = true;
                 if let Some((frame_id, child_res)) =
                     probe_admitted_oopifs(&args, &admitted, swept.as_ref(), negative_state).await
@@ -778,10 +783,12 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
                 let post_swept = super::oopif::sweep_secrets(handle).await;
                 let covered = match &matched_child {
                     Some(id) => post_swept.contains_key(id),
-                    None => admitted.iter().all(|f| post_swept.contains_key(&f.frame_id)),
+                    None => admitted
+                        .iter()
+                        .all(|f| post_swept.contains_key(&f.frame_id)),
                 };
-                fenced_now = !covered
-                    || text_fenced(super::ops::known_and_seen_secrets(handle).await);
+                fenced_now =
+                    !covered || text_fenced(super::ops::known_and_seen_secrets(handle).await);
             }
             // Decided before anything in the answer counts: a page can get such a text during the wait.
             let hides_words = has_text && !sees_all_dots(handle).await;
