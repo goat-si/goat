@@ -286,6 +286,77 @@ impl HttpRelay {
     {
         let mut message: Value = serde_json::from_str(line).unwrap_or(Value::Null);
         let mut open = requests_in(&message);
+        let mut modified = false;
+        let sanitize_result = {
+            let tools = self.tools();
+            if self.checks != Checks::Gateway {
+                let res = tools.sanitize_tool_call(&mut message);
+                let stripped = tools.strip_internal(&mut message);
+                res.map(|reports| (reports, stripped))
+            } else {
+                // Gateway owns schema checks; still repair/fail-closed stringified LLM arguments.
+                let mut reports = Vec::new();
+                let mut failed = None;
+                match &mut message {
+                    Value::Array(items) => {
+                        for item in items {
+                            if item
+                                .pointer("/params/arguments")
+                                .is_some_and(Value::is_string)
+                            {
+                                match crate::tool_arg_repair::sanitize_tools_call_message(
+                                    item, None,
+                                ) {
+                                    Ok(r) if r.modified => reports.push(r),
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        failed = Some(err);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    other => {
+                        if other
+                            .pointer("/params/arguments")
+                            .is_some_and(Value::is_string)
+                        {
+                            match crate::tool_arg_repair::sanitize_tools_call_message(other, None) {
+                                Ok(r) if r.modified => reports.push(r),
+                                Ok(_) => {}
+                                Err(err) => failed = Some(err),
+                            }
+                        }
+                    }
+                }
+                match failed {
+                    Some(err) => Err(err),
+                    None => Ok((reports, false)),
+                }
+            }
+        };
+        match sanitize_result {
+            Ok((reports, stripped_internal)) => {
+                if stripped_internal || !reports.is_empty() {
+                    modified = true;
+                }
+                for report in &reports {
+                    for event in report.telemetry_events() {
+                        eprintln!("acp-mcp-bridge: {event}");
+                    }
+                }
+            }
+            Err(err) => {
+                if open.is_empty() {
+                    return Err(BridgeError::new(ErrorKind::Protocol, err.to_string()));
+                }
+                for id in open {
+                    emit(err.answer(id)).await?;
+                }
+                return Ok(());
+            }
+        }
         if let Some(refusal) = self.refusal(&message) {
             if open.is_empty() {
                 return Err(BridgeError::new(ErrorKind::Protocol, refusal.message()));
@@ -295,12 +366,8 @@ impl HttpRelay {
             }
             return Ok(());
         }
-        let (stripped, changes) = {
-            let tools = self.tools();
-            let stripped = self.checks != Checks::Gateway && tools.strip_internal(&mut message);
-            (stripped, tools.changes_something(&message))
-        };
-        let line = if stripped {
+        let changes = self.tools().changes_something(&message);
+        let line = if modified {
             Cow::Owned(message.to_string())
         } else {
             Cow::Borrowed(line)

@@ -262,3 +262,68 @@ async fn empty_http_response_for_read_only_request_fails_instead_of_hanging() {
 
     server.join().unwrap();
 }
+
+#[tokio::test]
+async fn relay_repairs_safe_tool_args_strips_wrappers_and_rejects_ambiguous_before_dispatch() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (seen_tx, seen_rx) = mpsc::channel::<String>();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let body = req.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
+        seen_tx.send(body).unwrap();
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        );
+    });
+
+    let relay = HttpRelay::with_timeouts(
+        endpoint,
+        "Bearer token",
+        HttpTimeouts {
+            connect: Duration::from_secs(2),
+            request: Duration::from_secs(5),
+        },
+    );
+
+    // 1. Ambiguous tail fails closed locally without touching upstream server.
+    let bad = json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/call",
+        "params": {"name": "search", "arguments": r#"{"q":"a"}<parameter name="x">1</parameter>"#}
+    })
+    .to_string();
+    let mut bad_out = Vec::new();
+    relay.send_raw(&bad, |v| bad_out.push(v)).await.unwrap();
+    assert_eq!(bad_out[0]["error"]["code"], -32602);
+    assert_eq!(bad_out[0]["error"]["data"]["reason"], "ambiguous_tail");
+    assert_eq!(bad_out[0]["error"]["data"]["nothingSent"], true);
+
+    // 2. Valid leading object + stray delimiter/markup + nested wrapper keys gets repaired & stripped.
+    let good = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "search",
+            "arguments": r#"{"namespace":"ns","toolName":"search","q":"rust","nested":{"toolName":"inner","k":1}}}</tool_call>"#
+        }
+    })
+    .to_string();
+    let mut good_out = Vec::new();
+    relay.send_raw(&good, |v| good_out.push(v)).await.unwrap();
+    assert_eq!(good_out[0]["result"]["ok"], true);
+    let forwarded: Value = serde_json::from_str(&seen_rx.recv().unwrap()).unwrap();
+    assert_eq!(
+        forwarded["params"]["arguments"],
+        json!({"q": "rust", "nested": {"k": 1}})
+    );
+    server.join().unwrap();
+}

@@ -17,6 +17,8 @@ pub mod ready;
 mod relay;
 /// A session a Streamable-HTTP server ended.
 pub mod session_recovery;
+/// Safe trailing-garbage JSON repair and routing wrapper-key stripping for LLM tool arguments.
+pub mod tool_arg_repair;
 pub mod tool_catalog;
 /// Arguments of a call against the schema the server listed.
 pub mod tool_preflight;
@@ -641,7 +643,7 @@ pub async fn run_acp_mcp_call(
     endpoint: impl Into<String>,
     authorization: impl Into<String>,
     path: &str,
-    args: Value,
+    mut args: Value,
 ) -> Result<String, BridgeError> {
     let path = path.trim();
     if path.is_empty() {
@@ -655,6 +657,10 @@ pub async fn run_acp_mcp_call(
             ErrorKind::Protocol,
             "acp-mcp-call arguments must be a JSON object.",
         ));
+    }
+    let stripped = tool_arg_repair::strip_routing_wrapper_keys(&mut args, Some(path), None);
+    if stripped.any_stripped() {
+        eprintln!("acp-mcp-bridge: {}", stripped.to_telemetry_json());
     }
     let relay = HttpRelay::new(endpoint, authorization);
     let init_request = json!({

@@ -133,6 +133,25 @@ impl Proxy {
                 self.describe(id, call).await;
             }
             "tools/call" => {
+                match self.tools.sanitize_tool_call(&mut msg) {
+                    Ok(reports) => {
+                        for report in &reports {
+                            for event in report.telemetry_events() {
+                                eprintln!("lazy-stdio: {event}");
+                                self.emit_spool_event(
+                                    "tool_args_sanitized",
+                                    Some("tools/call"),
+                                    None,
+                                    event,
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.send_client(&err.answer(id));
+                        return;
+                    }
+                }
                 self.tools.strip_internal(&mut msg);
                 // Before the server is started for a call it would refuse.
                 match self.tools.check(&msg) {
