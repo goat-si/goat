@@ -197,8 +197,9 @@ Ctrl/Cmd+L belong to the app.
 - With a web server for development (`GOAT2_WEB_URL`) the views do not load.
 - Whether a select box or a file field that an agent presses opens a menu of the system, which could take the keyboard.
 - Right after a page opened, the keys of an agent reach the app only once it clicked there or chose a field.
-- Text that the person enters without a key or a press in the page, such as dictation or Edit > Paste, counts as the agent's when an agent
-  was the last to act there. An app that never stores it can then end without a question.
+- What the person gives an app without a key or a press in the page, such as dictation, Edit > Paste or a file that they drop there, counts
+  as the agent's when an agent was the last to act there. So does typing that a very busy page tells only after an agent is back. An app
+  that never stores it can then end without a question.
 - A write counts for everything done before it. When an app stores what an agent changed right after the person typed something that the
   app does not store, those words no longer count as unsaved. The same happens with two changes of the person.
 
