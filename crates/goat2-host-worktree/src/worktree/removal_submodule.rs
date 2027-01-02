@@ -124,6 +124,10 @@ fn local_remote_path(submodule_path: &Path, raw_url: &str) -> Option<PathBuf> {
             // Non-localhost `file://<host>/...` is a remote network share; never call `is_dir()`.
             return None;
         };
+        // Reject `file:////server/share` (UNC share encoded under `file://`).
+        if local.starts_with("//") || local.starts_with(r"\\") {
+            return None;
+        }
         let local_path = if cfg!(windows)
             && local.len() >= 3
             && local.as_bytes()[0] == b'/'
@@ -162,6 +166,7 @@ fn local_remote_path(submodule_path: &Path, raw_url: &str) -> Option<PathBuf> {
 struct RemoteSummary {
     local_remote_tags: BTreeMap<String, BTreeSet<String>>,
     network_remotes: Vec<String>,
+    configured_remote_urls: Vec<String>,
     all_local_remotes_queried: bool,
     has_any_remote: bool,
 }
@@ -170,6 +175,7 @@ async fn collect_local_remote_tags(git: &Git, submodule_path: &Path) -> RemoteSu
     let mut summary = RemoteSummary {
         local_remote_tags: BTreeMap::new(),
         network_remotes: Vec::new(),
+        configured_remote_urls: Vec::new(),
         all_local_remotes_queried: true,
         has_any_remote: false,
     };
@@ -198,6 +204,7 @@ async fn collect_local_remote_tags(git: &Git, submodule_path: &Path) -> RemoteSu
             continue;
         };
         summary.has_any_remote = true;
+        summary.configured_remote_urls.push(url.trim().to_owned());
         let Some(remote_dir) = local_remote_path(submodule_path, url) else {
             summary.network_remotes.push(remote_name.to_owned());
             continue;
@@ -251,7 +258,16 @@ async fn query_network_remote_tags(
             .run(
                 "worktree.removal.submodule.ls_remote_tags",
                 submodule_path,
-                &["ls-remote", "--tags", "--", remote],
+                &[
+                    "-c",
+                    "protocol.ext.allow=never",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "ls-remote",
+                    "--tags",
+                    "--",
+                    remote,
+                ],
                 GitOptions {
                     allow_non_zero_exit: true,
                     env: non_interactive_git_env(),
@@ -294,7 +310,29 @@ async fn query_network_remote_tags(
     (tags, all_succeeded)
 }
 
-fn parse_fetch_head_tags(git_dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
+fn normalize_fetch_source(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    trimmed.strip_suffix(".git").unwrap_or(trimmed).to_owned()
+}
+
+fn fetch_source_matches_configured_remote(source: &str, configured_urls: &[String]) -> bool {
+    let normalized_source = normalize_fetch_source(source);
+    if normalized_source.is_empty() || normalized_source == "." {
+        return false;
+    }
+    configured_urls.iter().any(|url| {
+        let normalized_url = normalize_fetch_source(url);
+        normalized_url == normalized_source
+            || normalized_url
+                .strip_prefix("file://")
+                .is_some_and(|stripped| stripped == normalized_source)
+    })
+}
+
+fn parse_fetch_head_tags(
+    git_dir: &Path,
+    configured_remote_urls: &[String],
+) -> BTreeMap<String, BTreeSet<String>> {
     let mut tags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let Ok(Some(text)) =
         read_regular_admin_file(&git_dir.join("FETCH_HEAD"), MAX_ADMIN_CONFIG_BYTES)
@@ -307,8 +345,9 @@ fn parse_fetch_head_tags(git_dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
             continue;
         };
         if let Some(rest) = desc.strip_prefix("tag '")
-            && let Some((name, _)) = rest.split_once("' of ")
+            && let Some((name, source)) = rest.split_once("' of ")
             && !name.is_empty()
+            && fetch_source_matches_configured_remote(source, configured_remote_urls)
         {
             tags.entry(format!("refs/tags/{name}"))
                 .or_default()
@@ -371,7 +410,7 @@ pub(super) async fn check_unpushed_commits_and_tags(
     resolve_nested_tag_commits(git, path, &mut refs).await;
 
     let remote_summary = collect_local_remote_tags(git, path).await;
-    let fetch_head_tags = parse_fetch_head_tags(&git_dir);
+    let fetch_head_tags = parse_fetch_head_tags(&git_dir, &remote_summary.configured_remote_urls);
 
     let has_unproven_tag = refs.iter().any(|rec| {
         rec.refname.starts_with("refs/tags/")
@@ -462,8 +501,13 @@ pub(super) async fn check_unpushed_commits_and_tags(
         }
     }
 
-    if all_remotes_queried && !local_only_tags.is_empty() {
-        return Err(format!("submodule {relative} has unpushed local-only tags"));
+    if !local_only_tags.is_empty() {
+        if all_remotes_queried {
+            return Err(format!("submodule {relative} has unpushed local-only tags"));
+        }
+        return Err(format!(
+            "submodule {relative} tags could not be verified against remotes"
+        ));
     }
 
     Ok(())
@@ -656,6 +700,7 @@ mod tests {
         for remote in [
             r"\\server\share\repo.git",
             "//server/share/repo.git",
+            "file:////server/share/repo.git",
             "file://server/share/repo.git",
             "https://example.com/org/repo.git",
             "git@github.com:org/repo.git",
@@ -665,5 +710,9 @@ mod tests {
                 "must reject remote path {remote}"
             );
         }
+        assert!(!fetch_source_matches_configured_remote(
+            ".",
+            &["https://example.com/org/repo.git".to_owned()]
+        ));
     }
 }

@@ -52,8 +52,18 @@ pub(crate) const AGY_STRIPPED_ENV_VARS: &[&str] = &[
     "ANTIGRAVITY_APP_DATA_DIR",
 ];
 
-pub(crate) const AGY_STRIPPED_ENV_PREFIXES: &[&str] =
-    &["ANTIGRAVITY_", "AGY_LLM_GATEWAY_", "OTEL_"];
+pub(crate) const AGY_STRIPPED_ENV_PREFIXES: &[&str] = &["ANTIGRAVITY_", "AGY_LLM_GATEWAY_"];
+
+fn agy_stripped_env_prefixes() -> Vec<String> {
+    let mut prefixes: Vec<String> = AGY_STRIPPED_ENV_PREFIXES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    if !goat2_engine_api::process::is_telemetry_export_env_enabled() {
+        prefixes.push("OTEL_".to_owned());
+    }
+    prefixes
+}
 
 /// Static capability record for the `agy` CLI BYOS image model.
 pub fn capability(configured: bool) -> MediaModelCapability {
@@ -101,10 +111,7 @@ pub async fn probe(runner: &dyn ByosCliRunner) -> MediaCliAuthState {
             .iter()
             .map(|s| (*s).to_owned())
             .collect(),
-        env_remove_prefixes: AGY_STRIPPED_ENV_PREFIXES
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
+        env_remove_prefixes: agy_stripped_env_prefixes(),
         env_set: BTreeMap::new(),
         timeout: AGY_PROBE_TIMEOUT,
     };
@@ -188,10 +195,7 @@ pub async fn run_image(
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
-            env_remove_prefixes: AGY_STRIPPED_ENV_PREFIXES
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
+            env_remove_prefixes: agy_stripped_env_prefixes(),
             env_set: BTreeMap::new(),
             timeout: AGY_EXEC_TIMEOUT,
         };

@@ -464,10 +464,6 @@ fn windows_short_name(seg: &str) -> Option<(&str, &str)> {
     valid.then_some((stem, ext))
 }
 
-/// Whether an 8.3 alias could stand for a secret directory or file name (NTFS opens `SSH~1` as
-/// `.ssh`). Windows keeps the first six characters left after dropping dots and spaces, so the
-/// alias of `.git-credentials` is `GIT-CR~1` and that of `.env.local` is `ENV~1.LOC`; the `.env`
-/// templates (`.EXA`, `.SAM`, `.TEM`) stay readable and `.env` itself follows [AccessPurpose].
 const DIFF_SECRET_DIRS: &[&str] = &[
     ".ssh",
     ".gnupg",
@@ -482,6 +478,10 @@ const DIFF_SECRET_DIRS: &[&str] = &[
 
 const DIFF_PRIVATE_CLI_DIR_BASES: &[&str] = &[".pi", ".grok", ".hermes", ".devin", ".kimi"];
 
+/// Whether an 8.3 alias could stand for a secret directory or file name (NTFS opens `SSH~1` as
+/// `.ssh`). Windows keeps the first six characters left after dropping dots and spaces, so the
+/// alias of `.git-credentials` is `GIT-CR~1` and that of `.env.local` is `ENV~1.LOC`; the `.env`
+/// templates (`.EXA`, `.SAM`, `.TEM`) stay readable and `.env` itself follows [AccessPurpose].
 fn short_name_could_be_secret_in(dirs: &[&str], stem: &str, ext: &str, block_env: bool) -> bool {
     let abbreviates = |long: &str| {
         long.chars()

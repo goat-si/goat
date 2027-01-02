@@ -210,47 +210,107 @@ fn resolve_git_pointer(base: &Path, raw: &str) -> io::Result<PathBuf> {
     })
 }
 
-/// Extract the `gitdir:` target line preserving any trailing spaces (Git trims leading ASCII
-/// spaces/tabs after `gitdir:` and strips only trailing `\r`/`\n`).
+/// Extract the `gitdir:` target matching Git's `read_gitfile_gently`: starts with `gitdir:`,
+/// strips leading ASCII spaces/tabs after the prefix, strips trailing CR/LF, preserves trailing
+/// spaces, and rejects embedded newlines.
 fn parse_gitdir_line(contents: &str) -> Option<&str> {
-    let first = contents.lines().next()?;
-    let rest = first.strip_prefix("gitdir:")?;
-    let trimmed = rest
-        .trim_start_matches([' ', '\t'])
-        .trim_end_matches(['\r', '\n']);
-    (!trimmed.is_empty()).then_some(trimmed)
+    let stripped = contents.trim_end_matches(['\r', '\n']);
+    if stripped.contains(['\n', '\r', '\0']) {
+        return None;
+    }
+    let rest = stripped.strip_prefix("gitdir:")?;
+    let path = rest.trim_start_matches([' ', '\t']);
+    (!path.is_empty()).then_some(path)
 }
 
-/// Verify Git admin files inside `git_dir` and return whether `git_dir` looks like a real Git
-/// repository directory (`HEAD` present alongside `objects` or `commondir`).
-fn verify_admin_dir_files(git_dir: &Path, follow_commondir: bool) -> io::Result<bool> {
-    trace_unix_symlinks_reject_proc_devfd(git_dir)?;
-    let has_head =
-        open_regular_admin_file(&git_dir.join("HEAD"), MAX_ADMIN_POINTER_BYTES)?.is_some();
-    let commondir_text =
-        read_regular_admin_file(&git_dir.join("commondir"), MAX_ADMIN_POINTER_BYTES)?;
-    let _ = open_regular_admin_file(&git_dir.join("config"), MAX_ADMIN_CONFIG_BYTES)?;
-    let _ = open_regular_admin_file(&git_dir.join("config.worktree"), MAX_ADMIN_CONFIG_BYTES)?;
-    let _ = open_regular_admin_file(
-        &git_dir.join("info").join("exclude"),
-        MAX_ADMIN_CONFIG_BYTES,
-    )?;
+/// Matches Git's `validate_headref`: a symbolic ref (`ref: ...`) or a 40/64-char hex object ID.
+fn is_valid_git_head_contents(contents: &str) -> bool {
+    let Some(first_line) = contents.lines().next() else {
+        return false;
+    };
+    let line = first_line.trim_end_matches('\r');
+    if let Some(rest) = line.strip_prefix("ref:") {
+        let target = rest.trim_start_matches([' ', '\t']);
+        return !target.is_empty() && !target.contains('\0');
+    }
+    let trimmed = line.trim();
+    matches!(trimmed.len(), 40 | 64) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
 
-    let has_commondir = commondir_text
-        .as_deref()
-        .and_then(|raw| raw.lines().next())
-        .is_some_and(|line| !line.trim_end_matches(['\r', '\n']).is_empty());
-    if follow_commondir
-        && let Some(raw_common) = commondir_text
+/// Read `HEAD` safely for repository detection. Returns `Ok(None)` when absent or when `HEAD` is
+/// an ordinary directory (e.g. a project folder named `HEAD/` or `head/` on case-insensitive
+/// filesystems), while still refusing FIFOs, sockets, devices, oversized files, and forbidden
+/// `/proc` or `/dev/fd` symlinks.
+fn read_head_for_repo_probe(head_path: &Path) -> io::Result<Option<String>> {
+    trace_unix_symlinks_reject_proc_devfd(head_path)?;
+    let Ok(sym_meta) = std::fs::symlink_metadata(head_path) else {
+        return Ok(None);
+    };
+    if sym_meta.file_type().is_dir()
+        || (sym_meta.file_type().is_symlink()
+            && std::fs::metadata(head_path).is_ok_and(|m| m.is_dir()))
+    {
+        return Ok(None);
+    }
+    read_regular_admin_file(head_path, MAX_ADMIN_POINTER_BYTES)
+}
+
+/// Verify Git admin files inside `git_dir` and return whether `git_dir` qualifies as a valid Git
+/// repository directory (valid `HEAD`, plus `objects` and `refs`/`reftable` resolved through
+/// `commondir`).
+///
+/// When `is_bare_candidate` is `true`, `config`, `config.worktree`, and `info/exclude` are only
+/// inspected after `git_dir` qualifies as a valid bare Git repository (so an ordinary working
+/// tree containing files/folders named `HEAD` or `config/` is never refused).
+fn verify_admin_dir_files(
+    git_dir: &Path,
+    follow_commondir: bool,
+    is_bare_candidate: bool,
+) -> io::Result<bool> {
+    trace_unix_symlinks_reject_proc_devfd(git_dir)?;
+    let head_text = read_head_for_repo_probe(&git_dir.join("HEAD"))?;
+    let valid_head = head_text.as_deref().is_some_and(is_valid_git_head_contents);
+
+    let commondir_path = git_dir.join("commondir");
+    let commondir_text =
+        if std::fs::symlink_metadata(&commondir_path).is_ok_and(|m| !m.file_type().is_dir()) {
+            read_regular_admin_file(&commondir_path, MAX_ADMIN_POINTER_BYTES)?
+        } else {
+            None
+        };
+
+    let common_dir = if let Some(raw_common) = commondir_text.as_deref()
         && let Some(first_line) = raw_common.lines().next()
         && !first_line.trim_end_matches(['\r', '\n']).is_empty()
     {
-        let common_dir = resolve_git_pointer(git_dir, first_line)?;
-        let _ = verify_admin_dir_files(&common_dir, false)?;
+        let resolved = resolve_git_pointer(git_dir, first_line)?;
+        trace_unix_symlinks_reject_proc_devfd(&resolved)?;
+        Some(resolved)
+    } else {
+        None
+    };
+
+    let obj_base = common_dir.as_deref().unwrap_or(git_dir);
+    let has_objects = git_dir.join("objects").is_dir() || obj_base.join("objects").is_dir();
+    let has_refs = git_dir.join("refs").is_dir()
+        || obj_base.join("refs").is_dir()
+        || git_dir.join("reftable").is_dir()
+        || obj_base.join("reftable").is_dir();
+    let is_valid_repo = valid_head && has_objects && has_refs;
+
+    if !is_bare_candidate || is_valid_repo {
+        let _ = open_regular_admin_file(&git_dir.join("config"), MAX_ADMIN_CONFIG_BYTES)?;
+        let _ = open_regular_admin_file(&git_dir.join("config.worktree"), MAX_ADMIN_CONFIG_BYTES)?;
+        let _ = open_regular_admin_file(
+            &git_dir.join("info").join("exclude"),
+            MAX_ADMIN_CONFIG_BYTES,
+        )?;
+        if follow_commondir && let Some(common) = common_dir.as_deref() {
+            let _ = verify_admin_dir_files(common, false, false)?;
+        }
     }
 
-    let has_objects = git_dir.join("objects").is_dir();
-    Ok(has_head && (has_objects || has_commondir))
+    Ok(is_valid_repo)
 }
 
 /// Verify Git admin files reachable from `cwd` (or `matched_bare_dir`, when `cwd` itself is the
@@ -259,7 +319,7 @@ pub fn verify_git_admin_files(cwd: &Path, matched_bare_dir: Option<&Path>) -> io
     if let Some(bare) = matched_bare_dir
         && bare.exists()
     {
-        let _ = verify_admin_dir_files(bare, true)?;
+        let _ = verify_admin_dir_files(bare, true, false)?;
         return Ok(());
     }
     if !cwd.exists() {
@@ -269,35 +329,29 @@ pub fn verify_git_admin_files(cwd: &Path, matched_bare_dir: Option<&Path>) -> io
     let search_start = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
 
     for ancestor in search_start.ancestors() {
-        // Check a bare repository (or planted FIFO `HEAD`) directly in `ancestor`.
-        if std::fs::symlink_metadata(ancestor.join("HEAD")).is_ok() {
-            let is_bare_repo = verify_admin_dir_files(ancestor, true)?;
-            if is_bare_repo {
-                return Ok(());
-            }
-        }
+        // Match Git's discovery order: check `.git` first, then fall back to bare-repo probing.
         let dot_git = ancestor.join(".git");
-        if std::fs::symlink_metadata(&dot_git).is_err() {
-            continue;
-        }
-        trace_unix_symlinks_reject_proc_devfd(&dot_git)?;
-        if std::fs::metadata(&dot_git).is_ok_and(|meta| meta.is_dir()) {
-            let is_valid_repo = verify_admin_dir_files(&dot_git, true)?;
-            if is_valid_repo {
-                return Ok(());
+        if std::fs::symlink_metadata(&dot_git).is_ok() {
+            trace_unix_symlinks_reject_proc_devfd(&dot_git)?;
+            if std::fs::metadata(&dot_git).is_ok_and(|meta| meta.is_dir()) {
+                if verify_admin_dir_files(&dot_git, true, false)? {
+                    return Ok(());
+                }
+            } else if let Some(contents) =
+                read_regular_admin_file(&dot_git, MAX_ADMIN_POINTER_BYTES)?
+                && let Some(raw_gitdir) = parse_gitdir_line(&contents)
+            {
+                let git_dir = resolve_git_pointer(ancestor, raw_gitdir)?;
+                if verify_admin_dir_files(&git_dir, true, false)? {
+                    return Ok(());
+                }
             }
-            // Empty or decoy `.git/` directory: Git keeps searching parent directories.
-            continue;
         }
-        let Some(contents) = read_regular_admin_file(&dot_git, MAX_ADMIN_POINTER_BYTES)? else {
-            continue;
-        };
-        if let Some(raw_gitdir) = parse_gitdir_line(&contents) {
-            let git_dir = resolve_git_pointer(ancestor, raw_gitdir)?;
-            let is_valid_repo = verify_admin_dir_files(&git_dir, true)?;
-            if is_valid_repo {
-                return Ok(());
-            }
+
+        if std::fs::symlink_metadata(ancestor.join("HEAD")).is_ok()
+            && verify_admin_dir_files(ancestor, true, true)?
+        {
+            return Ok(());
         }
     }
     Ok(())
@@ -315,6 +369,12 @@ mod tests {
         assert_eq!(rc, 0, "mkfifo failed: {}", io::Error::last_os_error());
     }
 
+    fn init_minimal_git_dir(git_dir: &Path) {
+        std::fs::create_dir_all(git_dir.join("objects")).unwrap();
+        std::fs::create_dir_all(git_dir.join("refs")).unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
     #[test]
     fn rejects_fifos_in_git_admin_files_without_blocking() {
         // FIFO as `.git`
@@ -329,13 +389,15 @@ mod tests {
         let err = verify_git_admin_files(bare.path(), None).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
 
-        // Empty decoy `.git/` in a subfolder does not hide a FIFO in the parent's `.git/`
+        // Empty decoy `.git/` or garbage `HEAD` + `objects/` in a subfolder does not hide a FIFO
+        // in the parent's `.git/`
         let nested = tempfile::tempdir().unwrap();
         let parent_git = nested.path().join(".git");
-        std::fs::create_dir_all(&parent_git).unwrap();
+        init_minimal_git_dir(&parent_git);
         mkfifo(&parent_git.join("config"));
         let sub = nested.path().join("sub");
-        std::fs::create_dir_all(sub.join(".git")).unwrap();
+        std::fs::create_dir_all(sub.join(".git/objects")).unwrap();
+        std::fs::write(sub.join(".git/HEAD"), "not-a-valid-head\n").unwrap();
         let err = verify_git_admin_files(&sub, None).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
 
@@ -344,6 +406,15 @@ mod tests {
         let link_sub = link_root.path().join("link-to-sub");
         symlink(&sub, &link_sub).unwrap();
         let err = verify_git_admin_files(&link_sub, None).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+
+        // Decoy `HEAD` + `objects/` in repo root does not hide a FIFO in `.git/config`
+        let decoy_root = tempfile::tempdir().unwrap();
+        init_minimal_git_dir(&decoy_root.path().join(".git"));
+        mkfifo(&decoy_root.path().join(".git/config"));
+        std::fs::create_dir_all(decoy_root.path().join("objects")).unwrap();
+        std::fs::write(decoy_root.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let err = verify_git_admin_files(decoy_root.path(), None).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
 
         // FIFO in each admin file inside `.git/`
@@ -362,6 +433,30 @@ mod tests {
             let err = verify_git_admin_files(repo.path(), None).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidData, "missed FIFO at {rel}");
         }
+    }
+
+    #[test]
+    fn allows_ordinary_repos_with_head_dir_or_head_file_and_config_dir() {
+        // Normal repo containing a `HEAD/` directory at its root
+        let repo_head_dir = tempfile::tempdir().unwrap();
+        init_minimal_git_dir(&repo_head_dir.path().join(".git"));
+        std::fs::create_dir_all(repo_head_dir.path().join("HEAD")).unwrap();
+        verify_git_admin_files(repo_head_dir.path(), None)
+            .expect("normal repo with HEAD/ directory must be allowed");
+
+        // Normal repo containing a regular `HEAD` file and a `config/` directory at its root
+        let repo_head_and_config_dir = tempfile::tempdir().unwrap();
+        init_minimal_git_dir(&repo_head_and_config_dir.path().join(".git"));
+        std::fs::write(repo_head_and_config_dir.path().join("HEAD"), "notes\n").unwrap();
+        std::fs::create_dir_all(repo_head_and_config_dir.path().join("config")).unwrap();
+        verify_git_admin_files(repo_head_and_config_dir.path(), None)
+            .expect("normal repo with HEAD file and config/ directory must be allowed");
+
+        // Non-repo folder with a `HEAD/` directory is also allowed
+        let plain_head_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(plain_head_dir.path().join("HEAD")).unwrap();
+        verify_git_admin_files(plain_head_dir.path(), None)
+            .expect("non-repo directory with HEAD/ folder must be allowed");
     }
 
     #[test]
