@@ -22,7 +22,7 @@ import {
   webContents,
 } from "electron";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
-import { createBrowserSessionsBridge } from "./preview/StateHandoff.ts";
+import { createBrowserSessionsBridge } from "./preview/StateHandoffCdp.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { guardBackgroundPointer, isBackgroundWindow } from "./preview/backgroundPointerGuard.ts";

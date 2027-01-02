@@ -42,6 +42,7 @@ export interface BrowserStateImportReceipt {
   readonly appliedCookies: number;
   readonly deletedCookies: number;
   readonly appliedStorage: number;
+  readonly navigatedUrl?: string | undefined;
 }
 
 export type BrowserStateErrorCode =
@@ -59,6 +60,7 @@ export class BrowserStateConsentError extends Error {
 }
 
 export interface BrowserSessionStorageAdapter {
+  readonly verifyCurrentOrigin?: (origin: string) => Promise<boolean>;
   readonly readOriginStorage?: (origin: string) => Promise<BrowserOriginStorageRecord | null>;
   readonly applyOriginStorage?: (record: BrowserOriginStorageRecord) => Promise<number>;
 }
@@ -265,6 +267,7 @@ export const importBrowserSessionState = async (
   nowMs: number,
   payload: BrowserStatePayload,
   storageAdapter?: BrowserSessionStorageAdapter,
+  beforeStorageNavigate?: () => Promise<string | undefined>,
 ): Promise<BrowserStateImportReceipt> => {
   const sortedOrigins = validateBrowserStateConsent(consent, nowMs);
   const allowedSet = new Set(sortedOrigins);
@@ -274,6 +277,9 @@ export const importBrowserSessionState = async (
         throw new BrowserStateConsentError("state_handoff_consent_required", "Cookie domain is outside the consented origins.");
       }
     }
+    if (payload.cookies.length > 0 && typeof session.cookies?.set !== "function") {
+      throw new BrowserStateConsentError("unavailable", "Browser session does not support writing cookies.");
+    }
   }
   if (consent.includeStorage) {
     for (const record of payload.storage) {
@@ -281,14 +287,43 @@ export const importBrowserSessionState = async (
       if (norm === null || !allowedSet.has(norm)) {
         throw new BrowserStateConsentError("state_handoff_consent_required", "Storage origin is outside the consented origins.");
       }
+      if (!beforeStorageNavigate && storageAdapter?.verifyCurrentOrigin) {
+        const matched = await storageAdapter.verifyCurrentOrigin(norm);
+        if (!matched) {
+          throw new BrowserStateConsentError("unavailable", "Tab origin does not match storage origin; pass navigateUrl.");
+        }
+      }
     }
     if (payload.storage.length > 0 && typeof storageAdapter?.applyOriginStorage !== "function") {
       throw new BrowserStateConsentError("unavailable", "Browser storage writer is unavailable for this session.");
     }
   }
-  const cookieCounts = await applySessionCookies(session, consent, nowMs, sortedOrigins, payload.cookies);
-  const appliedStorage = await applySessionStorage(consent, allowedSet, payload.storage, storageAdapter);
-  return { ok: true, appliedCookies: cookieCounts.applied, deletedCookies: cookieCounts.deleted, appliedStorage };
+  let mutated = false;
+  try {
+    const cookieCounts = await applySessionCookies(session, consent, nowMs, sortedOrigins, payload.cookies, () => {
+      mutated = true;
+    });
+    let navigatedUrl: string | undefined;
+    if (beforeStorageNavigate) {
+      mutated = true;
+      navigatedUrl = await beforeStorageNavigate();
+    }
+    const appliedStorage = await applySessionStorage(consent, allowedSet, payload.storage, storageAdapter, () => {
+      mutated = true;
+    });
+    return {
+      ok: true,
+      appliedCookies: cookieCounts.applied,
+      deletedCookies: cookieCounts.deleted,
+      appliedStorage,
+      ...(navigatedUrl !== undefined ? { navigatedUrl } : {}),
+    };
+  } catch (err) {
+    if (mutated && err instanceof BrowserStateConsentError) {
+      throw new Error(`Browser state import failed after mutation started: ${err.message}`);
+    }
+    throw err;
+  }
 };
 
 const applySessionCookies = async (
@@ -297,6 +332,7 @@ const applySessionCookies = async (
   nowMs: number,
   sortedOrigins: ReadonlyArray<string>,
   cookies: ReadonlyArray<BrowserStateCookieRecord>,
+  onMutate: () => void,
 ): Promise<{ readonly applied: number; readonly deleted: number }> => {
   if (!consent.includeCookies || cookies.length === 0) return { applied: 0, deleted: 0 };
   if (typeof session.cookies?.set !== "function") {
@@ -315,11 +351,13 @@ const applySessionCookies = async (
       if (typeof session.cookies.remove !== "function") {
         throw new BrowserStateConsentError("unavailable", "Browser session does not support removing cookies.");
       }
+      onMutate();
       await session.cookies.remove(url, cookie.name);
       deleted += 1;
       continue;
     }
     const sameSite = mapSameSiteToElectron(cookie.sameSite);
+    onMutate();
     await session.cookies.set({
       url,
       name: cookie.name,
@@ -341,7 +379,8 @@ const applySessionStorage = async (
   consent: BrowserStateConsentScope,
   allowedSet: ReadonlySet<string>,
   storage: ReadonlyArray<BrowserOriginStorageRecord>,
-  storageAdapter?: BrowserSessionStorageAdapter,
+  storageAdapter: BrowserSessionStorageAdapter | undefined,
+  onMutate: () => void,
 ): Promise<number> => {
   if (!consent.includeStorage || storage.length === 0 || !storageAdapter?.applyOriginStorage) return 0;
   let appliedStorage = 0;
@@ -350,84 +389,19 @@ const applySessionStorage = async (
     if (norm === null || !allowedSet.has(norm)) {
       throw new BrowserStateConsentError("state_handoff_consent_required", "Storage origin is outside the consented origins.");
     }
+    onMutate();
     const count = await storageAdapter.applyOriginStorage({
       origin: norm,
       localStorage: record.localStorage,
       sessionStorage: record.sessionStorage,
     });
     if (!Number.isSafeInteger(count) || count < 0) {
-      throw new BrowserStateConsentError("unavailable", "Applying origin storage failed.");
+      throw new Error("Applying origin storage failed.");
     }
     appliedStorage += count;
   }
   return appliedStorage;
 };
-
-const ISOLATED_WORLD_NAME = "__goat_state_handoff__";
-
-interface CdpFrameTreeReply {
-  readonly frameTree?: {
-    readonly frame?: { readonly id?: string; readonly securityOrigin?: string; readonly url?: string };
-  };
-}
-
-const verifyMainFrameOrigin = async (cdpDebugger: TabCdpStorageDebugger, expectedOrigin: string): Promise<string | null> => {
-  const tree = (await cdpDebugger.sendCommand("Page.getFrameTree")) as CdpFrameTreeReply | undefined;
-  const frame = tree?.frameTree?.frame;
-  const frameId = frame?.id;
-  if (typeof frameId !== "string" || frameId.length === 0) return null;
-  const rawOrigin =
-    typeof frame?.securityOrigin === "string" && frame.securityOrigin.length > 0
-      ? frame.securityOrigin
-      : typeof frame?.url === "string"
-        ? frame.url
-        : "";
-  if (rawOrigin === "null" || normalizeBrowserStateOrigin(rawOrigin) !== expectedOrigin) return null;
-  return frameId;
-};
-
-const createVerifiedIsolatedContext = async (cdpDebugger: TabCdpStorageDebugger, expectedOrigin: string): Promise<number | null> => {
-  const frameId = await verifyMainFrameOrigin(cdpDebugger, expectedOrigin);
-  if (frameId === null) return null;
-  const world = (await cdpDebugger.sendCommand("Page.createIsolatedWorld", {
-    frameId,
-    worldName: ISOLATED_WORLD_NAME,
-    grantUniveralAccess: false,
-  })) as { readonly executionContextId?: number } | undefined;
-  const contextId = world?.executionContextId;
-  return typeof contextId === "number" && Number.isSafeInteger(contextId) ? contextId : null;
-};
-
-/** Creates a CDP isolated-world storage adapter bound to a live tab debugger session. */
-export const createTabCdpStorageAdapter = (cdpDebugger: TabCdpStorageDebugger): BrowserSessionStorageAdapter => ({
-  readOriginStorage: async (expectedOrigin) => {
-    const contextId = await createVerifiedIsolatedContext(cdpDebugger, expectedOrigin);
-    if (contextId === null) return null;
-    const evalRes = (await cdpDebugger.sendCommand("Runtime.evaluate", {
-      contextId,
-      expression: `((expectedOrigin)=>{try{if(typeof location==="undefined"||location.origin==="null"||location.origin!==expectedOrigin)return null;const r=(s)=>{const o=[];if(!s)return o;for(let i=0;i<s.length;i+=1){const k=s.key(i);if(k!==null)o.push([String(k),String(s.getItem(k)||"")]);}return o;};return{origin:location.origin,localStorage:r(window.localStorage),sessionStorage:r(window.sessionStorage)};}catch(_){return null;}})(${JSON.stringify(expectedOrigin)})`,
-      returnByValue: true,
-      silent: true,
-      userGesture: false,
-      awaitPromise: false,
-    })) as { readonly result?: { readonly value?: unknown } };
-    return (evalRes?.result?.value as BrowserOriginStorageRecord | null | undefined) ?? null;
-  },
-  applyOriginStorage: async (record) => {
-    const contextId = await createVerifiedIsolatedContext(cdpDebugger, record.origin);
-    if (contextId === null) return -1;
-    if ((await verifyMainFrameOrigin(cdpDebugger, record.origin)) === null) return -1;
-    const evalRes = (await cdpDebugger.sendCommand("Runtime.evaluate", {
-      contextId,
-      expression: `((expectedOrigin,localEntries,sessionEntries)=>{try{if(typeof location==="undefined"||location.origin==="null"||location.origin!==expectedOrigin)return -1;let c=0;if(Array.isArray(localEntries)&&window.localStorage){for(const [k,v] of localEntries){window.localStorage.setItem(String(k),String(v));c+=1;}}if(Array.isArray(sessionEntries)&&window.sessionStorage){for(const [k,v] of sessionEntries){window.sessionStorage.setItem(String(k),String(v));c+=1;}}return c;}catch(_){return -1;}})(${JSON.stringify(record.origin)},${JSON.stringify(record.localStorage)},${JSON.stringify(record.sessionStorage)})`,
-      returnByValue: true,
-      silent: true,
-      userGesture: false,
-      awaitPromise: false,
-    })) as { readonly result?: { readonly value?: unknown } };
-    return typeof evalRes?.result?.value === "number" ? evalRes.result.value : -1;
-  },
-});
 
 export const createSessionStateMethods = <TSession extends BrowserSessionLike>(
   sessions: ReadonlyMap<string, { readonly session: TSession }>,
@@ -451,55 +425,12 @@ export const createSessionStateMethods = <TSession extends BrowserSessionLike>(
       consent: BrowserStateConsentScope,
       payload: BrowserStatePayload,
       storageAdapter?: BrowserSessionStorageAdapter,
+      beforeStorageNavigate?: () => Promise<string | undefined>,
     ): Promise<BrowserStateImportReceipt> => {
       if (!isPartition(partition)) throw new Error(`Invalid browser session partition: ${partition}`);
       const entry = sessions.get(partition);
       if (!entry) throw new Error(`Unknown browser session partition: ${partition}`);
-      return importBrowserSessionState(entry.session, consent, clock(), payload, storageAdapter);
+      return importBrowserSessionState(entry.session, consent, clock(), payload, storageAdapter, beforeStorageNavigate);
     },
   };
 };
-
-export const createPreviewTabStateHandoff = (
-  getSessions: () => BrowserSessionsStateBridge | undefined,
-  sessionFor: (tabId: string) => Promise<{ readonly wc: { readonly session: unknown }; readonly session: { readonly debugger: TabCdpStorageDebugger } } | string | null>,
-) => ({
-  exportTabState: async (tabId: string, consent: BrowserStateConsentScope): Promise<BrowserStatePayload> => {
-    const browserSessions = getSessions();
-    if (!browserSessions) throw new Error("Browser session state handoff is not wired.");
-    const found = await sessionFor(tabId);
-    if (found === null || typeof found === "string") throw new Error("Tab debugger session unavailable.");
-    const partition = browserSessions.partitionOfSession(found.wc.session);
-    if (!partition) throw new Error("Tab belongs to an unregistered browser session partition.");
-    return browserSessions.exportState(partition, consent, createTabCdpStorageAdapter(found.session.debugger));
-  },
-  importTabState: async (
-    tabId: string,
-    consent: BrowserStateConsentScope,
-    payload: BrowserStatePayload,
-  ): Promise<BrowserStateImportReceipt> => {
-    const browserSessions = getSessions();
-    if (!browserSessions) throw new Error("Browser session state handoff is not wired.");
-    const found = await sessionFor(tabId);
-    if (found === null || typeof found === "string") throw new Error("Tab debugger session unavailable.");
-    const partition = browserSessions.partitionOfSession(found.wc.session);
-    if (!partition) throw new Error("Tab belongs to an unregistered browser session partition.");
-    return browserSessions.importState(partition, consent, payload, createTabCdpStorageAdapter(found.session.debugger));
-  },
-});
-
-export const createBrowserSessionsBridge = (
-  getBrowserSessions: () => BrowserSessionsStateBridge | undefined,
-): BrowserSessionsStateBridge => ({
-  partitionOfSession: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
-  exportState: (partition, consent, adapter) => {
-    const sessions = getBrowserSessions();
-    if (!sessions) throw new Error("Browser sessions are not initialized.");
-    return sessions.exportState(partition, consent, adapter);
-  },
-  importState: (partition, consent, payload, adapter) => {
-    const sessions = getBrowserSessions();
-    if (!sessions) throw new Error("Browser sessions are not initialized.");
-    return sessions.importState(partition, consent, payload, adapter);
-  },
-});

@@ -64,6 +64,7 @@ export interface LeapfrogContext extends Omit<InspectContext, "live" | "requestE
   readonly agentTabs: ReadonlyMap<string, LeapfrogTabRecord>;
   readonly routes: AgentRouteKeeper;
   readonly now: () => number;
+  readonly navigateGuard?: import("./AutomationStateHandoff.ts").LeapfrogNavigateGuard;
 }
 
 export const rendererProfileId = (profile: AgentTabProfile): string => (profile.incognito === true ? "incognito" : profile.profileId ?? "");

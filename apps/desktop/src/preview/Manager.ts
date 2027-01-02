@@ -50,7 +50,7 @@ import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
 import { createScreencast, IDLE_POSTER_DEADLINE_MS } from "./Screencast.ts";
 import { createLiveFrameCapture } from "./LiveFrameCapture.ts";
-import { createPreviewTabStateHandoff, type BrowserSessionsStateBridge } from "./StateHandoff.ts";
+import { createPreviewTabStateHandoff, type BrowserSessionsStateBridge } from "./StateHandoffCdp.ts";
 import { createTabLife, createTabStore, type OpenLinkListener, type StateListener } from "./TabLife.ts";
 import type { BackgroundThrottlingController } from "../window/backgroundThrottling.ts";
 

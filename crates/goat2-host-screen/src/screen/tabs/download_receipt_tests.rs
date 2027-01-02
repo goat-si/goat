@@ -1,4 +1,4 @@
-use super::*;
+use super::super::*;
 
 #[tokio::test]
 async fn tab_wait_for_download_verifies_safe_receipt_and_blocks_executables_and_oversized() {

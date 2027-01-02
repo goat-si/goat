@@ -137,17 +137,8 @@ export interface BrowserSessionManager<TSession extends BrowserSessionLike = Bro
   readonly clearCookies: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly setCookies: (partition: string, cookies: ReadonlyArray<GuestCookieDetailInput>) => Promise<void>;
   readonly flushCookies: (partition: string) => Promise<void>;
-  readonly exportState: (
-    partition: string,
-    consent: BrowserStateConsentScope,
-    storageAdapter?: BrowserSessionStorageAdapter,
-  ) => Promise<BrowserStatePayload>;
-  readonly importState: (
-    partition: string,
-    consent: BrowserStateConsentScope,
-    payload: BrowserStatePayload,
-    storageAdapter?: BrowserSessionStorageAdapter,
-  ) => Promise<BrowserStateImportReceipt>;
+  readonly exportState: (partition: string, consent: BrowserStateConsentScope, storageAdapter?: BrowserSessionStorageAdapter) => Promise<BrowserStatePayload>;
+  readonly importState: (partition: string, consent: BrowserStateConsentScope, payload: BrowserStatePayload, storageAdapter?: BrowserSessionStorageAdapter, beforeStorageNavigate?: () => Promise<string | undefined>) => Promise<BrowserStateImportReceipt>;
   readonly cookiesCleared: (session: TSession) => Promise<void>;
   readonly clearCache: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly listCertificateApprovals: () => Promise<ReadonlyArray<TrustedCertificateRecord>>;

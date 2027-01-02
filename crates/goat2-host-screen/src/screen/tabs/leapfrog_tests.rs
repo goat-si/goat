@@ -876,3 +876,6 @@ async fn b7_observe_forwards_recent_alerts_from_backend() {
         json!(["Saved successfully", "Token [REDACTED]"])
     );
 }
+
+#[path = "download_receipt_tests.rs"]
+mod download_receipt;

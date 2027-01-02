@@ -60,12 +60,12 @@ mod shot_map;
 mod site_note_call;
 mod types;
 use self::args::*;
-use self::download_receipt::{finalize_wait_for_download_reply, wait_for_download_request};
 pub(in crate::screen) use self::binding::named_tab;
 #[cfg(test)]
 pub(super) use self::binding::seed_tab_for_child_test;
 use self::binding::*;
 use self::cursor::*;
+use self::download_receipt::{finalize_wait_for_download_reply, wait_for_download_request};
 use self::images::*;
 pub(in crate::screen) use self::inspect_args::reset_cell_emulation;
 use self::inspect_args::*;

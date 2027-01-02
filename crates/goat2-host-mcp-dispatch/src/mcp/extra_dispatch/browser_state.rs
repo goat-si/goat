@@ -146,15 +146,20 @@ async fn resolve_consent_id(
                 (false, false) => "none",
             };
             let origin_list = canonical.join(", ");
+            let nav_trimmed = navigate_url.map(str::trim).filter(|s| !s.is_empty());
+            let nav_scope = nav_trimmed.map(|u| format!(":nav:{u}")).unwrap_or_default();
+            let nav_detail = nav_trimmed
+                .map(|u| format!("\nNavigate after import: {u}"))
+                .unwrap_or_default();
             let policy = ExtraWritePolicy {
                 scope: format!(
-                    "browser.state_handoff:{direction}:{tab_id}:{scope_kinds}:{}",
+                    "browser.state_handoff:{direction}:{tab_id}:{scope_kinds}:{}{nav_scope}",
                     canonical.join(",")
                 ),
                 allow_session: false,
                 summary: format!("Allow browser state {direction} for {origin_list}?"),
                 detail: format!(
-                    "Direction: {direction}\nTarget: {target_desc}\nNormalized origins: {origin_list}\nScope: {scope_kinds}\n\nState stays AEAD-sealed in memory and raw cookies or storage tokens are never exposed to the model."
+                    "Direction: {direction}\nTarget: {target_desc}\nNormalized origins: {origin_list}\nScope: {scope_kinds}{nav_detail}\n\nState stays AEAD-sealed in memory and raw cookies or storage tokens are never exposed to the model."
                 ),
                 handoff_title: format!(
                     "Browser state {direction} for {origin_list} on {target_desc} awaits approval on the needs-you card; call again with the same arguments once approved."

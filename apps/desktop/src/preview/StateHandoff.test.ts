@@ -13,9 +13,10 @@ import { isBlockedAutoSaveExecutable } from "./Downloads.ts";
 import { matchesDownloadFilename, verifyAndHashDownloadFile } from "./DownloadVerify.ts";
 import {
   BrowserStateConsentError,
-  createTabCdpStorageAdapter,
+  importBrowserSessionState,
   normalizeBrowserStateOrigin,
 } from "./StateHandoff.ts";
+import { createTabCdpStorageAdapter } from "./StateHandoffCdp.ts";
 
 interface StoredCookie {
   name: string;
@@ -314,5 +315,70 @@ test("createTabCdpStorageAdapter executes only in a CDP-verified isolated world 
   assert.deepEqual(
     verifiedCalls.map((c) => c.method),
     ["Page.getFrameTree", "Page.createIsolatedWorld", "Page.getFrameTree", "Runtime.evaluate"],
+  );
+});
+
+test("importBrowserSessionState orders cookies -> navigate -> storage, returns navigatedUrl, and reports post-mutation failure as non-consent Error", async () => {
+  const session = makeFakeSession();
+  const order: string[] = [];
+  let currentOrigin = "about:blank";
+  const storageAdapter = {
+    verifyCurrentOrigin: async (expected: string) => currentOrigin === expected,
+    applyOriginStorage: async (record: { readonly origin: string; readonly localStorage: ReadonlyArray<readonly [string, string]> }) => {
+      order.push(`storage:${currentOrigin}`);
+      if (currentOrigin !== record.origin) return -1;
+      return record.localStorage.length;
+    },
+  };
+  const consent = {
+    consentId: "cons-nav-1",
+    allowedOrigins: ["https://app.example.test"],
+    includeCookies: true,
+    includeStorage: true,
+    expiresAtMs: 200_000,
+  };
+  const payload = {
+    cookies: [{ name: "sid", value: "S1", domain: "app.example.test", path: "/", secure: true, httpOnly: true }],
+    storage: [{ origin: "https://app.example.test", localStorage: [["k", "v"]] as const, sessionStorage: [] as const }],
+  };
+  const origSet = session.cookies?.set;
+  assert.ok(session.cookies && origSet);
+  session.cookies.set = async (details) => {
+    order.push(`cookie:${details.name}`);
+    await origSet(details);
+  };
+
+  // 1. Without navigateUrl while on about:blank, fails closed BEFORE writing any cookies.
+  await assert.rejects(
+    () => importBrowserSessionState(session, consent, 100_000, payload, storageAdapter),
+    (err: unknown) => err instanceof BrowserStateConsentError,
+  );
+  assert.equal(session.cookiesStore.length, 0, "pre-mutation origin check must prevent cookie writes");
+
+  // 2. With beforeStorageNavigate, writes cookies -> navigates -> writes storage and returns navigatedUrl.
+  const receipt = await importBrowserSessionState(session, consent, 100_000, payload, storageAdapter, async () => {
+    order.push("navigate");
+    currentOrigin = "https://app.example.test";
+    return "https://app.example.test/home";
+  });
+  assert.deepEqual(order, ["cookie:sid", "navigate", "storage:https://app.example.test"]);
+  assert.deepEqual(receipt, {
+    ok: true,
+    appliedCookies: 1,
+    deletedCookies: 0,
+    appliedStorage: 1,
+    navigatedUrl: "https://app.example.test/home",
+  });
+
+  // 3. If storage fails AFTER cookies were written, throws a plain Error (not BrowserStateConsentError)
+  //    so AutomationPort reports unknown outcome rather than nothingSent: true.
+  currentOrigin = "about:blank";
+  await assert.rejects(
+    () =>
+      importBrowserSessionState(session, consent, 100_000, payload, storageAdapter, async () => {
+        currentOrigin = "https://other.example.test";
+        return "https://app.example.test/home";
+      }),
+    (err: unknown) => err instanceof Error && !(err instanceof BrowserStateConsentError),
   );
 });

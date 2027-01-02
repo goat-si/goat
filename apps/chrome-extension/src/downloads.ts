@@ -202,9 +202,9 @@ interface ActiveGuardWindow {
 
 interface TrackedDownload {
   readonly tabId: number;
-  readonly filename: string;
-  readonly mime: string | undefined;
-  readonly totalBytes: number | undefined;
+  filename: string;
+  mime: string | undefined;
+  totalBytes: number | undefined;
 }
 
 export class DownloadGuardManager {

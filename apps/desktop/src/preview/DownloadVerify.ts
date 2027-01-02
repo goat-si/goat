@@ -45,7 +45,9 @@ export const verifyAndHashDownloadFile = async (
 ): Promise<DownloadFileVerification> => {
   if (filePath.length === 0) return { ok: false, reason: "verification_failed" };
   const flags =
-    fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0) |
+    (typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0);
   let handle: Awaited<ReturnType<typeof fsOpen>> | undefined;
   try {
     handle = await fsOpen(filePath, flags);

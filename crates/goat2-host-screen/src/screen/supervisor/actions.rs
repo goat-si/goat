@@ -29,8 +29,8 @@ impl CellActions {
             }
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
             | Claim | ClaimExternalTab | Keep | Status | ReadPage | Fetch | ReadSiteNote
-            | Network | WsFrames | Analyze | WaitForFunction | WaitForDownload | DomSettle | Pdf
-            | ExportHar => {}
+            | Network | WsFrames | Analyze | WaitForFunction | WaitForDownload | DomSettle
+            | Pdf | ExportHar => {}
         }
         let verb = match method {
             Open => "openTab",

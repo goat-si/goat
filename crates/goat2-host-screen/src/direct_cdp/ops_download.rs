@@ -73,7 +73,7 @@ pub(crate) fn verify_and_hash_download_file(
         use std::os::unix::fs::OpenOptionsExt as _;
         std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .map_err(|err| {
                 if err.raw_os_error() == Some(libc::ELOOP) {
@@ -816,7 +816,8 @@ async fn answer(handle: &TabHandle, download: Download, mask: &ReplyMask) -> Opt
         )
     } else if let Some(p) = path.clone() {
         let p_for_hash = p.clone();
-        match tokio::task::spawn_blocking(move || verify_and_hash_download_file(&p_for_hash)).await {
+        match tokio::task::spawn_blocking(move || verify_and_hash_download_file(&p_for_hash)).await
+        {
             Ok(Ok((disk_bytes, sha))) => {
                 bytes = bytes.max(disk_bytes);
                 (p.to_string_lossy().into_owned(), sha)

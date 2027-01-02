@@ -117,6 +117,7 @@ export interface AutomationTabSource {
     runtimeTabId: string,
     consent: import("../StateHandoff.ts").BrowserStateConsentScope,
     payload: import("../StateHandoff.ts").BrowserStatePayload,
+    beforeStorageNavigate?: () => Promise<string | undefined>,
   ): Promise<import("../StateHandoff.ts").BrowserStateImportReceipt>;
 }
 

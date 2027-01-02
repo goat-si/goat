@@ -17,9 +17,7 @@ impl ChromeExtensionEngine {
     }
 
     /// AEAD sealing key shared with the Chrome bridge broker.
-    pub fn state_seal_key_arc(
-        &self,
-    ) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+    pub fn state_seal_key_arc(&self) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
         self.broker.as_ref().map(|b| b.state_seal_key_arc())
     }
 

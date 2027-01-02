@@ -5269,14 +5269,14 @@ async fn tab_emulate_is_reset_when_the_cell_is_stopped() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert_eq!(*emulations.lock().unwrap(), vec![json!({"offline": true}), json!({"reset": true})]);
+    assert_eq!(
+        *emulations.lock().unwrap(),
+        vec![json!({"offline": true}), json!({"reset": true})]
+    );
 }
 
 #[path = "leapfrog_tests.rs"]
 mod leapfrog;
-
-#[path = "download_receipt_tests.rs"]
-mod download_receipt;
 
 #[path = "lean_wait_tests.rs"]
 mod lean_wait;

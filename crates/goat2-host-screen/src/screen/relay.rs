@@ -260,9 +260,11 @@ pub trait TabPort: Send + Sync {
         crate::direct_cdp::state_handoff::StateHandoffConsent,
         crate::screen::state_handoff::BrowserStateHandoffError,
     > {
-        Err(crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
-            "Browser state handoff is not available on this tab port.".into(),
-        ))
+        Err(
+            crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
+                "Browser state handoff is not available on this tab port.".into(),
+            ),
+        )
     }
     /// Revokes a registered browser state handoff consent by id.
     fn revoke_state_handoff_consent(&self, _consent_id: &str) -> bool {
@@ -279,9 +281,11 @@ pub trait TabPort: Send + Sync {
         crate::screen::state_handoff::OpaqueStateExportReceipt,
         crate::screen::state_handoff::BrowserStateHandoffError,
     > {
-        Err(crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
-            "Browser state handoff is not available on this tab port.".into(),
-        ))
+        Err(
+            crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
+                "Browser state handoff is not available on this tab port.".into(),
+            ),
+        )
     }
     /// Consent-gated AEAD state import from an opaque handle or sealed envelope.
     async fn import_browser_state_handle(
@@ -296,9 +300,11 @@ pub trait TabPort: Send + Sync {
         crate::direct_cdp::state_handoff::StateHandoffReceipt,
         crate::screen::state_handoff::BrowserStateHandoffError,
     > {
-        Err(crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
-            "Browser state handoff is not available on this tab port.".into(),
-        ))
+        Err(
+            crate::screen::state_handoff::BrowserStateHandoffError::Unavailable(
+                "Browser state handoff is not available on this tab port.".into(),
+            ),
+        )
     }
 }
 

@@ -8,10 +8,87 @@ import {
   type BrowserStatePayload,
 } from "../StateHandoff.ts";
 import type { DownloadInfo, LeapfrogContext } from "./AutomationLeapfrogActions.ts";
-import { refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
+import {
+  DispatchExpiredError,
+  refusal,
+  relayDeadlinePassed,
+  type AgentTabRef,
+  type AutomationReceipt,
+  type AutomationRefusal,
+} from "./AutomationPort.ts";
+import type { AutomationTabSource } from "./AutomationPortsContract.ts";
 import { EffectRefusedError } from "./AutomationRoutes.ts";
+import {
+  canonicalLoopbackOrigin,
+  checkAgentUrlDns,
+  checkAgentUrlSync,
+  type AgentEgressOptions,
+} from "./egressGuard.ts";
 
 const MAX_PATH_CHARS = 4_096;
+
+export interface GuardedNavTab {
+  authorizedLoopbackOrigin?: string | null;
+  inFlightAgentNavOrigin?: string | null;
+}
+
+export interface GuardedNavDeps {
+  readonly tabs: Pick<AutomationTabSource, "navigate">;
+  readonly fence: {
+    hasTabFence(tabId: string): boolean;
+    learnCurrentDoc(tabId: string, readDoc: (id: string) => Promise<unknown>): Promise<void>;
+  };
+  readonly readDoc: (tabId: string) => Promise<unknown>;
+  readonly held: () => boolean;
+}
+
+export interface LeapfrogNavigateGuard {
+  readonly preflight: (url: string) => Promise<{ readonly normalized: string } | AutomationRefusal>;
+  readonly run: (
+    ref: AgentTabRef,
+    tab: GuardedNavTab,
+    url: string,
+    normalizedUrl: string,
+    requestId: string,
+    deadlineAt?: number,
+  ) => Promise<void>;
+}
+
+export const preflightNavigateTarget = async (
+  url: string,
+  egress: AgentEgressOptions | undefined,
+  needsDnsCheck: boolean,
+): Promise<{ readonly normalized: string } | AutomationRefusal> => {
+  const checkedUrl = checkAgentUrlSync(url, egress);
+  if ("kind" in checkedUrl) return checkedUrl;
+  if (needsDnsCheck) {
+    const dnsBad = await checkAgentUrlDns(checkedUrl.normalized, egress);
+    if (dnsBad) return dnsBad;
+  }
+  return checkedUrl;
+};
+
+export const runGuardedNavigation = async (
+  deps: GuardedNavDeps,
+  ref: AgentTabRef,
+  tab: GuardedNavTab,
+  url: string,
+  normalizedUrl: string,
+  requestId: string,
+  deadlineAt?: number,
+): Promise<void> => {
+  if (deps.fence.hasTabFence(ref.tabId)) await deps.fence.learnCurrentDoc(ref.tabId, deps.readDoc);
+  if (relayDeadlinePassed(requestId, deadlineAt) || !deps.held()) throw new DispatchExpiredError();
+  const loopbackOrigin = canonicalLoopbackOrigin(normalizedUrl);
+  tab.authorizedLoopbackOrigin = loopbackOrigin;
+  tab.inFlightAgentNavOrigin = loopbackOrigin;
+  try {
+    await deps.tabs.navigate(ref.tabId, url, deadlineAt, deps.held);
+  } finally {
+    if (tab.inFlightAgentNavOrigin === loopbackOrigin) tab.inFlightAgentNavOrigin = null;
+    if (deps.fence.hasTabFence(ref.tabId)) await deps.fence.learnCurrentDoc(ref.tabId, deps.readDoc);
+  }
+};
 
 export const buildVerifiedDownloadInfo = async (
   done: DesktopPreviewDownloadRecord,
@@ -92,18 +169,41 @@ export const createStateHandoffLeapfrogActions = (ctx: LeapfrogContext) => ({
     if (typeof importTabState !== "function") {
       return { receipt: refusal("method_not_allowed", "Browser session state import is not wired on this desktop build.") };
     }
+    let normalizedNavUrl: string | undefined;
+    if (options?.navigateUrl !== undefined) {
+      if (!ctx.navigateGuard) {
+        return { receipt: refusal("method_not_allowed", "Guarded navigation is not wired on this desktop build.") };
+      }
+      const checkedNav = await ctx.navigateGuard.preflight(options.navigateUrl);
+      if ("kind" in checkedNav) return { receipt: checkedNav };
+      normalizedNavUrl = checkedNav.normalized;
+    }
     let importReceipt: BrowserStateImportReceipt | undefined;
+    // Keep skipCollabGuard = false so human edits and latched unknown effects block state import.
     const receipt = await ctx.effect(
       requestId,
       "import_browser_state|" + ref.tabId + "|" + consent.consentId,
       ref,
       async () => {
+        const beforeStorageNavigate =
+          options?.navigateUrl !== undefined && normalizedNavUrl !== undefined && ctx.navigateGuard
+            ? async () => {
+                const targetUrl = options.navigateUrl as string;
+                await ctx.navigateGuard?.run(
+                  ref,
+                  checked.tab as GuardedNavTab,
+                  targetUrl,
+                  normalizedNavUrl as string,
+                  requestId,
+                  options.deadlineAt,
+                );
+                return targetUrl;
+              }
+            : undefined;
         try {
-          importReceipt = await importTabState(ref.tabId, consent, payload);
-          if (options?.navigateUrl !== undefined) {
-            await ctx.tabs.navigate(ref.tabId, options.navigateUrl, options.deadlineAt);
-          }
+          importReceipt = await importTabState(ref.tabId, consent, payload, beforeStorageNavigate);
         } catch (err) {
+          // StateHandoff only throws BrowserStateConsentError before any cookie/navigation/storage mutation.
           if (err instanceof BrowserStateConsentError) {
             throw new EffectRefusedError(
               refusal(err.code === "params_not_allowed" ? "params_not_allowed" : "unavailable", err.message),
@@ -113,7 +213,6 @@ export const createStateHandoffLeapfrogActions = (ctx: LeapfrogContext) => ({
         }
       },
       options?.deadlineAt,
-      true,
     );
     return receipt.kind === "dispatched" && importReceipt !== undefined ? { receipt, value: importReceipt } : { receipt };
   },
