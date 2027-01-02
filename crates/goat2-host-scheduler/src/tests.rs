@@ -27,13 +27,9 @@ pub(super) async fn gateway_host(dir: &std::path::Path) -> Host {
 /// The scheduler brings its own catalog of app events, and the first one stays.
 pub(super) async fn host_without_scheduler(dir: &std::path::Path, fake: FakeEngine) -> Host {
     let (store, _) = LaneAStore::open(dir).unwrap();
+    let cwd = dir.display().to_string();
     let host = Host::open(
-        HostOptions::new(
-            dir.to_path_buf(),
-            1,
-            "test-token".into(),
-            dir.display().to_string(),
-        ),
+        HostOptions::new(dir.to_path_buf(), 1, "test-token".into(), cwd),
         Arc::new(store),
         Arc::new(fake),
         StallRecorder::open(dir).unwrap(),
