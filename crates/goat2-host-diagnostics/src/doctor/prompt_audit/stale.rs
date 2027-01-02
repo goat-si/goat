@@ -196,12 +196,13 @@ pub fn audit_workspace_with_hashes(
                         true,
                         &mut findings,
                     );
+                    register_directive_line(file_idx, line_no, trimmed, &mut directive_groups);
                     continue;
                 }
                 if let Some(&(first_file, first_line)) = seen_folded.get(&folded) {
                     let same_file = first_file == file_idx;
                     let other_file = targets[first_file].display_path.clone();
-                    // Case-only difference (e.g. `Build.sh` vs `build.sh`): flag without auto-deleting.
+                    // Case- or whitespace-only difference: flag without auto-deleting.
                     push_duplicate_finding(
                         &target.display_path,
                         line_no,
@@ -211,6 +212,7 @@ pub fn audit_workspace_with_hashes(
                         false,
                         &mut findings,
                     );
+                    register_directive_line(file_idx, line_no, trimmed, &mut directive_groups);
                     seen_exact.insert(exact, (file_idx, line_no));
                     continue;
                 }
@@ -280,14 +282,14 @@ fn push_duplicate_finding(
     let detail = if same_file && exact_case {
         format!("Duplicate rule line (already stated on line {other_line}).")
     } else if same_file {
-        format!("Near-duplicate rule line differing only by case (see line {other_line}).")
+        format!("Near-duplicate rule line differing by case or spacing (see line {other_line}).")
     } else {
         format!("Duplicate rule line (already stated in {other_file}:{other_line}).")
     };
     let suggested_fix = if same_file && exact_case {
         "Remove the duplicate line.".to_owned()
     } else if same_file {
-        format!("Verify case sensitivity against line {other_line} before removing.")
+        format!("Verify case and spacing against line {other_line} before removing.")
     } else {
         format!("Consolidate the duplicate rule with {other_file}:{other_line}.")
     };
@@ -407,11 +409,15 @@ fn is_single_stale_rule_line(trimmed: &str, missing: &[String]) -> bool {
     ) {
         return false;
     }
-    let masked = mask_inline_code(body);
-    if masked.contains(';') || has_multiple_sentences(&masked) {
+    // Reject shell/clause chaining even inside inline code spans (e.g. `scripts/old.sh; cargo test`).
+    if body.contains(';') || body.contains("&&") || body.contains("||") || body.contains(" | ") {
         return false;
     }
-    for sep in [", ", " and ", " && ", " or ", " || "] {
+    let masked = mask_inline_code(body);
+    if has_multiple_sentences(&masked) {
+        return false;
+    }
+    for sep in [", ", " and ", " or "] {
         if body.contains(sep) {
             let has_unrelated_clause = body.split(sep).any(|part| {
                 let has_word = part
@@ -481,9 +487,17 @@ fn strip_list_prefix(trimmed: &str) -> &str {
     s
 }
 
-/// Collapses whitespace and trims trailing sentence punctuation while preserving case, `*` globs,
-/// and inline backticks so distinct rules cannot collide during exact duplicate checks.
-fn collapse_exact(input: &str) -> String {
+/// Preserves exact internal spacing (including inline literals), case, `*` globs, and backticks
+/// so only verbatim rule duplicates qualify for auto-removal.
+fn exact_rule_key(input: &str) -> String {
+    input
+        .trim()
+        .trim_end_matches(['.', ';', ':'])
+        .trim()
+        .to_owned()
+}
+
+fn collapse_whitespace(input: &str) -> String {
     let collapsed = input.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed
         .trim_end_matches(['.', ';', ':'])
@@ -493,13 +507,34 @@ fn collapse_exact(input: &str) -> String {
 
 fn normalize_rule_keys(trimmed: &str) -> Option<(String, String)> {
     let body = strip_list_prefix(trimmed);
-    let exact = collapse_exact(body);
-    let word_count = exact.split_whitespace().count();
-    if exact.chars().count() < MIN_DUPLICATE_CHARS || word_count < 2 {
+    let exact = exact_rule_key(body);
+    let collapsed = collapse_whitespace(body);
+    let word_count = collapsed.split_whitespace().count();
+    if collapsed.chars().count() < MIN_DUPLICATE_CHARS || word_count < 2 {
         return None;
     }
-    let folded = exact.to_lowercase();
+    let folded = collapsed.to_lowercase();
     Some((exact, folded))
+}
+
+/// Records a duplicate line in directive groups without emitting extra contradiction findings,
+/// ensuring repeated lines (e.g. Always / Always / Never) stay protected when contradicted later.
+fn register_directive_line(
+    file_idx: usize,
+    line_no: usize,
+    trimmed: &str,
+    groups: &mut HashMap<String, DirectiveGroup>,
+) {
+    let body = strip_list_prefix(trimmed);
+    for raw_clause in body.split(';') {
+        if let Some((_, _, subject)) = parse_directive_clause(raw_clause.trim()) {
+            groups
+                .entry(subject)
+                .or_default()
+                .lines
+                .push((file_idx, line_no));
+        }
+    }
 }
 
 /// Tracks directive polarity groups in O(N) time and emits at most one contradiction finding per
@@ -572,7 +607,7 @@ fn check_contradictions(
 fn parse_directive_clause(raw_clause: &str) -> Option<(Polarity, &'static str, String)> {
     // Contradiction matching is strictly protective (never auto-deletes), so stripping bold `**`
     // and inline backticks catches opposing directives with differing formatting.
-    let norm = collapse_exact(raw_clause)
+    let norm = collapse_whitespace(raw_clause)
         .to_lowercase()
         .replace("**", "")
         .replace('`', "");
@@ -709,14 +744,17 @@ mod tests {
             dir.path(),
             "CLAUDE.md",
             "- Run scripts/old.sh and run tests.\n\
+             - Run `scripts/old.sh; cargo test`.\n\
              - Never create docs/obsolete.md.\n\
              - Run scripts/Build.sh before release.\n\
-             - Run scripts/build.sh before release.\n",
+             - Run scripts/build.sh before release.\n\
+             - Format literals as `A B` here.\n\
+             - Format literals as `A  B` here.\n",
         );
         let audited = audit_workspace_with_hashes(dir.path(), Some(dir.path()), &[tricky]);
         assert!(
             audited.findings.iter().all(|f| !f.auto_removable),
-            "compound, prohibition, and case-distinct lines must never be auto-removable: {:?}",
+            "compound, prohibition, inline-chained, and case/space-distinct lines must never be auto-removable: {:?}",
             audited.findings
         );
     }
@@ -728,6 +766,7 @@ mod tests {
             dir.path(),
             "AGENTS.md",
             "- Always run `scripts/old.sh`.\n\
+             - Always run `scripts/old.sh`.\n\
              - Must run scripts/old.sh.\n\
              - Keep crates/foo/bar.rs updated.\n",
         );
@@ -748,7 +787,12 @@ mod tests {
                 .count(),
             1
         );
-        for (file, line) in [("AGENTS.md", 1), ("AGENTS.md", 2), ("CLAUDE.md", 1)] {
+        for (file, line) in [
+            ("AGENTS.md", 1),
+            ("AGENTS.md", 2),
+            ("AGENTS.md", 3),
+            ("CLAUDE.md", 1),
+        ] {
             assert!(
                 audited.protected_lines.contains(&(file.to_owned(), line)),
                 "expected {file}:{line} protected: {:?}",
@@ -757,8 +801,16 @@ mod tests {
         }
         assert!(
             audited
+                .findings
+                .iter()
+                .filter(|f| f.file == "AGENTS.md" && f.line == 2)
+                .all(|f| !f.auto_removable),
+            "duplicate Always line contradicted by Never must not be auto-removable"
+        );
+        assert!(
+            audited
                 .protected_lines
-                .contains(&("AGENTS.md".to_owned(), 3))
+                .contains(&("AGENTS.md".to_owned(), 4))
                 && audited
                     .protected_lines
                     .contains(&("CLAUDE.md".to_owned(), 2))
