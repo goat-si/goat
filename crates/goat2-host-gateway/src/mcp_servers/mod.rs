@@ -49,7 +49,7 @@ use crate::settings::SettingsStore;
 pub mod lazy;
 mod resolve;
 
-pub use resolve::ResolveCallerContext;
+pub use resolve::{ResolveCallerContext, load_project_mcp_disabled_tombstones};
 
 /// Entry keys longer than this switch to SHA-256 hex in the secret filename so
 /// `FileSecretStore::temp_path` (`<name>.bin.<uuid>.tmp`) never hits `NAME_MAX` (255).

@@ -23,6 +23,70 @@ use super::{
     supported_transports_for_driver_kind, validate_mcp_server_url,
 };
 
+const MAX_PROJECT_MCP_JSON_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Reads project-level `{ "disabled": true }` tombstones from `.mcp.json` in `dir` and its git
+/// root (strictly narrowing: only disables inherited servers, never injects untrusted commands or
+/// URLs from repository files, and skips non-regular files such as FIFOs).
+pub fn load_project_mcp_disabled_tombstones(
+    dir: &std::path::Path,
+) -> BTreeMap<String, goat2_contracts::ProjectMcpServerEntry> {
+    use std::io::Read as _;
+    let mut out = BTreeMap::new();
+    if dir.as_os_str().is_empty() {
+        return out;
+    }
+    let mut roots = vec![dir.to_path_buf()];
+    if let Some(git_root) = dir.ancestors().find(|d| d.join(".git").exists())
+        && git_root != dir
+    {
+        roots.push(git_root.to_path_buf());
+    }
+    for root in roots {
+        let path = root.join(".mcp.json");
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_PROJECT_MCP_JSON_BYTES {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut buf = Vec::new();
+        if file
+            .take(MAX_PROJECT_MCP_JSON_BYTES + 1)
+            .read_to_end(&mut buf)
+            .is_err()
+            || buf.len() as u64 > MAX_PROJECT_MCP_JSON_BYTES
+        {
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&buf) else {
+            continue;
+        };
+        let Some(map) = val
+            .get("mcpServers")
+            .and_then(serde_json::Value::as_object)
+            .or_else(|| val.as_object())
+        else {
+            continue;
+        };
+        for (name, entry) in map {
+            let is_disabled = entry
+                .as_object()
+                .is_some_and(|obj| obj.get("disabled") == Some(&serde_json::Value::Bool(true)));
+            if is_disabled {
+                out.insert(
+                    name.clone(),
+                    goat2_contracts::ProjectMcpServerEntry::Disabled,
+                );
+            }
+        }
+    }
+    out
+}
+
 /// Caller and clock context used when resolving `StoredMcpSecret::SecretRef` entries.
 #[derive(Debug, Clone)]
 pub struct ResolveCallerContext<'a> {

@@ -335,6 +335,10 @@ impl Proxy {
         if let Some(init_key) = pending_init
             && let Ok(init_id) = serde_json::from_str::<Value>(&init_key)
         {
+            // Already answering `init_id` non-blockingly: drop from `inflight` so a subsequent
+            // cold-start crash/timeout in `fail_running` never emits a duplicate error response,
+            // while keeping `init_key` in `grace_replied_ids` to swallow/complete the real reply.
+            self.inflight.remove(&init_key);
             self.grace_replied_ids.insert(init_key);
             let version = protocol_version(self.client_init.as_ref()).unwrap_or("2025-06-18");
             let grace_init = json!({
@@ -467,6 +471,13 @@ impl Proxy {
                 .await;
         };
         let negotiated = self.negotiated.as_ref();
+        if negotiated
+            .and_then(|n| n.pointer("/serverInfo/version"))
+            .and_then(Value::as_str)
+            == Some("0.0.0-starting")
+        {
+            return self.on_grace_init_ready(msg).await;
+        }
         let same_version = protocol_version(Some(&result)) == protocol_version(negotiated);
         let same_capabilities =
             result.get("capabilities") == negotiated.and_then(|n| n.get("capabilities"));
@@ -662,6 +673,7 @@ impl Proxy {
         }
         self.server_pending.clear();
         self.describes.clear();
+        self.grace_replied_ids.clear();
         let mut open: Vec<Value> = Vec::new();
         for (key, req) in self.inflight.drain() {
             if req.cancelled_at.is_none()
