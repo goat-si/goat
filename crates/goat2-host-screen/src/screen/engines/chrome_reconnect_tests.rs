@@ -1,8 +1,9 @@
 // discipline-allow: test-no-duplicate-sibling-file chrome_tests.rs would pass its 1000-line cap with these cases
-// discipline-allow: test-bloat-ratio selecting and clicking need a claimed tab behind the router and the real bridge socket
+// discipline-allow: test-bloat-ratio selecting, clicking, and dual-engine routing need claimed tabs behind the router and real bridge socket
 //! Coming back to a claimed Chrome tab: in a later turn, and after its minimized window was restored.
 
 use super::*;
+use crate::screen::engines::chrome::external_tab_id_engine;
 
 /// A user's tab 7 behind the router, whether its window is minimized (null is unknown), and everything Chrome was asked.
 async fn claimed_user_tab(
@@ -152,5 +153,176 @@ async fn a_tab_takes_clicks_again_once_its_minimized_window_is_restored() {
     let looks = count("list_tabs");
     assert_eq!(click().await, "ok");
     assert_eq!(count("list_tabs"), looks, "a visible tab needs no look");
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn simultaneous_chrome_and_aside_profiles_emit_distinct_engine_identities_and_route_aside_claims()
+ {
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
+    let (router, _) = chrome_router(&broker);
+    let (chrome_stream, _, chrome_key) =
+        connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
+    let (aside_stream, _, aside_key) =
+        connect_fake_extension(tmp.path(), "aside", INSTANCE_PERSONAL, "Personal", None).await;
+    assert_eq!(
+        (chrome_key.as_str(), aside_key.as_str()),
+        ("chrome:11111111", "aside:22222222")
+    );
+
+    let (chrome_ops, aside_ops) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let (c_ops, a_ops) = (chrome_ops.clone(), aside_ops.clone());
+    let _c = serve_extension(chrome_stream, move |op, _| {
+        c_ops.lock().expect("lock").push(op.to_owned());
+        Ok(match op {
+            "list_tabs" => {
+                json!({ "tabs": [extension_tab(10, "https://chrome-site.test/", false)] })
+            }
+            "open_tab" => extension_tab(11, "https://chrome-open.test/", true),
+            _ => extension_tab(10, "https://chrome-site.test/", false),
+        })
+    });
+    let _a = serve_extension(aside_stream, move |op, _| {
+        a_ops.lock().expect("lock").push(op.to_owned());
+        Ok(match op {
+            "list_tabs" => {
+                json!({ "tabs": [extension_tab(20, "https://aside-site.test/", false)] })
+            }
+            "open_tab" => extension_tab(21, "https://aside-open.test/", true),
+            _ => extension_tab(20, "https://aside-site.test/", false),
+        })
+    });
+
+    let (thread, deadline) = (
+        ThreadId::new("thr-dual-engine"),
+        Instant::now() + Duration::from_secs(5),
+    );
+    let ok_val = |sent: TabSend| match sent {
+        TabSend::Answered(ScreenTabOutcome::Ok {
+            tab_ref,
+            value: Some(v),
+            ..
+        }) => (tab_ref, v.as_value().clone()),
+        other => panic!("expected ok, got {other:?}"),
+    };
+    let (_, chrome_tabs) = ok_val(
+        router
+            .send(
+                &thread,
+                ScreenTabRequest::ListEngineTabs {
+                    engine: BrowserEngine::Chrome,
+                    profile: None,
+                },
+                deadline,
+            )
+            .await,
+    );
+    assert_eq!(
+        (
+            &chrome_tabs["tabs"][0]["tabId"],
+            &chrome_tabs["tabs"][0]["engine"]
+        ),
+        (&json!("chrome:11111111:10"), &json!("chrome"))
+    );
+    let (_, aside_tabs) = ok_val(
+        router
+            .send(
+                &thread,
+                ScreenTabRequest::ListEngineTabs {
+                    engine: BrowserEngine::Aside,
+                    profile: None,
+                },
+                deadline,
+            )
+            .await,
+    );
+    assert_eq!(
+        (
+            &aside_tabs["tabs"][0]["tabId"],
+            &aside_tabs["tabs"][0]["engine"]
+        ),
+        (&json!("aside:22222222:20"), &json!("aside"))
+    );
+
+    let (open_ref, open_val) = ok_val(
+        router
+            .send(
+                &thread,
+                ScreenTabRequest::OpenInEngine {
+                    url: ScreenRelayUrl::new("https://aside-open.test/").expect("url"),
+                    engine: BrowserEngine::Aside,
+                    profile: None,
+                },
+                deadline,
+            )
+            .await,
+    );
+    let open_ref = open_ref.expect("tab_ref");
+    assert_eq!(
+        (
+            open_ref.tab_id.as_str(),
+            open_val["engine"].as_str(),
+            router.tab_engine(&thread, open_ref.tab_id.as_str())
+        ),
+        (
+            "aside:22222222:21",
+            Some("aside"),
+            Some(BrowserEngine::Aside)
+        )
+    );
+    let (_, all_val) = ok_val(
+        router
+            .send(&thread, ScreenTabRequest::ListTabs {}, deadline)
+            .await,
+    );
+    let held_aside = all_val["tabs"]
+        .as_array()
+        .expect("tabs")
+        .iter()
+        .find(|t| t["tabId"] == "aside:22222222:21")
+        .expect("held");
+    assert_eq!(held_aside["engine"], "aside");
+
+    let (claim_ref, claim_val) = ok_val(
+        router
+            .send(
+                &thread,
+                ScreenTabRequest::ClaimExternalTab {
+                    engine: external_tab_id_engine("aside:22222222:20").expect("inferred"),
+                    tab_id: ScreenRelayTabId::new("aside:22222222:20").expect("id"),
+                    profile: None,
+                    expected_origin: None,
+                    expected_url: None,
+                    mention_id: None,
+                },
+                deadline,
+            )
+            .await,
+    );
+    assert_eq!(
+        (
+            claim_ref.expect("ref").tab_id.as_str(),
+            claim_val["engine"].as_str()
+        ),
+        ("aside:22222222:20", Some("aside"))
+    );
+    assert!(
+        !chrome_ops
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|op| op == "claim_user_tab")
+    );
+    assert!(
+        aside_ops
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|op| op == "claim_user_tab")
+    );
     broker.shutdown().await;
 }

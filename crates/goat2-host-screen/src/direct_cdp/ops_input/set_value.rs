@@ -1,12 +1,12 @@
 //! set_value: the new text in place of all that a field held, and an answer that says whether the field holds it.
 
-use super::super::ops::race_with_dialog;
+use super::super::ops::{on_heap, race_with_dialog};
 use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::{pierce, scripts, tab::TabHandle};
 use super::actions::{Documents, documents_of, focus_by_click, text_param};
 use super::dispatch::{check_focus, expired};
 use super::landing::Element;
-use super::target::{Target, parse_target, resolve_element};
+use super::target::{Pinned, Target, parse_target, resolve_element};
 use super::{Effect, field_step};
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -43,19 +43,22 @@ pub(super) async fn outcome(
 
 /// How set_value writes: into a secret field too, and into an editor with its lines and tabs as keys.
 #[derive(Clone, Copy)]
-pub(super) struct Write {
+pub(super) struct Write<'a> {
     pub(super) keys: bool,
+    /// How the agent named the field, which is a ref by now.
+    pub(super) pinned: Pinned<'a>,
 }
 
 /// Select all, delete and type, for what takes keys and keeps its text to itself: a code editor, or a point.
 async fn replace_text(
     handle: &TabHandle,
     target: &Target,
+    pinned: Pinned<'_>,
     text: &str,
     translation: Option<(bool, bool)>,
     effect: &mut Effect,
 ) -> Value {
-    let mut keyboard = match focus_by_click(handle, target, effect).await {
+    let mut keyboard = match focus_by_click(handle, target, pinned, effect).await {
         Ok(focused) => focused,
         Err(o) => return o,
     };
@@ -82,7 +85,7 @@ pub(super) async fn run(
         return refused(err.code);
     }
     if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
-        return replace_text(handle, &target, &text, None, effect).await;
+        return replace_text(handle, &target, Pinned::Nothing, &text, None, effect).await;
     }
     let (on, id) = match resolve_element(handle, &target).await {
         Ok(found) => found,
@@ -146,18 +149,22 @@ pub(super) async fn run(
             outcome(handle, handle, Element::Walker(id), &normalized, &documents).await
         }
         Ok(Value::String(s)) if s == "rich_editor" => {
+            let pinned = target.pinned();
             let target = Target::Ref(id);
             let set = Write {
                 keys: translate_tab,
+                pinned,
             };
-            let wrote =
-                super::replace_field(handle, Some(target.clone()), &text, Some(set), effect).await;
+            let wrote = on_heap(|| {
+                super::replace_field(handle, Some(target.clone()), &text, Some(set), effect)
+            })
+            .await;
             if effect.started || wrote != refused("field_mismatch") {
                 return wrote;
             }
             // A code editor keeps its text to itself: it takes keys, and nothing says what it holds then.
             let translation = Some((translate_enter, translate_tab));
-            replace_text(handle, &target, &text, translation, effect).await
+            on_heap(|| replace_text(handle, &target, pinned, &text, translation, effect)).await
         }
         Ok(_) => refused("field_mismatch"),
         Err(_) => lost_channel(),

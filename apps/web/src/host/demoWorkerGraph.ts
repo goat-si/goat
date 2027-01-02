@@ -1,4 +1,5 @@
 import { blankCard, item, line, type FakeWorld } from "./fakeHost.ts";
+import type { ThreadLiveWork } from "@goat2/contracts-rs";
 import type { ThreadCard } from "./wire.ts";
 
 export function withWorkerGraph(world: FakeWorld) {
@@ -17,6 +18,12 @@ export function withWorkerGraph(world: FakeWorld) {
   const lead = add(root, title, null, 850, { ...live("release", 850), children: { total: 191, running: 1 } });
   const launch = { kind: "launch", via: "thread_launch", threadId: root, threadTitle: title, environmentId: null, environmentLabel: null } as const;
   add("layout", "Review the desktop layout", null, 512, { ...live("layout", 512), launchedBy: launch, children: { total: 1, running: 1 } });
+  const done = { latestRunOutcome: "completed" } as const;
+  add("carry", "Carry the open pull requests", null, 940, { ...done, launchedBy: launch });
+  add("carry-build", "Rebuild the Linux package", null, 388, { ...live("carry-build", 388), machine: { nodeId: "peer-buildbox", name: "Build Box" },
+    launchedBy: { ...launch, via: "delegate_task", threadId: "carry", threadTitle: "Carry the open pull requests", environmentId: "goat2-local" } });
+  add("carry-review", "Review the merged changes", "carry", 620, done);
+  add("carry-check", "Recheck the failing test", "carry-review", 84, live("carry-check", 84));
   add("narrow", "Check narrow panels", "layout", 148, live("narrow", 148));
   add("tests", "Run integration tests", null, 410, { status: "queued", launchedBy: launch });
   add("notes", "Review release notes", root, 295, { ...live("notes", 295), status: "needs_you", needsYou: { kind: "approval", summary: "Review release notes" } });
@@ -29,5 +36,9 @@ export function withWorkerGraph(world: FakeWorld) {
   const native = item(root, "release", "review", at, { type: "subagent", origin: "provider_native", driver: "codex", providerInstanceId: "codex", childThreadId: null, subagentId: "check", prompt: "Check keyboard navigation", result: null });
   lead.lines.push(line(4, at, { type: "item.completed", runId: "release", engineLocator: null, item: { ...native, status: "running", title: "Keyboard navigation" } }));
   lead.card.appliedSeq = lead.lines.length;
+  // Its parent ended before this history begins.
+  const liveWork: ThreadLiveWork = { revision: 1, total: 1, items: [{ driver: "codex", kind: "subagent", status: "running", runId: "release",
+    taskId: "contrast", itemId: "contrast", parentTaskId: "older", title: "Measure contrast", startedAt: ago(52), updatedAt: ago(0) }] };
+  Object.assign(lead, { liveWork });
   return world;
 }

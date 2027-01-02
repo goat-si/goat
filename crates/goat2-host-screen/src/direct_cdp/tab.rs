@@ -149,9 +149,36 @@ pub(crate) struct TabEntry {
     /// Woken on lifecycle and navigation events.
     pub(crate) changed: Arc<Notify>,
     pub(crate) load_fired: bool,
+    /// Whether an external tab's `nav_phase` was confirmed live (by `tab.updated`, `get_tab`,
+    /// or an in-page readiness probe).
+    pub(crate) external_nav_verified: bool,
+    /// Requested destination URL when an external tab was opened via `open_tab`; cleared once a
+    /// non-blank URL commits so pre-navigation `about:blank` does not prematurely resolve waits.
+    pub(crate) initial_requested_url: Option<String>,
+}
+
+/// Whether `url` is an empty or `about:blank` placeholder URL.
+pub(crate) fn is_blank_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank")
+}
+
+/// Whether `url` is a Chromium internal navigation-error page (e.g. `chrome-error://chromewebdata/`).
+pub(crate) fn is_error_url(url: &str) -> bool {
+    url.trim()
+        .to_ascii_lowercase()
+        .starts_with("chrome-error://")
 }
 
 impl TabEntry {
+    /// True when an external tab was opened for a non-`about:blank` destination and its committed
+    /// URL is still blank (`""` or `"about:blank"`).
+    pub(crate) fn awaiting_initial_commit(&self) -> bool {
+        self.initial_requested_url
+            .as_deref()
+            .is_some_and(|u| !is_blank_url(u))
+            && is_blank_url(&self.url)
+    }
     /// The wire tab ref.
     pub(crate) fn tab_ref(&self) -> Value {
         json!({"threadId": self.thread_key, "tabId": self.tab_id, "generation": self.generation})

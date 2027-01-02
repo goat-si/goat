@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::catalog_watch::Watch;
+use super::code_scanner::SCANNER_VERSION;
 use super::scan::{RootKey, ScannedSkill, read_skill, walk};
 use super::{DiscoveredSkillRoot, MAX_FILE};
 
@@ -208,9 +209,10 @@ fn scan(key: &RootKey) -> (Vec<ScannedSkill>, Vec<PathBuf>) {
     (skills.collect(), found.containers)
 }
 
-/// Compare real paths and metadata for folders, links, targets and guides without reading content.
+/// Compare real paths, scanner version, and metadata for folders, links, targets and guides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Print {
+    scanner_version: u32,
     real: PathBuf,
     folders: Vec<(PathBuf, [Option<Stamp>; 3])>,
 }
@@ -248,7 +250,11 @@ impl Print {
             }
             folders.push((dir, stamps));
         }
-        Some(Self { real, folders })
+        Some(Self {
+            scanner_version: SCANNER_VERSION,
+            real,
+            folders,
+        })
     }
 }
 

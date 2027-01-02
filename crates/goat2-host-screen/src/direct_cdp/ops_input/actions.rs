@@ -1,4 +1,4 @@
-use super::super::ops::race_with_dialog;
+use super::super::ops::{on_heap, race_with_dialog};
 use super::super::ops_keys::key_def;
 use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::scripts;
@@ -9,8 +9,8 @@ use super::dispatch::{
     expired, input_kind, mouse, parse_modifiers, press_combo, viewport_center,
 };
 use super::hold;
-use super::landing::{Element, Landing, resolve_point, resolve_typed};
-use super::target::{Target, parse_target, resolve_element};
+use super::landing::{Element, HitTest, Landing, resolve_point, resolve_typed};
+use super::target::{Pinned, Target, parse_target, resolve_element};
 use super::{Click, Effect};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
@@ -120,13 +120,18 @@ pub(super) async fn run_click(
         count,
         modifiers: &modifiers,
         opens_chooser: false,
+        pinned: target.pinned(),
         hold,
+    };
+    let hit = HitTest {
+        until: timeout_ms.map(|_| wait_until),
+        ..click.hit()
     };
     let landing = loop {
         if handle.with_tab(|tab| tab.doc_generation) != document {
             return effect.fail("stale_reference");
         }
-        match resolve_point(handle, &aimed, Some(click.hit()), effect).await {
+        match resolve_point(handle, &aimed, Some(hit), effect).await {
             Ok(landing) => break landing,
             Err(o)
                 if !effect.started
@@ -146,7 +151,15 @@ pub(super) async fn run_click(
                 }
                 retry.pause(wait_until).await;
             }
-            Err(o) => return o,
+            Err(o) => {
+                if let Some((found, want)) = &checkable
+                    && effect.turned
+                    && let Some(answer) = found.came_by_itself(handle, *want).await
+                {
+                    return answer;
+                }
+                return o;
+            }
         }
     };
     super::super::witness::measure(handle, "click", async {
@@ -202,9 +215,10 @@ pub(super) async fn run_hover(
 pub(super) async fn focus_by_click(
     handle: &TabHandle,
     target: &Target,
+    pinned: Pinned<'_>,
     effect: &mut Effect,
 ) -> Result<Keyboard, Value> {
-    let landing = resolve_typed(handle, target, effect).await?;
+    let landing = resolve_typed(handle, target, pinned, effect).await?;
     if landing.element.is_some()
         && input_kind(&landing.on, landing.element, true).await != Some(json!("pinned"))
     {
@@ -279,10 +293,10 @@ pub(super) async fn run_type_text(
         return refused("params_not_allowed");
     };
     if replace {
-        return super::replace_field(handle, target, &text, None, effect).await;
+        return on_heap(|| super::replace_field(handle, target, &text, None, effect)).await;
     }
     let keyboard = match target {
-        Some(target) => match focus_by_click(handle, &target, effect).await {
+        Some(target) => match focus_by_click(handle, &target, target.pinned(), effect).await {
             Ok(focused) => {
                 // The click lands in the middle of a field, so a long text would be typed into itself.
                 if let Some(element) = focused.element {
@@ -342,7 +356,7 @@ pub(super) async fn run_press_key(
             let Some(target) = parse_target(Some(raw)) else {
                 return refused("params_not_allowed");
             };
-            let focused = match focus_by_click(handle, &target, effect).await {
+            let focused = match focus_by_click(handle, &target, target.pinned(), effect).await {
                 Ok(focused) => focused,
                 Err(outcome) => return outcome,
             };

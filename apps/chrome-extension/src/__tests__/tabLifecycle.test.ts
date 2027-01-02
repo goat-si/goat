@@ -250,6 +250,27 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
     await expect(opening()).rejects.toMatchObject({ code: "disconnected", nothingSent: true });
   });
 
+  it("keeps committed url separate from pendingUrl and reports live status via getTabSummary", async () => {
+    const h = createLifecycleHarness();
+    Object.assign(h.api, {
+      createTab: async (props: chrome.tabs.CreateProperties) => {
+        const tab: chrome.tabs.Tab = {
+          id: 777, windowId: 1, url: "", ...(props.url !== undefined ? { pendingUrl: props.url } : {}),
+          status: "loading", title: "", active: false, pinned: false, incognito: false, discarded: false, groupId: -1,
+        };
+        h.tabs.set(777, tab);
+        return tab;
+      },
+    });
+    const opened = await h.manager.openTab("thread-slow", "https://slow.example/page");
+    expect([opened.url, opened.pendingUrl, opened.status]).toEqual(["about:blank", "https://slow.example/page", "loading"]);
+    expect(await h.manager.getTabSummary(777)).toMatchObject({ url: "about:blank", pendingUrl: "https://slow.example/page", status: "loading" });
+    const { pendingUrl: _drop, ...prev } = h.tabs.get(777)!;
+    h.tabs.set(777, { ...prev, url: "chrome-error://chromewebdata/", status: "complete" });
+    expect(await h.manager.getTabSummary(777)).toMatchObject({ url: "chrome-error://chromewebdata/", status: "complete" });
+    await expect(h.manager.getTabSummary(9999)).rejects.toMatchObject({ code: "user_owned_tab" });
+  });
+
   it("never groups pinned tabs", async () => {
     const h = createLifecycleHarness();
     const origCreate = h.api.createTab;

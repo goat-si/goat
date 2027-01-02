@@ -7,12 +7,11 @@ use super::fetch_fence::FetchFenceState;
 use super::guard::LoopbackGrants;
 use super::lifecycle::HeadlessChromiumLifecycle;
 use super::socks::{EgressProxy, ProxyConfig};
-use super::tab::{Context, Controller, TabEntry, TabLifecycleState};
+use super::tab::{Context, TabEntry};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use super::webauthn::{install_headless_virtual_authenticator, virtual_authenticator_params};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
@@ -153,50 +152,10 @@ pub(super) fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) 
     state.tabs.insert(
         "tab-1".to_owned(),
         TabEntry {
-            tab_id: "tab-1".to_owned(),
             thread_key: "thread-1".to_owned(),
-            generation: 1,
-            target_id: "tgt-1".to_owned(),
-            session_id: "sess-1".to_owned(),
-            external_tab_id: None,
-            agent_owned: true,
-            lifecycle_state: TabLifecycleState::Attached,
-            must_look_again: false,
-            frame_sessions: HashMap::new(),
             main_frame_id: "main-frame-1".to_owned(),
-            context: ctx.clone(),
             url: main_url.to_owned(),
-            title: String::new(),
-            loader_id: None,
-            nav_phase: "loaded",
-            surface_generation: 1,
-            doc_generation: 1,
-            controller: Controller::Agent,
-            live: Default::default(),
-            logs: Default::default(),
-            network: Default::default(),
-            routes: Default::default(),
-            downloads: Default::default(),
-            uploads: Default::default(),
-            popup: None,
-            seen_secrets: Default::default(),
-            seen_overflow: false,
-            sweep: (false, false),
-            needs_fresh_observe: false,
-            unknown_effect: false,
-            kept: None,
-            dialog: None,
-            dialog_seq: 0,
-            emulation: None,
-            world: None,
-            pierced_closed_nodes: Default::default(),
-            oopif: Default::default(),
-            pending_file_chooser: None,
-            screenshot_scale: None,
-            op_lock: Arc::new(tokio::sync::Mutex::new(())),
-            paint_state: Default::default(),
-            changed: Arc::new(Notify::new()),
-            load_fired: true,
+            ..super::stability_transport_tests::attached_tab(ctx.clone(), "sess-1")
         },
     );
 }

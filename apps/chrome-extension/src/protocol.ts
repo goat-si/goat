@@ -150,6 +150,7 @@ export interface PongFrame {
 
 export type LifecycleOp =
   | "open_tab"
+  | "get_tab"
   | "list_tabs"
   | "claim_user_tab"
   | "attach_tab"
@@ -299,10 +300,14 @@ export interface TabRemovedFrame {
   readonly tabId: number;
 }
 
+export type ExternalTabStatus = "loading" | "complete" | "unloaded";
+
 export interface ExternalTabSummary {
   readonly externalTabId: number;
   readonly windowId: number;
   readonly url: string;
+  readonly pendingUrl?: string;
+  readonly status: ExternalTabStatus;
   readonly origin: string;
   readonly title: string;
   readonly active: boolean;

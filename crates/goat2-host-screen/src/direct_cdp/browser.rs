@@ -899,6 +899,8 @@ fn new_tab_entry(new: NewTab<'_>) -> TabEntry {
         paint_state: Default::default(),
         changed: Arc::new(Notify::new()),
         load_fired: true,
+        external_nav_verified: true,
+        initial_requested_url: None,
     }
 }
 

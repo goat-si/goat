@@ -48,6 +48,7 @@
   "agents.graph.legend": "Subagente (delegado ou nativo)",
   "agents.graph.live": "Grafo ao vivo",
   "agents.graph.noSubs": "Nenhum subagente ativo",
+  "agents.graph.parentUnavailable": "Agente pai indisponível",
   "agents.graph.root": "Coordenador",
   "agents.graph.stopDirect": "Parar os subagentes desta conversa",
   "agents.graph.subs": "Só subagentes",

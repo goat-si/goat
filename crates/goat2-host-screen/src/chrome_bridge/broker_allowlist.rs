@@ -57,6 +57,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("sensitive_history_read", scripts::HISTORY_READ_FN),
     ("sensitive_values", scripts::SENSITIVE_VALUES_FN),
     ("set_value_by_id", scripts::SET_VALUE_BY_ID_FN),
+    ("settle_target", scripts::SETTLE_TARGET_FN),
     ("site_probe", scripts::SITE_PROBE_FN),
     ("tab_fetch", scripts::TAB_FETCH_FN),
 ];

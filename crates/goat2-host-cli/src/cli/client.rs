@@ -881,6 +881,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
             "unsupported_dispatch",
             "delete-finished must be executed via cli::domains::thread_cleanup_cmd::execute_output",
         ),
+        CliCommand::ThreadTeleport(_) | CliCommand::ThreadMove(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "teleport and move must be executed via cli::domains::teleport_cmd",
+        ),
         CliCommand::Board(_) => CliOutcome::error(
             "unsupported_dispatch",
             "board commands must be executed via cli::domains::board_cmd::execute_output",

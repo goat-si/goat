@@ -77,3 +77,13 @@ The approved panel opens with the current thread and active workers. A searchabl
 - Data head `d1ed15240ffb8fd81f04809533e958a98f3fee23` passed its independent review. The panel review on `ceb260c06c20e7af502d5ffff1c443e7783f5e93` found that the rem-based breakpoint could still shrink Stop at a width of 384px. The minimum now applies independently of the breakpoint. The browser regression exercises widths 340, 384 and 540 at default and minimum font sizes. It failed at 28px before this correction, and all ten tests in the mounted thread suite passed after.
 
 - Production review on `c6ee32b30d734a53ca56c069ed37b82146642864` measured the History Stop control at 12px. Tailwind had no source for its new width. Registered the graph and surface in the seam list, with the workflow row registered on `76446c712170d86ab9d7b403c2e36ba676c0f411`. The new History assertion failed at 12px, then the ten mounted browser tests passed.
+
+### Real parents in the graph (2027-01-01)
+
+- Base `bccea66027f51c224143ebcd2956177bbbbfa0f3`. The panel from #8134, landed in train #8190, dropped every inactive row and gave its active children to the nearest visible ancestor, usually the root. The “Parent thread” line on the card did not undo what the edge said.
+- An inactive parent now stays while a worker below it is active, at any depth, on a transparent card without a timer. It follows the sidebar's rule: a finished turn reads Waiting while its own subagents run, otherwise it keeps its own status. It is not in the live counts, and a past worker on screen leaves the hidden count.
+- “Subagents only” keeps a launched thread as the same quiet card when a subagent works below it. Lifting the subagent out of it drew the same false edge.
+- A native agent whose `parentTaskId` has no record sits under a “Parent agent unavailable” card. An unmatched `parentItemId` does not count as missing: Pi sets it to its own tool call in the root turn.
+- A thread whose parent card this client does not hold stays out of the graph, as before. Nothing it carries says which root it belongs to.
+- The Details list and the history list read direct children or a flat list. The iOS and Android agent lists are flat rosters of one thread. None of them uses this code.
+- With the original row builder, the new case in `project.test.ts` put every worker directly under the root and the mounted panel case found 8 cards instead of 10. Both passed after the change.

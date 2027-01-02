@@ -59,6 +59,7 @@ const READS: &[&str] = &[
     scripts::CHALLENGE_PROBE_FN,
     scripts::FILE_INPUT_BY_ID_FN,
     scripts::QUERY_SELECTOR_FN,
+    scripts::SETTLE_TARGET_FN,
     scripts::COLLECT_REDACTION_FN,
     scripts::MATCH_VALUE_BY_ID_FN,
     scripts::PAGE_WAIT_FN,

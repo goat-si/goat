@@ -102,6 +102,31 @@ impl TabLifecycleAdapter for ChromeExtensionLifecycle {
         arr.iter().map(parse_tab_summary).collect()
     }
 
+    async fn get_tab(
+        &self,
+        external_tab_id: i64,
+        deadline: Instant,
+    ) -> Result<Option<ExternalTabSummary>, LifecycleError> {
+        match self
+            .broker
+            .send_lifecycle_req(
+                &self.profile_key,
+                "get_tab",
+                json!({ "externalTabId": external_tab_id, "tabId": external_tab_id }),
+                deadline,
+            )
+            .await
+        {
+            Ok(val) => parse_tab_summary(&val).map(Some),
+            Err(crate::chrome_bridge::broker::ChromeBridgeError::Remote { code, .. })
+                if code == "unsupported_op" =>
+            {
+                Ok(None)
+            }
+            Err(err) => Err(LifecycleError::from_bridge_error(err)),
+        }
+    }
+
     async fn claim_user_tab(
         &self,
         thread_key: &str,
@@ -268,6 +293,16 @@ fn parse_tab_summary(val: &Value) -> Result<ExternalTabSummary, LifecycleError> 
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        pending_url: tab
+            .get("pendingUrl")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        status: tab
+            .get("status")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         title: tab
             .get("title")
             .and_then(Value::as_str)
