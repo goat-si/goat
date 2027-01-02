@@ -66,6 +66,8 @@ const AMBIGUOUS_PARAMETER_TAGS: &[&str] = &[
 pub enum SafeTailKind {
     /// One stray closing delimiter character (`}`, `]`, `)`, `,`, `;`).
     SingleCharDelimiter,
+    /// Two to four stray closing delimiter characters (`}}`, `}]`, etc.) with no content.
+    RepeatedClosingDelimiters,
     /// Pure contentless closing markup tags (`</tool_call>`, `</invoke>`, etc.) or empty tags.
     ContentlessMarkup,
     /// Balanced leaked tool-description XML markup with no nested parameter tags.
@@ -79,6 +81,7 @@ impl SafeTailKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::SingleCharDelimiter => "single_char_delimiter",
+            Self::RepeatedClosingDelimiters => "repeated_closing_delimiters",
             Self::ContentlessMarkup => "contentless_markup",
             Self::ToolDescriptionMarkup => "tool_description_markup",
             Self::DelimiterAndMarkup => "delimiter_and_markup",
@@ -161,16 +164,21 @@ impl fmt::Display for RepairError {
                 f.write_str("unbalanced JSON object braces in tool arguments")
             }
             Self::MaxDepthExceeded => f.write_str("tool arguments exceed maximum nesting depth"),
-            Self::InvalidJson(msg) => write!(f, "invalid JSON in tool arguments: {msg}"),
-            Self::DuplicateKey { key } => {
-                write!(f, "refused tool arguments with duplicate JSON key '{key}'")
-            }
-            Self::AmbiguousTail { reason } => {
-                write!(
-                    f,
-                    "refused ambiguous trailing content after JSON object: {reason}"
-                )
-            }
+            Self::InvalidJson(msg) => write!(
+                f,
+                "invalid JSON in tool arguments: {}",
+                crate::tool_preflight::shown(msg)
+            ),
+            Self::DuplicateKey { key } => write!(
+                f,
+                "refused tool arguments with duplicate JSON key '{}'",
+                crate::tool_preflight::shown(key)
+            ),
+            Self::AmbiguousTail { reason } => write!(
+                f,
+                "refused ambiguous trailing content after JSON object: {}",
+                crate::tool_preflight::shown(reason)
+            ),
         }
     }
 }
@@ -182,8 +190,11 @@ impl std::error::Error for RepairError {}
 pub struct DeclaredKeyPaths {
     /// JSON pointer paths relative to `arguments` (e.g. `"/namespace"`, `"/spec/namespace"`).
     pub paths: BTreeSet<String>,
-    /// True when the schema uses `$ref`/`allOf`/`anyOf`/`oneOf` or `patternProperties` so nested
-    /// keys cannot be proven undeclared.
+    /// Pointer prefixes whose subtrees accept arbitrary dynamic keys (e.g. `"/args"` with no
+    /// `properties` or composed/dynamic schemas).
+    pub opaque_prefixes: BTreeSet<String>,
+    /// True when the root schema is opaque (`$ref`/`allOf`/`anyOf`/`oneOf`/`patternProperties`
+    /// or truncated at the path/depth cap) so keys cannot be proven undeclared.
     pub opaque: bool,
 }
 
@@ -198,35 +209,96 @@ impl DeclaredKeyPaths {
 
     #[must_use]
     pub fn allows(&self, pointer: &str) -> bool {
-        self.opaque || self.paths.contains(pointer)
+        if self.opaque || self.paths.contains(pointer) {
+            return true;
+        }
+        self.opaque_prefixes.iter().any(|prefix| {
+            pointer
+                .strip_prefix(prefix.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
+    /// Approximate byte size of stored paths for bounding [`crate::tool_preflight::ToolIndex`].
+    #[must_use]
+    pub fn byte_size(&self) -> usize {
+        self.paths
+            .iter()
+            .chain(&self.opaque_prefixes)
+            .map(String::len)
+            .sum()
+    }
+}
+
+fn mark_opaque(prefix: &str, out: &mut DeclaredKeyPaths) {
+    if prefix.is_empty() {
+        out.opaque = true;
+    } else if out.opaque_prefixes.len() < 1024 {
+        out.opaque_prefixes.insert(prefix.to_owned());
+    } else {
+        out.opaque = true;
     }
 }
 
 fn collect_schema_paths(schema: &Value, prefix: &str, depth: usize, out: &mut DeclaredKeyPaths) {
     if depth >= MAX_JSON_DEPTH || out.paths.len() >= 1024 {
+        out.opaque = true;
         return;
     }
     let Some(obj) = schema.as_object() else {
         return;
     };
-    if ["$ref", "allOf", "anyOf", "oneOf", "patternProperties"]
-        .iter()
-        .any(|k| obj.contains_key(*k))
-    {
-        out.opaque = true;
+    let has_composition = [
+        "$ref",
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "patternProperties",
+        "if",
+        "then",
+        "else",
+        "dependentSchemas",
+    ]
+    .iter()
+    .any(|k| obj.contains_key(*k));
+    if has_composition {
+        mark_opaque(prefix, out);
     }
-    if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+    let props = obj.get("properties").and_then(Value::as_object);
+    let closed = obj.get("additionalProperties") == Some(&json!(false));
+    let is_open_object_without_props = props.is_none()
+        && !closed
+        && (obj.get("type") == Some(&json!("object")) || obj.contains_key("additionalProperties"));
+    if is_open_object_without_props {
+        mark_opaque(prefix, out);
+    }
+    if let Some(props) = props {
         for (name, subschema) in props {
             let escaped = escape_pointer_segment(name);
             let ptr = format!("{prefix}/{escaped}");
             if out.paths.len() < 1024 {
                 out.paths.insert(ptr.clone());
+            } else {
+                out.opaque = true;
+                return;
             }
             collect_schema_paths(subschema, &ptr, depth + 1, out);
         }
     }
     if let Some(items) = obj.get("items") {
-        collect_schema_paths(items, &format!("{prefix}/*"), depth + 1, out);
+        match items {
+            Value::Array(tuple_items) => {
+                for (idx, sub) in tuple_items.iter().enumerate() {
+                    collect_schema_paths(sub, &format!("{prefix}/{idx}"), depth + 1, out);
+                }
+            }
+            other => collect_schema_paths(other, &format!("{prefix}/*"), depth + 1, out),
+        }
+    }
+    if let Some(prefix_items) = obj.get("prefixItems").and_then(Value::as_array) {
+        for (idx, sub) in prefix_items.iter().enumerate() {
+            collect_schema_paths(sub, &format!("{prefix}/{idx}"), depth + 1, out);
+        }
     }
 }
 
@@ -387,6 +459,12 @@ pub fn parse_object_no_duplicate_keys(bytes: &[u8]) -> Result<Value, RepairError
     }
     check_no_duplicate_keys(text)?;
     Ok(value)
+}
+
+/// Rejects duplicate object keys at EVERY nesting depth in any valid JSON object or array
+/// (including Unicode-escaped duplicates such as `"a"` and `"\u0061"`).
+pub fn reject_duplicate_keys_in_json(raw: &str) -> Result<(), RepairError> {
+    check_no_duplicate_keys(raw)
 }
 
 /// Scans an already RFC-8259-validated JSON string and rejects duplicate keys at every object
@@ -593,14 +671,16 @@ fn classify_safe_tail(tail: &str) -> Result<SafeTailKind, RepairError> {
 
     match (
         saw_delimiter,
+        closer_count,
         saw_description_markup,
         saw_contentless_markup,
     ) {
-        (true, false, false) => Ok(SafeTailKind::SingleCharDelimiter),
-        (false, false, true) => Ok(SafeTailKind::ContentlessMarkup),
-        (false, true, _) => Ok(SafeTailKind::ToolDescriptionMarkup),
-        (true, true, _) | (true, false, true) => Ok(SafeTailKind::DelimiterAndMarkup),
-        (false, false, false) => Err(RepairError::AmbiguousTail {
+        (true, 1, false, false) => Ok(SafeTailKind::SingleCharDelimiter),
+        (true, _, false, false) => Ok(SafeTailKind::RepeatedClosingDelimiters),
+        (false, _, false, true) => Ok(SafeTailKind::ContentlessMarkup),
+        (false, _, true, _) => Ok(SafeTailKind::ToolDescriptionMarkup),
+        (true, _, true, _) | (true, _, false, true) => Ok(SafeTailKind::DelimiterAndMarkup),
+        (false, _, false, false) => Err(RepairError::AmbiguousTail {
             reason: "unclassified trailing content".to_owned(),
         }),
     }
@@ -628,6 +708,12 @@ fn is_valid_xml_name(name: &str) -> bool {
 fn is_ambiguous_parameter_tag(tag: &str) -> bool {
     let local = strip_xml_namespace(tag).to_ascii_lowercase();
     AMBIGUOUS_PARAMETER_TAGS.contains(&local.as_str())
+        || local.contains("param")
+        || local.contains("arg")
+        || local.ends_with("_key")
+        || local.ends_with("_value")
+        || local.ends_with("_field")
+        || local.ends_with("_input")
 }
 
 fn is_safe_description_tag(tag: &str) -> bool {
@@ -728,10 +814,10 @@ fn consume_safe_xml_unit(input: &str) -> Result<(&str, XmlUnitKind), RepairError
     ))
 }
 
-/// Checks whether text inside a description block or comment contains nested `<...>` tags
-/// (other than harmless inline formatting) or JSON object payloads that make stripping unsafe.
+/// Checks whether text inside a description block or comment contains nested `<...>` tags,
+/// attribute/key-value assignments, or JSON payloads that make stripping unsafe.
 fn contains_ambiguous_tag_or_json(body: &str) -> bool {
-    if body.contains('{') || body.contains('}') {
+    if body.contains('{') || body.contains('}') || body.contains('=') || body.contains("\":") {
         return true;
     }
     let mut rest = body;

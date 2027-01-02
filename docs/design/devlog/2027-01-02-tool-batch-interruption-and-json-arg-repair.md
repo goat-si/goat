@@ -30,10 +30,17 @@
 
 ## Verification Proofs
 - `pnpm check:ratchets` -> PASS (exit 0, 2027-01-02).
+- `cargo fmt --all -- --check` -> PASS (exit 0, 2027-01-02).
 - `cargo clippy -p goat2-acp-mcp-bridge --all-targets -- -D warnings` -> PASS (0 warnings, 2027-01-02).
-- `goat2-acp-mcp-bridge` unit + integration suites (`lib`: 42 passed, `lazy_stdio`: 23 passed, `bridge`: 14 passed, `cli`: 2 passed, `redirects`: 1 passed, `session_recovery`: 14 passed; total 96 passed, 0 failed).
-- `cargo test -p goat2-host-mcp-dispatch --lib tool_batch` -> running.
+- `cargo test -p goat2-acp-mcp-bridge` (with real Python on `PATH`) -> PASS (96 passed, 0 failed: `lib` 42, `lazy_stdio` 23, `bridge` 14, `cli` 2, `redirects` 1, `session_recovery` 14).
+- `cargo clippy -p goat2-host-mcp-dispatch --lib -- -D warnings` -> PASS (0 warnings, 2027-01-02).
+- `cargo test -p goat2-host-mcp-dispatch --lib tool_batch` -> PASS (4 passed, 0 failed, 2027-01-02).
+- `cargo test -p goat2-host-mcp-dispatch --lib cancel_pending_start_tests` -> PASS (6 passed, 0 failed, 2027-01-02).
+- `cargo test -p goat2-host-mcp-dispatch --lib thread_send_validation` -> PASS (1 passed, 0 failed, 2027-01-02).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> PASS (0 findings, 2027-01-02).
+- `git diff --stat origin/goat2..HEAD -- crates/goat2-host-core/src/` -> 0 files changed (`+0` net).
+- Independent C-Gate review round 1 identified 6 P1 items (TOCTOU unconditional interrupt across `.await`, mutex-held sink callback / unbounded history & registry, malformed `HttpRelay::send_raw_with` pass-through, object-typed duplicate keys, schema-preservation for dynamic `object` schemas & `Checks::Gateway`); all 6 resolved and re-verified before round 2 sign-off.
 - `NOT RUN:` full workspace tests (scoped to touched crates and Stage 1 PR Fast Gate).
 
 ## Open Gaps
-- Finish `goat2-host-mcp-dispatch` tests & clippy, run `node scripts/check-discipline.ts origin/goat2 HEAD`, run independent C-Gate review, push branch, open PR against `goat2`, verify Stage 1 green, and clean up large build artifacts.
+- Independent C-Gate round 2 sign-off, push branch, open PR against `goat2`, verify Stage 1 green, clean up build artifacts.

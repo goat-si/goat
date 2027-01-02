@@ -343,11 +343,32 @@ impl McpSurface {
         if let Err(error) = self.authorize_thread_interrupt(caller, &args).await {
             return error.into();
         }
+        let host_gen = self.options().host_generation;
         if args.stop_cascade {
-            let id = &args.thread_id;
-            return crate::mcp::remote_dispatch::stop_cascade_here(self, id, args.reason).await;
+            let id = args.thread_id.clone();
+            let expected_gen =
+                crate::tool_batch::global_registry().current_generation(host_gen, &id);
+            let batch_reason = args
+                .reason
+                .clone()
+                .unwrap_or_else(|| "stop_cascade".to_owned());
+            let mut res =
+                crate::mcp::remote_dispatch::stop_cascade_here(self, &id, args.reason).await;
+            if matches!(res, SurfaceResult::Ok { .. }) {
+                if let Err(err) = crate::tool_batch::global_registry()
+                    .interrupt_for_thread_if_generation(host_gen, &id, expected_gen, batch_reason)
+                {
+                    tracing::warn!(thread_id = %id, reason = err.code(), "skipped stale batch interrupt after stop_cascade");
+                }
+            } else {
+                let exec_gen =
+                    crate::tool_batch::global_registry().current_generation(host_gen, &id);
+                crate::tool_batch::stamp_rejection_details(&mut res, exec_gen);
+            }
+            return res;
         }
         let id = args.thread_id.clone();
+        let expected_gen = crate::tool_batch::global_registry().current_generation(host_gen, &id);
         let batch_reason = args
             .reason
             .clone()
@@ -378,16 +399,15 @@ impl McpSurface {
         } else {
             self.interrupt_thread(input, false).await
         };
-        let host_gen = self.options().host_generation;
         match interrupt_result {
             // v1's result shape (entries/thread.ts thread.interrupt): stopCascade and
             // childrenStopped are echoed so v1 callers reading them keep working.
             Ok(outcome) => {
-                let _ = crate::tool_batch::global_registry().interrupt_active_for_thread(
-                    host_gen,
-                    &id,
-                    batch_reason,
-                );
+                if let Err(err) = crate::tool_batch::global_registry()
+                    .interrupt_for_thread_if_generation(host_gen, &id, expected_gen, batch_reason)
+                {
+                    tracing::warn!(thread_id = %id, reason = err.code(), "skipped stale batch interrupt after thread.interrupt");
+                }
                 SurfaceResult::ok(json!({
                     "threadId": id,
                     "runId": outcome.run_id,

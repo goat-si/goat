@@ -284,8 +284,27 @@ impl HttpRelay {
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
     {
-        let mut message: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+        let mut message: Value = serde_json::from_str(line).map_err(|err| {
+            BridgeError::new(
+                ErrorKind::Protocol,
+                format!("GOAT MCP bridge refused malformed JSON payload: {err}"),
+            )
+        })?;
         let mut open = requests_in(&message);
+        let has_tool_call = items(&message)
+            .iter()
+            .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
+        if has_tool_call
+            && let Err(err) = crate::tool_arg_repair::reject_duplicate_keys_in_json(line)
+        {
+            if open.is_empty() {
+                return Err(BridgeError::new(ErrorKind::Protocol, err.to_string()));
+            }
+            for id in open {
+                emit(err.answer(id)).await?;
+            }
+            return Ok(());
+        }
         let mut modified = false;
         let sanitize_result = {
             let tools = self.tools();
@@ -294,41 +313,42 @@ impl HttpRelay {
                 let stripped = tools.strip_internal(&mut message);
                 res.map(|reports| (reports, stripped))
             } else {
-                // Gateway owns schema checks; still repair/fail-closed stringified LLM arguments.
+                // Gateway owns schema checks; still repair/fail-closed stringified LLM arguments
+                // while preserving any schema-declared keys from listed tools.
                 let mut reports = Vec::new();
                 let mut failed = None;
+                let sanitize_one = |item: &mut Value| {
+                    if !item
+                        .pointer("/params/arguments")
+                        .is_some_and(Value::is_string)
+                    {
+                        return Ok(None);
+                    }
+                    let declared = item
+                        .pointer("/params/name")
+                        .and_then(Value::as_str)
+                        .and_then(|name| tools.declared_paths(name));
+                    crate::tool_arg_repair::sanitize_tools_call_message(item, declared)
+                        .map(|r| r.modified.then_some(r))
+                };
                 match &mut message {
                     Value::Array(items) => {
                         for item in items {
-                            if item
-                                .pointer("/params/arguments")
-                                .is_some_and(Value::is_string)
-                            {
-                                match crate::tool_arg_repair::sanitize_tools_call_message(
-                                    item, None,
-                                ) {
-                                    Ok(r) if r.modified => reports.push(r),
-                                    Ok(_) => {}
-                                    Err(err) => {
-                                        failed = Some(err);
-                                        break;
-                                    }
+                            match sanitize_one(item) {
+                                Ok(Some(r)) => reports.push(r),
+                                Ok(None) => {}
+                                Err(err) => {
+                                    failed = Some(err);
+                                    break;
                                 }
                             }
                         }
                     }
-                    other => {
-                        if other
-                            .pointer("/params/arguments")
-                            .is_some_and(Value::is_string)
-                        {
-                            match crate::tool_arg_repair::sanitize_tools_call_message(other, None) {
-                                Ok(r) if r.modified => reports.push(r),
-                                Ok(_) => {}
-                                Err(err) => failed = Some(err),
-                            }
-                        }
-                    }
+                    other => match sanitize_one(other) {
+                        Ok(Some(r)) => reports.push(r),
+                        Ok(None) => {}
+                        Err(err) => failed = Some(err),
+                    },
                 }
                 match failed {
                     Some(err) => Err(err),
@@ -367,7 +387,9 @@ impl HttpRelay {
             return Ok(());
         }
         let changes = self.tools().changes_something(&message);
-        let line = if modified {
+        // Canonically re-serialize any modified or tools/call payload so upstream never sees raw
+        // uninspected bytes.
+        let line = if modified || has_tool_call {
             Cow::Owned(message.to_string())
         } else {
             Cow::Borrowed(line)

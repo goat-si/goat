@@ -153,16 +153,29 @@ impl McpSurface {
         };
         // Never queued behind a start in flight (Host::stop_thread).
         let host_gen = self.options().host_generation;
+        let expected_gen =
+            crate::tool_batch::global_registry().current_generation(host_gen, &card.id);
         match self.stop_thread(&card.id, false).await {
             Ok(run) => {
-                let _ = crate::tool_batch::global_registry().interrupt_active_for_thread(
-                    host_gen,
-                    &card.id,
-                    "thread_stop",
-                );
+                if let Err(err) = crate::tool_batch::global_registry()
+                    .interrupt_for_thread_if_generation(
+                        host_gen,
+                        &card.id,
+                        expected_gen,
+                        "thread_stop",
+                    )
+                {
+                    tracing::warn!(thread_id = %card.id, reason = err.code(), "skipped stale batch interrupt after thread.stop");
+                }
                 SurfaceResult::ok(json!({ "threadId": card.id, "stoppedRunId": run }))
             }
-            Err(r) => internal(r.message),
+            Err(r) => {
+                let mut res = internal(r.message);
+                let exec_gen =
+                    crate::tool_batch::global_registry().current_generation(host_gen, &card.id);
+                crate::tool_batch::stamp_rejection_details(&mut res, exec_gen);
+                res
+            }
         }
     }
 

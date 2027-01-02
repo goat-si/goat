@@ -658,9 +658,17 @@ pub async fn run_acp_mcp_call(
             "acp-mcp-call arguments must be a JSON object.",
         ));
     }
-    let stripped = tool_arg_repair::strip_routing_wrapper_keys(&mut args, Some(path), None);
-    if stripped.any_stripped() {
-        eprintln!("acp-mcp-bridge: {}", stripped.to_telemetry_json());
+    let should_strip_envelope = args
+        .get("toolName")
+        .and_then(Value::as_str)
+        .is_some_and(|tn| {
+            tn == path || path.ends_with(&format!(".{tn}")) || path.ends_with(&format!(":{tn}"))
+        });
+    if should_strip_envelope {
+        let stripped = tool_arg_repair::strip_routing_wrapper_keys(&mut args, Some(path), None);
+        if stripped.any_stripped() {
+            eprintln!("acp-mcp-bridge: {}", stripped.to_telemetry_json());
+        }
     }
     let relay = HttpRelay::new(endpoint, authorization);
     let init_request = json!({

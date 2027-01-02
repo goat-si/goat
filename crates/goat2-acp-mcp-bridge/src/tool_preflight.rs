@@ -51,7 +51,14 @@ impl Listed {
     /// Bytes of the names in it.
     fn size(&self) -> usize {
         match self {
-            Self::Tool(c) => c.declared.iter().chain(&c.required).map(String::len).sum(),
+            Self::Tool(c) => {
+                c.declared
+                    .iter()
+                    .chain(&c.required)
+                    .map(String::len)
+                    .sum::<usize>()
+                    + c.declared_paths.byte_size()
+            }
             Self::Quarantined => 0,
         }
     }
@@ -122,6 +129,11 @@ impl ToolIndex {
             Listed::Tool(contract) => Some(contract),
             Listed::Quarantined => None,
         }
+    }
+
+    /// Declared schema paths for `tool`, if listed.
+    pub fn declared_paths(&self, tool: &str) -> Option<&DeclaredKeyPaths> {
+        self.contract(tool).map(|c| &c.declared_paths)
     }
 
     /// Repairs stringified LLM `tools/call` arguments (fail-closed on duplicate keys or ambiguous

@@ -1,19 +1,28 @@
 //! Sequential tool-batch interruption state machine, paired `PostToolUse` terminal hook
 //! notifications, and monotonic `execution_generation` fencing for interrupt/steer requests.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
-use goat2_contracts::{RunId, ThreadId};
+use goat2_contracts::RunId;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
+
+#[path = "tool_batch_registry.rs"]
+mod registry;
+pub(crate) use registry::stamp_rejection_details;
+pub use registry::{ToolBatchRegistry, global_registry};
 
 /// Terminal hook event name emitted for completed, interrupted, or mid-batch-cancelled calls.
 pub const POST_TOOL_USE_HOOK_EVENT: &str = "PostToolUse";
 /// Deterministic error reason stamped on stale interrupt or steer requests.
 pub const GENERATION_MISMATCH_CODE: &str = "generation_mismatch";
+/// Maximum retained notifications per coordinator to bound memory.
+const MAX_HISTORY_PER_COORDINATOR: usize = 256;
+/// Maximum tracked thread coordinators in [`ToolBatchRegistry`] before evicting inactive entries.
+pub(super) const MAX_TRACKED_THREADS: usize = 1024;
 
 /// Effect disposition of a call in a sequential tool batch.
 ///
@@ -42,6 +51,7 @@ impl EffectDisposition {
 pub enum ControlRequestKind {
     Interrupt,
     Steer,
+    Step,
 }
 
 impl ControlRequestKind {
@@ -50,6 +60,7 @@ impl ControlRequestKind {
         match self {
             Self::Interrupt => "interrupt",
             Self::Steer => "steer",
+            Self::Step => "step",
         }
     }
 }
@@ -326,12 +337,18 @@ impl ToolBatchError {
                 }));
                 err.into()
             }
-            other => SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                other.code(),
-                format!("{other:?}"),
-                false,
-            ),
+            other => {
+                let mut err = SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    other.code(),
+                    format!("{other:?}"),
+                    false,
+                );
+                if let Some(exec_gen) = other.execution_generation() {
+                    err.details = Some(json!({ "executionGeneration": exec_gen }));
+                }
+                err.into()
+            }
         }
     }
 }
@@ -377,7 +394,8 @@ impl SequentialToolBatch {
         started_generation: u64,
         calls: Vec<ToolBatchCallSpec>,
     ) -> Result<Self, ToolBatchError> {
-        if calls.is_empty() {
+        let batch_id = batch_id.trim().to_owned();
+        if batch_id.is_empty() || calls.is_empty() {
             return Err(ToolBatchError::EmptyBatch);
         }
         let mut seen = HashSet::with_capacity(calls.len());
@@ -464,8 +482,8 @@ pub struct ToolBatchCoordinator {
     execution_generation: u64,
     active: Option<SequentialToolBatch>,
     last_terminated: Option<SequentialToolBatch>,
-    sinks: Vec<Arc<dyn PostToolUseSink>>,
-    history: Vec<PostToolUseNotification>,
+    pub(super) sinks: Vec<Arc<dyn PostToolUseSink>>,
+    history: VecDeque<PostToolUseNotification>,
 }
 
 impl Default for ToolBatchCoordinator {
@@ -477,12 +495,17 @@ impl Default for ToolBatchCoordinator {
 impl ToolBatchCoordinator {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_initial_generation(1)
+    }
+
+    #[must_use]
+    pub fn with_initial_generation(initial: u64) -> Self {
         Self {
-            execution_generation: 1,
+            execution_generation: initial.max(1),
             active: None,
             last_terminated: None,
             sinks: Vec::new(),
-            history: Vec::new(),
+            history: VecDeque::new(),
         }
     }
 
@@ -496,8 +519,8 @@ impl ToolBatchCoordinator {
     }
 
     #[must_use]
-    pub fn emitted_notifications(&self) -> &[PostToolUseNotification] {
-        &self.history
+    pub fn emitted_notifications(&self) -> Vec<PostToolUseNotification> {
+        self.history.iter().cloned().collect()
     }
 
     #[must_use]
@@ -510,7 +533,7 @@ impl ToolBatchCoordinator {
         self.last_terminated.as_ref()
     }
 
-    fn check_generation(
+    pub(super) fn check_generation(
         &self,
         kind: ControlRequestKind,
         expected: u64,
@@ -523,26 +546,37 @@ impl ToolBatchCoordinator {
         Ok(())
     }
 
+    fn next_generation(&self) -> Result<u64, ToolBatchError> {
+        self.execution_generation
+            .checked_add(1)
+            .ok_or(ToolBatchError::GenerationOverflow {
+                execution_generation: self.execution_generation,
+            })
+    }
+
     fn bump_generation(&mut self) -> Result<u64, ToolBatchError> {
-        let next =
-            self.execution_generation
-                .checked_add(1)
-                .ok_or(ToolBatchError::GenerationOverflow {
-                    execution_generation: self.execution_generation,
-                })?;
+        let next = self.next_generation()?;
         self.execution_generation = next;
         Ok(next)
+    }
+
+    pub(super) fn record_history(&mut self, notification: &PostToolUseNotification) {
+        if self.history.len() >= MAX_HISTORY_PER_COORDINATOR {
+            self.history.pop_front();
+        }
+        self.history.push_back(notification.clone());
     }
 
     fn deliver(&mut self, notification: PostToolUseNotification) -> PostToolUseNotification {
         for sink in &self.sinks {
             sink.on_post_tool_use(notification.clone());
         }
-        self.history.push(notification.clone());
+        self.record_history(&notification);
         notification
     }
 
     /// Starts a new sequential tool batch and advances the monotonic `execution_generation` fence.
+    /// Invalid batches fail without advancing `execution_generation`.
     pub fn start_batch(
         &mut self,
         batch_id: impl Into<String>,
@@ -557,19 +591,20 @@ impl ToolBatchCoordinator {
                 execution_generation: self.execution_generation,
             });
         }
-        let next_gen = self.bump_generation()?;
+        let next_gen = self.next_generation()?;
         let batch = SequentialToolBatch::new(batch_id.into(), run_id, next_gen, calls)?;
+        self.execution_generation = next_gen;
         self.active = Some(batch);
         Ok(next_gen)
     }
 
     /// Marks the next pending call in sequential order as [`ToolCallState::InFlight`].
     pub fn begin_next_call(&mut self, expected_generation: u64) -> Result<String, ToolBatchError> {
-        self.check_generation(ControlRequestKind::Interrupt, expected_generation)?;
+        self.check_generation(ControlRequestKind::Step, expected_generation)?;
         let generation = self.execution_generation;
         let Some(batch) = self.active.as_mut() else {
             return Err(ToolBatchError::NoActiveBatch {
-                request_kind: ControlRequestKind::Interrupt,
+                request_kind: ControlRequestKind::Step,
                 execution_generation: generation,
             });
         };
@@ -587,7 +622,7 @@ impl ToolBatchCoordinator {
         else {
             return Err(ToolBatchError::BatchTerminated {
                 batch_id: batch.batch_id.clone(),
-                request_kind: ControlRequestKind::Interrupt,
+                request_kind: ControlRequestKind::Step,
                 execution_generation: generation,
             });
         };
@@ -602,13 +637,14 @@ impl ToolBatchCoordinator {
         tool_call_id: &str,
         reason: impl Into<String>,
     ) -> Result<PostToolUseNotification, ToolBatchError> {
-        self.settle_call(
+        let note = self.settle_call_inner(
             expected_generation,
             tool_call_id,
             true,
             EffectDisposition::Completed,
             reason.into(),
-        )
+        )?;
+        Ok(self.deliver(note))
     }
 
     /// Marks an unstarted pending call as skipped before execution; never allowed for in-flight.
@@ -618,16 +654,17 @@ impl ToolBatchCoordinator {
         tool_call_id: &str,
         reason: impl Into<String>,
     ) -> Result<PostToolUseNotification, ToolBatchError> {
-        self.settle_call(
+        let note = self.settle_call_inner(
             expected_generation,
             tool_call_id,
             false,
             EffectDisposition::Skipped,
             reason.into(),
-        )
+        )?;
+        Ok(self.deliver(note))
     }
 
-    fn settle_call(
+    pub(super) fn settle_call_inner(
         &mut self,
         expected_generation: u64,
         tool_call_id: &str,
@@ -635,11 +672,11 @@ impl ToolBatchCoordinator {
         disposition: EffectDisposition,
         reason: String,
     ) -> Result<PostToolUseNotification, ToolBatchError> {
-        self.check_generation(ControlRequestKind::Interrupt, expected_generation)?;
+        self.check_generation(ControlRequestKind::Step, expected_generation)?;
         let generation = self.execution_generation;
         let Some(batch) = self.active.as_mut() else {
             return Err(ToolBatchError::NoActiveBatch {
-                request_kind: ControlRequestKind::Interrupt,
+                request_kind: ControlRequestKind::Step,
                 execution_generation: generation,
             });
         };
@@ -686,7 +723,7 @@ impl ToolBatchCoordinator {
             batch.terminal_generation = Some(generation);
             self.last_terminated = self.active.take();
         }
-        Ok(self.deliver(notification))
+        Ok(notification)
     }
 
     /// Validates an interrupt against `expected_generation` and interrupts the active batch.
@@ -696,19 +733,13 @@ impl ToolBatchCoordinator {
         reason: impl Into<String>,
     ) -> Result<InterruptBatchOutcome, ToolBatchError> {
         self.check_generation(ControlRequestKind::Interrupt, expected_generation)?;
-        self.interrupt_active_inner(ControlRequestKind::Interrupt, reason.into())
-    }
-
-    /// Interrupts whatever sequential batch is currently active (used by host-level stops).
-    pub fn interrupt_active_unconditional(
-        &mut self,
-        reason: impl Into<String>,
-    ) -> Result<Option<InterruptBatchOutcome>, ToolBatchError> {
-        if self.active.is_none() {
-            return Ok(None);
+        let out = self.interrupt_active_no_sink(ControlRequestKind::Interrupt, reason.into())?;
+        for note in &out.notifications {
+            for sink in &self.sinks {
+                sink.on_post_tool_use(note.clone());
+            }
         }
-        self.interrupt_active_inner(ControlRequestKind::Interrupt, reason.into())
-            .map(Some)
+        Ok(out)
     }
 
     /// Validates a steer request against the monotonic `execution_generation` fence.
@@ -718,6 +749,23 @@ impl ToolBatchCoordinator {
         interrupt_active: bool,
         reason: impl Into<String>,
     ) -> Result<SteerBatchOutcome, ToolBatchError> {
+        let out = self.steer_no_sink(expected_generation, interrupt_active, reason.into())?;
+        if let Some(ref interrupted) = out.interrupted_batch {
+            for note in &interrupted.notifications {
+                for sink in &self.sinks {
+                    sink.on_post_tool_use(note.clone());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn steer_no_sink(
+        &mut self,
+        expected_generation: u64,
+        interrupt_active: bool,
+        reason: String,
+    ) -> Result<SteerBatchOutcome, ToolBatchError> {
         self.check_generation(ControlRequestKind::Steer, expected_generation)?;
         if self.active.is_some() {
             if !interrupt_active {
@@ -726,7 +774,7 @@ impl ToolBatchCoordinator {
                     execution_generation: self.execution_generation,
                 });
             }
-            let outcome = self.interrupt_active_inner(ControlRequestKind::Steer, reason.into())?;
+            let outcome = self.interrupt_active_no_sink(ControlRequestKind::Steer, reason)?;
             return Ok(SteerBatchOutcome {
                 previous_generation: outcome.previous_generation,
                 execution_generation: outcome.execution_generation,
@@ -759,7 +807,7 @@ impl ToolBatchCoordinator {
         }
     }
 
-    fn interrupt_active_inner(
+    pub(super) fn interrupt_active_no_sink(
         &mut self,
         request_kind: ControlRequestKind,
         reason: String,
@@ -793,7 +841,7 @@ impl ToolBatchCoordinator {
         let mut interrupted_in_flight_call_id = None;
         let mut interrupted_in_flight_disposition = None;
         let mut cancelled_trailing_call_ids = Vec::new();
-        let mut raw_notifications = Vec::new();
+        let mut notifications = Vec::new();
 
         for idx in 0..batch.entries.len() {
             match batch.entries[idx].state {
@@ -812,7 +860,7 @@ impl ToolBatchCoordinator {
                         true,
                         reason.clone(),
                     ) {
-                        raw_notifications.push(note);
+                        notifications.push(note);
                     }
                 }
                 ToolCallState::Pending => {
@@ -828,7 +876,7 @@ impl ToolBatchCoordinator {
                         true,
                         reason.clone(),
                     ) {
-                        raw_notifications.push(note);
+                        notifications.push(note);
                     }
                 }
                 ToolCallState::Settled { .. } => {}
@@ -837,10 +885,9 @@ impl ToolBatchCoordinator {
 
         let batch_id = batch.batch_id.clone();
         self.last_terminated = Some(batch);
-        let delivered = raw_notifications
-            .into_iter()
-            .map(|note| self.deliver(note))
-            .collect();
+        for note in &notifications {
+            self.record_history(note);
+        }
 
         Ok(InterruptBatchOutcome {
             batch_id,
@@ -849,79 +896,8 @@ impl ToolBatchCoordinator {
             interrupted_in_flight_call_id,
             interrupted_in_flight_disposition,
             cancelled_trailing_call_ids,
-            notifications: delivered,
+            notifications,
         })
-    }
-}
-
-/// Thread-keyed registry bridging host-level interrupt/stop/steer dispatch paths to active
-/// sequential tool-batch coordinators without adding state to `goat2-host-core`.
-#[derive(Default)]
-pub struct ToolBatchRegistry {
-    threads: Mutex<HashMap<(u64, ThreadId), ToolBatchCoordinator>>,
-}
-
-impl ToolBatchRegistry {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(u64, ThreadId), ToolBatchCoordinator>> {
-        self.threads.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub fn with_thread<R>(
-        &self,
-        host_generation: u64,
-        thread_id: &ThreadId,
-        f: impl FnOnce(&mut ToolBatchCoordinator) -> R,
-    ) -> R {
-        let mut guard = self.lock();
-        let coord = guard
-            .entry((host_generation, thread_id.clone()))
-            .or_default();
-        f(coord)
-    }
-
-    pub fn interrupt_active_for_thread(
-        &self,
-        host_generation: u64,
-        thread_id: &ThreadId,
-        reason: impl Into<String>,
-    ) -> Option<InterruptBatchOutcome> {
-        let mut guard = self.lock();
-        let coord = guard.get_mut(&(host_generation, thread_id.clone()))?;
-        coord.interrupt_active_unconditional(reason).ok().flatten()
-    }
-
-    #[must_use]
-    pub fn current_generation(&self, host_generation: u64, thread_id: &ThreadId) -> u64 {
-        let guard = self.lock();
-        guard
-            .get(&(host_generation, thread_id.clone()))
-            .map_or(1, ToolBatchCoordinator::execution_generation)
-    }
-
-    pub fn remove_thread(&self, host_generation: u64, thread_id: &ThreadId) {
-        self.lock().remove(&(host_generation, thread_id.clone()));
-    }
-}
-
-/// Process-wide registry keyed by `(host_generation, thread_id)`.
-pub fn global_registry() -> &'static ToolBatchRegistry {
-    static REGISTRY: OnceLock<ToolBatchRegistry> = OnceLock::new();
-    REGISTRY.get_or_init(ToolBatchRegistry::default)
-}
-
-/// Stamps an MCP error [`SurfaceResult`] with the monotonic `executionGeneration` fence.
-pub(crate) fn stamp_rejection_details(result: &mut SurfaceResult, execution_generation: u64) {
-    if let SurfaceResult::Error { error } = result {
-        match error.details.as_mut() {
-            Some(Value::Object(map)) => {
-                map.entry("executionGeneration".to_owned())
-                    .or_insert_with(|| json!(execution_generation));
-            }
-            None => {
-                error.details = Some(json!({ "executionGeneration": execution_generation }));
-            }
-            Some(_) => {}
-        }
     }
 }
 

@@ -77,6 +77,12 @@ fn refuses_duplicate_keys_and_ambiguous_tails_fail_closed() {
             "ambiguous_tail",
         ),
         (r#"{"q":"a"}</parameter>"#, "ambiguous_tail"),
+        (r#"{"q":"a"}</parameter_value>"#, "ambiguous_tail"),
+        (r#"{"q":"a"}</tool_arg>"#, "ambiguous_tail"),
+        (
+            r#"{"q":"a"}<description>limit=10</description>"#,
+            "ambiguous_tail",
+        ),
         (r#"{"q":"a"}<arg_value>10</arg_value>"#, "ambiguous_tail"),
         (
             r#"{"q":"a"}<invoke name="other"></invoke>"#,
@@ -146,6 +152,25 @@ fn strips_undeclared_nested_routing_wrapper_keys_with_value_free_telemetry() {
     assert_eq!(k8s_args, json!({"namespace": "prod", "pod": "api"}));
     assert_eq!(stripped.stripped.len(), 1);
     assert_eq!(stripped.stripped[0].key, "toolName");
+
+    // Dynamic pass-through object schema (`"args": {"type": "object"}`) preserves nested keys.
+    let mut dynamic_args = json!({
+        "namespace": "stray_top",
+        "path": "k8s.pods",
+        "args": {"namespace": "prod", "pod": "api"}
+    });
+    let dynamic_schema = DeclaredKeyPaths::from_input_schema(&json!({
+        "type": "object",
+        "properties": {"path": {"type": "string"}, "args": {"type": "object"}}
+    }));
+    let dyn_stripped =
+        strip_routing_wrapper_keys(&mut dynamic_args, Some("goat_call"), Some(&dynamic_schema));
+    assert_eq!(
+        dynamic_args,
+        json!({"path": "k8s.pods", "args": {"namespace": "prod", "pod": "api"}})
+    );
+    assert_eq!(dyn_stripped.stripped.len(), 1);
+    assert_eq!(dyn_stripped.stripped[0].pointer, "/namespace");
 }
 
 #[test]

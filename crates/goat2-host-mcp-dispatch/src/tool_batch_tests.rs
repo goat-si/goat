@@ -1,4 +1,6 @@
 use super::*;
+use goat2_contracts::ThreadId;
+use std::sync::Mutex;
 
 struct RecordingSink(Mutex<Vec<PostToolUseNotification>>);
 
@@ -155,18 +157,55 @@ fn stale_interrupt_steer_and_late_completion_fail_with_deterministic_generation_
 }
 
 #[test]
-fn registry_bridges_thread_interrupt_and_stamps_rejection_details() {
-    let reg = ToolBatchRegistry::default();
+fn registry_fences_toctou_delivers_sinks_unlocked_and_preserves_monotonic_floor() {
+    struct ReentrantSink {
+        reg: Arc<ToolBatchRegistry>,
+        tid: ThreadId,
+        observed: Mutex<Vec<u64>>,
+    }
+    impl PostToolUseSink for ReentrantSink {
+        fn on_post_tool_use(&self, notification: PostToolUseNotification) {
+            // Re-entering the registry from inside a sink must never deadlock.
+            let live_gen = self.reg.current_generation(7, &self.tid);
+            self.observed.lock().unwrap().push(live_gen);
+            assert_eq!(live_gen, notification.execution_generation);
+        }
+    }
+
+    let reg = Arc::new(ToolBatchRegistry::default());
     let tid = ThreadId::new("thr_batch_1");
-    let g1 = reg.with_thread(7, &tid, |c| {
-        let g = c.start_batch("b_reg", None, specs(3)).unwrap();
-        assert_eq!(c.begin_next_call(g).unwrap(), "call_1");
-        g
+    let sink = Arc::new(ReentrantSink {
+        reg: reg.clone(),
+        tid: tid.clone(),
+        observed: Mutex::new(Vec::new()),
     });
-    assert_eq!(reg.current_generation(7, &tid), g1);
+    reg.add_default_sink(sink.clone());
+
+    // Invalid empty batch never advances execution_generation.
+    assert_eq!(reg.current_generation(7, &tid), 1);
+    assert!(
+        reg.start_batch_for_thread(7, &tid, "bad", None, vec![])
+            .is_err()
+    );
+    assert_eq!(reg.current_generation(7, &tid), 1);
+
+    let g1 = reg
+        .start_batch_for_thread(7, &tid, "b_reg", None, specs(3))
+        .unwrap();
+    assert_eq!(
+        reg.begin_next_call_for_thread(7, &tid, g1).unwrap(),
+        "call_1"
+    );
+
+    // Stale generation interrupt fails closed with generation_mismatch (TOCTOU guard).
+    let stale_err = reg
+        .interrupt_for_thread_if_generation(7, &tid, g1 - 1, "stale_interrupt")
+        .unwrap_err();
+    assert_eq!(stale_err.code(), GENERATION_MISMATCH_CODE);
 
     let out = reg
-        .interrupt_active_for_thread(7, &tid, "thread_interrupt")
+        .interrupt_for_thread_if_generation(7, &tid, g1, "thread_interrupt")
+        .unwrap()
         .expect("active batch interrupted");
     assert_eq!(out.execution_generation, g1 + 1);
     assert_eq!(
@@ -174,7 +213,7 @@ fn registry_bridges_thread_interrupt_and_stamps_rejection_details() {
         Some(EffectDisposition::Unknown)
     );
     assert_eq!(out.cancelled_trailing_call_ids, vec!["call_2", "call_3"]);
-    assert_eq!(reg.current_generation(7, &tid), g1 + 1);
+    assert_eq!(sink.observed.lock().unwrap().len(), 3);
 
     let mut rej = SurfaceResult::err(ErrorCode::Conflict, "steer_refused", "busy", false);
     stamp_rejection_details(&mut rej, reg.current_generation(7, &tid));
@@ -182,8 +221,10 @@ fn registry_bridges_thread_interrupt_and_stamps_rejection_details() {
         panic!("expected error");
     };
     assert_eq!(error.details.unwrap()["executionGeneration"], json!(g1 + 1));
+
+    // Removing the thread entry preserves the monotonic floor (never resets to 1).
     reg.remove_thread(7, &tid);
-    assert_eq!(reg.current_generation(7, &tid), 1);
+    assert_eq!(reg.current_generation(7, &tid), g1 + 1);
 }
 
 #[test]
@@ -244,7 +285,7 @@ fn state_machine_fuzz_preserves_monotonic_fence_unknown_inflight_and_unique_post
 
         let notes: Vec<_> = coord
             .emitted_notifications()
-            .iter()
+            .into_iter()
             .filter(|x| x.batch_id == batch_id)
             .collect();
         assert_eq!(notes.len(), n);

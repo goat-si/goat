@@ -292,7 +292,19 @@ async fn relay_repairs_safe_tool_args_strips_wrappers_and_rejects_ambiguous_befo
         },
     );
 
-    // 1. Ambiguous tail fails closed locally without touching upstream server.
+    // 1a. Malformed raw JSON fails closed without touching upstream server.
+    let malformed_err = relay.send_raw("{not-json", |_| {}).await.unwrap_err();
+    assert_eq!(malformed_err.kind, ErrorKind::Protocol);
+
+    // 1b. Object-typed params.arguments with duplicate keys fails closed locally.
+    let dup_obj = r#"{"jsonrpc":"2.0","id":98,"method":"tools/call","params":{"name":"search","arguments":{"q":"a","q":"b"}}}"#;
+    let mut dup_out = Vec::new();
+    relay.send_raw(dup_obj, |v| dup_out.push(v)).await.unwrap();
+    assert_eq!(dup_out[0]["error"]["code"], -32602);
+    assert_eq!(dup_out[0]["error"]["data"]["reason"], "duplicate_key");
+    assert_eq!(dup_out[0]["error"]["data"]["nothingSent"], true);
+
+    // 1c. Ambiguous tail fails closed locally without touching upstream server.
     let bad = json!({
         "jsonrpc": "2.0",
         "id": 99,
