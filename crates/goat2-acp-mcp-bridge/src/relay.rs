@@ -3,8 +3,9 @@
 
 use super::{
     BridgeError, ErrorKind, HttpTimeouts, LISTEN_REQUEST_TIMEOUT, MAX_RESPONSE_BYTES,
-    MAX_SSE_EVENT_SIZE, REQUEST_TIMEOUT_ENV, failed_answer, handoff_wait_timeout,
-    is_subscriptions_listen, parse_env_ms,
+    MAX_SSE_EVENT_SIZE, REQUEST_TIMEOUT_ENV,
+    endpoint_url::Checks,
+    failed_answer, handoff_wait_timeout, is_subscriptions_listen, parse_env_ms,
     session_recovery::{self, RecoveryBreaker},
     tool_preflight::{self, Refusal, ToolIndex},
     transport_error, unknown_outcome,
@@ -40,6 +41,7 @@ pub struct HttpRelay {
     client: reqwest::Client,
     endpoint: String,
     authorization: String,
+    connect_timeout: Duration,
     request_timeout: Duration,
     explicit_request_timeout: bool,
     state: Arc<Mutex<State>>,
@@ -152,6 +154,7 @@ impl HttpRelay {
             checks: Checks::of(&endpoint),
             endpoint,
             authorization: authorization.into(),
+            connect_timeout: timeouts.connect,
             request_timeout: timeouts.request,
             explicit_request_timeout,
             state: Arc::new(Mutex::new(State::default())),
@@ -199,19 +202,45 @@ impl HttpRelay {
     async fn post(
         &self,
         line: &str,
-    ) -> Result<(reqwest::Response, Option<String>), reqwest::Error> {
+        changes: bool,
+    ) -> Result<(reqwest::Response, Option<String>), BridgeError> {
+        if crate::endpoint_url::has_unresolved_secret_placeholder(&self.endpoint)
+            || crate::endpoint_url::has_unresolved_secret_placeholder(&self.authorization)
+        {
+            return Err(BridgeError::new(
+                ErrorKind::Protocol,
+                "Refusing to dial MCP endpoint with an unresolved secret placeholder.",
+            ));
+        }
         let (session, version) = {
             let state = self.state();
             (state.session.clone(), state.version.clone())
         };
-        let request = self.client.post(&self.endpoint);
-        let response = self
-            .headers_of(request, session.as_deref(), version.as_deref())
+        let builder = self
+            .headers_of(
+                self.client.post(&self.endpoint),
+                session.as_deref(),
+                version.as_deref(),
+            )
             .timeout(self.effective_request_timeout(line))
             .header("content-type", "application/json")
-            .body(line.to_owned())
-            .send()
-            .await?;
+            .body(line.to_owned());
+        let response = if is_subscriptions_listen(line) {
+            tokio::time::timeout(self.connect_timeout, builder.send())
+                .await
+                .map_err(|_| {
+                    BridgeError::new(
+                        ErrorKind::Transport,
+                        "Timed out opening SSE stream to GOAT MCP endpoint.",
+                    )
+                })?
+                .map_err(|e| transport_error(e, changes))?
+        } else {
+            builder
+                .send()
+                .await
+                .map_err(|e| transport_error(e, changes))?
+        };
         Ok((response, session))
     }
     /// Opens a new session for the one the server ended, unless another call did, and sends line once more. None when
@@ -221,7 +250,8 @@ impl HttpRelay {
         message: &Value,
         line: &str,
         ended: &str,
-    ) -> Option<Result<(reqwest::Response, Option<String>), reqwest::Error>> {
+        changes: bool,
+    ) -> Option<Result<(reqwest::Response, Option<String>), BridgeError>> {
         self.filter_replay_line(message, line)?;
         {
             let mut breaker = self.recovery.lock().await;
@@ -245,7 +275,7 @@ impl HttpRelay {
         // Re-check after session recovery in case `notifications/cancelled` arrived while
         // the recovery handshake was in flight.
         let replay_line = self.filter_replay_line(message, line)?;
-        let again = self.post(&replay_line).await;
+        let again = self.post(&replay_line, changes).await;
         if let Ok((response, _)) = &again {
             let mut breaker = self.recovery.lock().await;
             if response.status().as_u16() == 404 {
@@ -505,17 +535,19 @@ impl HttpRelay {
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
     {
-        let failed = |e| End::Source(transport_error(e, changes));
-        let (mut response, mut session) = self.post(line).await.map_err(failed)?;
+        let (mut response, mut session) = self.post(line, changes).await.map_err(End::Source)?;
         if response.status().as_u16() == 404
             && let Some(ended) = &session
             && session_recovery::may_repeat(message)
         {
-            if let Some(again) = self.repeat_in_new_session(message, line, ended).await {
+            if let Some(again) = self
+                .repeat_in_new_session(message, line, ended, changes)
+                .await
+            {
                 // Drop any batch entries that were cancelled and filtered out of the replay so
                 // they are not falsely reported as `unknown_outcome`.
                 open.retain(|id| !self.is_request_cancelled(id));
-                (response, session) = again.map_err(failed)?;
+                (response, session) = again.map_err(End::Source)?;
             } else if open.iter().all(|id| self.is_request_cancelled(id)) && !open.is_empty() {
                 return Err(End::Source(BridgeError::new(
                     ErrorKind::Protocol,
@@ -752,9 +784,6 @@ impl HttpRelay {
         Err(error)
     }
 }
-/// Path of the host's gateway to other MCP servers.
-const GATEWAY_PATH: &str = "/mcp/gateway/";
-
 fn session_header(response: &reqwest::Response) -> Option<String> {
     let id = response.headers().get("mcp-session-id")?;
     id.to_str().ok().map(str::to_owned)
@@ -773,36 +802,6 @@ enum End {
     Source(BridgeError),
     /// Whoever takes the answers.
     Consumer(BridgeError),
-}
-
-/// Who holds a call against the schema of its tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Checks {
-    /// The host's gateway, for every rule: it knows the schemas whole, and this bridge the short ones.
-    Gateway,
-    /// GOAT's own endpoint. It also takes older names that its schemas do not list, which a check here would refuse.
-    Goat,
-    /// This bridge, for any other server.
-    Bridge,
-}
-
-impl Checks {
-    fn of(endpoint: &str) -> Self {
-        let Ok(url) = reqwest::Url::parse(endpoint) else {
-            return Self::Bridge;
-        };
-        let host = url.host_str().unwrap_or("");
-        let address = host.trim_start_matches('[').trim_end_matches(']');
-        let local = host == "localhost"
-            || address
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        match url.path() {
-            path if local && path.starts_with(GATEWAY_PATH) => Self::Gateway,
-            "/mcp" if local => Self::Goat,
-            _ => Self::Bridge,
-        }
-    }
 }
 
 /// The messages of a body.

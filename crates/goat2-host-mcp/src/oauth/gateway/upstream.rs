@@ -22,6 +22,12 @@ use super::errors::{
 };
 use super::grants::GatewayGrant;
 
+/// Dedicated connect deadline for opening upstream SSE streams before response headers arrive.
+/// Keeps stream-open transport stalls cleanly separated from 401/403 auth & scope step-up
+/// challenges while leaving post-open SSE streams and slow synchronous POST tool calls unbounded.
+pub(in crate::oauth) const SSE_CONNECT_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(15);
+
 /// Request headers passed upstream (everything else, including the gateway bearer and any
 /// cookie, stays here).
 const FORWARD_REQUEST_HEADERS: [&str; 5] = [
@@ -68,6 +74,13 @@ impl<'a> Upstream<'a> {
         self.dispatch(req).await
     }
 
+    /// Only `GET` opens an upstream MCP Streamable-HTTP SSE notification stream; `POST` RPC calls
+    /// (including mutating `tools/call`) keep their full lifetime and `LostCall` unknown-outcome
+    /// protection even when the caller accepts `text/event-stream`.
+    fn is_sse_stream_open(&self) -> bool {
+        self.method == Method::GET
+    }
+
     /// Sends a request [Self::prepare] built.
     pub(super) async fn dispatch(&self, prepared: Prepared) -> Result<reqwest::Response, Response> {
         let (client, req) = match prepared {
@@ -82,7 +95,22 @@ impl<'a> Upstream<'a> {
         };
         let server = server_label(&self.grant.server);
         let req_url = req.url().clone();
-        client.execute(req).await.map_err(|error| {
+        let response = if self.is_sse_stream_open() {
+            let deadline = self.broker.sse_connect_deadline();
+            match tokio::time::timeout(deadline, client.execute(req)).await {
+                Ok(res) => res,
+                Err(_) => {
+                    return Err(refusal(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "mcp_gateway_sse_connect_timeout",
+                        format!("Timed out opening the SSE stream to MCP server '{server}'."),
+                    ));
+                }
+            }
+        } else {
+            client.execute(req).await
+        };
+        response.map_err(|error| {
             let _ = goat2_host_kit::outbound::observe_reqwest_error(&req_url, &error, None);
             if let Some(lost) = self.lost.filter(|_| may_have_arrived(&error)) {
                 return lost.response();
@@ -111,6 +139,24 @@ impl<'a> Upstream<'a> {
                 "mcp_gateway_forbidden_header",
                 format!(
                     "The MCP server '{server}' configures a forbidden HTTP header and cannot be contacted."
+                ),
+            ));
+        }
+        let has_placeholder =
+            goat2_contracts::contains_unresolved_secret_placeholder(&self.grant.upstream_url)
+                || self
+                    .grant
+                    .headers
+                    .values()
+                    .any(|value| goat2_contracts::contains_unresolved_secret_placeholder(value))
+                || authorization
+                    .is_some_and(goat2_contracts::contains_unresolved_secret_placeholder);
+        if has_placeholder {
+            return Err(refusal(
+                StatusCode::BAD_REQUEST,
+                "mcp_gateway_unresolved_placeholder",
+                format!(
+                    "The MCP server '{server}' contains an unresolved secret placeholder and will not be contacted."
                 ),
             ));
         }
@@ -394,4 +440,91 @@ pub(super) async fn resolve_upstream_auth(
     }
 
     Ok(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{gateway_router, refresh::tests::seed_broker};
+    use axum::{
+        Router,
+        http::{StatusCode, header},
+        response::IntoResponse,
+        routing::get,
+    };
+    use goat2_contracts::McpOAuthState;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::{collections::BTreeMap, time::Duration};
+
+    #[tokio::test]
+    async fn sse_connect_deadline_separates_stream_open_timeout_from_403_step_up() {
+        let hang = Arc::new(AtomicBool::new(true));
+        let h = hang.clone();
+        let hdr = r#"Bearer error="insufficient_scope", scope="mcp:stream""#;
+        let up = Router::new().route(
+            "/mcp",
+            get(move || {
+                let h = h.clone();
+                async move {
+                    if h.load(Ordering::SeqCst) {
+                        futures_util::future::pending::<()>().await;
+                    }
+                    (StatusCode::FORBIDDEN, [(header::WWW_AUTHENTICATE, hdr)]).into_response()
+                }
+            }),
+        );
+        let up_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_base = format!("http://{}", up_l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(up_l, up).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let (broker, settings, _) = seed_broker(dir.path(), &up_base, &["fake"]);
+        broker.set_sse_connect_deadline(Duration::from_millis(120));
+        let tok =
+            broker.mint_gateway_token("thr", "fake", &format!("{up_base}/mcp"), &BTreeMap::new());
+        let gw_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw_l.local_addr().unwrap();
+        let router = gateway_router(broker.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(gw_l, router).await;
+        });
+
+        let req = || {
+            reqwest::Client::new()
+                .get(format!("http://{gw_addr}/mcp/gateway/fake"))
+                .header("authorization", format!("Bearer {tok}"))
+                .header("accept", "text/event-stream")
+                .send()
+        };
+        let r1 = req().await.unwrap();
+        assert_eq!(r1.status().as_u16(), 504);
+        assert!(
+            r1.text()
+                .await
+                .unwrap()
+                .contains("mcp_gateway_sse_connect_timeout")
+        );
+        assert_eq!(
+            broker.connection(&settings.get(), "fake").state,
+            McpOAuthState::Connected
+        );
+
+        hang.store(false, Ordering::SeqCst);
+        let r2 = req().await.unwrap();
+        assert_eq!(r2.status().as_u16(), 401);
+        assert!(
+            r2.text()
+                .await
+                .unwrap()
+                .contains("mcp_oauth_insufficient_scope")
+        );
+        assert_eq!(
+            broker.pending_challenge("fake", None).unwrap().scopes,
+            vec!["mcp:stream"]
+        );
+    }
 }

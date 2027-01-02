@@ -68,7 +68,7 @@ impl McpOAuthBroker {
         found.map(|idx| pending.remove(idx))
     }
 
-    pub(super) fn sign_in_epoch(&self, server: &str) -> u64 {
+    pub(in crate::oauth) fn sign_in_epoch(&self, server: &str) -> u64 {
         self.sign_in_epochs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -77,8 +77,25 @@ impl McpOAuthBroker {
             .unwrap_or(0)
     }
 
-    /// Starts a new sign-in epoch for `server` (a login started or a sign-out) and returns it.
-    pub(super) fn bump_sign_in_epoch(&self, server: &str) -> u64 {
+    /// Maps an OAuth storage key (`server` or `server#account-<id>`) to its canonical
+    /// `(server, account)` flight isolation key.
+    pub(in crate::oauth) fn flight_key_for_storage_key(
+        storage_key: &str,
+    ) -> goat2_host_ports::connectors::token_flight::TokenFlightKey {
+        match storage_key.split_once("#account-") {
+            Some((server, acct)) => {
+                goat2_host_ports::connectors::token_flight::TokenFlightKey::new(server, Some(acct))
+            }
+            None => {
+                goat2_host_ports::connectors::token_flight::TokenFlightKey::new(storage_key, None)
+            }
+        }
+    }
+
+    /// Starts a new pending-login supersession epoch for `server` (a login started or a sign-out)
+    /// and returns it. Committed-session fencing lives separately on `self.refresh_flights` so an
+    /// abandoned `begin_login` never invalidates an in-flight refresh of the active session.
+    pub(in crate::oauth) fn bump_sign_in_epoch(&self, server: &str) -> u64 {
         let epoch = {
             let mut epochs = self
                 .sign_in_epochs
@@ -100,7 +117,7 @@ impl McpOAuthBroker {
         format!("\0revoke:{server}")
     }
 
-    pub(super) fn server_revoke_generation(&self, server: &str) -> u64 {
+    pub(in crate::oauth) fn server_revoke_generation(&self, server: &str) -> u64 {
         self.sign_in_epoch(&Self::server_revoke_gen_key(server))
     }
 

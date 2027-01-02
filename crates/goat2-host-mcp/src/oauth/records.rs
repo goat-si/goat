@@ -257,10 +257,11 @@ impl McpOAuthBroker {
         Some(std::time::Duration::from_millis(wait_ms))
     }
 
-    /// Reconciles the records now and after every settings change or pending-revocation retry
-    /// deadline, until this broker or the settings store is gone. The host tracks the task
-    /// ([Self::reconcile_records]).
+    /// Reconciles the records now and after every settings change, pending-revocation retry
+    /// deadline, or idle early-renewal window, until this broker or the settings store is gone.
+    /// The host tracks the task ([Self::reconcile_records]).
     pub fn spawn_record_reconcile(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let _ = self.shared.set(Arc::downgrade(self));
         let broker = Arc::downgrade(self);
         let mut settings = self.settings.watch();
         let wake = Arc::clone(&self.revoke_wake);
@@ -277,13 +278,19 @@ impl McpOAuthBroker {
                     live.drain_pending_revocations(true).await;
                     first_pass = false;
                 }
+                live.renew_expiring_records().await;
                 // A record that could not be locked may belong to an overdue revocation, so its time does not count.
-                let next_delay = match live
+                let revoke_delay = match live
                     .reconcile_again
                     .swap(false, std::sync::atomic::Ordering::SeqCst)
                 {
                     true => Some(RECONCILE_RETRY),
                     false => live.next_pending_revocation_delay(),
+                };
+                let renewal_delay = live.next_early_renewal_delay();
+                let next_delay = match (revoke_delay, renewal_delay) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
                 };
                 drop(live);
                 match next_delay {

@@ -48,7 +48,7 @@ pub use grants::{GATEWAY_TOKEN_PREFIX, GatewayGrant};
 pub(super) use stream::{
     MAX_GATEWAY_RESPONSE_BYTES, answer_head, drain_utf8_for_redaction, read_answer, with_head,
 };
-pub(super) use upstream::Upstream;
+pub(super) use upstream::{SSE_CONNECT_DEADLINE, Upstream};
 
 use errors::{AsksSignIn, refresh_unavailable, sign_in_required};
 use policy::{PolicyContext, PolicyOutcome, evaluate_request_policy};
@@ -185,6 +185,24 @@ async fn handle_gateway(
             "mcp_gateway_server_changed",
             format!(
                 "The MCP server '{shown}' changed since this session started; start a new turn."
+            ),
+        );
+    }
+    if goat2_contracts::contains_unresolved_secret_placeholder(&grant.upstream_url)
+        || grant
+            .headers
+            .values()
+            .any(|v| goat2_contracts::contains_unresolved_secret_placeholder(v))
+        || grant
+            .configured
+            .as_deref()
+            .is_some_and(|c| c.has_unresolved_placeholder())
+    {
+        return refusal(
+            StatusCode::BAD_REQUEST,
+            "mcp_gateway_unresolved_placeholder",
+            format!(
+                "The MCP server '{shown}' contains an unresolved secret placeholder and will not be contacted."
             ),
         );
     }
