@@ -79,8 +79,9 @@ What already works on the owner (read in source):
 - No dirty checkout: worktree mode never changes the main checkout (proven over two hosts with an uncommitted edit).
   Reusing an existing PR worktree that has tracked changes skips the fast-forward and returns
   `isOnPullRequestHead: false` (pr_checkout.rs:942); the dialog then warns "not confirmed on the latest commit". Same as local.
-- Unique branch: `choose_branch` + `unrelated_branch_alternative`; a fork PR whose head branch name exists locally gets
-  `t3code/pr-<N>/<branch>` and the local branch is left alone (proven over two hosts).
+- Unique branch: `choose_branch` + `unrelated_branch_alternative`; a fork PR gets `goat2/pr-<N>/<branch>` and a local branch
+  with the same head name is left alone (proven over two hosts). A PR checked out by an earlier build keeps its
+  `t3code/pr-<N>/<branch>`.
 - Allocation: only `<owner data dir>/worktrees/<repo>/<name>[-N]`, leased, symlink-refusing, critical disk refused first.
 - Cleanup/retention: the attached worktree is `managed: true`; a failed checkout removes what it created (existing
   transaction undo). A prepared worktree whose thread never starts stays a managed worktree on the owner, listed by

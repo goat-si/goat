@@ -2,7 +2,7 @@
 
 How GOAT 2 removes a worktree for cleanup, against v1 @ `916b5ccc1b2`. Owner decision 2026-12-01 (P5-M
 force-removal review): rename to trash, prune, re-hash, then delete. Code:
-`crates/goat2-host/src/worktree/removal.rs`.
+`crates/goat2-host-worktree/src/worktree/removal.rs`.
 
 ## The gate (v1 parity)
 
@@ -65,8 +65,8 @@ card goes (thread_actions delete_thread), so no session without a card holds a w
 - **Unchanged vs. merged rules (`worktreeUnchanged` / `worktreeOnMerge`):** Settled or archived threads
   whose `HEAD` is already an ancestor of the remote's default branch (or, without a remote, the project
   checkout's current branch, matching v1 `storageCleanupShipping.ts:34-43`) are eligible for cleanup
-  when `worktreeUnchanged` is on. `worktreeOnMerge` fails closed (removes nothing) until real PR merge
-  status is wired from Forge, so brand-new zero-commit worktrees branched from `origin/<default>` are
+  when `worktreeUnchanged` is on. `worktreeOnMerge` needs a merged pull request and a `HEAD` committed by
+  the merge, so brand-new zero-commit worktrees branched from `origin/<default>` are
   never falsely planned or removed.
 - **Pre-move TOCTOU recheck (`still_free`):** Right before `rename(2)`, under the exclusive workspace
   lease, the cleanup run re-verifies that cleanup settings (`rules` and `worktreeCleanupPreview`) have
@@ -80,8 +80,8 @@ card goes (thread_actions delete_thread), so no session without a card holds a w
 - **Inventory (`list_worktrees`):** `WorktreeInventoryRow` populates `lastUsedAt` (newest bound-thread
   activity, or newest folder change time for ownerless existing worktrees) and `cleanup` (`planned` +
   `reason` from the cleanup planner reusing the same scanned facts; `null` when cleanup is off or for
-  main/unmanaged/missing checkouts). `sizeBytes` stays `null` until the APFS-clone-aware measurement
-  slice.
+  main/unmanaged/missing checkouts). `sizeBytes` is measured within a time budget and is `null`
+  when unmeasured.
 - **Automatic schedule:** `Host::start` spawns a tracked background schedule (`storage_cleanup_sweep`,
   default 1 hour, matching v1 `Schedule.spaced("1 hour")`, never firing at `t = 0`) plus a coalesced
   `request_sweep()` trigger woken when a thread with a worktree is deleted while `worktreeOnDelete` is

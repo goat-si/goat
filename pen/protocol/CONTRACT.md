@@ -1,6 +1,6 @@
 # Pen 2 protocol specification
 
-This document is Pen's own specification of the Pen 2 protocol, written from its Go implementation (the module under `pen/`: `internal/wire`, `relay`, `relayserver`, `session`, `stream`, `mesh`, `login`, `daemon`, `pathrace`, `relays`, `state`, the command line and the reference phone `internal/phoneoracle`), the tests in that module and the test vectors in `pen/protocol/vectors`. It is the reference for every other implementation: a Rust client in `crates/goat2-mesh`, the phone client in `crates/goat2-mobile-transport`, and anything that talks to a node's control socket. Every value, limit, label, code and timeout below is what the Go code did. GOAT ships only the Rust node, relay and phone client since Phase 4c, which keep these rules. The Go source is in the repository history at `7ec6721dc39cb0ce1a1beba62518e0583594abd4`, and "the Go code" below means that tree. Where the Go code behaves in a way that looks accidental, the section "Implementation notes" at the end says so instead of guessing an intent.
+This document is Pen's own specification of the Pen 2 protocol, written from its Go implementation (the module under `pen/`: `internal/wire`, `relay`, `relayserver`, `session`, `stream`, `mesh`, `login`, `daemon`, `pathrace`, `relays`, `state`, the command line and the reference phone `internal/phoneoracle`), the tests in that module and the test vectors in `pen/protocol/vectors`. It is the reference for every other implementation: the Rust node, relay and command line in `crates/goat2-pen-*`, the host's control-socket client in `crates/goat2-mesh`, the phone client in `crates/goat2-mobile-transport`, and anything that talks to a node's control socket. Every value, limit, label, code and timeout below is what the Go code did. GOAT ships only the Rust node, relay and phone client since Phase 4c, which keep these rules. The Go source is in the repository history at `7ec6721dc39cb0ce1a1beba62518e0583594abd4`, and "the Go code" below means that tree. Where the Go code behaves in a way that looks accidental, the section "Implementation notes" at the end says so instead of guessing an intent.
 
 ## Conventions
 
@@ -179,7 +179,7 @@ When a client socket arrives:
 
 While a session is pending, the client may send exactly one message of at most 4096 bytes (the handshake's message 1). A second message, or a longer one, ends the session with 4408. A session that stays pending for 10 s ends with 4408.
 
-Per node, at most 128 sessions may be pending by default (`--max-pending-per-node`). When one more arrives, the relay ends one pending session with 4429: the oldest of the source address holding the most pending sessions (the new client's own address on a tie). At most 256 sessions may be active per node by default (`--max-active-per-node`); when the node answers a pending session while the active cap is full, the relay ends that session with 4429.
+Per node, at most 128 sessions may be pending by default (`--max-pending-per-node`). When one more arrives, the relay ends one pending session with 4429: the oldest of the source address holding the most pending sessions (the new client's own address on a tie). At most 512 sessions may be active per node by default (`--max-active-per-node`); when the node answers a pending session while the active cap is full, the relay ends that session with 4429.
 
 When the relay itself ends a session (a timeout, a window, a cap), it closes the client with that code and sends CLOSE with the same code to the node. When the node's uplink goes away, every client session of the node closes with 4404.
 
@@ -190,7 +190,7 @@ When enabled by the relay's feature switch, `GET /v2/tunnel/<nodeId>` (with opti
 - **Framing and SIDs.** The client chooses a non-zero 32-bit `clientSID` for each logical stream and opens it with `OPEN(clientSID)` (empty payload). The relay allocates a unique room `sid` on the node's uplink, translates `clientSID <-> sid` in both directions, and forwards `OPEN`/`DATA`/`CLOSE`. A `clientSID` of `0`, a duplicate `OPEN` for a live `clientSID`, a reserved/unknown frame type, or a malformed frame closes the tunnel with `4402` and sends `CLOSE` for every open stream to the node.
 - **Text control.** `ping` resets the tunnel's idle timer and is answered with `pong`. `a:<total>` acknowledges cumulative binary bytes received on the tunnel socket (including 5-byte frame headers and `CLOSE` frames); a bad ack closes the tunnel with `4402`.
 - **Per-stream rules.** Each logical stream obeys the same pending/active lifecycle, first-message limit (one message of at most 4096 bytes while pending), pending timeout (10 s), uplink fair-share window, monthly metering (`4430`), and post-auth per-account/per-node rate and byte quotas (`4429`, with session quota charged on active promotion when the node answers, not on anonymous pending opens). Ending one logical stream sends `CLOSE(clientSID, code)` on the tunnel and keeps the tunnel and its other streams alive.
-- **Reservations and DoS bounds.** Admitting a logical stream reserves `OPEN`+`CLOSE` space on the uplink's outbound queue AND `CLOSE` space on the tunnel's own outbound queue against the global and per-source memory budgets and socket window headroom. Every tunnel `CLOSE` frame is emitted from its reservation (or unreserved when the client closes the stream). Each tunnel is bounded by a concurrent stream cap (default `max(256, active cap)`), a per-tunnel `OPEN` rate bucket (default 64/s, burst 128), and a per-tunnel rejected/evicted `OPEN` cap (default 16); exceeding these or exhausting tunnel queue budget closes the tunnel cleanly with `4429`.
+- **Reservations and DoS bounds.** Admitting a logical stream reserves `OPEN`+`CLOSE` space on the uplink's outbound queue AND `CLOSE` space on the tunnel's own outbound queue against the global and per-source memory budgets and socket window headroom. Every tunnel `CLOSE` frame is emitted from its reservation (or unreserved when the client closes the stream). Each tunnel is bounded by a concurrent stream cap (default `max(512, active cap)`), a per-tunnel `OPEN` rate bucket (default 64/s, burst 128), and a per-tunnel rejected/evicted `OPEN` cap (default 16); exceeding these or exhausting tunnel queue budget closes the tunnel cleanly with `4429`.
 - **Teardown.** When the node is offline or its uplink drops, the tunnel closes with `4404` and tears down all logical streams. When the tunnel disconnects or closes with a protocol or cap error (`4402`, `4408`, `4429`), the relay sends `CLOSE` to the node for every open logical stream and releases all timers, mappings, and reservations.
 
 ### Acknowledgements and windows
@@ -214,15 +214,16 @@ The node and clients send `ping` every 30 s. The relay ends a socket that sent n
 | Pending session | 10 s | 4408 |
 | First client message while pending | one message, at most 4096 bytes | 4408 |
 | Idle socket (no ping) | 90 s | 4408 |
-| One write or a closing handshake | 10 s | the socket is dropped |
+| One write | 10 s | the socket is dropped |
+| Closing handshake | 5 s | the socket is dropped |
 | Pending sessions per node | 128 | one ends 4429 |
-| Active sessions per node | 256 | the answered one ends 4429 |
+| Active sessions per node | 512 | the answered one ends 4429 |
 | Socket window | 4 MiB unacknowledged | 4408 |
 | Light session share | 16 KiB | fair share above |
 | Uplink headroom for OPEN/CLOSE | 64 KiB | new client 4429 |
 | OPEN/CLOSE frames queued per uplink | 256 KiB | new client 4429 |
 | Sockets in all | 4096 | HTTP 429, or the TCP connection is closed at accept |
-| Sockets per source (IPv4 address, or IPv6 /64) | 512 | same |
+| Sockets per source (IPv4 address, or IPv6 /64) | 1024 | same |
 | Unauthenticated uplinks per nodeId | 4 | the oldest ends 4429 |
 | Memory of queued messages, all sockets | 192 MiB | the session that would hold it ends 4408 |
 | Memory of queued messages, one source | 16 MiB | same |
@@ -284,7 +285,7 @@ The **handshake hash** `h` (Noise's channel binding after message 2) is equal at
 
 ### Handshake payload
 
-Message 1's payload is one JSON line of at most 256 bytes including the LF:
+Message 1's payload is one JSON line of at most 2048 bytes including the LF:
 
 | Member | Type | When |
 |---|---|---|
@@ -867,7 +868,7 @@ A program on a node can serve a named stream to the mesh. Other members reach it
 
 **Service names**: 1 to 32 characters from `a-z 0-9 -`, the first a letter, never `pen` (that label is the node's own MAC label).
 
-**Limits.** A node holds at most 8 service names. At most 128 deliveries may be in progress at once (from the session's confirmation until the program's proof is checked and line 3 sent); a confirmed session past that is closed with 4429.
+**Limits.** A node holds at most 8 service names. At most 512 deliveries may be in progress at once by default, and never more than 1024 (from the session's confirmation until the program's proof is checked and line 3 sent); a confirmed session past that is closed with 4429.
 
 **Member calls.** When a member's service session is confirmed: no registration for the name closes it with 4404; a failed delivery (below) closes it with 4404; otherwise the stream is spliced between the session and the program's TCP connection with the framing of section "Streams". As for `tcp`, the program's connection is reset when the caller's stream ended short of its FIN.
 
@@ -999,7 +1000,7 @@ Every kind `0x01` handshake of a `goat2` client (`service` and `addrs`) and ever
 | Slots per node | 12 |
 | Slots per initiator key | 4 |
 
-A handshake that finds no free slot is refused with 4429 before message 2, after every other admission check has passed (a key the node would refuse anyway still gets 4401). 4429 is busy, never a verdict on the key: it takes none of a service invite's budget, a client retries after one of its sessions ends, and a race (section "Several relays") goes on on its other paths, because a slot closed elsewhere is returned only when its close reaches the node. With 8 per relay, phones and pairings take at most 8 of a relay's 256 active sessions for the node, besides the extra slots below while a session is being replaced.
+A handshake that finds no free slot is refused with 4429 before message 2, after every other admission check has passed (a key the node would refuse anyway still gets 4401). 4429 is busy, never a verdict on the key: it takes none of a service invite's budget, a client retries after one of its sessions ends, and a race (section "Several relays") goes on on its other paths, because a slot closed elsewhere is returned only when its close reaches the node. With 8 per relay, phones and pairings take at most 8 of a relay's 512 active sessions for the node, besides the extra slots below while a session is being replaced.
 
 **A phone that changed path.** A phone that leaves a network without closing its sockets (Wi-Fi to cellular) can hold slots with sessions that are already dead, even when it returns through the same relay or direct peer. So a listed client's `service` handshake that finds a cap full is still admitted, with one extra slot, when a registered `service` session of the same key can make way for it:
 
@@ -1089,15 +1090,16 @@ A node also accepts client sockets directly, without a relay (Options `DirectLis
 
 | Limit | Value | Effect |
 |---|---|---|
-| TCP connections in all | 512 | closed at accept |
-| TCP connections per address (IPv4 address, IPv6 /64) | 288 (256 + 32) | closed at accept |
+| TCP connections in all | 1024 | closed at accept |
+| TCP connections per address (IPv4 address, IPv6 /64) | 544 (512 + 32) | closed at accept |
 | Pending sockets (before the node's first message) | 64, at most 32 from one address (an IPv4 address, an IPv6 /64) | HTTP 429 |
 | Upgrades | 64 per address, refilling 16 per second; 256 in all, refilling 64 per second; a confirmed session of a member, a listed service client, or a pairing or join with its invite gives its token back (an account session does not) | HTTP 429 |
-| Active sockets | 256 | 4429 when the node answers |
+| Active sockets | 512 | 4429 when the node answers |
 | Silence before the client's first message | 3 s | 4408 |
 | Pending time | 10 s | 4408 |
 | Idle time (any message resets it) | 90 s | 4408 |
-| Keepalive after the node's answer: a WebSocket ping control frame every 15 s, its pong due within 10 s | 25 s | 4408 |
+| Keepalive after the node's answer: a WebSocket ping control frame every 1 s, its pong due within 3 s (time this machine itself was stalled does not count) | 3 to 4 s | the connection is cut with a TCP reset |
+| Keepalive of an idle phone that asked for adaptive pings (`pen-direct-keepalive: adaptive/1` in the upgrade, answered with the same header; the phone then sends the text `idle` or `active`): a ping after 15 s of silence, its pong due within 4.5 s | 20 s | the connection is cut with a TCP reset |
 | One write | 10 s | 4408 |
 | Client messages before the node answers | one, at most 4096 bytes | a second one: 4408; a longer one fails the WebSocket read limit and ends the socket |
 | Message size after the answer | 1 MiB | |

@@ -81,6 +81,51 @@ function useSecretHostSupport(client: HostClient | null): SecretHostSupport | nu
   );
 }
 
+interface SettlingStore {
+  readonly subscribe: (onChange: () => void) => () => void;
+  readonly getSnapshot: () => boolean;
+  readonly start: () => void;
+}
+
+function createSettlingStore(durationMs: number): SettlingStore {
+  let active = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const listeners = new Set<() => void>();
+  const clear = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    subscribe(onChange) {
+      listeners.add(onChange);
+      return () => {
+        listeners.delete(onChange);
+        if (listeners.size === 0) {
+          clear();
+          active = false;
+        }
+      };
+    },
+    getSnapshot: () => active,
+    start() {
+      clear();
+      active = true;
+      notify();
+      timer = setTimeout(() => {
+        timer = null;
+        if (!active) return;
+        active = false;
+        notify();
+      }, durationMs);
+    },
+  };
+}
+
 const SEEN_KEY = "goat2.secretIntakeSeen";
 /** The host this page talks to. The page's own storage already belongs to one host. */
 const CONNECTED_HOST = "connected";
@@ -453,7 +498,8 @@ export function useSecretRequestActions(input: {
   const vaultItems = useSyncExternalStore(check?.subscribe ?? noSubscribe, check?.readItems ?? readNothing, readNothing);
   const [trustedKey, setTrustedKey] = useState<string | null>(null);
   const [changedKey, setChangedKey] = useState<string | null>(null);
-  const [settling, setSettling] = useState(false);
+  const [settlingStore] = useState(() => createSettlingStore(ROUTE_CHANGE_PAUSE_MS));
+  const settling = useSyncExternalStore(settlingStore.subscribe, settlingStore.getSnapshot, () => false);
   const saved = useRef<{ readonly name: string; readonly value: string } | null>(null);
   const inFlight = useRef(false);
 
@@ -490,8 +536,7 @@ export function useSecretRequestActions(input: {
     const changed = !result.ok && (result.error === "route_changed" || result.error === "route_changed_after_save");
     setChangedKey(changed ? checkKey : null);
     if (changed) {
-      setSettling(true);
-      setTimeout(() => setSettling(false), ROUTE_CHANGE_PAUSE_MS);
+      settlingStore.start();
     }
     return result;
   };

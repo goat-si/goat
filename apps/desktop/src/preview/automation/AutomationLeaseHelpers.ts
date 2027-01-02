@@ -40,6 +40,10 @@ export function sanitizeInterceptedDragData(raw: unknown): SanitizedDragData {
   return { items, dragOperationsMask: mask };
 }
 
+/** The answer to an event that did not go out, because a dialog was open already. */
+const BEHIND_DIALOG: Record<string, never> = Object.freeze({});
+export const receiptBehindDialog = (answer: unknown): "dispatched" | "unsent" => (answer === BEHIND_DIALOG ? "unsent" : "dispatched");
+
 export async function raceCdpSendWithDialog(
   tabs: Pick<AutomationTabSource, "hasOpenDialog" | "waitForDialogOpen">,
   tabId: string,
@@ -50,7 +54,7 @@ export async function raceCdpSendWithDialog(
     return innerSend();
   }
   if (tabs.hasOpenDialog?.(tabId) === true) {
-    return {};
+    return BEHIND_DIALOG;
   }
   if (typeof tabs.waitForDialogOpen !== "function") {
     return innerSend();

@@ -276,6 +276,15 @@ fn process_tree() {
     ];
     assert_eq!(policy::descendants(10, &rows), [11, 12, 13]);
     assert!(policy::descendants(20, &rows).is_empty());
+    // In the scope of agent 10 of host 5: 14 left its tree and has a child, 16 was started by the host.
+    let more = [(5, 1, 5), (14, 1, 14), (15, 14, 14), (16, 5, 16)];
+    let (members, rows) = ([10, 11, 12, 13, 14, 15, 16], [&rows[..], &more].concat());
+    assert_eq!(policy::detached(10, 5, &members, &rows), [14, 15]);
+    let inner = "/user.slice/app.slice/goat2-agent-5-10-3.scope/inner";
+    let made = Some("goat2-agent-5-10-3.scope");
+    assert_eq!(policy::scope_of(inner, 5, 10), made);
+    assert_eq!(policy::scope_of(inner, 5, 1), None);
+    assert_eq!(policy::scope_of(inner, 6, 10), None);
     assert_eq!(
         policy::stat_parent_group("42 (a) b) c) S 7 40 40 0"),
         Some((7, 40))

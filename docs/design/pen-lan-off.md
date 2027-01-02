@@ -1,6 +1,9 @@
 # Pen LAN connections off by default (plan)
 
-Status: slice 1 landed (#4142), slice 2a landed (#4155), slice 2b (switch live, Pen default off, Settings switch, Add a
+Status (2027-01-02): every slice and stage below landed, and the switch is live. `pen/internal/` paths are the former Go
+source, in the repository history at `655ed95c9da`; the code is now `crates/goat2-pen-node/src/discovery/`.
+
+Status when slice 2b was written: slice 1 landed (#4142), slice 2a landed (#4155), slice 2b (switch live, Pen default off, Settings switch, Add a
 machine lease, code-join discovery) on branch `goat2_pen_lan_s2b`. Plan reviewed by terra (two plan rounds), each slice
 reviewed in code (two rounds each). Follows
 [os-side-effects.md](os-side-effects.md) OS-LISTEN / OS-LOCALNET and the P1 backlog item "Pen direct listener and LAN

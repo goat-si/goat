@@ -11,21 +11,37 @@ use super::{CuaDriver, ToolParamSupport};
 use crate::cua::manifest::{self, ToolSet};
 
 impl CuaDriver {
-    /// Which tools this driver has.
+    /// Which tools this driver has, negotiated from its advertised `tools/list` once probed and
+    /// falling back to [ToolSet::of_version] before probing.
     pub(crate) fn tool_set(&self) -> ToolSet {
-        ToolSet::of_version(&self.version)
+        if let Some(advertised) = self.advertised_tool_params.get() {
+            ToolSet::from_advertised_tools(&self.version, advertised.keys().map(String::as_str))
+        } else {
+            ToolSet::of_version(&self.version)
+        }
     }
 
-    /// The capability manifest for "applications" on this running driver: what it started with, and the extras it lists.
+    /// The capability manifest for "applications" on this running driver: negotiated from its
+    /// advertised tools so post-0.87 dual-surface drivers keep split tools without version tables.
     pub(crate) async fn capability_manifest(
         &self,
         applications: &[manifest::AdmittedApp],
         read_only: bool,
     ) -> String {
-        let mut tools = self.tool_set().startup_tools(read_only);
-        for extra in self.tool_set().extra_tools(read_only) {
-            if self.manifest_allows_tool(extra)
-                || self.tool_supported(extra).await == ToolParamSupport::Supported
+        let tool_set = self.probe_tool_set().await;
+        let advertised = self.advertised_tool_params.get();
+        let mut tools: Vec<&'static str> = match advertised {
+            Some(map) => tool_set
+                .startup_tools(read_only)
+                .into_iter()
+                .filter(|tool| self.manifest_allows_tool(tool) || map.contains_key(*tool))
+                .collect(),
+            None => tool_set.startup_tools(read_only),
+        };
+        for extra in tool_set.extra_tools(read_only) {
+            if !tools.contains(&extra)
+                && (self.manifest_allows_tool(extra)
+                    || self.tool_supported(extra).await == ToolParamSupport::Supported)
             {
                 tools.push(extra);
             }

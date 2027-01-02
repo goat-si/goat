@@ -2,6 +2,8 @@
 
 Open bugs, review follow-ups and proposals by severity. The 2026-12-03 source audit uses `origin/goat2` at `c79d5e6668a`. Findings on unlanded branches name the lane revision explicitly. Operational observations are dated and attributed to the reporting lane or coordinator.
 
+Rows were last rechecked on 2027-01-02 at `926123a41db`; each grade page says what that covered. New reports are tracked as [GitHub issues](https://github.com/goat-si/goat/issues). [MERGE_BACKLOG](MERGE_BACKLOG.md) is a dated snapshot, not a live list.
+
 | Grade | Definition | Backlog | Catchup PRD |
 | --- | --- | --- | --- |
 | P0 | Data loss, security hole, a blocker for every user or every merge, or UI that misstates a thread's state or blocks stopping or removing work | [P0](P0.md) | [PRD P0](../prd/catchup/P0.md) |
@@ -22,7 +24,7 @@ All 99 retired `goat-si/goat` GitHub issues (`#275`–`#4034`), 51 triaged `dev`
 - UI bugs are graded P0 or P1 while open, never lower (owner rule 2026-12-03: sloppy UI makes the product unpleasant to work in). When verified, cite the GOAT 1 behavior to lift (`file:line @ 916b5ccc1b2`).
 - `OPEN` means no lane owns the fix. `IN-LANE <lane>` means the named lane owns the work, including work awaiting landing or a host. `PROPOSAL` means an owner decision is needed. `UNVERIFIED` marks a report or an aspect that the source and landing record could not settle. A proposal can have a higher grade when its decision affects a primary flow or merge gate.
 - Before adding or changing an item, check the current `origin/goat2` log and source for squash landings. Record a path and line, source SHA or lane, status and a small next change. Use a dated report for operational items. Record source landing and app distribution as separate evidence. Remove resolved items after verifying the landing or release that closes them.
-- [Structure gaps](../structure/90_gaps.md) owns existing architecture gap rows. Consult the open portions by ID: [3](../structure/90_gaps.md#L8), [A1](../structure/90_gaps.md#L12), [E-RACE](../structure/90_gaps.md#L15), [E2-MCPKEYS](../structure/90_gaps.md#L16), and [MCP-ATT-TARGET](../structure/90_gaps.md#L22). Recheck their source before promoting a gap into lane work.
+- [Structure gaps](../structure/90_gaps.md) owns existing architecture gap rows. Consult the open portions by ID: [3](../structure/90_gaps.md#L8), [A1](../structure/90_gaps.md#L12), and [E-RACE](../structure/90_gaps.md#L15). Recheck their source before promoting a gap into lane work.
 
 ## Recently resolved
 
