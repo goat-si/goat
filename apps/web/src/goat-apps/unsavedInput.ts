@@ -7,9 +7,6 @@ export type LastChange = "open" | "stored" | "refused";
 /** What an agent's call stores right after it says nothing about the words of the person. */
 const AFTER_CALL_MS = 5_000;
 
-/** What an agent does in the page itself can arrive here a little after the word that the step is over. */
-const AFTER_STEP_MS = 250;
-
 /** An app stores a change a moment after it. GOAT Canvas takes 0.9 s on screen and up to 2.1 s out of sight, where timers are slower. */
 const STORES_WITHIN_MS = 2_500;
 /** One change can take several writes, each after the one before. */
@@ -26,7 +23,9 @@ export class UnsavedInput {
   private calls = 0;
   private lastCall = -Infinity;
   private steps = 0;
-  /** When an agent last acted in the page itself. Infinity: it does now. The person who comes in between ends it. */
+  /** An agent was the last to act in the page itself. What a busy page tells late is the agent's too, until the person acts. */
+  private isAgents = false;
+  /** When an agent last acted there. Infinity: it does now. The person who comes in between ends it. */
   private stepAt = -Infinity;
   /** Keys whose last write was refused, and whether it was an agent's. */
   private readonly failed = new Map<string, boolean>();
@@ -60,7 +59,7 @@ export class UnsavedInput {
   /** `changed`: typed, pasted, dropped or dragged, and not only pressed. */
   input(changed: boolean): void {
     if (changed) this.waits(STORES_WITHIN_MS, true);
-    if (Date.now() - this.stepAt < AFTER_STEP_MS) return;
+    if (this.isAgents) return;
     this.presses += 1;
     if (changed) this.changedAt = this.presses;
     this.tell(true);
@@ -69,6 +68,7 @@ export class UnsavedInput {
   /** An agent uses the mouse and the keyboard in the page itself. Until the person comes in between, what arrives is not theirs. */
   stepStarts(): void {
     this.steps += 1;
+    this.isAgents = true;
     this.stepAt = Infinity;
     this.waits(0, true);
   }
@@ -80,6 +80,7 @@ export class UnsavedInput {
   }
 
   personActs(): void {
+    this.isAgents = false;
     this.stepAt = -Infinity;
   }
 

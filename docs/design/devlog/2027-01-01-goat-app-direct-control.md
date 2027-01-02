@@ -170,6 +170,10 @@ The review of that found no P0 or P1, and five P2, all fixed: a page out of sigh
 one on screen. The look at the cursor ended too early after a double-click. Steps that were refused counted as an agent's work. And a slow
 page could keep agents out for minutes after a press on a button. The code for agents knows who has the page, and is asked now.
 
+With every core of the machine busy, a page told what an agent had typed more than 250 ms after the step was over. It then counted as words
+of the person, and the agent could not close its own app, 4 times of 4. Now it counts as the agent's until main says that the person
+acted there, without any time.
+
 In the real window on Linux: an agent is refused five seconds after the person's last letter while the cursor stands in the text, the
 person types on after another window was in front, a press into GOAT stays in GOAT, the app is drawn at 83, 91, 110, 120 and 131 %, and it
 follows GOAT from light to dark and back. Korean through an input method is only checked by a unit test here.
@@ -193,8 +197,8 @@ Ctrl/Cmd+L belong to the app.
 - With a web server for development (`GOAT2_WEB_URL`) the views do not load.
 - Whether a select box or a file field that an agent presses opens a menu of the system, which could take the keyboard.
 - Right after a page opened, the keys of an agent reach the app only once it clicked there or chose a field.
-- Text that the person enters without a key or a press in the page, such as dictation or Edit > Paste, counts as the agent's when it
-  arrives during a step of an agent or up to 250 ms after it. An app that never stores it can then end without a question.
+- Text that the person enters without a key or a press in the page, such as dictation or Edit > Paste, counts as the agent's when an agent
+  was the last to act there. An app that never stores it can then end without a question.
 - A write counts for everything done before it. When an app stores what an agent changed right after the person typed something that the
   app does not store, those words no longer count as unsaved. The same happens with two changes of the person.
 

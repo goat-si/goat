@@ -28,11 +28,11 @@ it("takes what an agent does in the page itself for a call, until the person com
   expect([at, last]).toEqual([Infinity, "open"]);
   input.input(true);
   input.stepEnds();
-  // What the agent typed last can come after the word that it is done, and a script that sets a value tells nothing.
-  await vi.advanceTimersByTimeAsync(200);
+  // A busy page tells what the agent typed long after the word that it is done, and a script that sets a value tells nothing.
+  await vi.advanceTimersByTimeAsync(2_000);
   input.input(true);
   expect([at - Date.now(), last, unsaved], "a change to wait for, and no words of the person").toEqual([2_500, "open", "no"]);
-  await vi.advanceTimersByTimeAsync(300);
+  input.personActs();
   input.input(true);
   expect(unsaved, "the person typed").toBe("yes");
   await vi.advanceTimersByTimeAsync(5_000);
