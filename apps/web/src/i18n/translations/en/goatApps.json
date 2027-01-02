@@ -11,6 +11,7 @@
   "goatApps.actions.reload": "Reload app",
   "goatApps.actions.saveSha": "Pin SHA",
   "goatApps.actions.uninstall": "Uninstall",
+  "goatApps.actions.update": "Update",
   "goatApps.actions.updateSha": "Update SHA",
   "goatApps.bridge.allowed": "Network: allowlist ({count} domains)",
   "goatApps.bridge.allowedOne": "Network: allowlist (1 domain)",
@@ -130,5 +131,8 @@
   "goatApps.sidebar.reload": "Reload",
   "goatApps.tabs.aria": "Open GOAT Apps",
   "goatApps.uninstall.confirm": "Uninstall {name}?\n\nEverything it saved in GOAT on this computer is deleted for good. You cannot undo this.",
-  "goatApps.update.reconsentNotice": "Update requested wider permissions ({permissions}). They were reset to OFF until you re-approve them."
+  "goatApps.update.notStored": "{name} could not save its last change. The update loads the app again, and that change is lost. Continue?",
+  "goatApps.update.reconsentNotice": "Update requested wider permissions ({permissions}). They were reset to OFF until you re-approve them.",
+  "goatApps.update.unsaved": "{name} has text that is not saved yet, for example in a text field that is still open. The update loads the app again, and that text is lost. Continue?",
+  "goatApps.update.updating": "Updating..."
 }

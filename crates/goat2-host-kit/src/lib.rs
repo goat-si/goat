@@ -82,6 +82,7 @@ pub mod prompt_suggestion;
 pub mod push;
 pub mod reply_files;
 pub mod safe_delete;
+pub mod save_path;
 pub mod scan_loop;
 pub mod settings;
 pub mod shell_environment;

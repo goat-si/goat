@@ -7,6 +7,7 @@ import { createQuitTrace, type QuitTrace, type QuitTraceTrigger } from "./app/qu
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import type { MacTccQuitClassification } from "./macTccQuitFilter.ts";
+import { staysInPopups } from "./preview/leavePopups.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 
 const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
@@ -180,6 +181,8 @@ export interface MainQuitContext {
   /** The main window first. */
   readonly appWindows: () => readonly BrowserWindow[];
   readonly putWindowsAway: typeof import("./finishWindows.ts").putWindowsAway;
+  /** Asks about the popups of websites with unsaved input. False: the person stays. */
+  readonly leavesPopups: () => Promise<boolean>;
   readonly powerGuard: DesktopPowerGuard;
   readonly backgroundThrottling: { releaseAll(): void };
   readonly updater: () => {
@@ -219,7 +222,18 @@ function cleanupCrashpadOf(ctx: MainQuitContext, platform: NodeJS.Platform): voi
 function showBoxOf(ctx: MainQuitContext, opts: Electron.MessageBoxOptions) {
   // A question on a window that is out of sight would be out of sight too.
   const win = ctx.appWindows().find((one) => one.isVisible());
+  // A popup that was asked about can be in front of it.
+  win?.focus();
   return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
+}
+
+type QuitAnswer = "stop" | "keep" | "cancel";
+/**
+ * GOAT closes the popups of websites last, when the host has stopped and Cancel would change nothing any more. Running work
+ * is asked about after them, because it can start while somebody thinks about a popup.
+ */
+async function afterPopups(ctx: MainQuitContext, mayAsk: boolean, isCurrent: () => boolean, confirm: () => Promise<QuitAnswer>): Promise<QuitAnswer> {
+  return (!mayAsk || await ctx.leavesPopups()) && isCurrent() ? confirm() : "cancel";
 }
 
 export function createMainQuit(ctx: MainQuitContext): {
@@ -240,6 +254,9 @@ export function createMainQuit(ctx: MainQuitContext): {
   const bringBack = () => {
     showWindows();
     showWindows = () => {};
+    // An update that had its answers quits this way too.
+    staysInPopups("quit");
+    staysInPopups("update");
   };
   const inst = ctx.isInstalled, sup = ctx.supervisor;
   const cleanupCrashpad = () => cleanupCrashpadOf(ctx, platform);
@@ -252,6 +269,11 @@ export function createMainQuit(ctx: MainQuitContext): {
     activeTrace = null;
     ctx.onQuittingChange?.(false);
     bringBack();
+  };
+  /** GOAT stays. The windows of an update that was to go take input again. */
+  const stays = async () => {
+    reset();
+    if (inst()) await ctx.updater().cancelHandOff();
   };
 
   async function confirmQuit(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
@@ -272,8 +294,7 @@ export function createMainQuit(ctx: MainQuitContext): {
     const updating = !fromTcc && inst() && ctx.updater().isQuittingForUpdate();
     const retained = updating ? ctx.updater().preservedHost() : null;
     if (retained && (sup.state.mode !== "attached" || sup.state.pid !== retained.pid)) {
-      reset();
-      await ctx.updater().cancelHandOff();
+      await stays();
       ctx.log("quit: the retained host changed before the update; keeping the UI open");
       return;
     }
@@ -369,14 +390,13 @@ export function createMainQuit(ctx: MainQuitContext): {
       fromSignal = false;
       void (async () => {
         if (ask) awaitingConfirm = true;
-        const answer = await confirmQuit(ask);
+        const answer = await afterPopups(ctx, ask, () => myGen === gen, () => confirmQuit(ask));
         if (myGen !== gen) return;
         awaitingConfirm = false;
         trace.mark("confirm-quit", fromTcc ? "skipped:tcc" : answer);
         if (answer === "cancel") {
-          ctx.log("quit: cancelled, work keeps running"); reset();
-          if (ctx.isInstalled()) await ctx.updater().cancelHandOff();
-          return;
+          ctx.log("quit: cancelled, work keeps running");
+          return stays();
         }
         // macOS starts GOAT again after a permission change and does not wait for it.
         if (!fromTcc) showWindows = await ctx.putWindowsAway(ctx.appWindows);
@@ -387,13 +407,14 @@ export function createMainQuit(ctx: MainQuitContext): {
           bringBack();
           await showBoxOf(ctx, { type: "warning", message: desktopText("backgroundFailure"), detail: desktopText("backgroundFailureDetail"), buttons: [desktopText("ok")] });
           if (myGen !== gen) return;
-          reset();
-          if (inst()) await ctx.updater().cancelHandOff();
-          return;
+          return stays();
         }
         if (myGen !== gen) return;
         await stopHostAndQuit(trace);
-      })().catch((error: unknown) => { ctx.log("quit: failed, GOAT stays open: " + String(error)); reset(); });
+      })().catch((error: unknown) => { 
+        ctx.log("quit: failed, GOAT stays open: " + String(error));
+        return stays().catch((failed: unknown) => ctx.log("quit: the update was not called off: " + String(failed)));
+      });
     });
     const quitNow = () => { fromSignal = true; ctx.app.quit(); };
     for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) onSig(s, quitNow);

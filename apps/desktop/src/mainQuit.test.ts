@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { putWindowsAway } from "./finishWindows.ts";
+import { hasLeft, leavePopups } from "./preview/leavePopups.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { classifyMacTccQuitEvent, type MacQuitSenderIdentity } from "./macTccQuitFilter.ts";
 import { createMainQuit, findMatchingCrashpadPids, findStaleCrashpadPids, sweepStaleMacCrashpadHandlers, type MainQuitContext } from "./mainQuit.ts";
@@ -38,11 +39,12 @@ function createHarness(overrides: {
   readonly installOnQuitVersion?: string;
   readonly executeJavaScript?: () => Promise<unknown>;
   readonly detaches?: () => Promise<boolean>;
+  readonly leavesPopups?: () => Promise<boolean>;
 } = {}) {
   let isShown = true;
   const window = {
     isDestroyed: () => false, isVisible: () => isShown, isFullScreen: () => false, once() {},
-    hide() { isShown = false; }, show() { isShown = true; },
+    hide() { isShown = false; }, show() { isShown = true; }, focus() {},
     webContents: { isDestroyed: () => false, once() {}, setBackgroundThrottling() {}, executeJavaScript: overrides.executeJavaScript },
   } as unknown as Electron.BrowserWindow;
   const listeners = new Map<string, Array<(event: Electron.Event) => void>>();
@@ -125,6 +127,7 @@ function createHarness(overrides: {
     supervisor: supervisor as unknown as HostSupervisor,
     appWindows: () => (overrides.executeJavaScript ? [window] : []),
     putWindowsAway,
+    leavesPopups: overrides.leavesPopups ?? (async () => true),
     powerGuard,
     backgroundThrottling: { releaseAll() {} },
     updater: () => ({
@@ -188,6 +191,23 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
+it("asks about the popups of websites before anything is hidden or stopped, and stays as it was when somebody cancels", async () => {
+  const leaves = Promise.withResolvers<boolean>();
+  const quit = createHarness({ dialogHandler: async () => ({ response: 1 }), executeJavaScript: async () => undefined, leavesPopups: () => leaves.promise });
+  quit.emitBeforeQuit(makeQuitEvent());
+  await flushMicrotasks();
+  // Running work is asked about after them, because it can start meanwhile.
+  assert.deepEqual([quit.counts().dialogCalls, quit.isShown(), quit.counts().hostStopCalls], [0, true, 0]);
+  leaves.resolve(false);
+  await flushMicrotasks();
+  assert.deepEqual([quit.counts().dialogCalls, quit.isShown(), quit.counts().hostStopCalls, quit.counts().cancelHandOffCalls, quit.mainQuit.hasWaited()], [0, true, 0, 1, false]);
+  // When GOAT stays, whatever it was to go for, nobody has agreed to leave a popup any more.
+  const popup = { reveal() {}, webContents: { id: 7, isDestroyed: () => false, mainFrame: { framesInSubtree: [{ executeJavaScript: async () => true }] } } as unknown as Electron.WebContents };
+  for (const going of ["quit", "update"] as const) assert.equal(await leavePopups(going, () => [popup], async () => true), true);
+  quit.mainQuit.bringBack();
+  assert.equal(hasLeft(7), false);
+});
+
 it("takes the windows away after the question, and stops the host once the apps in them are done", async () => {
   const stored = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<{ readonly response: number }>();
@@ -208,7 +228,7 @@ it("takes the windows away after the question, and stops the host once the apps 
     const shown: boolean[] = [];
     const stays = createHarness({ detaches, dialogHandler: async () => { shown.push(stays.isShown()); return { response: 0 }; }, executeJavaScript: async () => undefined });
     for (let quits = 0; quits < 2; quits++) { stays.emitBeforeQuit(makeQuitEvent()); await flushMicrotasks(); }
-    assert.deepEqual([shown, stays.isShown(), stays.counts().hostStopCalls], [Array(dialogs).fill(true), true, 0]);
+    assert.deepEqual([shown, stays.isShown(), stays.counts().hostStopCalls, stays.counts().cancelHandOffCalls], [Array(dialogs).fill(true), true, 0, 2]);
   }
 });
 
@@ -519,6 +539,7 @@ describe("crashpad handler cleanup on quit/update exit (P1-2)", () => {
       dataDir: "/tmp/goat-test-dir",
       appWindows: () => [],
       putWindowsAway,
+      leavesPopups: async () => true,
       powerGuard: { releaseAll() {} } as unknown as DesktopPowerGuard,
       backgroundThrottling: { releaseAll() {} },
       updater: () => ({

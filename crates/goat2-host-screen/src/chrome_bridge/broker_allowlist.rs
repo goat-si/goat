@@ -42,6 +42,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("dom_settle", scripts::DOM_SETTLE_FN),
     ("file_input_by_id", scripts::FILE_INPUT_BY_ID_FN),
     ("fill_fields", scripts::FILL_FIELDS_FN),
+    ("filled_input_watcher", scripts::FILLED_INPUT_WATCHER_FN),
     ("match_value_by_id", scripts::MATCH_VALUE_BY_ID_FN),
     ("observe", scripts::OBSERVE_FN),
     ("page_wait", scripts::PAGE_WAIT_FN),

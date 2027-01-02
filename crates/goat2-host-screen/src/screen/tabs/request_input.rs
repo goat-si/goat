@@ -390,6 +390,9 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            if let Err(err) = crate::secrets::refuse_vault_fill_marker(text.as_str()) {
+                return Err((refused(err.code, &err.to_string(), err.guidance), false));
+            }
             let replace = args.get("replace").map_or(Some(false), Value::as_bool);
             let (Ok(target), Some(replace)) = (parse_target(args), replace) else {
                 return Err((
@@ -423,6 +426,9 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            if let Err(err) = crate::secrets::refuse_vault_fill_marker(text.as_str()) {
+                return Err((refused(err.code, &err.to_string(), err.guidance), false));
+            }
             ScreenTabRequest::Paste(goat2_contracts::screen_relay::ScreenTabPaste {
                 tab_ref: tab_ref.clone(),
                 text,
@@ -545,6 +551,9 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            if let Err(err) = crate::secrets::refuse_vault_fill_marker(text.as_str()) {
+                return Err((refused(err.code, &err.to_string(), err.guidance), false));
+            }
             ScreenTabRequest::SetValue {
                 tab_ref: tab_ref.clone(),
                 target,
@@ -790,4 +799,38 @@ pub(super) fn input_request(
         }
         _ => unreachable!("call_impl routes only these tab methods here"),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn fill_marker_tests_reject_type_paste_and_set_value() {
+    let ctx = tests::direct_ctx(64 * 1024);
+    let tid = goat2_contracts::ThreadId::new("goat2-local:thr-1");
+    let tab_id = ScreenRelayTabId::new("t1").unwrap();
+    let tab = ScreenTabRef {
+        thread_id: tid,
+        tab_id,
+        generation: 1,
+    };
+    let (no_url, bad) = (|| None, || json!({}));
+    let cases = [
+        (TabMethod::TypeText, json!({"text": "[filled from vault]"})),
+        (TabMethod::Paste, json!({"text": "x [filled from login] y"})),
+        (
+            TabMethod::SetValue,
+            json!({"selector": "#p", "text": "[FILLED FROM ..]"}),
+        ),
+    ];
+    for (m, a) in cases {
+        let (mut ann, mut obs) = (false, None);
+        let r = input_request(m, &a, &ctx, &tab, &no_url, &bad, false, &mut ann, &mut obs);
+        let (err, started) = r.unwrap_err();
+        assert!(!started && err["error"]["code"] == "fill_marker_refused");
+        assert!(
+            err["error"]["nextStep"]
+                .as_str()
+                .unwrap_or("")
+                .contains("fillSecret")
+        );
+    }
 }

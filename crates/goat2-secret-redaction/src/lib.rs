@@ -99,6 +99,23 @@ pub fn is_secret_name(name: &str) -> bool {
     RULES.secret_name.is_match(name.as_bytes())
 }
 
+/// Whether a JSON key names a credential even when its value is numeric (exempts recognized
+/// numeric token counters like `max_tokens`, `input_tokens`, and `output_tokens` while keeping
+/// numeric credentials such as `mfa_token`, `access_token`, `otp`, and `cvv` redacted).
+pub fn is_numeric_secret_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    RULES.secret_name.is_match(bytes) && !RULES.exempt_numeric_token_name.is_match(bytes)
+}
+
+/// Whether a JSON object entry `(key, value)` should be replaced with [replacement].
+pub fn is_secret_json_value(key: &str, value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Number(_) => is_numeric_secret_name(key),
+        _ => is_secret_name(key),
+    }
+}
+
 /// Replaces every secret the ruleset recognises in `text` with the replacement marker.
 pub fn redact_text(text: &str) -> String {
     redact_with(text, &[], RULES.replacement.as_bytes(), false)
@@ -326,7 +343,7 @@ pub fn redact_json_credentials(value: &mut serde_json::Value) {
         Value::Array(items) => items.iter_mut().for_each(redact_json_credentials),
         Value::Object(map) => {
             for (key, mut v) in std::mem::take(map) {
-                if is_secret_name(&key) && !v.is_null() {
+                if is_secret_json_value(&key, &v) {
                     v = Value::from(replacement());
                 } else {
                     redact_json_credentials(&mut v);

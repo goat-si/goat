@@ -52,6 +52,7 @@ function HostedAppPage({ page }: { readonly page: AppPage }) {
   const isLeft = useAppPages((state) => state.left[id] !== undefined);
   const active = visible && rect !== null;
   const isBack = useAppPages((state) => state.back[id] !== undefined);
+  const isChanging = useAppPages((state) => (state.changing[page.app.manifest.id] ?? 0) > 0);
   const hiddenSize: Pick<BrowserSurfaceRect, "width" | "height"> = rect ?? UNSEEN;
   const style: CSSProperties = {
     ...resolveHostedBrowserWebviewWrapperStyle({ active, renderingActive: isBusy, rect, hiddenSize, zIndex }),
@@ -62,18 +63,18 @@ function HostedAppPage({ page }: { readonly page: AppPage }) {
   return (
     <div className="goat-app-page" data-goat-app-page={id} data-goat-app-id={page.app.manifest.id} data-goat-app-place={page.place}
       data-goat-app-thread={page.threadId ?? undefined} data-goat-app-load={page.load} inert={!active} style={style}>
-      <LoadedAppPage key={page.load} page={page} />
+      <LoadedAppPage key={page.load} page={page} isChanging={isChanging} />
     </div>
   );
 }
 
 /** One loaded page. Loading it again makes a new one. */
-function LoadedAppPage({ page }: { readonly page: AppPage }) {
+function LoadedAppPage({ page, isChanging }: { readonly page: AppPage; readonly isChanging: boolean }) {
   const { app } = page;
   const t = useWebT();
   const { shown, openError, openRender, resolvedRenderSrc, attachSession, attachFrame } = useAppRender(page);
-  return (
-    <div ref={attachSession} className="goat-app-page-body">
+  return (<>
+    <div ref={attachSession} className="goat-app-page-body" inert={isChanging}>
       {openError ? (
         <div className="goat-app-dock-empty" role="alert" data-goat-app-open-error="">
           <p className="goat-app-dock-empty-title">{app.manifest.name}</p>
@@ -93,7 +94,8 @@ function LoadedAppPage({ page }: { readonly page: AppPage }) {
           allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY} referrerPolicy="no-referrer" src={resolvedRenderSrc}/>
       ) : null}
     </div>
-  );
+    {isChanging ? <div className="goat-app-page-changing" role="status">{t("goatApps.update.updating")}</div> : null}
+  </>);
 }
 
 function useAppRender(page: AppPage) {
