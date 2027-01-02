@@ -90,6 +90,109 @@ impl AuthFlows {
         &self.rejected
     }
 
+    /// Grant coordinator tracking pending gateway logins and revocation epochs.
+    pub fn grants(&self) -> &Arc<crate::auth_hygiene::GrantCoordinator> {
+        &self.grants
+    }
+
+    /// Read gateway OAuth policy and readiness (`account/gatewayOAuth/read`).
+    pub async fn gateway_oauth_read(
+        &self,
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+        params: Option<crate::protocol::client::GatewayOAuthReadParams>,
+    ) -> Result<crate::protocol::client::GatewayOAuthReadResponse, EngineError> {
+        let codex = Codex::open(options, target)
+            .await
+            .map_err(EngineError::Unavailable)?;
+        let wire = match params {
+            Some(p) => serde_json::to_value(p).unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        let res = codex
+            .call_result(methods::ACCOUNT_GATEWAY_OAUTH_READ, wire)
+            .await;
+        codex.close().await;
+        let value = res.map_err(|_| EngineError::Unavailable(FAILED.into()))?;
+        serde_json::from_value(value).map_err(|e| EngineError::Transport(e.to_string()))
+    }
+
+    /// Start gateway OAuth login (`account/gatewayOAuth/login`) and keep the process alive while pending.
+    pub async fn gateway_oauth_login(
+        &self,
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+        params: Option<crate::protocol::client::GatewayOAuthLoginParams>,
+    ) -> Result<crate::protocol::client::GatewayOAuthLoginResponse, EngineError> {
+        let codex = Codex::open(options, target)
+            .await
+            .map_err(EngineError::Unavailable)?;
+        let wire = match params {
+            Some(p) => serde_json::to_value(p).unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        let res = codex
+            .call_result(methods::ACCOUNT_GATEWAY_OAUTH_LOGIN, wire)
+            .await;
+        let value = match res {
+            Ok(v) => v,
+            Err(_) => {
+                codex.close().await;
+                return Err(EngineError::Unavailable(FAILED.into()));
+            }
+        };
+        let parsed: crate::protocol::client::GatewayOAuthLoginResponse =
+            match serde_json::from_value(value) {
+                Ok(p) => p,
+                Err(e) => {
+                    codex.close().await;
+                    return Err(EngineError::Transport(e.to_string()));
+                }
+            };
+        if let Some(prompt) = &parsed.prompt {
+            self.grants
+                .register_gateway_login(target.instance_id.as_str(), prompt.login_id.clone());
+            let prev = self
+                .gateway_sessions
+                .lock()
+                .await
+                .insert(target.instance_id.as_str().to_owned(), codex);
+            if let Some(old) = prev {
+                old.close().await;
+            }
+        } else {
+            codex.close().await;
+        }
+        Ok(parsed)
+    }
+
+    /// Cancel an active gateway OAuth login (`account/gatewayOAuth/cancel`) on its live process.
+    pub async fn gateway_oauth_cancel(
+        &self,
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+    ) -> Result<crate::protocol::client::GatewayOAuthCancelResponse, EngineError> {
+        let existing = self
+            .gateway_sessions
+            .lock()
+            .await
+            .remove(target.instance_id.as_str());
+        self.grants
+            .finish_gateway_login(target.instance_id.as_str(), None);
+        let codex = match existing {
+            Some(c) => c,
+            None => Codex::open(options, target)
+                .await
+                .map_err(EngineError::Unavailable)?,
+        };
+        let res = codex
+            .call_result(methods::ACCOUNT_GATEWAY_OAUTH_CANCEL, Value::Null)
+            .await;
+        codex.close().await;
+        let _ = res.map_err(|_| EngineError::Unavailable(FAILED.into()))?;
+        Ok(crate::protocol::client::GatewayOAuthCancelResponse {})
+    }
+
     fn slot(&self, instance: &ProviderInstanceId) -> Arc<Slot> {
         Arc::clone(
             lock(&self.slots)
@@ -481,6 +584,17 @@ impl AuthFlows {
                 None,
             ));
         }
+        // Cancel any pending gateway OAuth logins on their live process and revoke grant-bound sessions.
+        let revocation = self.grants.on_logout(instance.as_str());
+        if let Some(live_gw) = self.gateway_sessions.lock().await.remove(instance.as_str()) {
+            let cancel_until = Instant::now() + LOGOUT_TIMEOUT;
+            let _ = timeout_at(
+                cancel_until,
+                live_gw.call(methods::ACCOUNT_GATEWAY_OAUTH_CANCEL, Value::Null),
+            )
+            .await;
+            live_gw.close().await;
+        }
         // Codex may remove the credentials: turns overlapping this count for nothing. Its Codex
         // is always ended and reaped, also after a timeout, before the change closes.
         let mut change = self.rejected.begin_change(instance.as_str());
@@ -492,6 +606,13 @@ impl AuthFlows {
         {
             Err(_) => false,
             Ok(codex) => {
+                if !revocation.cancelled_gateway_logins.is_empty() {
+                    let _ = timeout_at(
+                        deadline,
+                        codex.call(methods::ACCOUNT_GATEWAY_OAUTH_CANCEL, Value::Null),
+                    )
+                    .await;
+                }
                 let done = matches!(
                     timeout_at(deadline, codex.call(methods::ACCOUNT_LOGOUT, json!({}))).await,
                     Ok(Some(_))
@@ -582,6 +703,11 @@ impl AuthFlows {
                             .and_then(Value::as_str)
                             .filter(|e| !e.is_empty())
                             .map(|e| redact.apply(e));
+                        let grant_id = account
+                            .get("accountId")
+                            .and_then(Value::as_str)
+                            .or_else(|| account.get("email").and_then(Value::as_str));
+                        self.grants.on_token_refresh(instance.as_str(), grant_id);
                         Ok(RefreshOutcome::Refreshed { email })
                     } else {
                         Ok(RefreshOutcome::NotChatGpt)

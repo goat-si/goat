@@ -73,7 +73,7 @@ impl Actor {
     pub(in crate::core::actor) async fn after_run(
         &mut self,
         run_id: Option<RunId>,
-        mut status: ChildResultStatus,
+        status: ChildResultStatus,
         reason: Option<&str>,
     ) {
         self.untold_end = None;
@@ -107,29 +107,19 @@ impl Actor {
             }
             return;
         }
-        let mut summary = last_answer;
-        if let Some((outcome, text)) = report {
-            summary = match outcome {
-                ReportOutcome::Succeeded | ReportOutcome::Failed => text,
-                ReportOutcome::Blocked => format!("blocked: {text}"),
-                ReportOutcome::Cancelled => format!("cancelled: {text}"),
-            };
-            status = match outcome {
-                ReportOutcome::Succeeded => ChildResultStatus::Completed,
-                ReportOutcome::Failed | ReportOutcome::Blocked => ChildResultStatus::Failed,
-                ReportOutcome::Cancelled => ChildResultStatus::Interrupted,
-            };
-        } else if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
-            if summary.is_empty() {
-                summary = reason.to_owned();
-            } else if matches!(
-                status,
-                ChildResultStatus::Failed | ChildResultStatus::KnownUnknown
-            ) && !summary.contains(reason)
-            {
-                summary = format!("{summary}\n\n{reason}");
-            }
-        }
+        let prior_excerpt = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .map(|c| c.latest_answer_excerpt);
+        let (status, summary) = goat2_host_ports::core::child_delivery::preserve_child_summary(
+            report,
+            last_answer,
+            prior_excerpt.as_deref(),
+            status,
+            reason,
+        );
         let store = &self.host.inner.store;
         let cursor = ThreadCursor {
             epoch: store
@@ -257,16 +247,35 @@ impl Actor {
             }
             vec![LogEvent::ChildReported(reported)]
         };
-        let _ = self
+        if let Err(refusal) = self
             .accept_with_ceiling(
                 self.host.child_wake(&self.id, &outcome, &title, admitted),
-                pre,
+                pre.clone(),
                 false,
                 None,
                 Some((&outcome, &title)),
                 None,
             )
-            .await;
+            .await
+        {
+            tracing::warn!(
+                parent = %self.id,
+                child = %outcome.child_thread_id,
+                code = %refusal.code.as_str(),
+                "child result undeliverable; emitting explicit parent notice"
+            );
+            let mut fallback = pre;
+            fallback.push(
+                goat2_host_ports::core::child_delivery::undeliverable_child_notice_event(
+                    &outcome.child_thread_id,
+                    outcome.child_run_id.as_ref(),
+                    &outcome.status,
+                    &outcome.summary,
+                    &format!("{}: {}", refusal.code.as_str(), refusal.message),
+                ),
+            );
+            let _ = self.append_async(fallback).await;
+        }
     }
 
     pub(in crate::core::actor) fn stop_wait_children(&mut self, run_id: &RunId) {

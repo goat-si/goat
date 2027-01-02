@@ -33,7 +33,7 @@ export interface BotChatTabBarProps {
   /** With both, a tab has a menu. */
   readonly onColor?: ((threadId: string, color: BotTabColor | null) => void) | undefined;
   readonly onExport?: ((threadId: string) => void) | undefined;
-  /** Opens the closed chats list under its button; absent while Reopen alone reaches every closed chat. */
+  /** Opens the searchable open + closed chats picker under its button; absent while only the session chat exists. */
   readonly onClosedChats?: ((button: HTMLElement) => void) | undefined;
   readonly closedChatsOpen?: boolean | undefined;
 }

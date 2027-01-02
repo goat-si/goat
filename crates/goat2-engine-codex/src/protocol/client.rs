@@ -7,7 +7,13 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+mod gateway_oauth;
 mod settings;
+pub use gateway_oauth::{
+    GatewayOAuthCancelResponse, GatewayOAuthLoginParams, GatewayOAuthLoginResponse,
+    GatewayOAuthPrompt, GatewayOAuthReadParams, GatewayOAuthReadResponse, GatewayOAuthStatus,
+    GatewayOAuthTarget,
+};
 pub use settings::{ThreadSettingsUpdateParams, TurnSettingsUpdateParams};
 
 /// `initialize` params.
@@ -97,6 +103,8 @@ pub struct ThreadStartParams {
     pub ephemeral: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     /// Codex 0.181: refuse the start instead of marking the folder trusted in the person's
     /// config. Older versions ignore it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,6 +130,8 @@ pub struct ThreadResumeParams {
     pub config: Option<Map<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub developer_instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     /// Always true: GOAT never needs the history, only the live status.
     pub exclude_turns: bool,
 }
@@ -150,6 +160,8 @@ pub struct ThreadForkParams {
     pub developer_instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ephemeral: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     /// Always true: GOAT reads only the new thread's id.
     pub exclude_turns: bool,
 }
@@ -505,6 +517,7 @@ pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
 pub struct ThreadOptions {
     pub runtime_workspace_roots: Option<Vec<String>>,
     pub model: Option<String>,
+    pub service_tier: Option<String>,
     pub cwd: String,
     pub approval_policy: Option<String>,
     pub sandbox: Option<String>,
@@ -688,6 +701,7 @@ impl ThreadOptions {
             ephemeral: (self.strict_mcp_only_tools.is_some() && !self.bot_api_confined)
                 .then_some(true),
             service_name: None,
+            service_tier: self.service_tier.clone(),
             disable_implicit_project_trust: restricted.then_some(true),
         }
     }
@@ -731,6 +745,7 @@ impl ThreadOptions {
             sandbox: self.sandbox.clone(),
             config: self.config(),
             developer_instructions: self.developer_instructions.clone(),
+            service_tier: self.service_tier.clone(),
             exclude_turns: true,
         }
     }
@@ -750,6 +765,7 @@ impl ThreadOptions {
             developer_instructions: self.developer_instructions.clone(),
             ephemeral: (self.strict_mcp_only_tools.is_some() && !self.bot_api_confined)
                 .then_some(true),
+            service_tier: self.service_tier.clone(),
             exclude_turns: true,
         }
     }

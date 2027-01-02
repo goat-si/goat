@@ -1,5 +1,6 @@
 //! Downloading a release over strict curl hops, verifying it and staging it.
 use super::*;
+use goat2_host_kit::checksums::{expected_checksum_from_sums, validate_sha256_hex};
 
 /// The largest release file a download accepts (a full server archive is a few hundred MiB).
 pub(super) const MAX_DOWNLOAD_BYTES: &str = "2147483648";

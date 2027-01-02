@@ -14,7 +14,6 @@ pub mod error;
 pub mod exec_approval;
 pub mod exec_guard;
 pub mod exec_reviewer;
-#[cfg(unix)]
 pub mod launch;
 pub mod limits;
 pub mod linux;
@@ -154,7 +153,12 @@ pub use windows::{
 };
 
 #[cfg(unix)]
-pub use launch::{LaunchStatus, scrub_loader_env};
+pub use launch::LaunchStatus;
+pub use launch::{
+    INHERITED_AGY_ENV_KEYS, INHERITED_AGY_ENV_PREFIXES, NON_INTERACTIVE_GIT_SHELL_ENV,
+    apply_non_interactive_git_env, is_default_stripped_inherited_agent_env_key,
+    is_inherited_agy_env_key, is_otel_env_key, scrub_inherited_agent_env, scrub_loader_env,
+};
 #[cfg(unix)]
 pub use limits::{
     apply_open_files_limit, apply_rlimits, apply_rlimits_but_open_files, clear_process_environment,

@@ -598,6 +598,10 @@ struct State {
     last_token_usage: Option<ThreadTokenUsageSnapshot>,
     /// The session's context window as the agent last reported it (ACP `usage_update.size`).
     context_size: Option<u64>,
+    /// Latest confirmed active model id from either `config_option_update` or a completed
+    /// `session/set_model` / `session/set_config_option` write (authoritative for per-session
+    /// context-limit lookup).
+    confirmed_model: Option<String>,
     /// A turn start is in flight ([AcpSession::start_turn_with]).
     starting: bool,
     /// The host stopped the start in flight before its turn was known (`interrupt("")`): the

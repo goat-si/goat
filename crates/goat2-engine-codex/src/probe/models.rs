@@ -135,7 +135,7 @@ pub(super) async fn all_models(
     conn: &Connection,
     redact: &Redactor,
 ) -> Result<ListedCatalog, String> {
-    read_catalog(conn, redact, None).await
+    read_catalog(conn, redact, None, false).await
 }
 
 pub(crate) const CODEX_MAX_AUDIO_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
@@ -170,7 +170,7 @@ pub(crate) async fn model_turn_capabilities(
         return (true, None);
     }
     let unknown = (!check_persistence, None);
-    let Ok(catalog) = read_catalog(conn, redact, Some(deadline)).await else {
+    let Ok(catalog) = read_catalog(conn, redact, Some(deadline), false).await else {
         return unknown;
     };
     let mut matching = catalog.models.iter().filter(|m| m.slug == slug);
@@ -201,10 +201,11 @@ pub(crate) async fn supports_audio_input(
         .1
 }
 
-async fn read_catalog(
+pub(super) async fn read_catalog(
     conn: &Connection,
     redact: &Redactor,
     deadline: Option<Instant>,
+    explicit_null_cursor: bool,
 ) -> Result<ListedCatalog, String> {
     let mut models = Vec::new();
     let mut hidden_slugs = std::collections::HashSet::new();
@@ -214,6 +215,7 @@ async fn read_catalog(
     loop {
         let params = match &cursor {
             Some(c) => json!({ "cursor": c }),
+            None if explicit_null_cursor => json!({ "cursor": Value::Null }),
             None => json!({}),
         };
         let page = if let Some(deadline) = deadline {
@@ -756,7 +758,7 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    Some(ServerProviderModel {
+    let mut parsed = ServerProviderModel {
         slug,
         name: format_model_name(&display),
         short_name: None,
@@ -789,7 +791,9 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
             retirement_at,
             upgrade_target_slug,
         }),
-    })
+    };
+    goat2_engine_api::service_tier_policy::filter_provider_model(&mut parsed, DEFAULT_SERVICE_TIER);
+    Some(parsed)
 }
 
 // `preferred_default` and `apply_dynamic_legacy` live in `model_selection.rs`.
@@ -878,12 +882,22 @@ pub(super) fn configured_service_tier(
     let Some(tier) = tier.filter(|t| !t.is_empty()) else {
         return models;
     };
-    with_select_default(models, "serviceTier", |options| {
+    let models = with_select_default(models, "serviceTier", |options| {
         options
             .iter()
             .find(|o| o.id == tier || (tier == "fast" && o.id == "priority"))
             .map(|o| o.id.clone())
-    })
+    });
+    models
+        .into_iter()
+        .map(|mut model| {
+            goat2_engine_api::service_tier_policy::filter_provider_model(
+                &mut model,
+                DEFAULT_SERVICE_TIER,
+            );
+            model
+        })
+        .collect()
 }
 
 /// v1 `CodexCyberAccessConfig` (CodexProvider.ts:97-107): `daybreak` and

@@ -606,51 +606,101 @@ async fn at_cap_open_evicts_oldest_idle_closed_tab_cleanly_and_skips_protected_t
 }
 
 #[tokio::test]
-async fn bot_can_open_more_than_32_chat_tabs_and_persist_them() {
+async fn closed_tabs_do_not_block_new_chat_and_open_cap_enforces_open_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
     let bot = member(&host).await;
-    let mut ids = Vec::new();
-    for i in 0..40 {
-        let id = tab(&host, &format!("many-{i}"), &bot.bot_id, open(None))
+    let bid = &bot.bot_id;
+    let close = |t: &ThreadId| BotChatTabAction::Close {
+        thread_id: t.clone(),
+    };
+    let reopen = |t: Option<&ThreadId>| BotChatTabAction::Reopen {
+        thread_id: t.cloned(),
+    };
+    let closed_count = |h: &Host| {
+        h.bot(bid)
+            .unwrap()
+            .chat_tabs
+            .iter()
+            .filter(|t| t.closed_at.is_some())
+            .count()
+    };
+
+    // (a) 35 closed tabs (> BOT_CHAT_TABS_OPEN_MAX = 32) never block opening a new chat.
+    let mut closed_ids = Vec::new();
+    for i in 0..35 {
+        let r = tab(&host, &format!("cs-{i}"), bid, open(None))
             .await
-            .unwrap_or_else(|e| panic!("open tab {i} failed: {}", e.message))
-            .thread_id
             .unwrap();
-        ids.push(id);
+        let id = r.thread_id.unwrap();
+        tab(&host, &format!("cl-{i}"), bid, close(&id))
+            .await
+            .unwrap();
+        closed_ids.push(id);
     }
-    // Close 10 of them and verify both open and closed persist across restart.
-    for (idx, id) in ids.iter().take(10).enumerate() {
-        tab(
-            &host,
-            &format!("close-{idx}"),
-            &bot.bot_id,
-            BotChatTabAction::Close {
-                thread_id: id.clone(),
-            },
-        )
+    assert_eq!((closed_count(&host), open_ids(&host, bid).len()), (35, 1));
+    let first = tab(&host, "fresh", bid, open(Some("Fresh")))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+
+    // (c) Reopen specific older closed tab by threadId while Reopen(None) keeps last-closed-first.
+    let older = closed_ids[2].clone();
+    let r_old = tab(&host, "ro-old", bid, reopen(Some(&older)))
         .await
         .unwrap();
+    assert_eq!(r_old.thread_id.as_ref(), Some(&older));
+    assert_eq!(
+        host.bot(bid).unwrap().last_closed_chat(),
+        Some(&closed_ids[34])
+    );
+    let r_last = tab(&host, "ro-last", bid, reopen(None)).await.unwrap();
+    assert_eq!(r_last.thread_id.as_ref(), Some(&closed_ids[34]));
+
+    // (b) Fill to BOT_CHAT_TABS_OPEN_MAX (32) open extra tabs; verify cap on Open and Reopen.
+    let mut open_extra = vec![first, older, closed_ids[34].clone()];
+    for i in 0..(goat2_contracts::BOT_CHAT_TABS_OPEN_MAX - open_extra.len()) {
+        let r = tab(&host, &format!("f-{i}"), bid, open(None))
+            .await
+            .unwrap();
+        open_extra.push(r.thread_id.unwrap());
     }
-    assert_eq!(host.bot(&bot.bot_id).unwrap().chat_tabs.len(), 40);
-    assert_eq!(host.bot(&bot.bot_id).unwrap().open_chats().len(), 31);
+    let err_open = tab(&host, "o-32", bid, open(None)).await.unwrap_err();
+    assert_eq!(err_open.reason, "not_allowed");
+    assert!(err_open.message.contains("32 open chats"));
+    assert_eq!(closed_count(&host), 33);
+    let e_spec = tab(&host, "r-s32", bid, reopen(Some(&closed_ids[0])))
+        .await
+        .unwrap_err();
+    let e_last = tab(&host, "r-l32", bid, reopen(None)).await.unwrap_err();
+    assert_eq!(
+        (e_spec.reason.as_str(), e_last.reason.as_str()),
+        ("not_allowed", "not_allowed")
+    );
+    let r_open = tab(&host, "r-open", bid, reopen(Some(&open_extra[0])))
+        .await
+        .unwrap();
+    assert_eq!(r_open.thread_id.as_ref(), Some(&open_extra[0]));
+
+    // Closing one open tab frees room to reopen closed_ids[0] and survive a restart.
+    tab(&host, "c-one", bid, close(&open_extra[0]))
+        .await
+        .unwrap();
+    let r_zero = tab(&host, "r-0", bid, reopen(Some(&closed_ids[0])))
+        .await
+        .unwrap();
+    assert_eq!(r_zero.thread_id.as_ref(), Some(&closed_ids[0]));
+    let total = host.bot(bid).unwrap().chat_tabs.len();
+    assert!(total > 32);
     host.shutdown().await;
     drop(host);
     let host = open_host(dir.path()).await;
-    let restored = host.bot(&bot.bot_id).unwrap();
-    assert_eq!(restored.chat_tabs.len(), 40);
-    assert_eq!(restored.open_chats().len(), 31);
-    assert_eq!(restored.last_closed_chat(), Some(&ids[9]));
-    let reopened = tab(
-        &host,
-        "reopen-last",
-        &bot.bot_id,
-        BotChatTabAction::Reopen { thread_id: None },
-    )
-    .await
-    .unwrap();
-    assert_eq!(reopened.thread_id.as_ref(), Some(&ids[9]));
-    assert_eq!(host.bot(&bot.bot_id).unwrap().open_chats().len(), 32);
+    let restored = host.bot(bid).unwrap();
+    let open_after = restored.open_chats();
+    assert_eq!((restored.chat_tabs.len(), open_after.len()), (total, 33));
+    assert!(open_after.contains(&closed_ids[0]));
+    assert_eq!(restored.last_closed_chat(), Some(&open_extra[0]));
     host.shutdown().await;
 }
 

@@ -10,6 +10,7 @@
 //! guard, terminates the connection immediately on phone revocation or Pen session end, and
 //! enforces an exhaustive allow/deny policy over every [ClientFrame] variant.
 
+use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{from_fn, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
 use base64::Engine as _;
 use futures_util::SinkExt;
 use goat2_contracts::{
@@ -38,6 +41,7 @@ use crate::api::WsHost;
 use crate::assets::AssetService;
 use crate::assets::uploads::AttachmentUploads;
 use crate::phones::Phones;
+use crate::speech::realtime::{self, byok_http, v2 as live_v2};
 use crate::speech::{SPEECH_WS_PATH, SpeechService, SpeechSessionConfig};
 use crate::ws::{FleetCache, InboxWires, Tx, WsOptions, error, send};
 
@@ -196,42 +200,135 @@ pub fn phone_router_with_services_and_live_view(
     )
 }
 
+fn build_speech_routes(auth: PhoneAuth) -> Router<PhoneApp> {
+    let transcribe = Router::new()
+        .route(PHONE_VOICE_TRANSCRIBE_PATH, post(phone_voice_transcribe))
+        .layer(DefaultBodyLimit::max(VOICE_TRANSCRIBE_MAX_BODY_BYTES));
+    let no_store_providers = Router::new()
+        .route(
+            byok_http::LIVE_VOICE_PROVIDERS_PATH,
+            get(phone_live_providers),
+        )
+        .route(
+            byok_http::LIVE_VOICE_PROVIDER_VOICES_PATH,
+            get(phone_live_provider_voices),
+        )
+        .layer(map_response(|mut response: Response| async move {
+            crate::account_http::attach_no_store_headers(&mut response);
+            response
+        }));
+    // Speech runs on the pairing's live scopes before any handler reads the body or opens a session.
+    Router::new()
+        .route(SPEECH_WS_PATH, get(phone_speech_upgrade))
+        .route(PHONE_VOICE_PREWARM_PATH, post(phone_voice_prewarm))
+        .route(
+            realtime::LIVE_VOICE_CAPABILITIES_PATH,
+            get(phone_live_capabilities),
+        )
+        .route(
+            realtime::LIVE_VOICE_SESSIONS_PATH,
+            post(phone_live_start_session),
+        )
+        .route(
+            realtime::LIVE_VOICE_BARGE_IN_PATH,
+            post(phone_live_barge_in),
+        )
+        .route(
+            realtime::LIVE_VOICE_STOP_PATH,
+            post(phone_live_stop_session),
+        )
+        .route(realtime::LIVE_VOICE_WS_PATH, get(phone_live_ws_upgrade))
+        .route(live_v2::CAPABILITIES_PATH, get(phone_live_v2_capabilities))
+        .route(live_v2::SESSIONS_PATH, post(phone_live_v2_start))
+        .route(live_v2::WS_PATH, get(phone_live_v2_upgrade))
+        .route(
+            byok_http::LIVE_VOICE_SETTINGS_PATH,
+            put(phone_live_put_settings),
+        )
+        .route(
+            byok_http::LIVE_VOICE_PROVIDER_KEY_PATH,
+            put(phone_live_put_provider_key).delete(phone_live_delete_provider_key),
+        )
+        .route(byok_http::LIVE_VOICE_TTS_PATH, post(phone_live_tts))
+        .merge(no_store_providers)
+        .merge(transcribe)
+        .route_layer(from_fn_with_state(auth, require_phone_speech_scope))
+}
+
+fn build_owner_account_routes(
+    host: &Arc<dyn WsHost>,
+    auth: &PhoneAuth,
+    host_data_dir: Option<&FsPath>,
+    account_data_dir: Option<&FsPath>,
+    account_router: Option<Router>,
+    host_bound_port: Option<u16>,
+) -> Option<Router> {
+    let connectors = host_data_dir.map(|dir| {
+        crate::connectors_http::phone_router_with_bound_port(
+            Arc::clone(host),
+            dir.to_path_buf(),
+            host_bound_port,
+        )
+        .merge(crate::google_disconnect_http::phone_router(Arc::clone(
+            host,
+        )))
+    });
+    let account = account_router.or_else(|| {
+        account_data_dir.map(|dir| {
+            crate::account_http::phone_account_router(dir.to_path_buf(), Some(Arc::clone(host)))
+        })
+    });
+    let merged = match (connectors, account) {
+        (Some(c), Some(a)) => Some(c.merge(a)),
+        (Some(r), None) | (None, Some(r)) => Some(r),
+        (None, None) => None,
+    };
+    merged.map(|routes| {
+        routes.route_layer(from_fn_with_state(
+            auth.clone(),
+            require_owner_phone_account_access,
+        ))
+    })
+}
+
 /// Same as [phone_router_with_services] with an explicit [MobileLiveView] mode.
 pub fn phone_router_with_services_and_mode(
     host: Arc<dyn WsHost>,
     phones: Arc<Phones>,
     gate: PhoneGate,
     options: WsOptions,
-    services: PhoneServices,
+    mut services: PhoneServices,
     mobile_live_view: MobileLiveView,
 ) -> Router {
-    let temp_web = services.temp_web_sessions.clone().unwrap_or_else(|| {
-        services
-            .account_data_dir
+    let account_data_dir = services.account_data_dir.take();
+    let temp_web = services.temp_web_sessions.take().unwrap_or_else(|| {
+        account_data_dir
             .as_deref()
             .map(crate::account_http::shared_temp_web_sessions_for_data_dir)
             .unwrap_or_else(TemporaryWebSessions::in_memory)
     });
     let auth = PhoneAuth {
-        phones: phones.clone(),
-        temp_web: temp_web.clone(),
+        phones: Arc::clone(&phones),
+        temp_web: Arc::clone(&temp_web),
         gate: gate.clone(),
     };
-    let assets_router = services.assets.clone().map(crate::assets::router);
+    let assets_router = services
+        .assets
+        .as_ref()
+        .map(|assets| crate::assets::router(Arc::clone(assets)));
     // Uploads are write operations: strictly forbidden on read-only TemporaryWeb sessions.
-    let uploads_router = services.uploads.clone().map(|u| {
-        crate::assets::upload_router(u).route_layer(axum::middleware::from_fn(forbid_temporary_web))
+    let uploads_router = services.uploads.as_ref().map(|uploads| {
+        crate::assets::upload_router(Arc::clone(uploads)).route_layer(from_fn(forbid_temporary_web))
     });
     // Artifacts are read-only (GET/HEAD only) for TemporaryWeb sessions.
-    let artifacts_router = services.artifacts.clone().map(|r| {
-        r.route_layer(axum::middleware::from_fn_with_state(
+    let artifacts_router = services.artifacts.take().map(|r| {
+        r.route_layer(from_fn_with_state(
             auth.clone(),
             require_operate_for_artifact_ai,
         ))
-        .route_layer(axum::middleware::from_fn(temporary_web_read_only_http))
+        .route_layer(from_fn(temporary_web_read_only_http))
     });
-    let host_data_dir = services
-        .account_data_dir
+    let host_data_dir = account_data_dir
         .clone()
         .or_else(|| host.files_internal_dir());
     let host_bound_port = services.host_bound_port.or_else(|| {
@@ -239,62 +336,58 @@ pub fn phone_router_with_services_and_mode(
             .as_deref()
             .and_then(|dir| live_host_bound_port(dir, &host.ui_token()))
     });
-    let connectors_phone_routes = host_data_dir.clone().map(|dir| {
-        crate::connectors_http::phone_router_with_bound_port(host.clone(), dir, host_bound_port)
-            .merge(crate::google_disconnect_http::phone_router(host.clone()))
-            .route_layer(axum::middleware::from_fn_with_state(
-                auth.clone(),
-                require_owner_phone_account_access,
-            ))
-    });
-    let account_routes = services
-        .account_router
-        .clone()
-        .or_else(|| {
-            services
-                .account_data_dir
-                .clone()
-                .map(|dir| crate::account_http::phone_account_router(dir, Some(host.clone())))
-        })
-        .map(|routes| {
-            routes.route_layer(axum::middleware::from_fn_with_state(
-                auth.clone(),
-                require_owner_phone_account_access,
-            ))
-        });
-    let media_gen_read_routes = match (services.assets.clone(), services.account_data_dir.clone()) {
-        (Some(assets), Some(data_dir)) => Some(
-            crate::media_gen_http::phone_read_router(host.clone(), assets, data_dir.clone())
-                .merge(crate::theme_studio_http::phone_read_router(host.clone()))
+    let owner_account_routes = build_owner_account_routes(
+        &host,
+        &auth,
+        host_data_dir.as_deref(),
+        account_data_dir.as_deref(),
+        services.account_router.take(),
+        host_bound_port,
+    );
+    let (media_gen_read_routes, media_gen_write_routes) =
+        match (services.assets.as_ref(), account_data_dir) {
+            (Some(assets), Some(data_dir)) => {
+                let read = crate::media_gen_http::phone_read_router(
+                    Arc::clone(&host),
+                    Arc::clone(assets),
+                    data_dir.clone(),
+                )
+                .merge(crate::theme_studio_http::phone_read_router(Arc::clone(
+                    &host,
+                )))
                 .merge(crate::bot_avatar_http::phone_read_router(
-                    host.clone(),
-                    data_dir,
+                    Arc::clone(&host),
+                    data_dir.clone(),
                 ))
-                .route_layer(axum::middleware::from_fn_with_state(
-                    auth.clone(),
-                    require_phone_read_scope,
-                )),
-        ),
-        _ => None,
-    };
-    let media_gen_write_routes = match (services.assets.clone(), services.account_data_dir.clone())
-    {
-        (Some(assets), Some(data_dir)) => Some(
-            crate::media_gen_http::phone_write_router(host.clone(), assets, data_dir.clone())
+                .route_layer(from_fn_with_state(auth.clone(), require_phone_read_scope));
+                let write = crate::media_gen_http::phone_write_router(
+                    Arc::clone(&host),
+                    Arc::clone(assets),
+                    data_dir.clone(),
+                )
                 .merge(crate::bot_avatar_http::phone_write_router(
-                    host.clone(),
+                    Arc::clone(&host),
                     data_dir,
                 ))
-                .route_layer(axum::middleware::from_fn_with_state(
+                .route_layer(from_fn_with_state(
                     auth.clone(),
                     require_phone_operate_scope,
-                )),
-        ),
-        _ => None,
-    };
-    let device_preview_routes =
-        device_preview::router(host.clone(), auth.clone(), host_data_dir, host_bound_port);
-    let android_bridge_routes = android_bridge::router(auth.clone(), services.devices.clone());
+                ));
+                (Some(read), Some(write))
+            }
+            _ => (None, None),
+        };
+    let device_preview_routes = device_preview::router(
+        Arc::clone(&host),
+        auth.clone(),
+        host_data_dir,
+        host_bound_port,
+    );
+    let android_bridge_routes = services
+        .devices
+        .take()
+        .map(|devices| android_bridge::router(auth.clone(), Some(devices)));
+    let speech_routes = build_speech_routes(auth.clone());
     let app = PhoneApp {
         host,
         phones,
@@ -308,119 +401,26 @@ pub fn phone_router_with_services_and_mode(
         services,
         mobile_live_view,
     };
-    let transcribe_route = Router::new()
-        .route(
-            PHONE_VOICE_TRANSCRIBE_PATH,
-            axum::routing::post(phone_voice_transcribe),
-        )
-        .layer(DefaultBodyLimit::max(VOICE_TRANSCRIBE_MAX_BODY_BYTES))
-        .with_state(app.clone());
-    // Speech runs on the pairing's live scopes, checked before any handler reads the body or
-    // registers a session.
-    let speech_routes = Router::new()
-        .route(SPEECH_WS_PATH, axum::routing::get(phone_speech_upgrade))
-        .route(
-            PHONE_VOICE_PREWARM_PATH,
-            axum::routing::post(phone_voice_prewarm),
-        )
-        .route(
-            crate::speech::realtime::LIVE_VOICE_CAPABILITIES_PATH,
-            axum::routing::get(phone_live_capabilities),
-        )
-        .route(
-            crate::speech::realtime::LIVE_VOICE_SESSIONS_PATH,
-            axum::routing::post(phone_live_start_session),
-        )
-        .route(
-            crate::speech::realtime::LIVE_VOICE_BARGE_IN_PATH,
-            axum::routing::post(phone_live_barge_in),
-        )
-        .route(
-            crate::speech::realtime::LIVE_VOICE_STOP_PATH,
-            axum::routing::post(phone_live_stop_session),
-        )
-        .route(
-            crate::speech::realtime::LIVE_VOICE_WS_PATH,
-            axum::routing::get(phone_live_ws_upgrade),
-        )
-        .route(
-            crate::speech::realtime::v2::CAPABILITIES_PATH,
-            axum::routing::get(phone_live_v2_capabilities),
-        )
-        .route(
-            crate::speech::realtime::v2::SESSIONS_PATH,
-            axum::routing::post(phone_live_v2_start),
-        )
-        .route(
-            crate::speech::realtime::v2::WS_PATH,
-            axum::routing::get(phone_live_v2_upgrade),
-        )
-        .route(
-            crate::speech::realtime::byok_http::LIVE_VOICE_SETTINGS_PATH,
-            axum::routing::put(phone_live_put_settings),
-        )
-        .route(
-            crate::speech::realtime::byok_http::LIVE_VOICE_PROVIDER_KEY_PATH,
-            axum::routing::put(phone_live_put_provider_key).delete(phone_live_delete_provider_key),
-        )
-        .route(
-            crate::speech::realtime::byok_http::LIVE_VOICE_TTS_PATH,
-            axum::routing::post(phone_live_tts),
-        )
-        .merge(
-            Router::new()
-                .route(
-                    crate::speech::realtime::byok_http::LIVE_VOICE_PROVIDERS_PATH,
-                    axum::routing::get(phone_live_providers),
-                )
-                .route(
-                    crate::speech::realtime::byok_http::LIVE_VOICE_PROVIDER_VOICES_PATH,
-                    axum::routing::get(phone_live_provider_voices),
-                )
-                .layer(axum::middleware::map_response(
-                    |mut response: Response| async move {
-                        crate::account_http::attach_no_store_headers(&mut response);
-                        response
-                    },
-                )),
-        )
-        .with_state(app.clone())
-        .merge(transcribe_route)
-        .route_layer(axum::middleware::from_fn_with_state(
-            auth.clone(),
-            require_phone_speech_scope,
-        ));
     let mut router = Router::new()
-        .route(PHONE_WS_PATH, axum::routing::get(upgrade))
-        .with_state(app)
+        .route(PHONE_WS_PATH, get(upgrade))
         .merge(speech_routes)
-        .merge(device_preview_routes)
-        .merge(android_bridge_routes);
-    if let Some(media_gen_read) = media_gen_read_routes {
-        router = router.merge(media_gen_read);
+        .with_state(app)
+        .merge(device_preview_routes);
+    for optional in [
+        android_bridge_routes,
+        media_gen_read_routes,
+        media_gen_write_routes,
+        assets_router,
+        uploads_router,
+        artifacts_router,
+        owner_account_routes,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        router = router.merge(optional);
     }
-    if let Some(media_gen_write) = media_gen_write_routes {
-        router = router.merge(media_gen_write);
-    }
-    if let Some(assets) = assets_router {
-        router = router.merge(assets);
-    }
-    if let Some(uploads) = uploads_router {
-        router = router.merge(uploads);
-    }
-    if let Some(artifacts) = artifacts_router {
-        router = router.merge(artifacts);
-    }
-    if let Some(account) = account_routes {
-        router = router.merge(account);
-    }
-    if let Some(connectors_phone) = connectors_phone_routes {
-        router = router.merge(connectors_phone);
-    }
-    router.layer(axum::middleware::from_fn_with_state(
-        auth,
-        require_paired_phone,
-    ))
+    router.layer(from_fn_with_state(auth, require_paired_phone))
 }
 
 #[cfg(test)]

@@ -3,6 +3,8 @@
 use super::*;
 
 #[cfg(unix)]
+use std::process::Stdio;
+#[cfg(unix)]
 use std::time::Instant;
 
 #[cfg(unix)]
@@ -55,13 +57,11 @@ pub async fn run_setup_script(
     });
     let opts = SetupScriptEnvOptions {
         scratch_dir: scratch_dir.as_deref(),
-        home: home.as_deref(),
     };
     run_setup_script_with_options(shell, script, project_root, worktree, &opts, on_line).await
 }
 
-/// Runs the setup script with explicit scratch directory and home options (injecting
-/// `GOAT_SCRATCH`, `npm_config_store_dir`, and `PNPM_STORE_DIR` into the child environment).
+/// Runs the setup script with an explicit scratch directory (`GOAT_SCRATCH` in the child environment).
 #[cfg(unix)]
 pub async fn run_setup_script_with_options(
     shell: &Path,
@@ -168,14 +168,11 @@ pub async fn run_setup_script_guarded_with_started(
             asked = asked => asked,
         }
     };
-    let env = match &request {
-        Ok(_) => setup_script_env_off_runtime(project_root, Some(worktree), opts).await,
-        Err(_) => Ok(Vec::new()),
-    };
-    let (request, env) = match request.and_then(|request| Ok((request, env?))) {
-        Ok(ready) => ready,
+    let request = match request {
+        Ok(request) => request,
         Err(error) => return Err(did_not_start(started_tx, error)),
     };
+    let env = setup_script_env_with_options(project_root, Some(worktree), opts);
     if let Some(request) = request {
         let spawned = {
             let mut fenced = FencedCommand::merged(request, shell)

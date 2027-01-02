@@ -213,6 +213,82 @@ fn only_a_full_commit_sha_is_a_source() {
     }
 }
 
+/// A release is pinned by the SHA-256 of its file. A commit in it does not make it a commit, and both are one place.
+#[test]
+fn a_release_keeps_what_pins_it_and_is_of_its_repository() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let stored = json!({
+        "owner": "Goat-SI", "repo": "goat-canvas", "tag": "v1.2.3",
+        "assetName": "goat-canvas-v1.2.3.zip", "assetSha256": "a".repeat(64), "commitSha": commit
+    });
+    let release: GoatAppOrigin = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(json!(release), stored);
+    assert_eq!(
+        json!(release.info()),
+        json!({
+            "kind": "github_release", "sourceRepo": "goat-si/goat-canvas",
+            "repoUrl": "https://github.com/Goat-SI/goat-canvas", "releaseTag": "v1.2.3",
+            "assetName": "goat-canvas-v1.2.3.zip", "assetSha256": "a".repeat(64), "commitSha": commit
+        })
+    );
+    let GoatAppOrigin::GitHubRelease(source) = release.clone() else {
+        panic!("a release was read as {release:?}");
+    };
+    assert_eq!(source.validate(), Ok(()));
+
+    let github = |repo: &str| -> GoatAppOrigin {
+        let url = format!("https://github.com/goat-si/{repo}");
+        GoatAppSource::from_url(&url, commit).unwrap().into()
+    };
+    let mut next = source.clone();
+    next.tag = "v2.0.0".into();
+    for same in [next.into(), github("GOAT-canvas")] {
+        assert!(release.is_same_place(&same) && same.is_same_place(&release));
+    }
+    let folder = GoatAppOrigin::Folder {
+        path: "goat-si/goat-canvas".into(),
+    };
+    for other in [github("other"), folder] {
+        assert!(!release.is_same_place(&other) && !other.is_same_place(&release));
+    }
+
+    let with = |field: &str, value: &str| {
+        let mut changed = stored.clone();
+        changed[field] = json!(value);
+        let changed: GoatAppReleaseSource = serde_json::from_value(changed).unwrap();
+        changed.validate()
+    };
+    for (field, good) in [
+        ("tag", "1.2.3"),
+        ("tag", "v10.0.1-beta.1-x"),
+        ("target", "release/1.x"),
+        ("assetName", "app_darwin-arm64.zip"),
+    ] {
+        assert_eq!(with(field, good), Ok(()), "{field}: {good}");
+    }
+    for (field, bad) in [
+        ("owner", "goat-si/../evil"),
+        ("repo", ".github"),
+        ("tag", "latest"),
+        ("tag", "v1.2"),
+        ("tag", "v1.2.3.4"),
+        ("tag", "vv1.2.3"),
+        ("tag", "v1.2.3+build"),
+        ("tag", "v1.2.3-"),
+        ("tag", "v1.2.3-a/b"),
+        ("assetName", "app.tar.gz"),
+        ("assetName", ".zip"),
+        ("assetName", "../app.zip"),
+        ("assetName", "a\\app.zip"),
+        ("assetSha256", "abc"),
+        ("commitSha", "main"),
+        ("target", "a\nb"),
+    ] {
+        assert!(with(field, bad).is_err(), "{field}: {bad}");
+    }
+    assert!(with("assetSha256", &"A".repeat(64)).is_err());
+}
+
 #[test]
 fn mime_types_allow_fonts_and_images_strictly() {
     for (path, expected) in [

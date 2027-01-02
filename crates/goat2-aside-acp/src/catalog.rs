@@ -194,7 +194,14 @@ impl AsideCatalog {
                     });
                 }
                 let efforts = normalize_efforts(&entry.efforts, true);
-                let speeds = normalize_speeds(&entry.speeds);
+                let speeds =
+                    if goat2_engine_api::service_tier_policy::is_priority_tier_disallowed_model(
+                        &entry.id,
+                    ) {
+                        vec![SPEED_STANDARD.to_owned()]
+                    } else {
+                        normalize_speeds(&entry.speeds)
+                    };
                 models.push(AsideModelEntry {
                     id: entry.id.clone(),
                     name: entry.name.clone().unwrap_or_else(|| entry.id.clone()),
@@ -219,6 +226,9 @@ impl AsideCatalog {
         for mut model in local.models {
             if removed(&model.id) || !seen_models.insert(model.id.clone()) {
                 continue;
+            }
+            if goat2_engine_api::service_tier_policy::is_priority_tier_disallowed_model(&model.id) {
+                model.speeds = vec![SPEED_STANDARD.to_owned()];
             }
             if model.provider == "aside" {
                 model.source_label = aside_label.clone();
@@ -385,19 +395,21 @@ impl AsideCatalog {
             }
 
             let mut speeds = vec![SPEED_STANDARD.to_owned()];
-            if raw
-                .get("supportsFastMode")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                speeds.push(SPEED_FAST.to_owned());
-            }
-            if raw
-                .get("supportsUltrafastMode")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                speeds.push(SPEED_ULTRAFAST.to_owned());
+            if !goat2_engine_api::service_tier_policy::is_priority_tier_disallowed_model(&full_id) {
+                if raw
+                    .get("supportsFastMode")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    speeds.push(SPEED_FAST.to_owned());
+                }
+                if raw
+                    .get("supportsUltrafastMode")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    speeds.push(SPEED_ULTRAFAST.to_owned());
+                }
             }
 
             if !by_provider.contains_key(provider) {
@@ -510,6 +522,9 @@ impl AsideCatalog {
                 sel.speed = SPEED_STANDARD.to_owned();
             }
         }
+        if goat2_engine_api::service_tier_policy::is_priority_tier_disallowed_model(&sel.model) {
+            sel.speed = SPEED_STANDARD.to_owned();
+        }
         if sel.mode != MODE_GUARD && sel.mode != MODE_FULL_ACCESS {
             sel.mode = MODE_FULL_ACCESS.to_owned();
         }
@@ -570,9 +585,15 @@ impl AsideCatalog {
         let efforts: Vec<String> = current_model
             .map(|m| m.efforts.clone())
             .unwrap_or_else(|| ALL_EFFORT_LEVELS.iter().map(|s| (*s).to_owned()).collect());
-        let speeds: Vec<String> = current_model
-            .map(|m| m.speeds.clone())
-            .unwrap_or_else(|| vec![SPEED_STANDARD.to_owned(), SPEED_FAST.to_owned()]);
+        let guarded_model =
+            goat2_engine_api::service_tier_policy::is_priority_tier_disallowed_model(&sel.model);
+        let speeds: Vec<String> = if guarded_model {
+            vec![SPEED_STANDARD.to_owned()]
+        } else {
+            current_model
+                .map(|m| m.speeds.clone())
+                .unwrap_or_else(|| vec![SPEED_STANDARD.to_owned(), SPEED_FAST.to_owned()])
+        };
 
         let effort_options: Vec<Value> = efforts
             .iter()

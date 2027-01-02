@@ -66,6 +66,7 @@ impl Shared {
                     stop != "cancelled"
                         && stop != "rate_limit"
                         && unfinished_stop_message(stop).is_none()
+                        && self.flavor.prompt_response_failure(response).is_none()
                         && !answer_limit::ended_prompt(self.flavor.as_ref(), turn, prompt_seq)
                 }
                 Err(_) => false,
@@ -509,6 +510,8 @@ impl Shared {
             );
             let turn = state.active_turn_mut();
             turn.abort_prompts();
+            let mut usage = usage;
+            self.prepare_turn_token_usage(state, &mut usage);
             state.emit_turn_token_usage(turn_id, usage, &mut out);
             let pending = !state.pending.is_empty();
             let turn = state.active_turn_mut();
@@ -841,7 +844,12 @@ impl Shared {
                         .get("stopReason")
                         .and_then(Value::as_str)
                         .unwrap_or("end_turn");
-                    if interrupted || stop == "cancelled" {
+                    if interrupted {
+                        (TurnOutcome::Interrupted, TurnItemStatus::Interrupted)
+                    } else if let Some(reason) = self.flavor.prompt_response_failure(response) {
+                        let reason = self.scrub_error_text(&reason);
+                        (TurnOutcome::Failed { reason }, TurnItemStatus::Failed)
+                    } else if stop == "cancelled" {
                         (TurnOutcome::Interrupted, TurnItemStatus::Interrupted)
                     } else if stop == "rate_limit" {
                         let (message, reset_at) = usage_limit.take().unwrap_or_else(|| {
@@ -870,7 +878,7 @@ impl Shared {
                 Err(_) if interrupted => (TurnOutcome::Interrupted, TurnItemStatus::Interrupted),
                 Err(reason) => (
                     TurnOutcome::Failed {
-                        reason: reason.clone(),
+                        reason: self.scrub_error_text(reason),
                     },
                     TurnItemStatus::Failed,
                 ),
@@ -892,7 +900,9 @@ impl Shared {
             );
             let turn = state.active_turn_mut();
             turn.abort_prompts();
-            state.emit_turn_token_usage(turn_id, None, &mut out);
+            let mut override_usage = None;
+            self.prepare_turn_token_usage(state, &mut override_usage);
+            state.emit_turn_token_usage(turn_id, override_usage, &mut out);
             let pending = !state.pending.is_empty();
             let turn = state.active_turn_mut();
             emit_remaining_steers(turn_id, turn, &outcome, pending, &mut out);
@@ -942,6 +952,30 @@ impl Shared {
             });
         }
         true
+    }
+
+    fn prepare_turn_token_usage(
+        &self,
+        state: &mut State,
+        override_usage: &mut Option<ThreadTokenUsageSnapshot>,
+    ) {
+        let model = prompt_usage::active_model_for_usage(state, self.init.get());
+        let session_id = self.session_id();
+        let context_size = state.context_size;
+        let incoming = override_usage.as_mut().or_else(|| {
+            state
+                .turn
+                .as_mut()
+                .and_then(|t| t.pending_token_usage.as_mut())
+        });
+        prompt_usage::prepare_turn_token_usage(
+            self.flavor.as_ref(),
+            &session_id,
+            context_size,
+            model.as_deref(),
+            &mut state.last_token_usage,
+            incoming,
+        );
     }
 }
 

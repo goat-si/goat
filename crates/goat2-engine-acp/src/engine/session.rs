@@ -255,7 +255,11 @@ impl AcpSession {
             &init,
             can_switch,
             can_switch_mode,
-            self.shared.flavor.steers_with_prompt(&init),
+            self.shared.flavor.steers_with_prompt(&init)
+                || self
+                    .shared
+                    .flavor
+                    .steers_with_interject(&self.shared.session_id(), &init),
             has_mcp_transport,
         );
         if caps.threads.can_fork_thread && self.shared.flavor.forks_at_message(&init) {

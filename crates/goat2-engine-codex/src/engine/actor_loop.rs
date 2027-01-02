@@ -31,6 +31,9 @@ impl Actor {
                 Ok(()) = self.force_stop.changed() => {
                     self.exit("stopped by GOAT", false).await;
                 }
+                _ = self.grant_binding.wait_revoked() => {
+                    self.exit("Codex account signed out; closing grant-bound session", false).await;
+                }
                 Some(answer) = self.settings_answers_rx.recv() => {
                     self.on_settings_answer(answer);
                 }
@@ -114,6 +117,7 @@ impl Actor {
         }
         take(self.idle_deadline);
         take(self.terminals.deadline());
+        take(self.catalog_refresh.deadline());
         if let Some(Dispatch {
             phase: DispatchPhase::CompactWaiting { deadline: at, .. },
             ..

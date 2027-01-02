@@ -29,6 +29,7 @@ pub struct HostBoardRuntime {
     effects: Arc<BoardEffectHub>,
     stall_tracker: Mutex<BoardStallTracker>,
     stall_notify: Arc<tokio::sync::Notify>,
+    sleep_bus: Arc<goat2_host_kit::sleep_monitor::SleepEventBus>,
 }
 
 impl HostBoardRuntime {
@@ -61,6 +62,7 @@ impl HostBoardRuntime {
             service,
             effects,
             stall_notify: Arc::new(tokio::sync::Notify::new()),
+            sleep_bus: goat2_host_kit::sleep_monitor::global_sleep_event_bus(),
         })
     }
 
@@ -369,12 +371,19 @@ impl HostBoardRuntime {
         &self.stall_notify
     }
 
-    /// Evaluates one enriched board snapshot against the 0-token stall tracker.
+    /// Evaluates one enriched board snapshot against the 0-token stall tracker using awake system
+    /// time (subtracting recorded system sleep duration and resetting on >60s wakeup jumps).
     pub fn evaluate_stall(&self, snapshot: &StallSnapshot, now_ms: u64) -> StallDecision {
+        let now_awake_ms = now_ms.saturating_sub(self.sleep_bus.total_slept_ms());
         self.stall_tracker
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .evaluate(snapshot, now_ms)
+            .evaluate_awake(snapshot, now_ms, now_awake_ms)
+    }
+
+    /// Access to the board runtime's system sleep/wake event bus.
+    pub fn sleep_bus(&self) -> &Arc<goat2_host_kit::sleep_monitor::SleepEventBus> {
+        &self.sleep_bus
     }
 
     /// Computes live `BoardStatusResult` (roster with `working`/`waiting`/`done`/`muted`,

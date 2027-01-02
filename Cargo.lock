@@ -2229,6 +2229,7 @@ name = "goat2-host-api"
 version = "0.0.0"
 dependencies = [
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-kit",
  "serde",
  "serde_json",
@@ -3170,6 +3171,7 @@ dependencies = [
  "ring",
  "rmcp",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3485,6 +3487,7 @@ version = "0.0.0"
 dependencies = [
  "chrono",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-kit",
  "goat2-thread-store",
  "libc",

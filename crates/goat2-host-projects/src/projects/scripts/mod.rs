@@ -611,14 +611,12 @@ impl ProjectScripts {
         }
         let env_opts = crate::worktree::setup_script::SetupScriptEnvOptions {
             scratch_dir: scratch_dir.as_deref(),
-            home: home.as_deref(),
         };
-        let mut env_overrides = crate::worktree::setup_script::setup_script_env_off_runtime(
+        let mut env_overrides = crate::worktree::setup_script::setup_script_env_with_options(
             project_root,
             Some(&wt_path),
             &env_opts,
-        )
-        .await?;
+        );
         // Secrets last, so the project's own variables cannot replace them; zeroed after the spawn.
         let plain_vars = env_overrides.len();
         env_overrides.extend(secret_env.vars().map(|(k, v)| (k.to_owned(), v.to_owned())));

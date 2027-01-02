@@ -568,7 +568,13 @@ impl BotProfile {
     }
 }
 
-/// At most this many chat tabs per bot (open and closed), beside its session thread.
+/// Maximum **open** chat tabs beside the session thread enforced by `bot_chat_tab` `Open` and
+/// `Reopen` (#6599). Closed tabs are past-chat history and never count toward this open-tab limit;
+/// bots that already exceed it (for example from earlier builds or 7-day delete-receipt recovery
+/// via `restore_deleted_thread`) keep their open tabs intact until closed below the cap.
+pub const BOT_CHAT_TABS_OPEN_MAX: usize = 32;
+
+/// At most this many chat tabs per bot (open and closed combined), beside its session thread.
 ///
 /// Headroom math:
 /// - Each `BotChatTab` serializes to ~52 B open / ~92 B closed (~110 B worst-case).
