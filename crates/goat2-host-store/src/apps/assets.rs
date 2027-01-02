@@ -74,17 +74,17 @@ pub struct AppAssetGcReport {
 }
 
 #[derive(Debug)]
-struct SnapshotReservation {
+pub(super) struct SpaceReservation {
     coord: Arc<RootCoord>,
     bytes: u64,
 }
 
-impl Drop for SnapshotReservation {
+impl Drop for SpaceReservation {
     fn drop(&mut self) {
         if self.bytes > 0 {
             let mut reserved = self
                 .coord
-                .snapshot_reserved_bytes
+                .reserved_bytes
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             *reserved = reserved.saturating_sub(self.bytes);
@@ -99,7 +99,7 @@ pub struct OpenedAppAsset {
     file: File,
     sha256: String,
     size_bytes: u64,
-    _reservation: SnapshotReservation,
+    _reservation: SpaceReservation,
 }
 
 impl OpenedAppAsset {
@@ -153,7 +153,7 @@ struct RootCoord {
     /// Mutations and reads hold a shared lock; temp sweeps hold the exclusive lock.
     sweep_gate: RwLock<()>,
     apps: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    snapshot_reserved_bytes: Mutex<u64>,
+    reserved_bytes: Mutex<u64>,
 }
 
 impl RootCoord {
@@ -316,7 +316,6 @@ impl AppAssetStore {
         }
 
         self.check_free_space(0)?;
-        let min_dest_free = self.effective_free_floor();
         publish_held_temp(
             &self.root,
             &app_dir_name,
@@ -327,7 +326,7 @@ impl AppAssetStore {
             cd,
             &blob_name,
             written,
-            min_dest_free,
+            |dest_dir, bytes| self.reserve_space_on(dest_dir, bytes),
         )?;
         tmp_guard.disarm();
         cd_held.sync()?;
@@ -366,7 +365,7 @@ impl AppAssetStore {
         if declared_len > self.limits.quota_bytes {
             return Err(AppAssetError::Invalid("stored asset exceeds app quota"));
         }
-        let reservation = self.reserve_snapshot_space(declared_len)?;
+        let reservation = self.reserve_space_on(&self.root, declared_len)?;
 
         let snaps_held = ensure_held_child_dir(&root_held, SNAPSHOTS_DIR)?;
         let mut snap = create_private_snapshot(&self.root, &snaps_held)?;
@@ -730,10 +729,14 @@ impl AppAssetStore {
         Ok(removed)
     }
 
-    fn reserve_snapshot_space(&self, bytes: u64) -> Result<SnapshotReservation, AppAssetError> {
+    fn reserve_space_on(
+        &self,
+        probe: &Path,
+        bytes: u64,
+    ) -> Result<SpaceReservation, AppAssetError> {
         let mut reserved = self
             .coord
-            .snapshot_reserved_bytes
+            .reserved_bytes
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let next_reserved = reserved
@@ -744,14 +747,14 @@ impl AppAssetStore {
                 .limits
                 .min_free_disk_bytes
                 .saturating_add(next_reserved);
-            let probe = existing_ancestor(&self.root);
+            let probe = existing_ancestor(probe);
             match disk::available_bytes(&probe) {
                 Some(free) if free >= required => {}
                 _ => return Err(AppAssetError::DiskSpaceLow),
             }
         }
         *reserved = next_reserved;
-        Ok(SnapshotReservation {
+        Ok(SpaceReservation {
             coord: Arc::clone(&self.coord),
             bytes,
         })
@@ -763,7 +766,7 @@ impl AppAssetStore {
         }
         let reserved = *self
             .coord
-            .snapshot_reserved_bytes
+            .reserved_bytes
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         self.limits.min_free_disk_bytes.saturating_add(reserved)

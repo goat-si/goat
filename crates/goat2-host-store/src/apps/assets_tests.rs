@@ -379,6 +379,14 @@ fn refuses_symlinks_at_root_app_dir_shard_and_blob_levels() {
     fs::write(src_dir.join("in.tmp"), exdev_bytes).unwrap();
     let src_held = HeldFolder::at(&src_dir).unwrap();
     let dst_held = HeldFolder::at(&dst_dir).unwrap();
+    let strict_store = AppAssetStore::open(
+        dir.path().join("exdev-strict"),
+        AppAssetLimits {
+            quota_bytes: 1024,
+            min_free_disk_bytes: u64::MAX,
+        },
+    )
+    .unwrap();
     assert!(matches!(
         fs_ops::stage_and_rename_in_dir(
             &dst_dir,
@@ -387,7 +395,7 @@ fn refuses_symlinks_at_root_app_dir_shard_and_blob_levels() {
             &dst_held,
             "final.blob",
             exdev_bytes.len() as u64,
-            u64::MAX,
+            |p, b| strict_store.reserve_space_on(p, b),
         ),
         Err(AppAssetError::DiskSpaceLow)
     ));
@@ -399,10 +407,11 @@ fn refuses_symlinks_at_root_app_dir_shard_and_blob_levels() {
         &dst_held,
         "final.blob",
         exdev_bytes.len() as u64,
-        0,
+        |p, b| store.reserve_space_on(p, b),
     )
     .unwrap();
     assert_eq!(fs::read(dst_dir.join("final.blob")).unwrap(), exdev_bytes);
     assert!(!src_dir.join("in.tmp").exists());
     assert_eq!(fs::read_dir(&dst_dir).unwrap().count(), 1);
+    assert_eq!(*store.coord.reserved_bytes.lock().unwrap(), 0);
 }

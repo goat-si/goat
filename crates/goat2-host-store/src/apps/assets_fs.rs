@@ -12,7 +12,7 @@ use goat2_host_kit::anchored::{EntryKind, HeldFolder};
 use goat2_host_kit::durable_fs::sync_parent_dir;
 use goat2_host_kit::primitives::is_sha256_lower_hex;
 
-use super::AppAssetError;
+use super::{AppAssetError, SpaceReservation};
 
 /// Dedicated snapshot staging directory under `<root>/.snapshots/`, isolated from per-app cleanup.
 pub(super) const SNAPSHOTS_DIR: &str = ".snapshots";
@@ -188,7 +188,7 @@ pub(super) fn publish_held_temp(
     cd: &str,
     blob_name: &str,
     expected_bytes: u64,
-    min_dest_free_bytes: u64,
+    reserve_dest: impl FnOnce(&Path, u64) -> Result<SpaceReservation, AppAssetError>,
 ) -> Result<(), AppAssetError> {
     let app_path = root.join(app_dir_name);
     let tmp_path = app_path.join("tmp");
@@ -202,7 +202,7 @@ pub(super) fn publish_held_temp(
             cd_held,
             blob_name,
             expected_bytes,
-            min_dest_free_bytes,
+            reserve_dest,
         ),
         Err(err) => Err(map_open_err(err)),
     }
@@ -271,9 +271,9 @@ fn open_verified_dir_file(path: &Path, expected: &HeldFolder) -> io::Result<File
     Ok(file)
 }
 
-/// Cross-mount (`EXDEV`) publish fallback: checks destination volume headroom, stages a bounded
-/// copy into a sibling temp inside `cd_held`, sets read-only permissions, flushes durably,
-/// rechecks destination headroom, atomically renames over `blob_name`, then unlinks `tmp_name`.
+/// Cross-mount (`EXDEV`) publish fallback: reserves destination volume headroom in the shared
+/// reservation pool across staging, stages a bounded copy into a sibling temp inside `cd_held`,
+/// sets read-only permissions, flushes durably, atomically renames over `blob_name`, then unlinks.
 #[cfg(unix)]
 pub(super) fn stage_and_rename_in_dir(
     cd_path: &Path,
@@ -282,21 +282,11 @@ pub(super) fn stage_and_rename_in_dir(
     cd_held: &HeldFolder,
     blob_name: &str,
     expected_bytes: u64,
-    min_dest_free_bytes: u64,
+    reserve_dest: impl FnOnce(&Path, u64) -> Result<SpaceReservation, AppAssetError>,
 ) -> Result<(), AppAssetError> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let check_dest_space = |extra: u64| -> Result<(), AppAssetError> {
-        if min_dest_free_bytes == 0 {
-            return Ok(());
-        }
-        let required = min_dest_free_bytes.saturating_add(extra);
-        match crate::artifacts::disk::available_bytes(cd_path) {
-            Some(free) if free >= required => Ok(()),
-            _ => Err(AppAssetError::DiskSpaceLow),
-        }
-    };
-    check_dest_space(expected_bytes)?;
+    let _dest_reservation = reserve_dest(cd_path, expected_bytes)?;
 
     let stage_name = format!(".stage-{}.tmp", uuid::Uuid::new_v4().simple());
     let mut src = tmp_held
@@ -335,7 +325,6 @@ pub(super) fn stage_and_rename_in_dir(
     drop(staged);
     drop(src);
 
-    check_dest_space(0)?;
     cd_held
         .rename_over(OsStr::new(&stage_name), OsStr::new(blob_name))
         .map_err(map_open_err)?;
@@ -356,7 +345,7 @@ pub(super) fn publish_held_temp(
     cd: &str,
     blob_name: &str,
     _expected_bytes: u64,
-    _min_dest_free_bytes: u64,
+    _reserve_dest: impl FnOnce(&Path, u64) -> Result<SpaceReservation, AppAssetError>,
 ) -> Result<(), AppAssetError> {
     // Caller holds pinned non-FILE_SHARE_DELETE handles on tmp and cd across the rename.
     let app_path = root.join(app_dir_name);
