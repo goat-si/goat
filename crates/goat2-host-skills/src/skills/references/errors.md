@@ -16,7 +16,7 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 ## Error codes (`ScreenRunErrorCode`)
 
 - `invalid_argument`: invalid call, target shape, or options (for example an unknown option key, invalid modifier, or out-of-range `holdMs`/`amount`); nothing sent for preflight refusals; fix the argument and observe again.
-- `unsupported`: the target cannot perform the requested operation (for example, tabs refuse `holdMs` and `delivery_mode`, apps refuse tab-only helpers, an app `hover` the app did not see answers a `RefusedResult` with `refusalCode: "hover_not_delivered"` (only GOAT's cursor moved, nothing was sent to the app; act on the hover-only control's element ref instead), file inputs require `tab.upload()`, `<select>` controls require `tab.select()`, and occluded browser targets require dismissing or scrolling past the blocking layer first; preflight refusals send nothing); otherwise check `effectStarted` and the receipt and use a supported screen action after observing.
+- `unsupported`: the target cannot perform the requested operation (for example, tabs refuse `delivery_mode`, apps refuse tab-only helpers, an app `hover` the app did not see answers a `RefusedResult` with `refusalCode: "hover_not_delivered"` (only GOAT's cursor moved, nothing was sent to the app; act on the hover-only control's element ref instead), file inputs require `tab.upload()`, `<select>` controls require `tab.select()`, and occluded browser targets require dismissing or scrolling past the blocking layer first; preflight refusals send nothing); otherwise check `effectStarted` and the receipt and use a supported screen action after observing.
 - `unavailable`: surface or target is unavailable; check `effectStarted` and the receipt; if desktop input is busy or its lease cannot be checked, wait a moment and observe again before acting; otherwise observe again when available or ask the person.
 - `target_missing`: target, element, or window not found; check `effectStarted` and the receipt (a launch may have started); follow `nextStep`: for an app, call `screen.discover()` and rebind with `screen.app({ bundle_id, window_id })`; for a tab element, observe and use its current number, wait for it with `tab.waitFor({ target })`, or narrow the selector.
 - `target_ambiguous`: more than one target, process, window, or element matches; check `effectStarted` and the receipt; follow `nextStep`: for an app, call `screen.discover()` and rebind with `screen.app({ bundle_id, window_id })`; for a tab element, use its number from `tab.observe()` or a narrower selector.
@@ -164,7 +164,7 @@ If an element-resolution failure happens after the input already started, the br
   - `invalid_image`, `invalid_binding`: the engine returned a reply the host does not accept; bind and observe again, and report it when it repeats.
 - **Another machine's phone (`screen.phone({ host })`)**:
   - `live_access_off`, `live_access_view_only`, `live_access_revoked`, `remote_physical_phone_refused`, `remote_phone_refused`, `skill_disabled`: that machine does not allow this; its person decides in Remote access.
-  - `remote_phone_unsupported`, `secret_fill_remote_refused`, `remote_phone_unknown_arg`, `remote_phone_args_too_large`, `remote_phone_bad_device`, `remote_phone_bad_limits`: this call or argument does not run across machines (gestures, `phone.openUrl`, `phone.waitAuth`, secrets, `holdMs`, `coordSpace`).
+  - `remote_phone_unsupported`, `secret_fill_remote_refused`, `remote_phone_unknown_arg`, `remote_phone_args_too_large`, `remote_phone_bad_device`, `remote_phone_bad_limits`: this call or argument does not run across machines (`phone.scrollUntilVisible`, `phone.pinch`, `phone.rotate`, `phone.openUrl`, `phone.clipboard`, `phone.record`, `phone.files`, `phone.waitAuth`, secrets, `holdMs`, `coordSpace`).
   - `control_not_held`: call `await phone.claimControl()` on that phone first.
   - `remote_phone_unavailable`, `remote_outdated`, `peer_unreachable`, `brain_fenced`: that machine cannot be reached, is too old, or this bot may not write to it now.
   - `remote_phone_failed`: no answer came back; after input it may have landed (`taint_abort`), so observe.
@@ -187,6 +187,5 @@ For app reads (`app.observe()`, `app.screenshot()`):
   - `read:filtered`: filtered by the driver, so text under filtered elements was not searched.
   - `read:incomplete_search`: a `query` could not search the whole tree.
   - `read:degraded`: the accessibility read degraded.
-  - `read:image_omitted`: the screenshot was not returned.
 
 A read receipt never counts as a possible write (`possibleCommit: false`), and an incomplete read cannot prove that an omitted item is absent. A tab read is `confirmed` even when its tree is truncated, so for tabs inspect the observation's `truncated`, `omitted`, and `warnings` instead of relying on the receipt alone.

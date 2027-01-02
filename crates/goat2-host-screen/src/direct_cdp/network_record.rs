@@ -336,15 +336,51 @@ fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
 
-/// Whether a request holds networkIdle back: a page load or data request of the main frame or the
-/// page's own origin. Worker requests name no frame; streams, media, pings and preflights are noise.
+fn header_value<'a>(params: &'a Value, name: &str) -> Option<&'a str> {
+    params
+        .pointer("/request/headers")
+        .and_then(Value::as_object)?
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .and_then(|(_, v)| v.as_str())
+}
+
+fn is_background_worker_or_prefetch(params: &Value) -> bool {
+    if header_value(params, "service-worker").is_some() {
+        return true;
+    }
+    if header_value(params, "sec-fetch-dest").is_some_and(|dest| {
+        let dest = dest.trim();
+        dest.eq_ignore_ascii_case("serviceworker")
+            || dest.eq_ignore_ascii_case("sharedworker")
+            || dest.eq_ignore_ascii_case("worker")
+    }) {
+        return true;
+    }
+    if header_value(params, "purpose").is_some_and(|p| p.trim().eq_ignore_ascii_case("prefetch")) {
+        return true;
+    }
+    if header_value(params, "sec-purpose").is_some_and(|p| {
+        let lower = p.to_ascii_lowercase();
+        lower.contains("prefetch") || lower.contains("prerender")
+    }) {
+        return true;
+    }
+    false
+}
+
+/// Whether a request holds networkIdle back: a page load or data request of the main frame or a
+/// same-origin child frame. Background workers, unrelated OOPIFs/cross-origin iframes, streams,
+/// media, pings, preflights and speculative prefetches are excluded.
 fn counts_for_idle(params: &Value, page: &PageFacts<'_>) -> bool {
     let Some(frame) =
         text(params, "/frameId").filter(|f| !f.is_empty() && !page.frame_sessions.contains_key(*f))
     else {
         return false;
     };
-    let Some(url) = text(params, "/request/url").filter(|u| u.starts_with("http")) else {
+    let Some(url) = text(params, "/request/url")
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+    else {
         return false;
     };
     if matches!(
@@ -353,13 +389,22 @@ fn counts_for_idle(params: &Value, page: &PageFacts<'_>) -> bool {
     ) {
         return false;
     }
-    let main_frame = if page.external {
+    if is_background_worker_or_prefetch(params) {
+        return false;
+    }
+    let main_frame = if page.external && page.main_frame_id == super::tab::UNRESOLVED_MAIN_FRAME {
         text(params, "/documentURL")
             .is_some_and(|d| without_fragment(d) == without_fragment(page.url))
     } else {
         frame == page.main_frame_id
     };
-    main_frame || same_origin(url, page.url)
+    if main_frame {
+        return true;
+    }
+    let doc_ok = text(params, "/documentURL").is_none_or(|doc| {
+        matches!(doc, "about:blank" | "about:srcdoc") || same_origin(doc, page.url)
+    });
+    doc_ok && same_origin(url, page.url)
 }
 
 /// Whether a request's report shows that a page of this computer made it. What is reported under its own address does

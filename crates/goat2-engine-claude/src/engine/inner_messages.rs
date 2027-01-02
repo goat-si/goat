@@ -11,14 +11,25 @@ impl Inner {
         results::LastText::observe(&mut turn.last_text, &body);
         // Claude's own error frames ("<synthetic>" model with an `error`) are not model output.
         if let Some(error) = message.get("error").and_then(Value::as_str) {
+            let spend = goat2_engine_api::is_enforced_spend_limit(error)
+                || body
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .any(goat2_engine_api::is_enforced_spend_limit);
+            if error == "billing_error" || spend || results::synthetic_has_billing_text(&body) {
+                turn.billing_failure = true;
+                turn.billing_spend_limit |= spend;
+            }
             if error == "authentication_failed" {
                 turn.auth_failure = true;
             }
-            if error == "rate_limit" {
+            if error == "rate_limit" && !turn.billing_failure {
                 turn.usage_limit = true;
             }
             if body.get("model").and_then(Value::as_str) == Some("<synthetic>") {
-                turn.billing_failure = error == "billing_error";
                 return;
             }
         }
@@ -57,9 +68,19 @@ impl Inner {
                     if text.trim().is_empty() {
                         continue;
                     }
-                    self.flush_text(state, AssistantMessagePhase::Commentary);
+                    let stitched = state.turn.as_mut().and_then(|t| {
+                        let started = t.prompt_started;
+                        t.resumption.take_stitch_for_text(text, started)
+                    });
+                    if stitched.is_none() {
+                        self.flush_text(state, AssistantMessagePhase::Commentary);
+                    }
                     if let Some(turn) = state.turn.as_mut() {
-                        turn.held_text = Some((id, text.to_string()));
+                        turn.resumption.clear_streamed_text();
+                        if turn.stream_message.as_deref() != Some(message_id.as_str()) {
+                            turn.clear_recovered_errors();
+                        }
+                        turn.held_text = stitched.or_else(|| Some((id, text.to_string())));
                         turn.saw_text = true;
                     }
                 }
@@ -80,13 +101,17 @@ impl Inner {
                     );
                     self.complete(state, &turn_id, item, Some(&id));
                 }
-                Some("tool_use") | Some("server_tool_use") | Some("mcp_tool_use") => {
+                Some(kind @ ("tool_use" | "server_tool_use" | "mcp_tool_use")) => {
                     let (Some(tool_id), Some(name)) = (
                         block.get("id").and_then(Value::as_str),
                         block.get("name").and_then(Value::as_str),
                     ) else {
                         continue;
                     };
+                    if let Some(turn) = state.turn.as_mut() {
+                        turn.resumption.restore_stitch(&mut turn.held_text);
+                        turn.clear_recovered_errors();
+                    }
                     self.flush_text(state, AssistantMessagePhase::Commentary);
                     let input = block.get("input").cloned().unwrap_or(json!({}));
                     self.note_identical_call(state, &turn_id, tool_id, name, &input);
@@ -125,6 +150,7 @@ impl Inner {
                             ToolCall {
                                 name: name.to_string(),
                                 input,
+                                is_server_tool: kind == "server_tool_use",
                                 started,
                             },
                         );
@@ -717,10 +743,11 @@ impl Inner {
         if steer_abort || hold {
             turn.held_result = Some(message.clone());
             turn.absorbed_result = true;
+            turn.resumption.restore_stitch(&mut turn.held_text);
             self.flush_text(state, AssistantMessagePhase::Commentary);
             return;
         }
-        if self.follow_up_empty_reply(state, message) {
+        if self.continue_resumption(state, message) || self.follow_up_empty_reply(state, message) {
             return;
         }
         self.finish(state, message);
@@ -767,6 +794,9 @@ impl Inner {
 
     /// Settle the active turn from a result frame.
     pub(super) fn finish(&self, state: &mut State, message: &Value) {
+        if let Some(turn) = state.turn.as_mut() {
+            turn.resumption.restore_stitch(&mut turn.held_text);
+        }
         let Some(turn) = state.turn.as_ref() else {
             return;
         };
@@ -827,51 +857,20 @@ impl Inner {
             });
             outcome = TurnOutcome::Failed { reason: text };
         }
-        if !account_switch_refusal && !refused && matches!(outcome, TurnOutcome::Failed { .. }) {
-            let mut signal = results::account_signal(
-                message,
-                auth_failure || api_key_refused,
-                billing_failure,
-                util::now_ms(),
-            );
-            // The notice names a limit of the account, which a bare 429 does not.
-            if quota_stop == Some(results::QuotaNotice::Usage)
-                && let Some(signal) = signal.as_mut()
-            {
-                signal.code = Some(goat2_engine_api::AccountErrorCode::UsageLimit);
-            }
-            // A limit already reported came with its own bucket and reset: a bare 429 adds nothing.
-            let limit = signal.as_ref().is_some_and(|s| {
-                use goat2_engine_api::AccountErrorCode as C;
-                matches!(s.code, Some(C::RateLimit | C::UsageLimit))
-                    || (s.code.is_none() && s.http_status == Some(429))
-            });
-            if usage_limit_emitted && limit {
-                signal = None;
-            } else if limit || (signal.is_none() && usage_limit && !usage_limit_emitted) {
-                let bare =
-                    signal.unwrap_or_else(|| goat2_engine_api::AccountSignal::usage_limit(None));
-                signal = Some(self.with_account_window(bare));
-            }
-            if let Some(signal) = signal {
-                self.emit(EngineEvent::AccountSignal { signal });
-            }
-        }
-        let status_429 = message.get("api_error_status").and_then(Value::as_u64) == Some(429);
-        if !auth_failure
-            && !api_key_refused
-            && !account_switch_refusal
-            && !usage_limit_emitted
-            && (status_429 || usage_limit)
-            && let TurnOutcome::Failed { reason } = &outcome
-        {
-            let reset_at = usage_limit_reset_at.or_else(|| self.cached_usage_limit_reset_at());
-            self.emit(EngineEvent::UsageLimited {
-                turn_id: Some(turn_id.clone()),
-                message: reason.clone(),
-                reset_at,
-            });
-        }
+        self.emit_finish_account_signals(inner_account::FinishAccountSignals {
+            turn_id: &turn_id,
+            message,
+            outcome: &outcome,
+            quota_stop,
+            auth_failure,
+            api_key_refused,
+            account_switch_refusal,
+            billing_failure,
+            usage_limit,
+            usage_limit_reset_at,
+            usage_limit_emitted,
+            refused,
+        });
         if api_key_refused
             && !account_switch_refusal
             && !matches!(outcome, TurnOutcome::Interrupted)
@@ -924,6 +923,13 @@ impl Inner {
             }
         } else {
             self.flush_text(state, AssistantMessagePhase::Commentary);
+        }
+        if state
+            .turn
+            .as_mut()
+            .is_some_and(|t| t.resumption.take_cap_reached())
+        {
+            self.note_resumption_cap(state, &turn_id);
         }
         if refused && let TurnOutcome::Failed { reason } = &outcome {
             let failure = goat2_engine_api::policy_refusal_failure(reason.clone());

@@ -39,7 +39,10 @@ pub use create_dir::{
 };
 use read_file::{in_git_folder, libc_eloop, libc_enotdir, read_up_to, same_file_state};
 pub(crate) use read_file::{is_git_metadata_name, open_asset_file};
-pub use read_file::{read, read_anchored, read_budget, read_with_scope, resolve_asset_file};
+pub use read_file::{
+    read, read_anchored, read_anchored_bounded, read_budget, read_with_scope,
+    read_with_scope_bounded, resolve_asset_file,
+};
 #[cfg(test)]
 pub(crate) use write_file::AFTER_MISSING;
 use write_file::names_dos_device;

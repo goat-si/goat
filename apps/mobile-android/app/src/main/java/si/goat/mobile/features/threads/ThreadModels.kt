@@ -184,6 +184,7 @@ data class ComposerModelOption(
     val providerSources: List<ComposerProviderModelSource> = emptyList(),
     val defaultEffort: String? = null,
     val details: ComposerModelDetails = ComposerModelDetails(),
+    val capabilities: ComposerModelCapabilities = ComposerModelCapabilities(),
     /** What runs this account ("codex"), whatever the account is called. It decides the provider mark. */
     val providerDriver: String? = null,
     /** `#rrggbb` of the account's dot, null for none ([providerAccountLooks]). */

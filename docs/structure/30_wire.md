@@ -1,7 +1,8 @@
 # 30 Wire
 
 ## Host ↔ UI — `crates/goat2-contracts/src/subscribe.rs`
-WebSocket on 127.0.0.1 with a token. JSON frames, `type` tag, camelCase fields.
+WebSocket on 127.0.0.1 with a token. JSON frames, `type` tag, camelCase fields. The tables name the core frames; the
+full list is `ClientFrame` and `HostFrame` (schemas in `packages/contracts-rs/schema/`).
 
 | Client → host | |
 |---|---|
@@ -35,7 +36,7 @@ Reset reasons: `epoch_changed | invalid_cursor | thread_missing | too_far_behind
 HTTP on 127.0.0.1, `rmcp`, GOAT v1 agent-surface shape: listing shows `goat_describe` + `goat_call`;
 result `ok | error | needs_human`. Token per (thread, process generation); caller = the thread's
 active run at call time. Paths are the catalog in `crates/goat2-host-mcp-catalog` (JSON under `src/catalog/` plus `src/registry.json`); `goat_describe {query}` searches them. The first eleven were `surface.describe`, `surface.call`, `thread.start|send|read|list|wait|stop`,
-`thread.report_result` (worker → parent `child.reported`, v1), `user.send`, `request.ask` (with options = decision). Deferred: `thread.watch`, agent `queue.*`. `thread.start` takes `mode: async|wait` (default async, v1 semantics: Stop stops wait-mode children only).
+`thread.report_result` (worker → parent `child.reported`, v1), `user.send`, `request.ask` (with options = decision). Deferred: `thread.watch`. `thread.start` takes `mode: async|wait` (default async, v1 semantics: Stop stops wait-mode children only).
 
 ## Cross-thread access, launch placement and argument shapes (MCP-T3, 2026-12-04)
 
@@ -51,8 +52,10 @@ Audit and slices: `docs/lanes/MCP-T3.md`.
 | Engine | Protocol | Where |
 |---|---|---|
 | Codex | app-server JSON-RPC over stdio, pinned schema `crates/goat2-engine-codex/schema/codex-0.180.0/` | B |
-| Claude (Part 2) | `claude` CLI stream-json control protocol (spec in `docs/parity/`) | D → later |
-| ACP (Part 2) | Zed `agent-client-protocol` crate | later |
+| Claude | `claude` CLI stream-json control protocol (spec in `docs/parity/`) | `crates/goat2-engine-claude` |
+| ACP (Grok, fx, Antigravity, registry agents) | Zed `agent-client-protocol` crate | `crates/goat2-engine-acp` |
+| OpenCode | `opencode serve` over HTTP and SSE | `crates/goat2-engine-opencode` |
+| Muse, Pi/OmO | native drivers over stdio | `crates/goat2-engine-sdk` |
 
 Steer/turn result from a driver: `Accepted | Declined | RefusedUnowned | Unknown` → `input.delivered` outcome `accepted | declined | refused | unknown` (`refused` fails closed: the input leaves the queue).
 
@@ -79,11 +82,11 @@ No `command_result` before a drop → "Not confirmed" with Resend / Delete; neve
 
 ## Settings frames used by the web client (P5-N, 2026-11-29)
 
-`subscribe_settings` / `update_settings` (lane C 3h-2 contracts): the web client reads and writes thread notification mode and bot alerts through them. Until the host serves them (lane E), the choice stays on the device.
+`subscribe_settings` / `update_settings` (lane C 3h-2 contracts): the web client reads and writes thread notification mode and bot alerts through them.
 
 ## Desktop notification IPC (P5-N)
 
-`window.goat2Desktop {platform, revealWindow, setNotificationBadge}` over IPC `goat2:reveal-window`, `goat2:set-notification-badge` (Electron main <-> renderer).
+`window.goat2Desktop` has `platform`, `revealWindow` and `setNotificationBadge` for this, over IPC `goat2:reveal-window`, `goat2:set-notification-badge` (Electron main <-> renderer).
 
 ## Files and diff frames (P3-F, P3-D, 2026-11-29)
 
@@ -92,7 +95,6 @@ No `command_result` before a drop → "Not confirmed" with Resend / Delete; neve
 ## A workspace folder that does not answer (P0 2026-12-05)
 
 Every disk check of a thread's folder on a request path (Files, Git and PR panels, local and from a peer, `git_*`/forge reads, terminals, diffs, checkpoint restores and run starts, MCP workspace tools) runs off the runtime workers through `goat2_engine_api::fs_gate` (re-exported as `goat2_host_worktree::fs_gate`): at most 5 s, at most 2 at once per folder and 256 on the host. A run start whose folder does not answer treats it as overlapping every folder (it waits for every restore), a restore whose folder does not answer refuses, and a restore refuses while a busy thread's folder does not answer. People see it on every client: `host_status.foldersNotResponding` and each fleet `HostSample.foldersNotResponding` (`HostFolderNotResponding`: `path`, `since`, `likelyMacosPermission`, the host's `hint`; at most 32, oldest first, absent when none) list such folders, and the rail's machine warning shows them with the hint. On macOS the hint names the privacy prompt to answer or the Full Disk Access grant for the running `goat2-host`. A folder that did not answer in time (a stuck disk or share, or a macOS privacy prompt nobody answers) answers `workspace_not_responding` (unavailable, retryable) at once while its stuck check has not returned and for 30 s after; the request fails and the host keeps serving. An error frame carries the same reason (`vcs_patch` / `vcs_diff_file_contents` code `workspace_not_responding`).
-Every disk check of a thread's folder on a request path (Files, Git and PR panels, local and from a peer, `git_*`/forge reads, terminals, diffs, checkpoint restores and run starts, MCP workspace tools) runs off the runtime workers through `goat2_engine_api::fs_gate` (re-exported as `goat2_host_worktree::fs_gate`): at most 5 s, at most 2 at once per folder and 256 on the host. A run start whose folder does not answer treats it as overlapping every folder (it waits for every restore), a restore whose folder does not answer refuses, and a restore refuses while a busy thread's folder does not answer. A folder that did not answer in time (a stuck disk or share, or a macOS privacy prompt nobody answers) answers `workspace_not_responding` (unavailable, retryable) at once while its stuck check has not returned and for 30 s after; the request fails and the host keeps serving. An error frame carries the same reason (`vcs_patch` / `vcs_diff_file_contents` code `workspace_not_responding`).
 
 ## Coding MCP catalog (P5-M, 2026-11-30)
 
@@ -104,12 +106,12 @@ One registry, still reached through `goat_describe` / `goat_call`. The Part 5 co
 
 ## Screen run (P3-S, 2026-11-30)
 
-`goat_screen_run {code, reset, title, limits}`: direct, authenticated; the live `ScreenRunResult` goes to the caller only (never logged, never keyed). `HostFrame::ScreenState` drives the engine pill. The UI binds a `ScreenInputBinding` on send/start, persisted with `InputAccepted` / `QueuedInput`. Persisted rows are P3-C's narrow `ScreenCell` item (status, action kind, engine, duration, redacted image refs); thumbnails go to the asset store (P3-F `AssetService`). `/screen` WebSocket: mutual nonce + HMAC bootstrap, per-connection generation, 512 KiB JSON / 64 KiB binary chunks.
+`goat_screen_run {code, reset, title, limits}`: direct, authenticated; the live `ScreenRunResult` goes to the caller only (never logged, never keyed). The UI binds a `ScreenInputBinding` on send/start, persisted with `InputAccepted` / `QueuedInput`. Persisted rows are P3-C's narrow `ScreenCell` item (status, action kind, engine, duration, redacted image refs); thumbnails go to the asset store (P3-F `AssetService`). Electron main attaches with `desktop_screen_attach`; the host drives its tabs with `screen_tab_request` / `screen_tab_cancel`, answered by `screen_tab_reply`.
 
-Peer path `/mesh/cards` (R-D S13; Pen service `goat2`, WebSocket over the service stream): the FIRST host frame is `mesh_hello { hello: MeshHello, machine: MachineRef }` (exactly once; never on the UI socket), then card frames. Client frames `subscribe_cards` (`includeRemote` ignored: no two-hop), `unsubscribe`, `pong`; host frames `card_changed` / `card_removed` / `cards_reset` / `cards_caught_up` / `ping` / `error`, byte for byte as the UI; any other client frame = `error bad_frame`. Never mounted on the UI port.
+Peer path `/mesh/cards` (R-D S13; Pen service `goat2`, WebSocket over the service stream): the FIRST host frame is `mesh_hello { hello: MeshHello, machine: MachineRef }` (exactly once; never on the UI socket), then card frames. Client frames `subscribe_cards` (`includeRemote` ignored: no two-hop), `unsubscribe`, `pong`; host frames `card_changed` / `card_removed` / `cards_reset` / `cards_caught_up` / `ping` / `error`, byte for byte as the UI; any other client frame on this path = `error bad_frame`. Threads, calls, usage, memory and search have their own `/mesh/*` paths (`crates/goat2-host-ws/src/ws/peer/`). Never mounted on the UI port.
 
 Mesh identity (R-D, lane C P3-6): `MeshCache.bindings` (disk only) maps device id -> Pen node, trust on first use; a later hello whose device id is bound to a different Pen node is refused (link not opened, cards not shown) and raises `FleetAlertKind::identity`; it is never rebound silently. The person clears a binding from Machines (forget device) to re-pair.
 
 ## Thread search (P5-S, 2026-12-01)
 
-`search_threads {query, projectIds?, includeArchived?, titlesOnly?, limit?, offset?}` -> `command_result.value.searchThreads` (`ThreadSearchResults`: `matches` newest first, one best hit per thread with `source` title|user|assistant, `snippet` (240), `messageId`, `messageCreatedAt`, `runId` on answers; `total`, `hasMore`, `nextOffset`, `truncated`, `indexComplete`, `indexProgress`). A read outside the command lock, at most two at once per connection: its `clientRequestId` is reserved with its arguments (another command or other arguments under it answer `idempotency_conflict`), an identical repeat searches again and nothing is replayed (as `workspace_read_file`, `list_worktrees`). Query 2..200 UTF-16 units once trimmed (MCP thread.search's SearchQuery), limit 1..50 (default 50), at most 200 projectIds and absent-only options are the frame's own bounds (else a bad frame; the schema's query minimum is 1 because it cannot express trimming); past 2 running and 8 waiting searches on one connection the answer is `search_busy` (resource_exhausted, retryable); a host with no search index answers `not_available`. `HostClient.searchThreads` sends it; the demo host answers with a substring search.
+`search_threads {query, projectIds?, includeArchived?, titlesOnly?, limit?, offset?, ...}` -> `command_result.value.searchThreads` (`ThreadSearchResults`: `matches` newest first, one best hit per thread with `source` title|user|assistant, `snippet` (240), `messageId`, `messageCreatedAt`, `runId` on answers; `total`, `hasMore`, `nextOffset`, `truncated`, `indexComplete`, `indexProgress`). A read outside the command lock, at most two at once per connection: its `clientRequestId` is reserved with its arguments (another command or other arguments under it answer `idempotency_conflict`), an identical repeat searches again and nothing is replayed (as `workspace_read_file`, `list_worktrees`). Query 2..200 UTF-16 units once trimmed (MCP thread.search's SearchQuery), limit 1..50 (default 50), at most 200 projectIds and absent-only options are the frame's own bounds (else a bad frame; the schema's query minimum is 1 because it cannot express trimming); past 2 running and 8 waiting searches on one connection the answer is `search_busy` (resource_exhausted, retryable); a host with no search index answers `not_available`. `HostClient.searchThreads` sends it; the demo host answers with a substring search.

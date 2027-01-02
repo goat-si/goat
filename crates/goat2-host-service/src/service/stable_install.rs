@@ -579,7 +579,85 @@ fn exchange(a: &Path, b: &Path) -> io::Result<()> {
 
 /// Rename `from` to `to` only when `to` does not exist.
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    rename_flags(from, to, Flag::NoReplace)
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        rename_noreplace_with(from, to, |a, b| rename_flags(a, b, Flag::NoReplace))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        rename_flags(from, to, Flag::NoReplace)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn is_noreplace_unsupported(err: &io::Error) -> bool {
+    match err.raw_os_error() {
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP) => true,
+        #[cfg(target_os = "macos")]
+        Some(libc::ENOTSUP) => true,
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_noreplace_with(
+    from: &Path,
+    to: &Path,
+    raw: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match raw(from, to) {
+        Ok(()) => Ok(()),
+        Err(err) if is_noreplace_unsupported(&err) => rename_noreplace_nfs_fallback(from, to),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_noreplace_nfs_fallback(from: &Path, to: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(from)?;
+    if meta.file_type().is_dir() {
+        match fs::symlink_metadata(to) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "destination already exists",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        return fs::rename(from, to).map_err(|e| {
+            if matches!(e.raw_os_error(), Some(libc::ENOTEMPTY | libc::ENOTDIR)) {
+                io::Error::new(io::ErrorKind::AlreadyExists, e)
+            } else {
+                e
+            }
+        });
+    }
+    let (from_c, to_c) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both paths are NUL-terminated and live through the syscall; flags=0 does not follow symlinks.
+    if unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            from_c.as_ptr(),
+            libc::AT_FDCWD,
+            to_c.as_ptr(),
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `from_c` is NUL-terminated and lives through the syscall.
+    if unsafe { libc::unlink(from_c.as_ptr()) } != 0 {
+        let unlink_err = io::Error::last_os_error();
+        if unlink_err.kind() != io::ErrorKind::NotFound {
+            // SAFETY: `to_c` is NUL-terminated; roll back the newly created link on unlink failure.
+            unsafe { libc::unlink(to_c.as_ptr()) };
+            return Err(unlink_err);
+        }
+    }
+    Ok(())
 }
 
 enum Flag {
@@ -639,3 +717,58 @@ fn rename_flags(_: &Path, _: &Path, _: Flag) -> io::Result<()> {
 #[cfg(test)]
 #[path = "stable_install_tests.rs"]
 mod tests;
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod nfs_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn nfs_fallback_publishes_and_preserves_already_exists_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let errnos: &[i32] = &[
+            libc::ENOSYS,
+            libc::EINVAL,
+            libc::EOPNOTSUPP,
+            #[cfg(target_os = "macos")]
+            libc::ENOTSUP,
+        ];
+        for &errno in errnos {
+            let src = dir.path().join(format!("staged-{errno}"));
+            let dst = dir.path().join(format!("active-{errno}"));
+            fs::write(&src, "bin").unwrap();
+            rename_noreplace_with(&src, &dst, |_, _| Err(io::Error::from_raw_os_error(errno)))
+                .unwrap();
+            assert!(!src.exists());
+            assert_eq!(fs::read_to_string(&dst).unwrap(), "bin");
+
+            let clash = dir.path().join(format!("clash-{errno}"));
+            fs::write(&clash, "other").unwrap();
+            let err = rename_noreplace_with(&clash, &dst, |_, _| {
+                Err(io::Error::from_raw_os_error(errno))
+            })
+            .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read_to_string(&dst).unwrap(), "bin");
+
+            let src_dir = dir.path().join(format!("staged-dir-{errno}"));
+            let dst_dir = dir.path().join(format!("active-dir-{errno}"));
+            fs::create_dir(&src_dir).unwrap();
+            fs::write(src_dir.join(HOST), "host").unwrap();
+            rename_noreplace_with(&src_dir, &dst_dir, |_, _| {
+                Err(io::Error::from_raw_os_error(errno))
+            })
+            .unwrap();
+            assert!(!src_dir.exists());
+            assert_eq!(fs::read_to_string(dst_dir.join(HOST)).unwrap(), "host");
+
+            let clash_dir = dir.path().join(format!("clash-dir-{errno}"));
+            fs::create_dir(&clash_dir).unwrap();
+            let err = rename_noreplace_with(&clash_dir, &dst_dir, |_, _| {
+                Err(io::Error::from_raw_os_error(errno))
+            })
+            .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+            assert!(clash_dir.exists());
+        }
+    }
+}

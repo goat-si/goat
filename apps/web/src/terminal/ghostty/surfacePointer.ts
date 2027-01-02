@@ -73,7 +73,6 @@ export abstract class SurfacePointer extends SurfaceInput {
   abstract readonly canvas: HTMLCanvasElement;
   abstract readonly scrollbar: HTMLDivElement;
   protected abstract readonly scrollbarThumb: HTMLDivElement;
-  protected abstract readonly mount: HTMLElement;
   protected abstract readonly onWindowPointerRelease: () => void;
   /** The drawn grid: the shared PTY grid, clamped per axis to the measured one. */
   cols = 1;

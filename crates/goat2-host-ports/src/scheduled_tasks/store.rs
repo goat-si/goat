@@ -16,6 +16,7 @@ use rusqlite::{Connection, params};
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
 
 mod app_event_store;
+mod resilience;
 #[path = "store_rotations.rs"]
 mod rotations;
 mod runs;
@@ -103,6 +104,9 @@ pub struct RunSettlement {
     pub finished_at_ms: i64,
     pub error: Option<String>,
     pub notification_suppressed: Option<bool>,
+    /// Whether an unsuccessful settlement increments the consecutive failure streak (false for
+    /// manual user stop or queued cancellation).
+    pub counts_as_failure: bool,
 }
 
 /// SQLite-backed store for scheduled tasks and webhook deliveries.

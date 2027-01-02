@@ -8,7 +8,12 @@
 //   - every remaining option (context window, agent, cyber access, booleans) for the footer and the options sub-card.
 // Persistent (the ∞ button) stays on the opt-in persistenceMode switch (@goat2/client/persistence), not on these steps.
 import { webT } from "../i18n/index.ts";
-import { findReasoningDescriptor, resolveEffortStepIndex, selectableProviderOptionChoices, withImplicitFastModeDefault } from "./modelTraits.ts";
+import {
+  findReasoningDescriptor,
+  resolveEffortStepIndex,
+  selectableProviderOptionChoices,
+  withImplicitFastModeDefault,
+} from "@goat2/client";
 import type { Selection } from "./defaultSelection.ts";
 import type { ServerProviderModel } from "./wire.ts";
 

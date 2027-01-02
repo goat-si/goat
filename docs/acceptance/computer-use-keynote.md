@@ -1,5 +1,7 @@
 # Computer use acceptance: tab + Keynote in one cell (lane P3-U)
 
+> Status 2027-01-02: written on 2026-12-01 for one acceptance run. The app card's buttons are now Allow once, Always allow and Deny.
+
 Owner order 2026-12-01 step 5. Runs on juns-macbook-pro in GOAT 2 (Dev) at or after goat2 e517612a847, once Jun has (a) installed Keynote from the App Store and (b) granted Accessibility and Screen Recording to "GOAT 2 Computer Use (Dev)" (lane G sent him the steps; the first app call also raises the prompts and the card). Not on any other lane Mac (no Keynote there).
 
 ## The cell

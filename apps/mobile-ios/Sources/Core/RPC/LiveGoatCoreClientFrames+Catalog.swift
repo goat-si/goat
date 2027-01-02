@@ -339,10 +339,9 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
             for rawModel in rawModels {
                 guard let slug = Self.nonEmpty(rawModel["slug"]) ?? Self.nonEmpty(rawModel["id"]) else { continue }
-                let caps = rawModel["capabilities"] as? [String: Any]
-                let descriptors = LiveThreadEngineConfig.parseOptionDescriptors(from: caps)
-                let supportsReasoning = (caps?["supportsReasoning"] as? Bool) ?? (rawModel["supportsReasoningEffort"] as? Bool)
-                    ?? descriptors.contains(where: ComposerProviderOptions.isReasoning)
+                let descriptors = LiveThreadEngineConfig.parseOptionDescriptors(fromModel: rawModel)
+                let modelCaps = ComposerModelCapabilitiesResolver.summarize(rawModel: rawModel)
+                let supportsReasoning = modelCaps.hasReasoning
                 let isDefault = availability == .ready && (rawModel["isDefault"] as? Bool) ?? false
                 if !instanceID.isEmpty {
                     if instanceMap[slug] == nil { instanceMap[slug] = instanceID }
@@ -359,10 +358,16 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     providerSources: providerSources,
                     isLegacy: (rawModel["isLegacy"] as? Bool) ?? false, isHidden: (rawModel["isHidden"] as? Bool) ?? false,
                     canHide: (rawModel["canHide"] as? Bool) ?? true, isUnavailable: availability != .ready || (rawModel["isUnavailable"] as? Bool) ?? false,
+                    capabilities: modelCaps,
                     providerDriver: driver.isEmpty ? nil : driver, providerAccountLabel: accountLabel
                 )
                 models.append(option)
-                let mTraits = ComposerModelTraits(effortLevels: supportsReasoning ? ReasoningEffortLevel.allCases : [], defaultEffort: supportsReasoning ? .high : nil, isDefault: isDefault)
+                let derived = ComposerModelCapabilitiesResolver.effortLevels(
+                    from: modelCaps, supportsReasoningFallback: supportsReasoning
+                )
+                let mTraits = ComposerModelTraits(
+                    effortLevels: derived.levels, defaultEffort: derived.defaultEffort, isDefault: isDefault
+                )
                 traits[option.selectionKey] = mTraits
                 if traits[slug] == nil { traits[slug] = mTraits }
             }

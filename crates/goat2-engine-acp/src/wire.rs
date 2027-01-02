@@ -44,6 +44,12 @@ pub struct InitializeInfo {
     pub session_fork: bool,
     /// `sessionCapabilities.delete`: the agent takes `session/delete` (v1 AcpSessionRuntime.ts:1902-1915).
     pub session_delete: bool,
+    /// `sessionCapabilities.close` / `session.close`: the agent takes `session/close`.
+    pub session_close: bool,
+    /// `sessionCapabilities.rewind` / `session.rewind`: the agent takes `session/rewind`.
+    pub session_rewind: bool,
+    /// `agentCapabilities.quota`: the agent supports `quota/status` and `quota/status_update`.
+    pub quota: bool,
     /// `sessionCapabilities.systemPrompt` (ACP 1.22): the agent takes `systemPrompt` on new/load/resume.
     pub system_prompt: bool,
     pub mcp_http: bool,
@@ -113,11 +119,17 @@ impl InitializeInfo {
             .unwrap_or(Value::Null);
         let session = caps
             .get("sessionCapabilities")
+            .or_else(|| caps.get("session"))
             .cloned()
             .unwrap_or(Value::Null);
-        let mcp = caps.get("mcpCapabilities").cloned().unwrap_or(Value::Null);
+        let mcp = caps
+            .get("mcpCapabilities")
+            .or_else(|| session.get("mcp"))
+            .cloned()
+            .unwrap_or(Value::Null);
         let prompt = caps
             .get("promptCapabilities")
+            .or_else(|| session.get("prompt"))
             .cloned()
             .unwrap_or(Value::Null);
         let info = value.get("agentInfo").cloned().unwrap_or(Value::Null);
@@ -150,6 +162,9 @@ impl InitializeInfo {
             session_resume: present(session.get("resume")),
             session_fork: present(session.get("fork")),
             session_delete: present(session.get("delete")),
+            session_close: present(session.get("close")),
+            session_rewind: present(session.get("rewind")),
+            quota: present(caps.get("quota")),
             system_prompt: present(session.get("systemPrompt")),
             mcp_http: mcp.get("http").and_then(Value::as_bool) == Some(true),
             mcp_acp: mcp.get("acp").and_then(Value::as_bool) == Some(true),
@@ -200,6 +215,7 @@ pub struct SessionSetup {
     pub modes: Option<ModeState>,
     pub models: Option<ModelState>,
     pub config_options: Vec<Value>,
+    pub mcp_servers: Vec<Value>,
     pub raw: Value,
 }
 
@@ -285,7 +301,12 @@ impl SessionSetup {
             config_options: value
                 .get("configOptions")
                 .and_then(Value::as_array)
-                .cloned()
+                .map(|opts| crate::engine::wire_safety::filter_valid_config_options(opts))
+                .unwrap_or_default(),
+            mcp_servers: value
+                .get("mcpServers")
+                .and_then(Value::as_array)
+                .map(|servers| crate::engine::wire_safety::filter_valid_mcp_servers(servers))
                 .unwrap_or_default(),
             raw: value.clone(),
         })

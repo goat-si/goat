@@ -867,5 +867,14 @@ pub fn admit(
     leases.check(thread, need, now).map_err(Refusal::Busy)
 }
 
+pub mod grants;
+pub use grants::{
+    AGENT_GRANT_SCHEMA_VERSION, AdmitWithGrantsError, AgentGrant, AgentGrantSnapshot,
+    AgentGrantStore, EscalationReason, GrantAccess, GrantCheck, GrantError, GrantSource,
+    GrantTarget, GrantVerdict, TaskGrantMemo, admit_with_grants,
+};
+
+#[cfg(test)]
+mod grants_tests;
 #[cfg(test)]
 mod tests;

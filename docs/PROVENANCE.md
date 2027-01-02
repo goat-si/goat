@@ -6,6 +6,11 @@ Historical references below to `scripts/v1-lift.py`, `scripts/v1-lift.d/*.txt` (
 `bridge:` and `split:` SHA-256 pins), `scripts/test-v1-lift.sh` and `docs/v1-lift-inventory.md` resolve at GOAT 2 commit
 `96178d5f2f` (`git show 96178d5f2f:scripts/v1-lift.d/<list>.txt`); see "Lift lock graduated" below.
 
+Historical references below to other retired trees resolve at the last GOAT 2 commit that had them: `apps/mobile` (React
+Native, removed in #7118) at `0fa9f176f8f`, the Go sources under `pen/` (removed in #7588; now `crates/goat2-pen-*`) at
+`655ed95c9da`, and the devlog entries retired in #7924 at `1ad71be510c`. Other `packages/v1/*` packages moved to `packages/*` on
+2026-12-11 (#5231); some were removed later.
+
 ## Lift lock graduated (Stage 3 PR-1, 2026-12-11)
 
 Every lifted web file (the `lifted` list of `apps/web/v1-lift-manifest.json`; the lift folder until Stage 3 PR-6) and the in-place `packages/v1/{contracts,shared,client-runtime}` files came from GOAT 1

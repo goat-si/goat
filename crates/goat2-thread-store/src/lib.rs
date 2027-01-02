@@ -26,6 +26,7 @@ mod purge_rules;
 pub mod remote_card_cache;
 pub mod rollups;
 mod segment;
+pub mod sqlite_open_diag;
 pub mod sqlite_space;
 mod store;
 mod syncgroup;
@@ -57,6 +58,10 @@ pub use limit_auto_resume::{
     NewLimitAutoResumeHold,
 };
 pub use purge_rules::{Asked, ConnectorPurge};
+pub use sqlite_open_diag::{
+    SqliteOpenDiagnostic, SqliteOpenRemediationCode, is_open_storage_error,
+    probe_sqlite_open_failure,
+};
 pub use store::{
     Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport,
     ConnectorPurgeReport, Faults, FirstCards, FlushWaker, GroupCards, IndexOutcome, LOCK_WAIT,
