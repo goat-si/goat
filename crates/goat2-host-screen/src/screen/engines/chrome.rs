@@ -50,6 +50,8 @@ use crate::screen::relay::TabSend;
 
 #[path = "chrome_family.rs"]
 pub(super) mod family;
+use family::format_tab_id_for_profile;
+pub(crate) use family::{external_tab_id_engine, parse_external_tab_id};
 #[path = "chrome_handoff.rs"]
 mod handoff;
 #[path = "chrome_live.rs"]
@@ -274,6 +276,10 @@ impl ChromeExtensionEngine {
             .clone();
         if !post_policy.agent_access
             || url_is_blocked(&summary.url, &post_policy.blocked_browser_hosts)
+            || summary
+                .pending_url
+                .as_deref()
+                .is_some_and(|u| url_is_blocked(u, &post_policy.blocked_browser_hosts))
         {
             let closed = runtime
                 .lifecycle
@@ -289,7 +295,7 @@ impl ChromeExtensionEngine {
         }
         let external_tab_id = summary.external_tab_id;
         let registered = self
-            .register_and_reply(thread_key, &info, &runtime, summary, true)
+            .register_and_reply(thread_key, &info, &runtime, summary, Some(url), true)
             .await;
         if matches!(registered, TabSend::Answered(ScreenTabOutcome::Ok { .. })) {
             return registered;
@@ -318,34 +324,45 @@ impl ChromeExtensionEngine {
             Ok(tabs) => tabs,
             Err(err) => return map_lifecycle_error(err, false),
         };
+        let shown_engine = family::engine_for_profile(&info);
         // PRD Part 6 §7.4: non-incognito, non-blocked tabs only; omit untrusted page title to
         // mitigate prompt injection through tab listings.
-        let items: Vec<Value> = tabs
-            .into_iter()
-            .filter(|t| {
-                !t.incognito && !url_is_blocked(&t.url, &current_policy.blocked_browser_hosts)
-            })
-            .map(|t| {
-                let origin = url::Url::parse(&t.url)
-                    .ok()
-                    .map(|u| u.origin().ascii_serialization())
-                    .unwrap_or_default();
-                let mut tab = json!({
-                    "tabId": format_tab_id(&info.profile_key, t.external_tab_id),
-                    "externalTabId": t.external_tab_id,
-                    "origin": origin,
-                    "isActive": t.active,
-                    "pinned": t.pinned,
-                    "agentOwned": t.agent_owned,
-                    "engine": "chrome",
-                    "profile": info.profile_label,
-                });
-                if let Some(minimized) = t.window_minimized {
-                    tab["windowMinimized"] = json!(minimized);
-                }
-                tab
-            })
-            .collect();
+        let items: Vec<Value> =
+            tabs.into_iter()
+                .filter(|t| {
+                    !t.incognito
+                        && !url_is_blocked(&t.url, &current_policy.blocked_browser_hosts)
+                        && !t.pending_url.as_deref().is_some_and(|u| {
+                            url_is_blocked(u, &current_policy.blocked_browser_hosts)
+                        })
+                })
+                .map(|t| {
+                    let origin = url::Url::parse(&t.url)
+                        .ok()
+                        .filter(|u| matches!(u.scheme(), "http" | "https"))
+                        .or_else(|| {
+                            t.pending_url
+                                .as_deref()
+                                .and_then(|u| url::Url::parse(u).ok())
+                        })
+                        .map(|u| u.origin().ascii_serialization())
+                        .unwrap_or_default();
+                    let mut tab = json!({
+                        "tabId": format_tab_id_for_profile(&info, t.external_tab_id),
+                        "externalTabId": t.external_tab_id,
+                        "origin": origin,
+                        "isActive": t.active,
+                        "pinned": t.pinned,
+                        "agentOwned": t.agent_owned,
+                        "engine": shown_engine.as_str(),
+                        "profile": info.profile_label,
+                    });
+                    if let Some(minimized) = t.window_minimized {
+                        tab["windowMinimized"] = json!(minimized);
+                    }
+                    tab
+                })
+                .collect();
         let value = ScreenRelayValue::new(json!({ "tabs": items }));
         TabSend::Answered(ScreenTabOutcome::Ok {
             tab_ref: None,
@@ -387,7 +404,7 @@ impl ChromeExtensionEngine {
         // One Chrome tab has one tab id whichever thread claims it: another thread that is driving
         // it right now keeps it until it stops (its lease ends with its turn or runs out).
         let leases = runtime.port.presence_leases();
-        let minted_tab_id = format_tab_id(&info.profile_key, external_tab_id);
+        let minted_tab_id = format_tab_id_for_profile(&info, external_tab_id);
         let (already_ours, held_by_person) = runtime
             .browser
             .with_tab(&minted_tab_id, |t| {
@@ -440,6 +457,10 @@ impl ChromeExtensionEngine {
             .clone();
         if !post_policy.agent_access
             || url_is_blocked(&summary.url, &post_policy.blocked_browser_hosts)
+            || summary
+                .pending_url
+                .as_deref()
+                .is_some_and(|u| url_is_blocked(u, &post_policy.blocked_browser_hosts))
         {
             let _ = runtime
                 .lifecycle
@@ -452,7 +473,7 @@ impl ChromeExtensionEngine {
             return refused_reason(ScreenTabRefusalReason::BlockedHost);
         }
         let registered = self
-            .register_and_reply(thread_key, &info, &runtime, summary, false)
+            .register_and_reply(thread_key, &info, &runtime, summary, None, false)
             .await;
         if !matches!(registered, TabSend::Answered(ScreenTabOutcome::Ok { .. })) {
             give_back();
@@ -466,16 +487,25 @@ impl ChromeExtensionEngine {
         info: &ConnectedProfileInfo,
         runtime: &Arc<ProfileRuntime>,
         summary: ExternalTabSummary,
+        requested_url: Option<&str>,
         agent_owned: bool,
     ) -> TabSend {
         if let Some(broker) = &self.broker {
-            broker.record_tab_url(&info.profile_key, summary.external_tab_id, &summary.url);
+            let record_url = if summary.url.trim().is_empty()
+                || summary.url.eq_ignore_ascii_case("about:blank")
+            {
+                summary.pending_url.as_deref().unwrap_or(&summary.url)
+            } else {
+                &summary.url
+            };
+            broker.record_tab_url(&info.profile_key, summary.external_tab_id, record_url);
         }
-        let minted_tab_id = format_tab_id(&info.profile_key, summary.external_tab_id);
+        let minted_tab_id = format_tab_id_for_profile(info, summary.external_tab_id);
         let (generation, tab_id) = match runtime.browser.register_external_tab(
             thread_key.as_str(),
             minted_tab_id,
             &summary,
+            requested_url,
             agent_owned,
         ) {
             Ok(pair) => pair,
@@ -496,18 +526,27 @@ impl ChromeExtensionEngine {
             tab_id: relay_tab_id,
             generation,
         };
+        let shown_engine = family::engine_for_profile(info);
         let origin = url::Url::parse(&summary.url)
             .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
             .map(|u| u.origin().ascii_serialization())
             .unwrap_or_default();
-        let value = ScreenRelayValue::new(json!({
+        let mut payload = json!({
             "url": summary.url,
             "origin": origin,
             "externalTabId": summary.external_tab_id,
             "agentOwned": agent_owned,
-            "engine": "chrome",
+            "engine": shown_engine.as_str(),
             "profile": info.profile_label,
-        }));
+        });
+        if let Some(pending_url) = &summary.pending_url {
+            payload["pendingUrl"] = json!(pending_url);
+        }
+        if let Some(status) = &summary.status {
+            payload["status"] = json!(status);
+        }
+        let value = ScreenRelayValue::new(payload);
         TabSend::Answered(ScreenTabOutcome::Ok {
             tab_ref: Some(tab_ref),
             value,
@@ -728,32 +767,14 @@ impl ExternalTabEngine for ChromeExtensionEngine {
     }
 }
 
+#[cfg(test)]
 fn format_tab_id(profile_key: &str, external_tab_id: i64) -> String {
-    let short: String = profile_key
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(14)
-        .collect();
-    if short.is_empty() {
-        format!("chrome:{external_tab_id}")
+    let engine = if profile_key.starts_with("aside:") {
+        BrowserEngine::Aside
     } else {
-        format!("chrome:{short}:{external_tab_id}")
-    }
-}
-
-pub(crate) fn parse_external_tab_id(raw: &str) -> Option<i64> {
-    let trimmed = raw.trim();
-    if let Ok(n) = trimmed.parse::<i64>()
-        && n > 0
-    {
-        return Some(n);
-    }
-    if let Some(rest) = trimmed.strip_prefix("chrome:") {
-        let tail = rest.rsplit(':').next()?;
-        let n = tail.parse::<i64>().ok()?;
-        return (n > 0).then_some(n);
-    }
-    None
+        BrowserEngine::Chrome
+    };
+    family::format_tab_id_for_engine(&engine, profile_key, external_tab_id)
 }
 
 /// Hands one delivery to the profile's browser; false once that browser is gone. After a gap the

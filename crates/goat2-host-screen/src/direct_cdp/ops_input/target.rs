@@ -13,6 +13,29 @@ pub(crate) enum Target {
     ScreenshotPoint(f64, f64),
 }
 
+/// What must still hold after a wait for a moving target.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pinned<'a> {
+    /// Nothing: a CSS selector names no words.
+    Nothing,
+    /// The role selector still finds the same control.
+    Role(&'a Target),
+    /// The whole page, for which a ref was given out, still says the same.
+    Page,
+}
+
+impl Target {
+    pub(crate) fn pinned(&self) -> Pinned<'_> {
+        match self {
+            Self::Ref(_) => Pinned::Page,
+            Self::Selector(all) if parse_role_selector_spec(split_nth(all).0).is_some() => {
+                Pinned::Role(self)
+            }
+            _ => Pinned::Nothing,
+        }
+    }
+}
+
 /// Whether a point is a pixel of the last screenshot rather than a CSS viewport point.
 pub(super) fn is_screenshot_point(p: &Value) -> bool {
     let named = |key: &str| {

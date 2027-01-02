@@ -9,8 +9,8 @@ import { readGoat2ThreadBrowser } from "../previewStateStore.ts";
 import { openPanelTab } from "../rightPanel/openPanelTab.ts";
 import type { Goat2DockHandoffEntry } from "./requests.ts";
 
-/** Ids of tabs in the person's own Chrome: a number, or chrome, a profile and a number. */
-const OWN_CHROME_TAB = /^(?:chrome:.*)?\d+$/;
+/** Ids of tabs in the person's own Chrome or Aside: a number, or chrome/aside, a profile and a number. */
+const OWN_CHROME_TAB = /^(?:(?:chrome|aside):.*)?\d+$/;
 
 export type CaptchaTab =
   /** This window draws the tab (panel), or a picture of it from the host (live). */

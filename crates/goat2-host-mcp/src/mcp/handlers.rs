@@ -179,6 +179,11 @@ async fn run_handler(
     if let Some(remote) = host.surface_remote(caller, path, &args).await {
         return remote;
     }
+    if let Some(blocked) =
+        crate::teleport::guard_mcp_write_for_split_brain(host, caller, path, &args)
+    {
+        return blocked;
+    }
     match path {
         "screen.run" => {
             let request = match serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args) {

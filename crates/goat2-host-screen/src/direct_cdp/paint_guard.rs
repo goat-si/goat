@@ -664,6 +664,8 @@ mod tests {
             external_tab_id: 7,
             window_id: 1,
             url: "https://example.com".into(),
+            pending_url: None,
+            status: Some("complete".into()),
             title: "Example".into(),
             active: false,
             pinned: false,

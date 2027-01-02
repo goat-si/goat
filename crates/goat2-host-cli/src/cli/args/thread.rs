@@ -34,6 +34,12 @@ pub(super) fn parse_thread(tail: &[String], json: bool) -> Result<CliCommand, Pa
     match sub.as_str() {
         "wait" => parse_wait(rest, json),
         "delete-finished" => parse_delete_finished(rest, json),
+        "teleport" => Ok(CliCommand::ThreadTeleport(
+            crate::cli::domains::teleport_cmd::parse_teleport(rest, json)?,
+        )),
+        "move" => Ok(CliCommand::ThreadMove(
+            crate::cli::domains::teleport_cmd::parse_move(rest, json)?,
+        )),
         other => Err(ParseError::new(
             "unknown_command",
             format!("unknown thread subcommand '{other}'; {USAGE}; {DELETE_FINISHED_USAGE}"),

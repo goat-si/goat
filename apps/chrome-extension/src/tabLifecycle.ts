@@ -18,6 +18,14 @@ import {
   type TabRemovedFrame,
   type TabUpdatedFrame,
 } from "./protocol.ts";
+import {
+  assertTrackedInspectableTab,
+  committedTabUrl,
+  originOfTabUrl,
+  pendingTabUrl,
+  tabGroupIdOrNull,
+  toExternalTabSummary,
+} from "./tabSummary.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import { WindowStates } from "./windowStates.ts";
 
@@ -280,24 +288,27 @@ export class TabLifecycleManager {
       }
       const windowMinimized = windowMinCache.get(tab.windowId);
       this.windowStates.noteAnswered(tab.id, windowMinimized);
-      results.push({
-        externalTabId: tab.id,
-        windowId: tab.windowId,
-        url: tab.url ?? tab.pendingUrl ?? "",
-        origin: decision.normalizedOrigin,
-        title: tab.title ?? "",
-        active: tab.active,
-        pinned: tab.pinned,
-        incognito: false,
-        discarded: tab.discarded === true,
-        ...(windowMinimized !== undefined ? { windowMinimized } : {}),
-        groupId:
-          tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE ? tab.groupId : null,
-        agentOwned: this.agentTabIds.has(tab.id),
-      });
+      results.push(
+        toExternalTabSummary({
+          tab,
+          origin: decision.normalizedOrigin,
+          groupId: tabGroupIdOrNull(tab),
+          windowMinimized,
+          agentOwned: this.agentTabIds.has(tab.id),
+          incognito: false,
+        }),
+      );
     }
 
     return results;
+  }
+
+  /** Read live metadata for a tracked tab via `chrome.tabs.get` without attaching `chrome.debugger`. */
+  async getTabSummary(externalTabId: number): Promise<ExternalTabSummary> {
+    const tracked = this.agentTabIds.has(externalTabId) || this.claimedTabIds.has(externalTabId);
+    const raw = tracked ? await this.api.getTab(externalTabId) : null;
+    const tab = assertTrackedInspectableTab(externalTabId, tracked, raw);
+    return this.buildSummary(tab, originOfTabUrl(committedTabUrl(tab)), tabGroupIdOrNull(tab));
   }
 
   /**
@@ -326,7 +337,8 @@ export class TabLifecycleManager {
       throw refused("tab_discarded", `Tab ${params.externalTabId} is discarded and must be reloaded before claiming.`);
     }
 
-    const currentUrl = tab.url ?? tab.pendingUrl ?? "";
+    const currentUrl =
+      typeof tab.url === "string" && tab.url.length > 0 ? tab.url : (pendingTabUrl(tab) ?? "about:blank");
     const currentTitle = tab.title ?? "";
 
     if (params.expectedUrl !== undefined && currentUrl !== params.expectedUrl) {
@@ -350,11 +362,7 @@ export class TabLifecycleManager {
     this.openingTabIds.delete(tab.id);
     this.notifyStateChanged();
 
-    return this.buildSummary(
-      tab,
-      decision.normalizedOrigin,
-      tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE ? tab.groupId : null,
-    );
+    return this.buildSummary(tab, decision.normalizedOrigin, tabGroupIdOrNull(tab));
   }
 
   /**
@@ -592,23 +600,10 @@ export class TabLifecycleManager {
     origin: string,
     groupId: number | null,
   ): Promise<ExternalTabSummary> {
-    const windowMinimized = await this.windowStates.isMinimized(tab.windowId);
     const id = tab.id ?? -1;
+    const windowMinimized = await this.windowStates.isMinimized(tab.windowId);
     this.windowStates.noteAnswered(id, windowMinimized);
-    return {
-      externalTabId: id,
-      windowId: tab.windowId,
-      url: tab.url ?? tab.pendingUrl ?? "",
-      origin,
-      title: tab.title ?? "",
-      active: tab.active,
-      pinned: tab.pinned,
-      incognito: tab.incognito,
-      discarded: tab.discarded === true,
-      ...(windowMinimized !== undefined ? { windowMinimized } : {}),
-      groupId,
-      agentOwned: this.agentTabIds.has(id),
-    };
+    return toExternalTabSummary({ tab, origin, groupId, windowMinimized, agentOwned: this.agentTabIds.has(id) });
   }
 
   private enqueueGroupOp<T>(op: () => Promise<T>): Promise<T> {

@@ -474,3 +474,86 @@ fn discover_bundled_cli_prefers_host_sibling_then_server_dir_and_skips_invoked_c
     );
     assert_eq!(resolved.as_deref(), Some(stale_cli.as_path()));
 }
+
+#[test]
+fn doctor_report_surfaces_hook_validation_checks_for_json_and_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::create_dir_all(work.join(".claude")).unwrap();
+
+    let non_exec = work.join("hook-script.sh");
+    std::fs::write(&non_exec, "#!/bin/sh\necho ok\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    std::fs::write(
+        work.join(".claude/settings.json"),
+        json!({
+            "hooks": {
+                "SessinStart": [{
+                    "matcher": "(unclosed",
+                    "hooks": [
+                        { "type": "command", "command": non_exec.display().to_string(), "timeout": -1 }
+                    ]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".codex/config.toml"),
+        "[[hooks.PostTolUse]]\nmatcher = \"[bad\"\nhooks = [{ type = \"command\", command = \"/no/such/codex-hook\", timeout = 9999 }]\n",
+    )
+    .unwrap();
+
+    let places = hook_validation::StartupHookPlaces::with_dirs(
+        home,
+        Some(work),
+        Vec::new(),
+        Some(std::ffi::OsString::new()),
+    );
+    let checks =
+        hook_validation::doctor_hook_checks(&places, Some(&goat2_host_skills::parse_toml_to_json));
+    let report = Report::new("1.0.0".into(), "~/.goat2".into(), checks);
+    let command = CliCommand::Doctor(DoctorCommand::Check);
+    let json_out = format_outcome(&outcome(report.clone()), Some(&command), true);
+    let human_out = format_outcome(&outcome(report), Some(&command), false);
+
+    assert_eq!(
+        json_out.exit_code, 0,
+        "hook warnings should not exit non-zero"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&json_out.stdout).unwrap();
+    assert_eq!(parsed["health"], "warn");
+    let ids: Vec<&str> = parsed["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    for expected in [
+        "hooks.claude.unknownEvent",
+        "hooks.claude.invalidMatcher",
+        "hooks.claude.invalidTimeout",
+        "hooks.codex.unknownEvent",
+        "hooks.codex.invalidMatcher",
+        "hooks.codex.missingBinary",
+        "hooks.codex.invalidTimeout",
+    ] {
+        assert!(ids.contains(&expected), "{expected}: {ids:?}");
+    }
+    #[cfg(unix)]
+    assert!(ids.contains(&"hooks.claude.nonExecutableBinary"), "{ids:?}");
+    assert!(human_out.stdout.contains("Hooks"), "{}", human_out.stdout);
+    assert!(
+        human_out.stdout.contains("SessionStart"),
+        "{}",
+        human_out.stdout
+    );
+}
