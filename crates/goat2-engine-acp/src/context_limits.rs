@@ -49,12 +49,36 @@ pub struct ContextLimits {
 /// Known model families: (id prefix, context window, the agent's own compaction point).
 /// A thinking suffix (`gemini-4-neon-high`) or a dated id keeps its family's limits.
 const KNOWN: &[(&str, u64, Option<u64>)] = &[
-    ("gemini-4-neon", 1_048_576, Some(GEMINI_4_AUTO_COMPACT_THRESHOLD)),
-    ("gemini-4-carbon", 1_048_576, Some(GEMINI_4_AUTO_COMPACT_THRESHOLD)),
-    ("gemini-helium", 1_048_576, Some(GEMINI_4_AUTO_COMPACT_THRESHOLD)),
-    ("gemini-4-helium", 1_048_576, Some(GEMINI_4_AUTO_COMPACT_THRESHOLD)),
-    ("gemini-4-hydrogen", 1_048_576, Some(GEMINI_4_AUTO_COMPACT_THRESHOLD)),
-    ("gemini-4-argon", 1_048_576, Some(GEMINI_4_AUTO_COMPACT_THRESHOLD)),
+    (
+        "gemini-4-neon",
+        1_048_576,
+        Some(GEMINI_4_AUTO_COMPACT_THRESHOLD),
+    ),
+    (
+        "gemini-4-carbon",
+        1_048_576,
+        Some(GEMINI_4_AUTO_COMPACT_THRESHOLD),
+    ),
+    (
+        "gemini-helium",
+        1_048_576,
+        Some(GEMINI_4_AUTO_COMPACT_THRESHOLD),
+    ),
+    (
+        "gemini-4-helium",
+        1_048_576,
+        Some(GEMINI_4_AUTO_COMPACT_THRESHOLD),
+    ),
+    (
+        "gemini-4-hydrogen",
+        1_048_576,
+        Some(GEMINI_4_AUTO_COMPACT_THRESHOLD),
+    ),
+    (
+        "gemini-4-argon",
+        1_048_576,
+        Some(GEMINI_4_AUTO_COMPACT_THRESHOLD),
+    ),
     (
         "gemini-pro-orchestrator",
         1_048_576,
@@ -64,11 +88,31 @@ const KNOWN: &[(&str, u64, Option<u64>)] = &[
     ("gemini-3.7-flash", 1_048_576, None),
     ("gemini-3.6-flash", 1_048_576, None),
     ("gemini-3.1-pro", 1_048_576, None),
-    ("claude-opus-5-6", 1_000_000, Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD)),
-    ("claude-sonnet-5-6", 1_000_000, Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD)),
-    ("claude-fable-5-2", 1_000_000, Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD)),
-    ("claude-opus-5-5", 1_000_000, Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD)),
-    ("claude-sonnet-5-5", 1_000_000, Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD)),
+    (
+        "claude-opus-5-6",
+        1_000_000,
+        Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD),
+    ),
+    (
+        "claude-sonnet-5-6",
+        1_000_000,
+        Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD),
+    ),
+    (
+        "claude-fable-5-2",
+        1_000_000,
+        Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD),
+    ),
+    (
+        "claude-opus-5-5",
+        1_000_000,
+        Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD),
+    ),
+    (
+        "claude-sonnet-5-5",
+        1_000_000,
+        Some(CLAUDE_1M_AUTO_COMPACT_THRESHOLD),
+    ),
 ];
 
 /// Parse a leading `<major>` or `<major>(-|.)<minor>` version at a token boundary.
@@ -230,10 +274,7 @@ pub fn model_limits(model: &str) -> ContextLimits {
 }
 
 /// Like [`model_limits`], using an injectable environment lookup for deterministic tests.
-pub fn model_limits_with_env(
-    model: &str,
-    env: &dyn Fn(&str) -> Option<String>,
-) -> ContextLimits {
+pub fn model_limits_with_env(model: &str, env: &dyn Fn(&str) -> Option<String>) -> ContextLimits {
     let id = model.trim().to_ascii_lowercase();
     let mut limits = KNOWN
         .iter()
@@ -250,8 +291,9 @@ pub fn model_limits_with_env(
         .or_else(|| fallback_frontier_limits(&id))
         .unwrap_or_default();
     if limits.auto_compact_threshold.is_some()
-        && let Some(override_tokens) =
-            env(AGY_CLI_AUTO_COMPACT_OVERRIDE_ENV).as_deref().and_then(parse_auto_compact_override)
+        && let Some(override_tokens) = env(AGY_CLI_AUTO_COMPACT_OVERRIDE_ENV)
+            .as_deref()
+            .and_then(parse_auto_compact_override)
     {
         limits.auto_compact_threshold = Some(override_tokens);
     }
@@ -451,10 +493,22 @@ mod tests {
     #[test]
     fn agy_cli_auto_compact_override_applies_and_live_override_wins() {
         let env = |k: &str| (k == AGY_CLI_AUTO_COMPACT_OVERRIDE_ENV).then(|| "700000".to_owned());
-        for m in ["gemini-4-neon", "gemini-helium", "gemini-pro-orchestrator", "claude-opus-5-6"] {
-            assert_eq!(model_limits_with_env(m, &env).auto_compact_threshold, Some(700_000), "{m}");
+        for m in [
+            "gemini-4-neon",
+            "gemini-helium",
+            "gemini-pro-orchestrator",
+            "claude-opus-5-6",
+        ] {
+            assert_eq!(
+                model_limits_with_env(m, &env).auto_compact_threshold,
+                Some(700_000),
+                "{m}"
+            );
         }
-        assert_eq!(model_limits_with_env("gemini-3.8-flash", &env).auto_compact_threshold, None);
+        assert_eq!(
+            model_limits_with_env("gemini-3.8-flash", &env).auto_compact_threshold,
+            None
+        );
         let mut live = usage(100);
         live.auto_compact_threshold = Some(640_000);
         apply_with_env(&mut live, None, Some("gemini-4-neon"), &env);

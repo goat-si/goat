@@ -65,14 +65,34 @@ pub fn redact_handoff_text(values: &ApprovalValues, text: &str) -> String {
     goat2_host_secrets::redact::redact_text(&without_live)
 }
 
-/// v1 `isSlashCommandMessage` (`ContextHandoffDelivery.ts:39-48`): only bare `/compact` (with no
-/// attachments) defers inline handoff delivery so path-led prompts are never misclassified.
+/// Defer inline provider-handoff delivery on single-message slash commands (e.g. `/compact`,
+/// `/clear`, `/status`, including multi-line slash commands) with no attachments or context
+/// records, while never misclassifying path-led prompts (`/Users/me/file.rs`) or prose.
 pub fn is_deferred_slash_command(batch: &[QueuedInput]) -> bool {
     if batch.len() != 1 || !batch[0].attachments.is_empty() || !batch[0].context_records.is_empty()
     {
         return false;
     }
-    goat2_engine_api::codex_compact_arguments(&batch[0].text).is_some()
+    let text = batch[0].text.as_str();
+    if goat2_engine_api::codex_compact_arguments(text).is_some() {
+        return true;
+    }
+    let Some(first_line) = text.lines().next() else {
+        return false;
+    };
+    let Some(rest) = first_line.strip_prefix('/') else {
+        return false;
+    };
+    let command = rest.split_whitespace().next().unwrap_or("");
+    !command.is_empty()
+        && !command.contains('/')
+        && command
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+        && command
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
 }
 
 /// Prepend the rendered handoff context to the first turn input (v1
@@ -536,6 +556,12 @@ mod tests {
         };
         assert!(is_deferred_slash_command(&[mk("/compact", false)]));
         assert!(is_deferred_slash_command(&[mk("/COMPACT focus", false)]));
+        assert!(is_deferred_slash_command(&[mk("/clear", false)]));
+        assert!(is_deferred_slash_command(&[mk("/status", false)]));
+        assert!(is_deferred_slash_command(&[mk(
+            "/compact\nfocus on auth",
+            false
+        )]));
         assert!(!is_deferred_slash_command(&[mk("  /compact", false)]));
         assert!(!is_deferred_slash_command(&[mk("/compact", true)]));
         assert!(!is_deferred_slash_command(&[mk(

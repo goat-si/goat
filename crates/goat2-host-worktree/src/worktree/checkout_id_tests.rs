@@ -17,7 +17,7 @@ use super::handles::OpenHandles;
 use super::inventory_core::{InventoryContext, scan_repository};
 use super::multi_repo_preflight::{
     ExternalVolumeStatus, MultiRepoDeleteRefusal, PathSafetyOracle, WslDistroStatus,
-    delete_multi_repo_checked, preflight_multi_repo_deletion_with_oracle,
+    preflight_multi_repo_deletion_async, preflight_multi_repo_deletion_with_oracle,
 };
 use super::removal::{RemovalInput, RemovalOutcome};
 use super::snapshot::SnapshotStore;
@@ -270,7 +270,14 @@ async fn remove_checked_verifies_checkout_id_before_and_after_hooks_with_typed_r
     let wt = root.join("wt-target");
     run_git(
         &repo,
-        &["worktree", "add", "-q", "-b", "target", wt.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "target",
+            wt.to_str().unwrap(),
+        ],
     );
     backdate_commondir(&wt);
     let initial_id = derive_checkout_id_sync(&wt).unwrap();
@@ -387,7 +394,10 @@ async fn remove_checked_verifies_checkout_id_before_and_after_hooks_with_typed_r
     )
     .await
     .expect("matching checkout_id should allow removal");
-    assert!(matches!(outcome, RemovalOutcome::Removed { .. }), "{outcome:?}");
+    assert!(
+        matches!(outcome, RemovalOutcome::Removed { .. }),
+        "{outcome:?}"
+    );
     assert!(!wt.exists());
 }
 
@@ -449,31 +459,39 @@ async fn multi_repo_preflight_refuses_atomically_via_realpath_without_waking_ext
     };
 
     // Companion repo A is clean, companion repo B hosts a nested active worktree reached via
-    // symlink alias -> ENTIRE multi-repo deletion is refused atomically (zero repos deleted).
-    let deleted_count = Arc::new(AtomicUsize::new(0));
-    let refusal = delete_multi_repo_checked(
+    // symlink alias -> ENTIRE multi-repo preflight refuses atomically.
+    let refusal = preflight_multi_repo_deletion_with_oracle(
         &[repo_a.clone(), repo_b.clone()],
         std::slice::from_ref(&symlink_alias),
         &oracle,
-        {
-            let deleted_count = Arc::clone(&deleted_count);
-            move |_| {
-                let deleted_count = Arc::clone(&deleted_count);
-                async move {
-                    deleted_count.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                }
-            }
-        },
     )
-    .await
     .expect_err("must refuse entire multi-repo removal atomically");
     assert_eq!(refusal.code(), "nested_active_worktree");
-    assert_eq!(
-        deleted_count.load(Ordering::SeqCst),
-        0,
-        "no companion repo may be deleted when any companion repo is blocked"
-    );
+
+    // Local symlink pointing into an unmounted external volume stops before following into the
+    // volume, preventing any automount wake while still catching nested worktrees lexically.
+    let symlink_to_unmounted = root.join("link-to-cold-ssd");
+    std::os::unix::fs::symlink(
+        "/Volumes/ColdSSD/ws/repo-2/wt-via-link",
+        &symlink_to_unmounted,
+    )
+    .unwrap();
+    let link_vol_err = preflight_multi_repo_deletion_with_oracle(
+        &[PathBuf::from("/Volumes/ColdSSD/ws/repo-2")],
+        std::slice::from_ref(&symlink_to_unmounted),
+        &oracle,
+    )
+    .expect_err("symlink into unmounted external volume must catch nested worktree passively");
+    assert_eq!(link_vol_err.code(), "nested_active_worktree");
+
+    // Async preflight runs off the Tokio worker thread with a bounded timeout.
+    let async_err = preflight_multi_repo_deletion_async(
+        vec![repo_a.clone(), repo_b.clone()],
+        vec![symlink_alias.clone()],
+    )
+    .await
+    .expect_err("async multi-repo preflight must catch nested active worktree");
+    assert_eq!(async_err.code(), "nested_active_worktree");
 
     // Sibling prefix lookalike (`repo-b-sibling`) does NOT falsely block `repo-b`.
     preflight_multi_repo_deletion_with_oracle(

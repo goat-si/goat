@@ -61,6 +61,7 @@ impl Inner {
                     if let Some(turn) = state.turn.as_mut() {
                         turn.held_text = Some((id, text.to_string()));
                         turn.saw_text = true;
+                        turn.compaction_failed = false;
                     }
                 }
                 Some("thinking") => {

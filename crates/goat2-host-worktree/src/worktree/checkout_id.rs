@@ -32,14 +32,25 @@ pub const DELETE_VERIFY_DEADLINE: Duration = Duration::from_millis(3_000);
 /// Typed refusal code emitted when a worktree's live `checkout_id` does not match the request.
 pub const WORKTREE_CHANGED_CODE: &str = "worktree_changed";
 
-/// Maximum concurrent `checkout_id` blocking probes across all roots.
-const MAX_CONCURRENT_PROBES: usize = 64;
+/// Maximum concurrent catalog `checkout_id` blocking probes across all roots.
+const MAX_CATALOG_PROBES: usize = 48;
+
+/// Reserved concurrent `checkout_id` blocking probes for delete verification so hung catalog
+/// probes can never starve active deletion checks.
+const MAX_DELETE_VERIFY_PROBES: usize = 16;
+
+/// Maximum concurrent probes per mount/parent root so many worktrees on one hung mount cannot
+/// exhaust the global probe pool and starve healthy roots.
+const MAX_PROBES_PER_MOUNT: usize = 4;
 
 /// Maximum cached per-root probe locks before pruning idle entries.
 const MAX_ROOT_LOCKS: usize = 256;
 
 /// Internal sentinel returned from `still_free` when the lease-time recheck detects a swap.
 const LEASE_CHECKOUT_MISMATCH_PREFIX: &str = "worktree_changed:checkout_id_mismatch:";
+
+/// Internal sentinel returned from `still_free` when the lease-time recheck times out.
+const LEASE_CHECKOUT_TIMEOUT_PREFIX: &str = "worktree_changed:checkout_id_timeout:";
 
 /// Creation-unique identity of a linked Git worktree derived from its admin `commondir` file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,9 +175,23 @@ impl CheckedDeleteRequest {
 static ROOT_PROBES: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
-/// Global cap on in-flight blocking `checkout_id` probes across all roots.
-static GLOBAL_PROBE_SLOTS: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)));
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum MountBucket {
+    Volume(goat2_engine_api::external_volume::Volume),
+    Parent(PathBuf),
+}
+
+/// Per-mount/parent concurrency cap so many worktrees on one hung mount cannot starve healthy roots.
+static MOUNT_PROBES: LazyLock<Mutex<HashMap<MountBucket, Arc<Semaphore>>>> =
+    LazyLock::new(Default::default);
+
+/// Global cap on in-flight blocking catalog `checkout_id` probes.
+static CATALOG_PROBE_SLOTS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CATALOG_PROBES)));
+
+/// Reserved global cap on in-flight delete-verification `checkout_id` probes.
+static DELETE_VERIFY_SLOTS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_DELETE_VERIFY_PROBES)));
 
 fn root_lock_key(path: &Path) -> PathBuf {
     let normalized = normalize(path);
@@ -175,6 +200,15 @@ fn root_lock_key(path: &Path) -> PathBuf {
     } else {
         normalized
     }
+}
+
+fn mount_bucket_key(path: &Path) -> MountBucket {
+    let normalized = normalize(path);
+    if let Some(volume) = goat2_engine_api::external_volume::volume_of(&normalized) {
+        return MountBucket::Volume(volume);
+    }
+    let parent = normalized.parent().unwrap_or(&normalized);
+    MountBucket::Parent(root_lock_key(parent))
 }
 
 fn root_mutex(key: &Path) -> Arc<tokio::sync::Mutex<()>> {
@@ -186,6 +220,18 @@ fn root_mutex(key: &Path) -> Arc<tokio::sync::Mutex<()>> {
     }
     map.entry(key.to_path_buf())
         .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+fn mount_semaphore(key: MountBucket) -> Arc<Semaphore> {
+    let mut map = MOUNT_PROBES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if map.len() >= MAX_ROOT_LOCKS {
+        map.retain(|_, sem| Arc::strong_count(sem) > 1);
+    }
+    map.entry(key)
+        .or_insert_with(|| Arc::new(Semaphore::new(MAX_PROBES_PER_MOUNT)))
         .clone()
 }
 
@@ -329,8 +375,8 @@ pub fn derive_checkout_id_sync(worktree_path: &Path) -> Result<CheckoutId, Check
         return Err(CheckoutIdProbeError::NotLinkedWorktree);
     }
 
-    let admin_dir = std::fs::canonicalize(&raw_admin)
-        .map_err(|e| CheckoutIdProbeError::Io(e.to_string()))?;
+    let admin_dir =
+        std::fs::canonicalize(&raw_admin).map_err(|e| CheckoutIdProbeError::Io(e.to_string()))?;
     let is_linked_admin = admin_dir
         .parent()
         .and_then(Path::file_name)
@@ -353,11 +399,15 @@ pub async fn probe_checkout_id(
     if kind == CheckoutIdProbeKind::Catalog && super::fs_gate::is_not_responding(worktree_path) {
         return Err(CheckoutIdProbeError::NotResponding);
     }
-    probe_checkout_id_with_deadline(worktree_path, kind.deadline()).await
+    probe_checkout_id_inner(worktree_path, kind, kind.deadline()).await
 }
 
 /// Best-effort catalog `checkout_id` lookup (500ms strict deadline; skipped for main/missing).
-pub async fn catalog_checkout_id(worktree_path: &Path, main: bool, missing: bool) -> Option<String> {
+pub async fn catalog_checkout_id(
+    worktree_path: &Path,
+    main: bool,
+    missing: bool,
+) -> Option<String> {
     if main || missing {
         return None;
     }
@@ -367,9 +417,37 @@ pub async fn catalog_checkout_id(worktree_path: &Path, main: bool, missing: bool
         .map(CheckoutId::into_inner)
 }
 
+/// Bounded catalog entry probe: resolves canonical key, missing status, and linked `checkout_id`
+/// while skipping blocking filesystem calls on mounts already marked not responding.
+pub(super) async fn catalog_entry_probe(
+    path: &Path,
+    main: bool,
+) -> (PathBuf, bool, Option<String>) {
+    if super::fs_gate::is_not_responding(path) {
+        return (path.to_path_buf(), false, None);
+    }
+    let key = super::inventory_core::real(path);
+    let missing = matches!(path.try_exists(), Ok(false));
+    let checkout_id = catalog_checkout_id(path, main, missing).await;
+    (key, missing, checkout_id)
+}
+
 /// Probe `worktree_path`'s `checkout_id`, serialized per root with an explicit wall-clock deadline.
 pub async fn probe_checkout_id_with_deadline(
     worktree_path: &Path,
+    deadline_duration: Duration,
+) -> Result<CheckoutId, CheckoutIdProbeError> {
+    probe_checkout_id_inner(
+        worktree_path,
+        CheckoutIdProbeKind::Catalog,
+        deadline_duration,
+    )
+    .await
+}
+
+async fn probe_checkout_id_inner(
+    worktree_path: &Path,
+    kind: CheckoutIdProbeKind,
     deadline_duration: Duration,
 ) -> Result<CheckoutId, CheckoutIdProbeError> {
     let deadline_ms = u64::try_from(deadline_duration.as_millis()).unwrap_or(u64::MAX);
@@ -384,21 +462,27 @@ pub async fn probe_checkout_id_with_deadline(
         Err(_) => return Err(CheckoutIdProbeError::TimedOut { deadline_ms }),
     };
 
-    let global_slot = match tokio::time::timeout_at(
-        deadline,
-        Arc::clone(&GLOBAL_PROBE_SLOTS).acquire_owned(),
-    )
-    .await
-    {
+    let mount_sem = mount_semaphore(mount_bucket_key(worktree_path));
+    let mount_slot = match tokio::time::timeout_at(deadline, mount_sem.acquire_owned()).await {
+        Ok(Ok(permit)) => permit,
+        _ => return Err(CheckoutIdProbeError::TimedOut { deadline_ms }),
+    };
+
+    let pool = match kind {
+        CheckoutIdProbeKind::Catalog => Arc::clone(&CATALOG_PROBE_SLOTS),
+        CheckoutIdProbeKind::DeleteVerify => Arc::clone(&DELETE_VERIFY_SLOTS),
+    };
+    let global_slot = match tokio::time::timeout_at(deadline, pool.acquire_owned()).await {
         Ok(Ok(permit)) => permit,
         _ => return Err(CheckoutIdProbeError::TimedOut { deadline_ms }),
     };
 
     let owned_path = worktree_path.to_path_buf();
     let task = tokio::task::spawn_blocking(move || {
-        // Hold both guards until the filesystem syscall finishes so hung mounts cannot pile up
-        // concurrent probes against the same root.
+        // Hold all guards until the filesystem syscall finishes so hung mounts cannot pile up
+        // concurrent probes against the same root or exhaust capacity for healthy roots.
         let _root_guard = root_guard;
+        let _mount_slot = mount_slot;
         let _global_slot = global_slot;
         derive_checkout_id_sync(&owned_path)
     });
@@ -427,7 +511,8 @@ pub async fn verify_checkout_id_with_deadline(
     phase: VerificationPhase,
     deadline: Duration,
 ) -> Result<(), WorktreeDeleteRefusal> {
-    match probe_checkout_id_with_deadline(worktree_path, deadline).await {
+    match probe_checkout_id_inner(worktree_path, CheckoutIdProbeKind::DeleteVerify, deadline).await
+    {
         Ok(actual) if actual == *expected => Ok(()),
         Ok(actual) => Err(WorktreeDeleteRefusal::WorktreeChanged {
             expected: expected.clone(),
@@ -511,24 +596,37 @@ where
             && let Err(refusal) =
                 verify_checkout_id(&path_for_lease, expected, VerificationPhase::BeforeMove).await
         {
-            return Some(format!("{LEASE_CHECKOUT_MISMATCH_PREFIX}{refusal}"));
+            return Some(match refusal {
+                WorktreeDeleteRefusal::VerificationTimedOut { reason, .. } => {
+                    format!("{LEASE_CHECKOUT_TIMEOUT_PREFIX}{reason}")
+                }
+                other => format!("{LEASE_CHECKOUT_MISMATCH_PREFIX}{other}"),
+            });
         }
         still_free().await
     })
     .await;
 
-    if let RemovalOutcome::Kept { ref reason } = outcome
-        && let Some(detail) = reason.strip_prefix(LEASE_CHECKOUT_MISMATCH_PREFIX)
-        && let Some(expected) = request.expected_checkout_id.clone()
-    {
-        return Err(WorktreeDeleteRefusal::WorktreeChanged {
-            expected,
-            actual: probe_checkout_id(&worktree_path, CheckoutIdProbeKind::DeleteVerify)
-                .await
-                .ok(),
-            phase: VerificationPhase::BeforeMove,
-            reason: detail.to_owned(),
-        });
+    if let RemovalOutcome::Kept { ref reason } = outcome {
+        if let Some(detail) = reason.strip_prefix(LEASE_CHECKOUT_TIMEOUT_PREFIX) {
+            return Err(WorktreeDeleteRefusal::VerificationTimedOut {
+                phase: VerificationPhase::BeforeMove,
+                deadline_ms: u64::try_from(DELETE_VERIFY_DEADLINE.as_millis()).unwrap_or(u64::MAX),
+                reason: detail.to_owned(),
+            });
+        }
+        if let Some(detail) = reason.strip_prefix(LEASE_CHECKOUT_MISMATCH_PREFIX)
+            && let Some(expected) = request.expected_checkout_id.clone()
+        {
+            return Err(WorktreeDeleteRefusal::WorktreeChanged {
+                expected,
+                actual: probe_checkout_id(&worktree_path, CheckoutIdProbeKind::DeleteVerify)
+                    .await
+                    .ok(),
+                phase: VerificationPhase::BeforeMove,
+                reason: detail.to_owned(),
+            });
+        }
     }
 
     Ok(outcome)

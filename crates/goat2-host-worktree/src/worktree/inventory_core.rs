@@ -218,14 +218,10 @@ pub fn fold(p: &Path) -> String {
     }
 }
 
-/// Whether any registered project root equals or sits inside `key`.
+/// Whether any registered project root equals or sits inside `key`, without waking unmounted
+/// external volumes or stopped WSL distributions.
 pub fn contains_project(project_roots: &[PathBuf], key: &Path) -> bool {
-    let key_folded = fold(&real(key));
-    let prefix = format!("{key_folded}{}", std::path::MAIN_SEPARATOR);
-    project_roots.iter().any(|root| {
-        let r = fold(&real(root));
-        r == key_folded || r.starts_with(&prefix)
-    })
+    super::multi_repo_preflight::contains_registered_root(project_roots, key)
 }
 
 /// v1 `WorktreeHolderGuard` path matching: threads whose recorded path, resolved through
@@ -369,12 +365,8 @@ pub async fn facts_of(
     probe: bool,
 ) -> WorktreeFacts {
     let path = cwd.join(&record.path);
-    let key = real(&path);
+    let (key, missing, checkout_id) = super::checkout_id::catalog_entry_probe(&path, main).await;
     let holders = paths.within(&ctx.threads, &key);
-    // Only a folder known to be absent is missing. One that cannot be checked (a parent
-    // without permission; git then also lists it as prunable) keeps its status unread,
-    // so it is kept (review P3). v1 also counted every prunable record as missing.
-    let missing = matches!(path.try_exists(), Ok(false));
     let status = if missing || !probe {
         None
     } else {
@@ -394,12 +386,15 @@ pub async fn facts_of(
         .await
     };
     let ahead = match &record.head {
-        Some(head) if probe => read(git, repository, &["rev-list", "--count", head, "--not", "--remotes"])
-            .await
-            .and_then(|s| s.trim().parse::<u64>().ok()),
+        Some(head) if probe => read(
+            git,
+            repository,
+            &["rev-list", "--count", head, "--not", "--remotes"],
+        )
+        .await
+        .and_then(|s| s.trim().parse::<u64>().ok()),
         _ => None,
     };
-    let checkout_id = super::checkout_id::catalog_checkout_id(&path, main, missing).await;
     let key_folded = fold(&key);
     WorktreeFacts {
         entry: InventoryEntry {
@@ -409,9 +404,15 @@ pub async fn facts_of(
             main,
             missing,
             managed: !ctx.managed_records.iter().any(|r| {
-                super::managed_record::matches_path(r, &path) && !super::managed_record::owns(r, &path)
-            }) && (ctx.managed_records.iter().any(|r| super::managed_record::owns(r, &path))
-                || managed_roots.iter().any(|root| is_managed_worktree_location(root, &key))),
+                super::managed_record::matches_path(r, &path)
+                    && !super::managed_record::owns(r, &path)
+            }) && (ctx
+                .managed_records
+                .iter()
+                .any(|r| super::managed_record::owns(r, &path))
+                || managed_roots
+                    .iter()
+                    .any(|root| is_managed_worktree_location(root, &key))),
             threads: holders
                 .iter()
                 .map(|t| InventoryThread {

@@ -9,7 +9,6 @@ pub mod capabilities;
 pub mod catalog;
 pub mod engine;
 mod fence;
-pub mod gemini_wire;
 pub mod items;
 pub mod launch;
 mod model_infer;

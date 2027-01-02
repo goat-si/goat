@@ -4,38 +4,13 @@ use super::flag_settings::FlagSettingsError;
 use super::*;
 
 impl ClaudeSession {
-    /// Stage an inline context handoff to be consumed by the next ordinary user prompt (deferred
-    /// past slash commands and provider wake-up turns).
-    pub fn stage_inline_handoff(&self, handoff: String) {
-        if let Ok(mut state) = self.inner.state.lock() {
-            state.deferred.stage_inline_handoff(handoff);
-        }
-    }
-
-    /// Stage missed image attachments to be re-attached on the next ordinary user prompt
-    /// (deferred past slash commands and provider wake-up turns).
-    pub fn stage_missed_images(&self, images: impl IntoIterator<Item = ChatAttachment>) {
-        if let Ok(mut state) = self.inner.state.lock() {
-            state.deferred.stage_missed_images(images);
-        }
-    }
-
-    /// True when an inline handoff or missed image attachment is still waiting for an ordinary
-    /// user prompt.
-    pub fn has_pending_deferred_context(&self) -> bool {
-        self.inner
-            .state
-            .lock()
-            .is_ok_and(|state| !state.deferred.is_empty())
-    }
-
     /// [EngineSession::start_turn]; with a gate (P0-01.8, [EngineSession::start_turn_gated]) the
     /// user frame, which carries the turn's memory (recall, brief notes), is written only under a
     /// permit of it. A refusal writes nothing and the turn is Declined(SEND_REFUSED), never
     /// retried here. A reopen this turn needs is checked against the session's own gate.
     pub(super) async fn start_turn_with(
         &self,
-        inputs: Vec<EngineInput>,
+        mut inputs: Vec<EngineInput>,
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
@@ -61,11 +36,16 @@ impl ClaudeSession {
         if let Err(reason) = inner.apply_settings(settings).await {
             return TurnStartResult::Declined { reason };
         }
-        let (active_model, taken_deferred) = match inner.state.lock() {
+        let taken_deferred = match inner.state.lock() {
             Ok(mut state) => {
-                state.prompt_effort = CompiledModel::compile(&settings.model_selection).prompt_effort;
-                let taken = state.deferred.take_for_turn(&inputs, false);
-                (state.model.api_model_id.clone(), taken)
+                state.prompt_effort =
+                    CompiledModel::compile(&settings.model_selection).prompt_effort;
+                if handoff_deferral::is_slash_command_inputs(&inputs) {
+                    state.deferred.defer_images_from_inputs(&mut inputs);
+                    None
+                } else {
+                    state.deferred.take_for_turn(&inputs, false)
+                }
             }
             Err(_) => {
                 return TurnStartResult::Declined {
@@ -151,12 +131,7 @@ impl ClaudeSession {
         }
         let delivery = inner
             .deliver_gated(
-                &protocol::user_message_for_model(
-                    content,
-                    Some(&prompt_uuid),
-                    None,
-                    Some(&active_model),
-                ),
+                &protocol::user_message(content, Some(&prompt_uuid), None),
                 gate,
             )
             .await;
@@ -213,9 +188,8 @@ impl ClaudeSession {
                 if ours {
                     state.turn = None;
                 }
-                if let Some(taken) = taken_deferred {
-                    taken.restore_into(&mut state.deferred);
-                }
+                // Outcome is Unknown: do not re-stage deferred images so they cannot be sent twice
+                // if the write actually reached the CLI.
                 TurnStartResult::Unknown { reason }
             }
         }
@@ -312,7 +286,7 @@ impl EngineSession for ClaudeSession {
     async fn start_continuation(
         &self,
         key: &str,
-        _inputs: Vec<EngineInput>,
+        mut inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
         let inner = &self.inner;
@@ -333,6 +307,9 @@ impl EngineSession for ClaudeSession {
                 reason: "continuation no longer available".into(),
             };
         };
+        // Provider wake-up turns do not write user inputs to stdin; preserve any attached images
+        // so the next ordinary user prompt delivers them instead of dropping them.
+        state.deferred.defer_images_from_inputs(&mut inputs);
         let turn_id = format!("turn:{}", util::uuid());
         state.turn = Some(Turn::new(
             turn_id.clone(),
@@ -408,18 +385,8 @@ impl EngineSession for ClaudeSession {
         // P0-01.8: a steer stays ungated. The host never puts GOAT memory in one (recall is
         // appended only to a turn start's input, the session's instructions go only in
         // `initialize`), so this frame carries none and never waits for a memory pause.
-        let active_model = inner
-            .state
-            .lock()
-            .ok()
-            .map(|state| state.model.api_model_id.clone());
         let delivery = inner
-            .deliver(&protocol::user_message_for_model(
-                content,
-                Some(&uuid),
-                Some("next"),
-                active_model.as_deref(),
-            ))
+            .deliver(&protocol::user_message(content, Some(&uuid), Some("next")))
             .await;
         let undelivered = match delivery {
             Delivery::Written => None,

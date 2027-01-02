@@ -44,13 +44,75 @@ impl GatewayContextFull {
     }
 }
 
-/// True when a `system` compaction frame reports that automatic compaction failed.
+/// True when a `system` `status` frame (`SDKStatusMessage`) carries compaction completion or error
+/// fields (`compact_result` / `compact_error`).
+pub(crate) fn is_status_compaction_frame(message: &Value) -> bool {
+    message.get("compact_error").is_some_and(|v| !v.is_null())
+        || message.get("compact_result").is_some_and(|v| !v.is_null())
+}
+
+/// Extract an error summary from a `system` compaction or `status` frame when compaction failed.
+pub(crate) fn compaction_system_error(message: &Value) -> Option<String> {
+    if let Some(err) = message.get("compact_error") {
+        if let Some(text) = err.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(text.to_owned());
+        }
+        if let Some(text) = err
+            .get("message")
+            .or_else(|| err.get("error"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(text.to_owned());
+        }
+    }
+    if let Some(res) = message.get("compact_result")
+        && let Some(text) = res
+            .get("error")
+            .or_else(|| res.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(text.to_owned());
+    }
+    message
+        .get("compact_metadata")
+        .and_then(|m| m.get("error"))
+        .and_then(Value::as_str)
+        .or_else(|| message.get("error").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// True when a `system` compaction or `status` frame reports that automatic compaction failed.
 pub(crate) fn is_compaction_system_failure(subtype: &str, message: &Value) -> bool {
     if matches!(
         subtype,
         "compaction_failed" | "auto_compaction_failed" | "auto_compact_failed"
     ) {
         return true;
+    }
+    if subtype == "status" {
+        if message.get("compact_error").is_some_and(|v| !v.is_null()) {
+            return true;
+        }
+        if let Some(res) = message.get("compact_result") {
+            let res_failed = res.get("failed").and_then(Value::as_bool) == Some(true)
+                || res.get("ok").and_then(Value::as_bool) == Some(false)
+                || res
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| matches!(s, "failed" | "error"))
+                || res
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|e| !e.trim().is_empty());
+            return res_failed;
+        }
+        return false;
     }
     if subtype != "compact_boundary" {
         return false;
@@ -60,10 +122,7 @@ pub(crate) fn is_compaction_system_failure(subtype: &str, message: &Value) -> bo
         .and_then(Value::as_str)
         .is_some_and(|s| matches!(s, "failed" | "error"));
     let meta = message.get("compact_metadata");
-    let meta_failed = meta
-        .and_then(|m| m.get("failed"))
-        .and_then(Value::as_bool)
-        == Some(true)
+    let meta_failed = meta.and_then(|m| m.get("failed")).and_then(Value::as_bool) == Some(true)
         || meta
             .and_then(|m| m.get("status"))
             .and_then(Value::as_str)
@@ -82,6 +141,11 @@ pub(crate) fn is_compaction_system_failure(subtype: &str, message: &Value) -> bo
 /// True when a `result` frame represents a failed automatic compaction that must surface as
 /// explicit context-limit exhaustion rather than succeeding or triggering a silent retry loop.
 pub(crate) fn is_failed_auto_compaction_result(message: &Value) -> bool {
+    if let Some(status) = message.get("api_error_status").and_then(Value::as_u64)
+        && matches!(status, 401 | 403 | 429 | 502 | 503 | 504 | 529)
+    {
+        return false;
+    }
     let terminal = message.get("terminal_reason").and_then(Value::as_str);
     if matches!(
         terminal,
@@ -101,13 +165,15 @@ pub(crate) fn is_failed_auto_compaction_result(message: &Value) -> bool {
         return false;
     }
     let texts = collect_result_texts(message);
-    texts.iter().any(|text| is_auto_compaction_failure_text(text))
+    texts
+        .iter()
+        .any(|text| is_auto_compaction_failure_text(text))
 }
 
 fn is_auto_compaction_failure_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    // Preserve account/billing/rate-limit classifications when compaction failed only because
-    // the account hit a usage or billing limit.
+    // Preserve account/billing/rate-limit/overload/network classifications when compaction failed
+    // for a non-context reason.
     if contains_rate_limit_marker(&lower)
         || lower.contains("session limit")
         || lower.contains("weekly limit")
@@ -115,21 +181,32 @@ fn is_auto_compaction_failure_text(text: &str) -> bool {
         || lower.contains("credit balance")
         || lower.contains("authentication")
         || lower.contains("invalid api key")
+        || lower.contains("overloaded")
+        || lower.contains("service unavailable")
+        || lower.contains("network error")
+        || lower.contains("connection reset")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("econnreset")
+        || lower.contains("econnrefused")
     {
         return false;
     }
+    let has_overflow_evidence = lower.contains("context window")
+        || lower.contains("context limit")
+        || lower.contains("context length")
+        || lower.contains("prompt is too long")
+        || lower.contains("token limit")
+        || lower.contains("too many tokens");
     lower.contains("auto-compaction failed")
         || lower.contains("auto_compaction_failed")
         || lower.contains("auto-compact failed")
         || lower.contains("auto_compact_failed")
         || lower.contains("automatic compaction failed")
-        || lower.contains("compaction failed")
-        || lower.contains("error during compaction")
-        || (lower.contains("compaction")
-            && (lower.contains("context window")
-                || lower.contains("context limit")
-                || lower.contains("prompt is too long")
-                || lower.contains("token limit")))
+        || ((lower.contains("compaction failed")
+            || lower.contains("error during compaction")
+            || lower.contains("compaction"))
+            && has_overflow_evidence)
 }
 
 /// True when `lower` (already lowercased) indicates a per-minute / TPM / RPM rate limit rather
@@ -331,9 +408,9 @@ const TEXT_MODEL_LIST_LEADS: &[&str] = &[
     "valid models:",
     "valid models are:",
     "valid models are ",
-    "must be one of:",
-    "must be one of ",
 ];
+
+const GENERIC_ONE_OF_LEADS: &[&str] = &["must be one of:", "must be one of "];
 
 fn collect_models_from_text(text: &str, out: &mut Vec<String>) {
     if out.len() >= MAX_ACCEPTED_MODELS {
@@ -342,35 +419,50 @@ fn collect_models_from_text(text: &str, out: &mut Vec<String>) {
     let lower = text.to_ascii_lowercase();
     for lead in TEXT_MODEL_LIST_LEADS {
         for (at, _) in lower.match_indices(lead) {
-            let start = at + lead.len();
-            if start >= text.len() {
-                continue;
+            extract_models_after_lead(text, at + lead.len(), out);
+        }
+    }
+    // Only match generic "must be one of" when model context immediately precedes it so unrelated
+    // validation errors (e.g. `media_type must be one of: image/png`) never misclassify.
+    for lead in GENERIC_ONE_OF_LEADS {
+        for (at, _) in lower.match_indices(lead) {
+            let prefix_start = at.saturating_sub(48);
+            let mut safe_start = prefix_start;
+            while safe_start < at && !lower.is_char_boundary(safe_start) {
+                safe_start += 1;
             }
-            let slice = text[start..].trim_start();
-            let list_slice = if let Some(inner) = slice.strip_prefix('[') {
-                inner.split(']').next().unwrap_or(inner)
-            } else {
-                let end = slice
-                    .find(['\n', '\r', ';', '}'])
-                    .unwrap_or(slice.len());
-                &slice[..end]
-            };
-            // Split on commas (and trailing "or <model>" in prose lists).
-            for raw_item in list_slice.split(',') {
-                let trimmed = raw_item.trim();
-                let trimmed = trimmed
-                    .strip_prefix("or ")
-                    .or_else(|| trimmed.strip_prefix("and "))
-                    .unwrap_or(trimmed);
-                // Stop if a sentence boundary followed the last model (`claude-sonnet-5-6. Please retry`).
-                let candidate = trimmed
-                    .split_once(". ")
-                    .map_or(trimmed, |(before, _)| before)
-                    .trim_end_matches(['.', ')', ']', '"', '\'', '`'])
-                    .trim_start_matches(['(', '[', '"', '\'', '`']);
-                push_valid_model(candidate, out);
+            if has_ascii_word(&lower[safe_start..at], "model") {
+                extract_models_after_lead(text, at + lead.len(), out);
             }
         }
+    }
+}
+
+fn extract_models_after_lead(text: &str, start: usize, out: &mut Vec<String>) {
+    if start >= text.len() || out.len() >= MAX_ACCEPTED_MODELS {
+        return;
+    }
+    let slice = text[start..].trim_start();
+    let list_slice = if let Some(inner) = slice.strip_prefix('[') {
+        inner.split(']').next().unwrap_or(inner)
+    } else {
+        let end = slice.find(['\n', '\r', ';', '}']).unwrap_or(slice.len());
+        &slice[..end]
+    };
+    // Split on commas (and trailing "or <model>" in prose lists).
+    for raw_item in list_slice.split(',') {
+        let trimmed = raw_item.trim();
+        let trimmed = trimmed
+            .strip_prefix("or ")
+            .or_else(|| trimmed.strip_prefix("and "))
+            .unwrap_or(trimmed);
+        // Stop if a sentence boundary followed the last model (`claude-sonnet-5-6. Please retry`).
+        let candidate = trimmed
+            .split_once(". ")
+            .map_or(trimmed, |(before, _)| before)
+            .trim_end_matches(['.', ')', ']', '"', '\'', '`'])
+            .trim_start_matches(['(', '[', '"', '\'', '`']);
+        push_valid_model(candidate, out);
     }
 }
 
@@ -406,7 +498,8 @@ fn is_valid_model_slug(slug: &str) -> bool {
     }
     let has_letter = slug.bytes().any(|b| b.is_ascii_alphabetic());
     let valid_chars = slug.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/' | b'@' | b'[' | b']')
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b':' | b'/' | b'@' | b'[' | b']')
     });
     // Exclude plain English words that aren't model identifiers (real model slugs carry a
     // separator or digit, e.g. `claude-opus-5-6`, `gpt-6.3-astra`, `gemini-4-neon`, `opus4`).

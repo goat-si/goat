@@ -8,8 +8,15 @@
 //! refuses the entire multi-repo removal atomically.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use super::directory::normalize;
+
+/// Bounded wall-clock deadline for async multi-repo preflight filesystem resolution.
+pub const PREFLIGHT_DEADLINE: Duration = Duration::from_secs(3);
+
+/// Maximum symlink indirections followed during safe component-wise path resolution.
+const MAX_SYMLINK_HOPS: usize = 32;
 
 /// One companion repository blocked from deletion by a nested active registered workspace root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,15 +33,15 @@ pub enum MultiRepoDeleteRefusal {
         blockers: Vec<MultiRepoNestedWorktreeBlocker>,
         reason: String,
     },
-    #[error("repository deletion failed for {repo}: {detail}")]
-    DeleteFailed { repo: PathBuf, detail: String },
+    #[error("multi-repo preflight timed out after {deadline_ms}ms")]
+    PreflightTimedOut { deadline_ms: u64 },
 }
 
 impl MultiRepoDeleteRefusal {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::NestedActiveWorktree { .. } => "nested_active_worktree",
-            Self::DeleteFailed { .. } => "delete_failed",
+            Self::PreflightTimedOut { .. } => "preflight_timed_out",
         }
     }
 }
@@ -116,46 +123,59 @@ fn is_under_mount_container(path: &Path) -> Option<PathBuf> {
 }
 
 fn is_unmounted_container_path(path: &Path) -> bool {
-    let Some(mount_root) = is_under_mount_container(path) else {
-        return false;
-    };
     #[cfg(target_os = "macos")]
     {
         // On macOS, `external_volume::volume_of` already checked the mount table via getfsstat.
         // Reaching here under `/Volumes/<name>` means the volume is not currently mounted.
-        let _ = mount_root;
-        path.starts_with("/Volumes/")
+        is_under_mount_container(path).is_some() && path.starts_with("/Volumes/")
     }
     #[cfg(target_os = "linux")]
     {
-        // Read the kernel virtual mount table without touching the mount point itself.
-        !linux_mount_is_active(&mount_root)
+        // Read the kernel virtual mount table without touching any mount point. Only treat a path
+        // as an unmounted/autofs trigger when `/proc/mounts` lists an `autofs` mount at or above
+        // it, so plain local directories like `/mnt/work` still resolve real symlinks safely.
+        linux_path_hits_autofs(path)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = mount_root;
+        let _ = path;
         false
     }
 }
 
 #[cfg(target_os = "linux")]
-fn linux_mount_is_active(mount_root: &Path) -> bool {
+fn linux_path_hits_autofs(path: &Path) -> bool {
     let Ok(table) = std::fs::read_to_string("/proc/mounts") else {
-        return false;
+        return is_under_mount_container(path).is_some();
     };
-    let target = mount_root.to_string_lossy();
-    table.lines().any(|line| {
+    let normalized = normalize(path);
+    let mut active_non_autofs: Option<usize> = None;
+    let mut active_autofs: Option<usize> = None;
+    for line in table.lines() {
         let mut fields = line.split_whitespace();
         let _source = fields.next();
         let Some(point) = fields.next() else {
-            return false;
+            continue;
         };
         let Some(fstype) = fields.next() else {
-            return false;
+            continue;
         };
-        // Treat autofs stubs as unmounted so `canonicalize` never triggers an automount wake.
-        fstype != "autofs" && unescape_proc_mount_path(point) == target
-    })
+        let mount_path = PathBuf::from(unescape_proc_mount_path(point));
+        if !normalized.starts_with(&mount_path) {
+            continue;
+        }
+        let depth = mount_path.components().count();
+        if fstype == "autofs" {
+            active_autofs = Some(active_autofs.map_or(depth, |prev| prev.max(depth)));
+        } else {
+            active_non_autofs = Some(active_non_autofs.map_or(depth, |prev| prev.max(depth)));
+        }
+    }
+    match (active_autofs, active_non_autofs) {
+        (Some(auto_depth), Some(real_depth)) => auto_depth >= real_depth,
+        (Some(_), None) => true,
+        _ => false,
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -218,36 +238,120 @@ fn parse_wsl_unc_lexical(path: &Path) -> Option<(String, Vec<String>)> {
     Some((parsed.distro.to_ascii_lowercase(), segments))
 }
 
-/// Detect a local symlink whose target is a WSL UNC path before following it, so canonicalizing a
-/// local alias never wakes a stopped WSL distribution.
-fn linked_wsl_unc_lexical(path: &Path) -> Option<(String, Vec<String>)> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let mut prefix = PathBuf::new();
-    let components: Vec<Component<'_>> = path.components().collect();
-    for (idx, comp) in components.iter().enumerate() {
-        prefix.push(comp.as_os_str());
-        if matches!(comp, Component::RootDir | Component::Prefix(_)) {
-            continue;
-        }
-        let Ok(target) = std::fs::read_link(&prefix) else {
-            continue;
-        };
-        if let Some((distro, mut segs)) = parse_wsl_unc_lexical(&target) {
-            for tail in &components[idx + 1..] {
-                match tail {
-                    Component::Normal(s) => segs.push(s.to_string_lossy().into_owned()),
-                    Component::ParentDir => {
-                        segs.pop();
-                    }
-                    _ => {}
+/// Resolve a path component-by-component without following any symlink into an unmounted external
+/// volume, autofs stub, or WSL UNC path.
+fn resolve_safe_comparable(path: &Path, oracle: &dyn PathSafetyOracle) -> ComparablePath {
+    let mut current = path.to_path_buf();
+    for _hop in 0..MAX_SYMLINK_HOPS {
+        if let Some((distro, segments)) = parse_wsl_unc_lexical(&current) {
+            #[cfg(windows)]
+            if oracle.wsl_distro_status(&distro) == WslDistroStatus::Running {
+                let real = canonical_local_realpath(&current);
+                if let Some((real_distro, real_segments)) = parse_wsl_unc_lexical(&real) {
+                    return ComparablePath::Wsl {
+                        distro_lower: real_distro,
+                        segments: real_segments,
+                    };
                 }
             }
-            return Some((distro, segs));
+            #[cfg(not(windows))]
+            let _ = oracle.wsl_distro_status(&distro);
+            return ComparablePath::Wsl {
+                distro_lower: distro,
+                segments,
+            };
+        }
+
+        if oracle.external_volume_status(&current)
+            == ExternalVolumeStatus::UnmountedOrBlockedExternal
+        {
+            return ComparablePath::Filesystem {
+                segments: filesystem_segments(&current),
+            };
+        }
+
+        let mut prefix = PathBuf::new();
+        let components: Vec<Component<'_>> = current.components().collect();
+        let mut redirected: Option<PathBuf> = None;
+
+        for (idx, comp) in components.iter().enumerate() {
+            match comp {
+                Component::Prefix(p) => {
+                    prefix.push(p.as_os_str());
+                    continue;
+                }
+                Component::RootDir => {
+                    prefix.push(comp.as_os_str());
+                    continue;
+                }
+                Component::CurDir => continue,
+                Component::ParentDir => {
+                    prefix.pop();
+                    continue;
+                }
+                Component::Normal(part) => prefix.push(part),
+            }
+
+            if oracle.external_volume_status(&prefix)
+                == ExternalVolumeStatus::UnmountedOrBlockedExternal
+            {
+                let mut rest = prefix;
+                for tail in &components[idx + 1..] {
+                    rest.push(tail.as_os_str());
+                }
+                return ComparablePath::Filesystem {
+                    segments: filesystem_segments(&rest),
+                };
+            }
+
+            let Ok(target) = std::fs::read_link(&prefix) else {
+                continue;
+            };
+            if let Some((distro, mut segs)) = parse_wsl_unc_lexical(&target) {
+                for tail in &components[idx + 1..] {
+                    match tail {
+                        Component::Normal(s) => segs.push(s.to_string_lossy().into_owned()),
+                        Component::ParentDir => {
+                            segs.pop();
+                        }
+                        _ => {}
+                    }
+                }
+                let _ = oracle.wsl_distro_status(&distro);
+                return ComparablePath::Wsl {
+                    distro_lower: distro,
+                    segments: segs,
+                };
+            }
+
+            let mut next = if target.is_absolute() {
+                target
+            } else {
+                prefix
+                    .parent()
+                    .map_or_else(|| target.clone(), |p| p.join(&target))
+            };
+            for tail in &components[idx + 1..] {
+                next.push(tail.as_os_str());
+            }
+            redirected = Some(next);
+            break;
+        }
+
+        match redirected {
+            Some(next) => current = next,
+            None => {
+                let real = canonical_local_realpath(&prefix);
+                return ComparablePath::Filesystem {
+                    segments: filesystem_segments(&real),
+                };
+            }
         }
     }
-    None
+
+    ComparablePath::Filesystem {
+        segments: filesystem_segments(&current),
+    }
 }
 
 fn canonical_local_realpath(path: &Path) -> PathBuf {
@@ -294,51 +398,7 @@ fn filesystem_segments(path: &Path) -> Vec<String> {
 }
 
 fn resolve_comparable(path: &Path, oracle: &dyn PathSafetyOracle) -> ComparablePath {
-    if let Some((distro, segments)) = parse_wsl_unc_lexical(path) {
-        // Even if an oracle marks a distro Running on Linux/cross-platform tests, UNC paths do
-        // not exist on non-Windows filesystems; only canonicalize when running on Windows and the
-        // oracle explicitly confirms the distro is already running.
-        #[cfg(windows)]
-        if oracle.wsl_distro_status(&distro) == WslDistroStatus::Running {
-            let real = canonical_local_realpath(path);
-            if let Some((real_distro, real_segments)) = parse_wsl_unc_lexical(&real) {
-                return ComparablePath::Wsl {
-                    distro_lower: real_distro,
-                    segments: real_segments,
-                };
-            }
-        }
-        #[cfg(not(windows))]
-        let _ = oracle.wsl_distro_status(&distro);
-        return ComparablePath::Wsl {
-            distro_lower: distro,
-            segments,
-        };
-    }
-
-    match oracle.external_volume_status(path) {
-        ExternalVolumeStatus::UnmountedOrBlockedExternal => {
-            // Never touch the unmounted/blocked external volume with `canonicalize` or `read_link`.
-            return ComparablePath::Filesystem {
-                segments: filesystem_segments(path),
-            };
-        }
-        ExternalVolumeStatus::Local | ExternalVolumeStatus::MountedExternal => {}
-    }
-
-    // Check local symlink aliases pointing at WSL UNC paths before following them.
-    if let Some((distro, segments)) = linked_wsl_unc_lexical(path) {
-        let _ = oracle.wsl_distro_status(&distro);
-        return ComparablePath::Wsl {
-            distro_lower: distro,
-            segments,
-        };
-    }
-
-    let real = canonical_local_realpath(path);
-    ComparablePath::Filesystem {
-        segments: filesystem_segments(&real),
-    }
+    resolve_safe_comparable(path, oracle)
 }
 
 /// True when `active_root` equals `companion_repo` or is strictly nested inside `companion_repo`.
@@ -443,30 +503,28 @@ pub fn preflight_multi_repo_deletion_with_oracle(
     })
 }
 
-/// Atomically preflight ALL `companion_repos` before deleting ANY of them via `delete_one`.
-/// If any companion repository hosts a nested active worktree, `delete_one` is never invoked.
-pub async fn delete_multi_repo_checked<F, Fut>(
-    companion_repos: &[PathBuf],
-    registered_workspace_roots: &[PathBuf],
-    oracle: &dyn PathSafetyOracle,
-    mut delete_one: F,
-) -> Result<(), MultiRepoDeleteRefusal>
-where
-    F: FnMut(&Path) -> Fut,
-    Fut: std::future::Future<Output = Result<(), String>>,
-{
-    preflight_multi_repo_deletion_with_oracle(
-        companion_repos,
-        registered_workspace_roots,
-        oracle,
-    )?;
-    for repo in companion_repos {
-        delete_one(repo)
-            .await
-            .map_err(|detail| MultiRepoDeleteRefusal::DeleteFailed {
-                repo: repo.clone(),
-                detail,
-            })?;
+/// True when any registered workspace root equals or sits inside `key`, without waking unmounted
+/// external volumes or stopped WSL distributions.
+pub fn contains_registered_root(registered_roots: &[PathBuf], key: &Path) -> bool {
+    preflight_multi_repo_deletion(std::slice::from_ref(&key.to_path_buf()), registered_roots)
+        .is_err()
+}
+
+/// Async wrapper running [`preflight_multi_repo_deletion`] off Tokio worker threads with a
+/// strict [`PREFLIGHT_DEADLINE`] timeout.
+pub async fn preflight_multi_repo_deletion_async(
+    companion_repos: Vec<PathBuf>,
+    registered_workspace_roots: Vec<PathBuf>,
+) -> Result<(), MultiRepoDeleteRefusal> {
+    if companion_repos.is_empty() || registered_workspace_roots.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let deadline_ms = u64::try_from(PREFLIGHT_DEADLINE.as_millis()).unwrap_or(u64::MAX);
+    let task = tokio::task::spawn_blocking(move || {
+        preflight_multi_repo_deletion(&companion_repos, &registered_workspace_roots)
+    });
+    match tokio::time::timeout(PREFLIGHT_DEADLINE, task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) | Err(_) => Err(MultiRepoDeleteRefusal::PreflightTimedOut { deadline_ms }),
+    }
 }

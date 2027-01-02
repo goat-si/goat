@@ -757,15 +757,15 @@ async fn a_started_host_picked_bot_is_never_moved_to_the_catalog_default() {
     use crate::engine::fake::FakeEngine;
     let dir = tempfile::tempdir().unwrap();
     let codex = FakeEngine::new(Default::default());
-    codex.set_probe(Ok(probe(effort_models(&[("gpt-6-astra", true)]))));
+    codex.set_probe(Ok(probe(effort_models(&[("gpt-6.3-astra", true)]))));
     let host = catalog_host(dir.path(), &[("codex", codex.clone())]).await;
     refresh(&host, "rp-1", |list| {
-        models_of(list, "codex").is_some_and(|m| m == ["gpt-6-astra"])
+        models_of(list, "codex").is_some_and(|m| m == ["gpt-6.3-astra"])
     })
     .await;
     let main = host.bots_snapshot().into_iter().next().unwrap();
     let tid = main.session_thread_id.clone();
-    let original = sel("codex", "gpt-6-astra", &[]);
+    let original = sel("codex", "gpt-6.3-astra", &[]);
     assert_eq!(main.default_model_selection, original);
     command(
         &host,
@@ -810,7 +810,7 @@ async fn an_explicit_unstarted_pick_is_never_moved_across_providers_but_the_firs
     let main = host.bots_snapshot().into_iter().next().unwrap();
     assert_eq!(
         main.default_model_selection,
-        sel("codex", "gpt-6-astra", &[]),
+        sel("codex", "gpt-6.3-astra", &[]),
         "first start before the catalog: the host's fallback pick"
     );
     refresh(&host, "rp-1", |list| {

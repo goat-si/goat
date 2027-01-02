@@ -85,17 +85,6 @@ pub fn control_error(request_id: &str, error: &str) -> Value {
 /// v1 `makeClaudeUserMessage` (`ClaudeUserMessage.ts:8-41`): a root user frame with optional
 /// `priority` and `uuid`.
 pub fn user_message(content: Value, uuid: Option<&str>, priority: Option<&str>) -> Value {
-    user_message_for_model(content, uuid, priority, None)
-}
-
-/// Like [`user_message`], additionally folding trailing user text into a preceding `tool_result`
-/// when targeting Gemini 4 models to prevent `MALFORMED_RESPONSE` stream failures.
-pub fn user_message_for_model(
-    content: Value,
-    uuid: Option<&str>,
-    priority: Option<&str>,
-    model_id: Option<&str>,
-) -> Value {
     // Claude dispatches slash commands from the final text block. Keep a pasted path
     // byte-for-byte in an earlier block. A single block alone is still command eligible.
     // Native skill dispatch already constructs its own final command block.
@@ -117,7 +106,6 @@ pub fn user_message_for_model(
         }
         other => other,
     };
-    let content = crate::gemini_wire::fold_trailing_user_text_in_blocks(content, model_id);
     let mut frame = Map::new();
     frame.insert("type".into(), json!("user"));
     frame.insert(
