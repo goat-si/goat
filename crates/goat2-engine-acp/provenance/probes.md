@@ -1,5 +1,7 @@
 # Provider probes (P2-B slice "probes", v1 916b5ccc1b2)
 
+Status (2027-01-02): a record of the original port. Later work moved files and closed some of the gaps listed here; the code decides what is true now.
+
 | GOAT 2 path | v1 path@916b5ccc1b2 (lines) | treatment |
 | --- | --- | --- |
 | `src/probe.rs` (`ProbeConfig`, `probe_provider` dispatch, `open_probe_within`, `AcpProbeFailure.timed_out` / `initialize_raw`, `probe_timeout_message`) | packages/provider-acp-registry/src/server/probe.ts:72-77, 389-606; driver kinds as in apps/web/src/components/settings/providerDriverMeta.ts | ported-to-Rust; `ProbeConfig` carries what v1 read from each driver's settings |

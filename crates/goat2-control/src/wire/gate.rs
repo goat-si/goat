@@ -560,8 +560,11 @@ impl<D: Dialer> Gate<D> {
         registry.peers.retain(|id, peer| {
             let mut state = peer.lock();
             if is_member(id) {
-                state.role = role_of(roles, *id);
-                state.reset();
+                let next_role = role_of(roles, *id);
+                if state.role != next_role {
+                    state.role = next_role;
+                    state.reset();
+                }
                 return true;
             }
             state.removed = true;
@@ -658,6 +661,11 @@ impl<D: Dialer> Gate<D> {
                 match old.map(|dial| (dial.ended.clone(), dial.started, dial.epoch)) {
                     Some((ended, ..)) if !slot.start => (ended, true, slot.look_again),
                     old => {
+                        if old.is_none()
+                            && let Some(why) = self.dialer.fast_fail_offline(target, &state.addr)
+                        {
+                            return Err(TransportError::Unreachable(why));
+                        }
                         if let Some((_, started, epoch)) = old {
                             // Given up for a newer one, or left from before a reset, which does
                             // not count.

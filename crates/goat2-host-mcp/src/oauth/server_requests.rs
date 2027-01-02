@@ -457,7 +457,7 @@ async fn form_answer(call: &HostCall, params: &Value) -> Value {
     };
     let server = server_label(call.server()).into_owned();
     let asked = async {
-        if form.questions.is_empty() {
+        if form.is_zero_field() || form.questions.is_empty() {
             prompts
                 .ask_approval(ApprovalPrompt {
                     thread_id: call.thread_id().to_owned(),

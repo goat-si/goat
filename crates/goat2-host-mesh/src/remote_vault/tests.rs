@@ -135,6 +135,7 @@ fn a_vault_describes_only_the_items_of_one_site_and_no_secret() {
         password: CANARY.into(),
         totp: None,
         previous_passwords: Vec::new(),
+        custom_fields: Vec::new(),
     };
     let key = || ApiKeyPayload {
         value: CANARY.into(),

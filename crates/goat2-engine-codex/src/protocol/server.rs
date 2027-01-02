@@ -76,6 +76,13 @@ pub enum Notification {
         thread_id: String,
     },
     McpStartupStatus(McpStartupStatus),
+    /// Dynamic model catalog invalidated (`model/list/changed`).
+    ModelListChanged(ModelListChanged),
+    /// Gateway OAuth state change (`account/gatewayOAuth/changed`).
+    GatewayOAuthChanged(GatewayOAuthChanged),
+    /// Provider auth recovery started/completed (`modelProvider/authRecovery*`).
+    AuthRecoveryStarted(AuthRecovery),
+    AuthRecoveryCompleted(AuthRecovery),
     /// The account's rate limits changed (pinned AccountRateLimitsUpdatedNotification).
     RateLimitsUpdated(goat2_usage::codex::usage::RateLimitSnapshot),
     /// Codex finished a login it started (pinned AccountLoginCompletedNotification).
@@ -121,6 +128,7 @@ impl Notification {
             Self::StrictReviewRequired(n) => Some(&n.turn_id),
             Self::ModelRerouted(n) => Some(&n.turn_id),
             Self::SafetyBuffering(n) => Some(&n.turn_id),
+            Self::AuthRecoveryStarted(n) | Self::AuthRecoveryCompleted(n) => Some(&n.turn_id),
             Self::AgentMessageDelta(d)
             | Self::PlanDelta(d)
             | Self::ReasoningSummaryDelta(d)
@@ -359,12 +367,15 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
             crate::realtime::items::parse_item(method, params)
         }
         other => {
-            if let Some(rt) = crate::realtime::parse_realtime_notification(other, params) {
+            if let Some(parsed) = notices::parse_sync_notification(other, params.clone()) {
+                parsed
+            } else if let Some(rt) = crate::realtime::parse_realtime_notification(other, params) {
                 return rt;
+            } else {
+                return Notification::Unknown {
+                    method: other.to_string(),
+                };
             }
-            return Notification::Unknown {
-                method: other.to_string(),
-            };
         }
     };
     result.unwrap_or_else(|error| Notification::Malformed {

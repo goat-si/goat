@@ -498,6 +498,7 @@ impl Actor {
                     self.on_usage_limited(
                         Some(turn_id),
                         failure.message,
+                        failure.code,
                         failure.reset_at.flatten(),
                     );
                 }
@@ -587,7 +588,7 @@ impl Actor {
                 turn_id,
                 message,
                 reset_at,
-            } => self.on_usage_limited(turn_id, message, reset_at),
+            } => self.on_usage_limited(turn_id, message, None, reset_at),
             event @ EngineEvent::SubagentUpdate { .. } => self.on_subagent_update(event),
             EngineEvent::SteerUpdated {
                 turn_id,

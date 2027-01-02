@@ -151,7 +151,14 @@ pub fn start(
         Some(CredentialOwner::Provider),
         updates,
         move |flow| async move {
-            select_cli(&mut runtime, &command, &mut config, LOGIN_STATUS_TIMEOUT).await?;
+            select_cli(
+                &mut runtime,
+                &command,
+                &mut config,
+                LOGIN_STATUS_TIMEOUT,
+                false,
+            )
+            .await?;
             let profile = factory.flavor().account_profile();
             if uses_browser {
                 clear_stale_override_auth_state(&profile.join("antigravity-acp"));
@@ -224,9 +231,15 @@ pub async fn logout(
             return Err(EngineError::Unavailable(detail.to_owned()));
         }
     };
-    select_cli(&mut runtime, &command, &mut config, LOGIN_STATUS_TIMEOUT)
-        .await
-        .map_err(EngineError::Unavailable)?;
+    select_cli(
+        &mut runtime,
+        &command,
+        &mut config,
+        LOGIN_STATUS_TIMEOUT,
+        false,
+    )
+    .await
+    .map_err(EngineError::Unavailable)?;
     let profile = factory.flavor().account_profile();
     let storage = factory.flavor().antigravity_credential_storage();
     let cwd = if profile.as_os_str().is_empty() {

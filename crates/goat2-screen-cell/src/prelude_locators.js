@@ -4,7 +4,9 @@ const __LOCATOR_WAIT_MS = 3000;
 const __LOCATOR_MAX_WAIT_MS = 30000;
 const __LOCATOR_DELAYS_MS = [100, 200, 400, 800];
 const __locatorNow = Date.now;
-const __LOCATOR_PAGE_FN = __LOCATOR_PAGE.slice(__LOCATOR_PAGE.indexOf('(function'));
+// Without comments and indentation: Desktop takes at most 16,384 characters, and the steps need room too.
+const __sentScript = (source) => source.replace(/^ +(\/\/.*\n)?/gm, '');
+const __LOCATOR_PAGE_FN = __sentScript(__LOCATOR_PAGE.slice(__LOCATOR_PAGE.indexOf('(function')));
 const __locatorProblem = (message) => new ScreenError('invalid_argument', message + '; nothing was sent.', true);
 
 const __parseRoleStep = (role, options = {}) => {
@@ -194,7 +196,7 @@ const __askPage = async (page, steps, mode) => {
   const spec = __safeStringify({ steps, mode });
   // The matcher is half of the script, and the host checks every byte of it.
   const matcher = steps.some((step) => __isRegexSpec(step.name ?? step.text ?? step.hasText)) ? __compileLinearRegex.toString() : 'null';
-  const answer = await page.call('tab_evaluate', { expression: __LOCATOR_PAGE_FN + '(' + spec + ', ' + matcher + ')' });
+  const answer = await page.call('tab_evaluate', { expression: __LOCATOR_PAGE_FN + '(' + spec + ', ' + matcher + (mode === 'box' ? ', ' + __sentScript(__elementBox.toString()) : '') + ')' });
   const found = answer ? answer.result : undefined;
   if (!found || !['ok', 'missing', 'ambiguous', 'unreachable', 'invalid_selector'].includes(found.status) || (found.status === 'ok' && found[mode] === undefined))
     throw new ScreenError('unknown_outcome', 'The page gave the locator no readable answer. It may be masked after a secret on the page; use observe().', false);
@@ -202,7 +204,7 @@ const __askPage = async (page, steps, mode) => {
   if (found.status === 'ambiguous')
     throw __ambiguous(steps, found.count, (Array.isArray(found.candidates) ? found.candidates : []).map((item) => ({ ...item, name: __textOfForms(item.name) })));
   if (found.status === 'unreachable')
-    throw new ScreenError('target_missing', __describeSteps(steps) + ' matches an element inside a frame or shadow root; use its number from observe(). Nothing was sent.', true);
+    throw new ScreenError('target_missing', __describeSteps(steps) + ' matches an element inside a frame or shadow root; ' + (mode === 'box' ? 'take tab.annotatedScreenshot() and pass the box of its mark to tab.screenshot() as crop' : 'use its number from observe()') + '. Nothing was sent.', true);
   if (found.status === 'missing') return undefined;
   return mode === 'text' ? __textOfForms(found.text) : found[mode];
 };
@@ -231,7 +233,7 @@ const __findLocator = async (page, steps, mode, waitMs) => {
   const plan = __rolePlan(steps);
   const end = __locatorNow() + waitMs;
   for (let turn = 0; ; turn += 1) {
-    const found = plan ? await __askObservation(page, steps, mode, plan, turn > 0) : await __askPage(page, steps, mode);
+    const found = plan && mode !== 'box' ? await __askObservation(page, steps, mode, plan, turn > 0) : await __askPage(page, steps, mode);
     if (found !== undefined) return found;
     const left = end - __locatorNow();
     if (left <= 0) throw __missing(steps, waitMs);
@@ -247,6 +249,14 @@ const __checkText = (tab, what, text, target, options) => {
     throw new ScreenError('invalid_argument', 'Click the point first, then ' + what + ' without a target.', true);
   if (tab && options.replace === true && target === undefined)
     throw __locatorProblem('replace needs the field it replaces: type(text, target, { replace: true })');
+};
+// How long a key or a button stays down. The whole hold is one call, which lets go of the input however it ends.
+const __checkHold = (tab, { holdMs, count = 1, checked }) => {
+  if (holdMs === undefined) return;
+  const [least, most] = tab ? [1, 10000] : [0, 30000];
+  if (!Number.isInteger(holdMs) || holdMs < least || holdMs > most) throw __locatorProblem('holdMs is a whole number from ' + least + ' to ' + most);
+  if (count !== 1 || checked !== undefined) throw __locatorProblem('holdMs goes with one press, so leave out count and checked');
+  if (tab && __goatBudgetState()[4] < holdMs + 2000) throw __locatorProblem('The cell ends before a hold of ' + holdMs + ' ms; run it in a new cell');
 };
 // Hands the page a paste with this text. The clipboard of the person is neither read nor changed.
 const __pasteText = (tab, aim, act, text, target, given) => {
@@ -367,6 +377,18 @@ const __requireText = (what, text) => {
   if (typeof text !== 'string') throw __locatorProblem(what + ' requires a text string');
 };
 
+// The target of a screenshot. A number of observe() names no element that the page script can find.
+const __shotSteps = (target) => {
+  if (typeof target === 'string') return __parseSelectorSteps(target);
+  if (target === null || typeof target !== 'object' || Array.isArray(target) || __handles.has(target) || !('role' in target))
+    throw __locatorProblem('The target of a screenshot is a selector or { role, name }. For a number of observe() take tab.annotatedScreenshot() and pass the box of its mark as crop');
+  const { role, ...options } = __only('screenshot target', target, ['role', 'name', 'exact']);
+  return [__parseRoleStep(role, options)];
+};
+const __withShotTarget = (locate, shoot) => async (arg = {}) => {
+  const { target, ...options } = arg ?? {};
+  return target === undefined ? shoot(arg) : locate(...__shotSteps(target)).screenshot(options);
+};
 const __makeLocator = (page, steps) => {
   const next = (...more) => __makeLocator(page, [...steps, ...more]);
   const act = async (waitMs, run) => {
@@ -395,7 +417,7 @@ const __makeLocator = (page, steps) => {
   // click and hover also give the host the time they were given, for a target that is covered or still moving.
   const timed = ({ options, waitMs }, given, left = waitMs) => (given && given.timeoutMs > 0 ? { ...options, timeoutMs: left } : options);
   loc.click = __locatorMethod(async (given = {}) => {
-    const parsed = __locatorOptions('click options', given, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'checked']);
+    const parsed = __locatorOptions('click options', given, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'checked', 'holdMs']);
     return act(parsed.waitMs, (target, left) => page.common.click(target, timed(parsed, given, left)));
   });
   loc.hover = __locatorMethod(async (given = {}) => {
@@ -406,6 +428,13 @@ const __makeLocator = (page, steps) => {
     const { options, waitMs } = __locatorOptions('type options', given, ['send', 'replace', 'verify', 'throwOnRefusal']);
     __requireText('type(text, opts?)', text);
     return act(waitMs, (target) => page.common.type(text, target, options));
+  });
+  // The whole viewport is captured and masked, and then cut to the element.
+  loc.screenshot = __locatorMethod(async (given = {}) => {
+    const { options, waitMs } = __locatorOptions('element screenshot options', given, ['scale', 'detail', 'format', 'quality', 'dedupe', 'path', 'includeImage']);
+    const { whole, moving, ...crop } = await __findLocator(page, steps, 'box', waitMs);
+    const image = await page.own.screenshot({ ...options, crop });
+    return Object.assign(image, whole === true ? {} : { cutOff: true }, moving === true ? { moving: true } : {});
   });
   loc.paste = __locatorMethod(async (text, given = {}) => {
     const { options, waitMs } = __locatorOptions('paste options', given, ['html', 'throwOnRefusal']);

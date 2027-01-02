@@ -32,6 +32,7 @@ mod args;
 pub mod auth_diagnostics;
 mod auth_wall;
 pub(crate) use auth_wall::dialog_page_refusal;
+pub(in crate::screen) use auth_wall::is_payment_page_url;
 mod batch;
 pub(crate) use batch::preflight_batch_budget_info;
 mod binding;
@@ -308,6 +309,19 @@ async fn dispatch_step(
         }) {
             return (blocked_host::blocked(&url, &policy.blocked_hosts), false);
         }
+        let cobrowsing_start_turn = match ref_guard::cobrowsing_precheck(
+            port,
+            &thread,
+            &tab_ref,
+            method,
+            args,
+            ctx.deadline,
+        )
+        .await
+        {
+            Ok(turn) => turn,
+            Err(error) => return (error, false),
+        };
         if let Some(id) = minted["id"].as_str()
             && let Err(error) =
                 ref_guard::verify(tabs, id, method, args, port, &thread, ctx.deadline).await
@@ -332,16 +346,34 @@ async fn dispatch_step(
                 .map(HostTabSnapshot::of)
         };
         delivery.mutation.arm(&tab_ref);
-        return handle_secret_fill(
+        let fill_fut = handle_secret_fill(
             port,
             ctx,
             &thread,
             method,
             args,
-            tab_ref,
+            tab_ref.clone(),
             host_snapshot.as_ref(),
-        )
-        .await;
+        );
+        if let (Some(hub), Some(start_turn)) = (port.cobrowsing(), cobrowsing_start_turn) {
+            tokio::select! {
+                res = fill_fut => return res,
+                () = hub.wait_turn_advanced(&thread, tab_ref.tab_id.as_str(), start_turn) => {
+                    let mut body = refused(
+                        crate::screen::cobrowsing::CODE_CONTROL_PAUSED,
+                        "The person took control of this browser tab while the fill was running.",
+                        refusal_step(crate::screen::cobrowsing::CODE_CONTROL_PAUSED),
+                    );
+                    if let Some(err) = body.get_mut("error").and_then(Value::as_object_mut) {
+                        err.insert("effectStarted".into(), Value::Bool(true));
+                        err.insert("nothingSent".into(), Value::Bool(false));
+                        err.insert("safety".into(), json!({ "possibleCommit": true }));
+                    }
+                    return (body, true);
+                }
+            }
+        }
+        return fill_fut.await;
     }
 
     let mut observe_meta: Option<ObserveMeta> = None;
@@ -441,6 +473,16 @@ async fn dispatch_step(
     let minted_id = target
         .as_ref()
         .and_then(|(minted, _)| minted.get("id").and_then(Value::as_str).map(str::to_owned));
+    let cobrowsing_start_turn = if let Some((_, tab_ref)) = target.as_ref() {
+        match ref_guard::cobrowsing_precheck(port, &thread, tab_ref, method, args, ctx.deadline)
+            .await
+        {
+            Ok(turn) => turn,
+            Err(error) => return (error, false),
+        }
+    } else {
+        None
+    };
     if let Some(id) = minted_id.as_deref()
         && let Err(error) =
             ref_guard::verify(tabs, id, method, args, port, &thread, ctx.deadline).await
@@ -500,18 +542,51 @@ async fn dispatch_step(
     if effecting && let Some((_, tab)) = target.as_ref() {
         delivery.mutation.arm(tab);
     }
-    let ok = match send_and_unwrap_with_upload_roots(
+    let send_fut = send_and_unwrap_with_upload_roots(
         port,
         &thread,
         request,
         ctx.deadline,
         effecting,
         effective_upload_roots,
-    )
-    .await
+    );
+    let send_result = if let (Some(hub), Some((_, tab_ref)), Some(start_turn)) =
+        (port.cobrowsing(), target.as_ref(), cobrowsing_start_turn)
     {
+        tokio::select! {
+            biased;
+            () = hub.wait_turn_advanced(&thread, tab_ref.tab_id.as_str(), start_turn) => {
+                // Human took control mid-flight: abort this in-flight agent call immediately.
+                let code = crate::screen::cobrowsing::CODE_CONTROL_PAUSED;
+                let mut body = if effecting {
+                    possibly_landed(
+                        code,
+                        "The person took control of this browser tab while the action was in flight.",
+                        refusal_step(code),
+                    )
+                } else {
+                    refused(
+                        code,
+                        "The person took control of this browser tab while the read was in flight.",
+                        refusal_step(code),
+                    )
+                };
+                if let Some(err) = body.get_mut("error").and_then(Value::as_object_mut) {
+                    err.insert("retryable".into(), Value::Bool(true));
+                }
+                Err((body, effecting))
+            }
+            res = send_fut => res,
+        }
+    } else {
+        send_fut.await
+    };
+    let ok = match send_result {
         Ok(reply) => reply,
-        Err(err) => {
+        Err(mut err) => {
+            if method == TabMethod::DomSettle {
+                explain_settle_refusal(&mut err.0);
+            }
             if added_override
                 && !err.1
                 && let Some((_, tab)) = target.as_ref()
@@ -531,7 +606,7 @@ async fn dispatch_step(
                     .and_then(|e| e.get("code"))
                     .and_then(Value::as_str)
                 {
-                    Some("user_in_control" | "not_in_control") => {
+                    Some("user_in_control" | "not_in_control" | "browser_control_paused") => {
                         phases.paused(cursor_ref, CursorHideReason::Takeover);
                     }
                     Some("tab_closed") => {

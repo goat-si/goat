@@ -10,8 +10,13 @@ export const BOT_CHAT_TABS_OPEN_MAX = 32;
 export const BOT_CHAT_TABS_HISTORY_MAX = 512;
 
 /** Whether one more chat may be opened or reopened. A bot with more open than the limit keeps them all. */
-export function canOpenBotChat(bot: TabsOf): boolean {
-  return (bot.chatTabs ?? []).filter((t) => !t.closedAt).length < BOT_CHAT_TABS_OPEN_MAX;
+export function canOpenBotChat(
+  bot: TabsOf,
+  cards?: Readonly<Record<string, ThreadCard | undefined>>,
+  machine?: ThreadCard["machine"],
+): boolean {
+  const hasCards = cards !== undefined && Object.keys(cards).length > 0;
+  return (bot.chatTabs ?? []).filter((t) => !t.closedAt && (!hasCards || Boolean(cards[threadKey(t.threadId, machine)]))).length < BOT_CHAT_TABS_OPEN_MAX;
 }
 
 export interface ClosedBotChatRow {
@@ -21,11 +26,11 @@ export interface ClosedBotChatRow {
   readonly closedAt: string | null;
 }
 
-/** The bot's closed chats, the last closed first. */
+/** The bot's closed chats, the last closed first (later tab index first on a tie, matching host last_closed_chat). */
 export function closedBotChatRows(bot: TabsOf, cards: Readonly<Record<string, ThreadCard | undefined>>, machine?: ThreadCard["machine"]): ClosedBotChatRow[] {
   return (bot.chatTabs ?? [])
-    .flatMap((tab) => (tab.closedAt ? [{ tab, at: Date.parse(tab.closedAt) }] : []))
-    .sort((a, b) => (Number.isNaN(b.at) ? -Infinity : b.at) - (Number.isNaN(a.at) ? -Infinity : a.at) || 0)
+    .flatMap((tab, i) => (tab.closedAt ? [{ tab, i, at: Date.parse(tab.closedAt) }] : []))
+    .sort((a, b) => (Number.isNaN(b.at) ? -Infinity : b.at) - (Number.isNaN(a.at) ? -Infinity : a.at) || b.i - a.i)
     .slice(0, BOT_CHAT_TABS_HISTORY_MAX)
     .map(({ tab, at }) => ({
       threadId: tab.threadId,

@@ -42,6 +42,11 @@ fn registry_schema_fields_match_structs() {
     use goat2_host_ports::mcp::{goat_apps, provider_lifecycle, remote_vault};
     /// Property names and required keys match the contract's generated schema (the catalog schema adds
     /// hand-written bounds and descriptions, so the two are not equal as values).
+    macro_rules! contract_schema {
+        ($e:expr, $t:ty) => {
+            contract_fields($e, goat2_contracts::codegen::schema_value::<$t>())
+        };
+    }
     fn contract_fields(e: &Value, generated: Value) {
         let keys = |v: &Value| -> std::collections::BTreeSet<String> {
             v["properties"]
@@ -640,7 +645,12 @@ fn registry_schema_fields_match_structs() {
             "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
             "secret.fetch" => fields::<control_extended::SecretFetchArgs>(e),
-            "secret.set" | "secret.create" | "secret.rotate" => fields::<control_extended::SecretSaveArgs>(e),
+            "secret.set" | "secret.rotate" => fields_of::<control_extended::SecretSaveArgs>(e, { let mut f = e["examples"][0]["args"].clone(); f["generate"] = json!({"length": 24}); f }),
+            "secret.create" => fields_of::<control_extended::SecretSaveArgs>(e, { let mut f = e["examples"][0]["args"].clone(); for (k, v) in [("generate", json!({"length": 24})), ("kind", json!("login")), ("username", json!("alice")), ("customFields", json!([{"label": "PIN", "value": "1234"}]))] { f[k] = v; } f }),
+            "secret.update" => fields_of::<control_extended::SecretUpdateArgs>(e, { let mut f = e["examples"][0]["args"].clone(); for (k, v) in [("id", json!("sec_0123456789abcdef0123456789abcdef")), ("value", json!("new-secret")), ("restorePreviousPassword", json!(false)), ("customFields", json!([{"label": "PIN", "value": "1234"}])), ("removeCustomFields", json!(["OldPIN"]))] { f[k] = v; } f }),
+            "secret.restore_previous_password" => fields_of::<control_extended::SecretRestorePreviousPasswordArgs>(e, { let mut f = e["examples"][0]["args"].clone(); f["id"] = json!("sec_0123456789abcdef0123456789abcdef"); f }),
+            "secret.prepare_fill" => fields_of::<control_extended::SecretPrepareFillArgs>(e, { let mut f = e["examples"][0]["args"].clone(); f["id"] = json!("sec_0123456789abcdef0123456789abcdef"); f }),
+            "secret.enroll_totp" => fields_of::<control_extended::SecretEnrollTotpArgs>(e, { let mut f = e["examples"][0]["args"].clone(); for (k, v) in [("id", json!("sec_0123456789abcdef0123456789abcdef")), ("username", json!("alice")), ("generate", json!({"length": 24})), ("replace", json!(true))] { f[k] = v; } f }),
             "secret.delete" => fields::<control_extended::SecretDeleteArgs>(e),
             "secret.locate_peer_vault" => fields::<remote_vault::LocatePeerVaultArgs>(e),
             "channel.list" => fields::<control_extended::ChannelListArgs>(e),
@@ -758,74 +768,23 @@ fn registry_schema_fields_match_structs() {
             "server.logs" => fields::<extra_dispatch::ServerLogsArgs>(e),
             "server.restart" | "server.stop" => fields::<extra_dispatch::ServerWriteArgs>(e),
             "server.stop_all" => fields::<extra_dispatch::ServerStopAllArgs>(e),
-            "thread_group.create" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupCreateInput>(),
-            ),
-            "thread_group.list" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupListInput>(),
-            ),
-            "thread_group.read" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupReadInput>(),
-            ),
-            "thread_group.update" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupUpdateInput>(),
-            ),
-            "thread_group.delete" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupDeleteInput>(),
-            ),
-            "thread_group.spawn" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupSpawnInput>(),
-            ),
-            "thread.force_stop" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadForceStopInput>(),
-            ),
-            "board.read" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardReadInput>(),
-            ),
-            "board.post" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardPostInput>(),
-            ),
-            "board.wait" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardWaitInput>(),
-            ),
-            "board.ack" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardAckInput>(),
-            ),
-            "board.channel" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardChannelInput>(),
-            ),
-            "board.members" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardMembersInput>(),
-            ),
-            "board.join" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardJoinInput>(),
-            ),
-            "board.leave" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardLeaveInput>(),
-            ),
-            "board.plan.read" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardPlanReadInput>(),
-            ),
-            "board.plan.update" => contract_fields(
-                e,
-                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardPlanUpdateInput>(),
-            ),
+            "thread_group.create" => contract_schema!(e, goat2_contracts::ThreadGroupCreateInput),
+            "thread_group.list" => contract_schema!(e, goat2_contracts::ThreadGroupListInput),
+            "thread_group.read" => contract_schema!(e, goat2_contracts::ThreadGroupReadInput),
+            "thread_group.update" => contract_schema!(e, goat2_contracts::ThreadGroupUpdateInput),
+            "thread_group.delete" => contract_schema!(e, goat2_contracts::ThreadGroupDeleteInput),
+            "thread_group.spawn" => contract_schema!(e, goat2_contracts::ThreadGroupSpawnInput),
+            "thread.force_stop" => contract_schema!(e, goat2_contracts::ThreadForceStopInput),
+            "board.read" => contract_schema!(e, goat2_contracts::BoardReadInput),
+            "board.post" => contract_schema!(e, goat2_contracts::BoardPostInput),
+            "board.wait" => contract_schema!(e, goat2_contracts::BoardWaitInput),
+            "board.ack" => contract_schema!(e, goat2_contracts::BoardAckInput),
+            "board.channel" => contract_schema!(e, goat2_contracts::BoardChannelInput),
+            "board.members" => contract_schema!(e, goat2_contracts::BoardMembersInput),
+            "board.join" => contract_schema!(e, goat2_contracts::BoardJoinInput),
+            "board.leave" => contract_schema!(e, goat2_contracts::BoardLeaveInput),
+            "board.plan.read" => contract_schema!(e, goat2_contracts::BoardPlanReadInput),
+            "board.plan.update" => contract_schema!(e, goat2_contracts::BoardPlanUpdateInput),
             // The meta tools have no dedicated serde input structs; goat2-host-channels decodes the
             // Slack and Discord tools (slack::tools_tests and discord::tools_tests cover them).
             "surface.describe" | "surface.call" => (),

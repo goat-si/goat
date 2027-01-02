@@ -9,7 +9,9 @@ import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { GoatAppPages } from "./GoatAppPages.tsx";
 import { GoatAppDockSurface } from "./GoatAppDockSurface.tsx";
-import { goatAppsStore } from "./GoatAppsStore.ts";
+import { appPageId } from "./appPages.ts";
+import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
+import { GoatAppUtilityMenu } from "./GoatAppsTabBar.tsx";
 import { onOpenGoatAppsHub } from "./navigation.ts";
 import { SidebarPin } from "./appPins.tsx";
 import { SidebarApps } from "./SidebarApps.tsx";
@@ -619,11 +621,19 @@ it("keeps an open page when someone else changes its app, until the person loads
       return Response.json({ ...render, frameGeneration: ++generation, ...(isOlderHost ? { bridgeHandle: "b" + generation, capabilities: { ...render.capabilities, storage: true } } : { app: installed }) });
     } });
     await goatAppsStore.refresh();
-    root.render(createElement(Fragment, null, createElement(SidebarPin, { app }),
-      createElement(GoatAppPages), createElement(GoatAppDockSurface, { appId: canvas.id, title: "", panelId: tabOf(canvas.id), visible: true })));
+    const panelId = tabOf(canvas.id);
+    const DockMenu = ({ place }: { readonly place: string }) => {
+      const current = useGoatAppsState().installed.find((entry) => entry.manifest.id === canvas.id);
+      return current ? createElement(GoatAppUtilityMenu, { app: current, place, slot: "right_dock", onOpenPermissions: () => goatAppsStore.togglePermissionsOpen(appPageId(place, canvas.id)) }) : null;
+    };
+    root.render(createElement(Fragment, null, createElement(SidebarPin, { app }), createElement(DockMenu, { place: panelId }), createElement(GoatAppPages), createElement(GoatAppDockSurface, { appId: canvas.id, title: "", panelId, visible: true })));
     const title = () => goatAppsStore.getSnapshot().installed[0]?.sidebarItems?.[0]?.title;
     await vi.waitFor(() => expect(title()).toBe("canvas-A"), FRAME_LOADS);
-    const notice = "[data-goat-app-changed] button", reload = ".goat-app-surface-actions button:last-child";
+    const notice = "[data-goat-app-changed] button";
+    const clickMenuAction = async (action: "permissions" | "reload") => {
+      button("[data-goat-app-overflow-trigger]").click();
+      (await vi.waitFor(() => { const el = document.querySelector<HTMLElement>(`[data-goat-app-menu-action="${action}"]`); if (!el) throw new Error(action); return el; })).click();
+    };
     let open = host.querySelector("iframe")!;
     const type = (text: string) => userEvent.fill(page.frameLocator(page.elementLocator(open)).getByRole("textbox"), text);
     const typed = () => {
@@ -648,7 +658,7 @@ it("keeps an open page when someone else changes its app, until the person loads
       runtime: { sidecar: { command: "node", args: [], idleTimeoutSecs: 60 } } } });
     await vi.waitFor(() => button(notice));
     // The person's own changes that do not ask about the page leave it there too.
-    button(".goat-app-surface-actions button").click();
+    await clickMenuAction("permissions");
     await vi.waitFor(() => button("[data-permission-toggle=owner]"));
     const importAgain = () => goatAppsStore.install({ path: "/canvas", bundleId: "canvas-B", acceptSidecarConsent: true });
     const update = () => goatAppsStore.updateSha(canvas.id, "1".repeat(40));
@@ -701,17 +711,18 @@ it("keeps an open page when someone else changes its app, until the person loads
     await change(reach(true));
     (await vi.waitFor(() => button(notice))).click();
     await next();
-    for (const [again, isKnown] of [[notice, true], [reload, true], [reload, false]] as const) {
+    for (const [again, isKnown] of [["notice", true], ["reload", true], ["reload", false]] as const) {
       becomes(reach(true, "https://a.test"));
       if (isKnown) await goatAppsStore.refresh().then(() => vi.waitFor(() => button(notice)));
       expect(open.isConnected).toBe(true);
-      button(again).click();
+      if (again === "notice") button(notice).click();
+      else await clickMenuAction("reload");
       await next();
       expect(goatAppsStore.getSnapshot().installed[0]?.revision).toBe(revision);
       if (isKnown) await change(reach(true));
       else {
         becomes(reach(true));
-        button(again).click();
+        await clickMenuAction("reload");
       }
       await next();
     }
@@ -732,7 +743,7 @@ it("keeps an open page when someone else changes its app, until the person loads
       }, FRAME_LOADS);
     };
     becomes(reach(true, "https://a.test"));
-    await again(() => button(reload).click());
+    await again(() => clickMenuAction("reload"));
     list.resolve();
     await overtaken;
     for (const addresses of [[], ["https://a.test"], []]) await again(() => change(reach(true, ...addresses)));

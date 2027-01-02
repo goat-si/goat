@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 #[cfg(test)]
-use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabOutcome, ScreenTabRefusalReason};
-use goat2_contracts::screen_relay::{ScreenTabRef, ScreenTabRequest};
+use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRefusalReason};
+use goat2_contracts::screen_relay::{ScreenTabOutcome, ScreenTabRef, ScreenTabRequest};
 use goat2_contracts::{LiveViewControlState, LiveViewRemoteState, LiveViewRemoteViewer, ThreadId};
 #[cfg(test)]
 use goat2_contracts::{LiveViewController, LiveViewInputEvent, LiveViewMouseAction};
@@ -24,7 +24,6 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::live_frames::BrowserLiveFramesHub;
-#[cfg(test)]
 use super::relay::TabSend;
 
 const CONTROL_OP_DEADLINE: Duration = Duration::from_secs(3);
@@ -137,6 +136,8 @@ pub(crate) struct LiveControlTable {
     /// dispatch; Pause sets the flag, then waits for it exclusively, so it returns only after every
     /// remote operation already past the check has finished (later ones see the flag and stop).
     remote_gate: tokio::sync::RwLock<()>,
+    /// Per-tab inactivity decay tasks for active live-view leases.
+    decay_tasks: Mutex<HashMap<TabControlKey, tokio::task::AbortHandle>>,
 }
 
 impl Default for LiveControlTable {
@@ -153,6 +154,7 @@ impl Default for LiveControlTable {
             remote_pause_epoch: AtomicU64::new(0),
             remote_state: watch::channel(LiveViewRemoteState::default()).0,
             remote_gate: tokio::sync::RwLock::new(()),
+            decay_tasks: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -278,9 +280,169 @@ impl LiveControlTable {
         self.drain_pending_releases_locked(hub, key).await;
     }
 
-    fn remove_if_matching(&self, key: &(String, String), lease_id: u64) -> Option<ControlLease> {
+    pub(crate) fn has_lease(&self, thread_id: &ThreadId, tab_id: &str) -> bool {
+        let bare = crate::screen::supervisor::clean_tab_id(Some(tab_id))
+            .unwrap_or_else(|| tab_id.to_owned());
+        self.leases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .any(|(tid, tb)| {
+                tid == thread_id.as_str()
+                    && (tb == tab_id
+                        || crate::screen::supervisor::clean_tab_id(Some(tb.as_str())).as_deref()
+                            == Some(bare.as_str()))
+            })
+    }
+
+    pub(super) fn schedule_decay_check(
+        &self,
+        hub: &Arc<BrowserLiveFramesHub>,
+        key: TabControlKey,
+        thread_id: ThreadId,
+        tab_id: String,
+        expected_turn: u64,
+        expected_deadline: u64,
+    ) {
+        self.cancel_decay_task(&key, hub);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        hub.cobrowsing()
+            .set_probed_decay_owned(&thread_id, &tab_id, true);
+        let delay_ms = expected_deadline
+            .saturating_sub(hub.cobrowsing().now_ms())
+            .max(50);
+        let weak = Arc::downgrade(hub);
+        let key_clone = key.clone();
+        let handle = runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let Some(hub) = weak.upgrade() else {
+                return;
+            };
+            // Probe for an unanswered JS dialog opened during the user's turn before allowing
+            // inactivity auto-return: an open dialog extends to a 60s hold and never auto-returns.
+            if let Some(tab_ref) = hub
+                .port()
+                .resolve_live_tab(&thread_id, Some(tab_id.as_str()))
+            {
+                // Use raw_snapshot (no tick) so the dialog probe ALWAYS runs before expiry.
+                let snap_before = hub.cobrowsing().raw_snapshot(&thread_id, &tab_id);
+                if snap_before.in_use {
+                    let probe = ScreenTabRequest::Observe {
+                        internal: Some(true),
+                        tab_ref,
+                        limits: None,
+                        interactive_only: Some(true),
+                        full_page: Some(false),
+                        scope: None,
+                        query: None,
+                        compact: Some(true),
+                    };
+                    match hub
+                        .port()
+                        .send_live_frame(&thread_id, probe, Instant::now() + Duration::from_secs(2))
+                        .await
+                    {
+                        TabSend::Answered(ScreenTabOutcome::Ok {
+                            value: Some(val), ..
+                        }) => {
+                            let dialog_open =
+                                val.as_value().get("dialog").is_some_and(|v| !v.is_null());
+                            if dialog_open {
+                                let out = hub.cobrowsing().record_human_input(
+                                    &thread_id,
+                                    &tab_id,
+                                    crate::screen::cobrowsing::HumanInputEvent::UserDialogOpened,
+                                );
+                                if let Some(until) = out.decay_until_ms {
+                                    hub.control_schedule_decay(
+                                        key_clone, thread_id, tab_id, out.turn, until,
+                                    );
+                                }
+                                return;
+                            } else if snap_before.user_dialog_open {
+                                let out = hub.cobrowsing().record_human_input(
+                                    &thread_id,
+                                    &tab_id,
+                                    crate::screen::cobrowsing::HumanInputEvent::UserDialogClosed,
+                                );
+                                if let Some(until) = out.decay_until_ms {
+                                    hub.control_schedule_decay(
+                                        key_clone, thread_id, tab_id, out.turn, until,
+                                    );
+                                }
+                                return;
+                            }
+                        }
+                        _ if snap_before.user_dialog_open => {
+                            let next_until = hub
+                                .cobrowsing()
+                                .now_ms()
+                                .saturating_add(crate::screen::cobrowsing::DECAY_HOLD_MS);
+                            hub.control_schedule_decay(
+                                key_clone,
+                                thread_id,
+                                tab_id,
+                                snap_before.turn,
+                                next_until,
+                            );
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            match hub.cobrowsing().try_expire_decay(
+                &thread_id,
+                &tab_id,
+                expected_turn,
+                expected_deadline,
+            ) {
+                crate::screen::cobrowsing::DecayExpiryOutcome::Expired => {
+                    hub.yield_tab_control(&thread_id, &tab_id);
+                }
+                crate::screen::cobrowsing::DecayExpiryOutcome::Reschedule {
+                    turn,
+                    deadline_ms,
+                    ..
+                } => {
+                    hub.control_schedule_decay(key_clone, thread_id, tab_id, turn, deadline_ms);
+                }
+                crate::screen::cobrowsing::DecayExpiryOutcome::NoOp => {}
+            }
+        });
+        self.decay_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, handle.abort_handle());
+    }
+
+    pub(super) fn cancel_decay_task(&self, key: &TabControlKey, hub: &BrowserLiveFramesHub) {
+        if let Some(handle) = self
+            .decay_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key)
+        {
+            handle.abort();
+        }
+        hub.cobrowsing().set_probed_decay_owned(
+            &ThreadId::new(key.0.as_str()),
+            key.1.as_str(),
+            false,
+        );
+    }
+
+    fn remove_if_matching(
+        &self,
+        hub: &BrowserLiveFramesHub,
+        key: &(String, String),
+        lease_id: u64,
+    ) -> Option<ControlLease> {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         if leases.get(key).is_some_and(|l| l.lease_id == lease_id) {
+            self.cancel_decay_task(key, hub);
             let removed = leases.remove(key);
             self.publish_remote_locked(&leases);
             removed

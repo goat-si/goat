@@ -195,11 +195,13 @@ mod tests {
         let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
         // SAFETY: a valid path inside this test's own folder.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(matches!(dot_git(&pipe), Some(DotGit::Unreadable)));
         let answer = ask(dir.path()).await;
         // Opened for both directions, a pipe opens at once and lets a stuck reader go.
         drop(std::fs::File::options().read(true).write(true).open(&pipe));
-        // Git was asked: the look at the files before it did not get stuck.
-        assert_eq!(answer, (false, 1));
+        // Neither dot_git() nor Git::run waits on the FIFO, and git_admin_guard refuses it before
+        // spawning git.
+        assert_eq!(answer, (false, 0));
     }
 
     #[tokio::test]

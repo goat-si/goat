@@ -11,7 +11,6 @@ use goat2_contracts::{
 };
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, watch};
-use tokio::task::JoinHandle;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 use super::{panel_machine, panel_thread_id};
@@ -28,23 +27,36 @@ use crate::ws::{Sub, Tx, WsHost, error, send};
 
 mod fallback;
 mod guards;
+mod live_view;
 mod panel_stream;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod unary;
 
+#[cfg(test)]
+use self::guards::TerminalKey;
 use self::guards::{
-    PreviewControlKey, PreviewControlMap, PreviewSubGuard, PreviewSubKeysMap, TerminalInputMap,
-    TerminalQueueSend, TerminalSubGuard, TerminalSubKeysMap, WorkspaceSubGuard, WorkspaceUpdateMap,
-    park_terminal_resize, try_send_terminal_input,
+    PreviewControlMap, PreviewSubKeysMap, TerminalInputMap, TerminalSubKeysMap, WorkspaceSubGuard,
+    WorkspaceUpdateMap,
 };
-
+#[cfg(test)]
+use self::live_view::try_route_live_view_control;
+use self::live_view::{
+    PreviewCommandTx, route_live_view_or_error, route_live_view_release, subscribe_preview_frames,
+};
+#[cfg(test)]
+use self::panel_stream::extract_live_view_req_id;
 #[cfg(test)]
 pub(super) use self::panel_stream::is_terminal_stream_error;
 pub(super) use self::panel_stream::{
     OpenPanelError, StreamKind, open_panel_stream_detailed, write_message, write_text,
 };
-use self::panel_stream::{StreamCommands, extract_live_view_req_id, forward_panel_stream};
+use self::panel_stream::{StreamCommands, forward_panel_stream};
+use self::terminal::{
+    SubscribeTerminalArgs, TerminalCommandTx, handle_terminal_input, handle_terminal_resize,
+    subscribe_terminal,
+};
 pub(super) use self::unary::forward_unary;
 
 /// Bounded FIFO queue capacity for remote terminal input/resize frames per active stream.
@@ -53,30 +65,11 @@ pub(super) const REMOTE_TERMINAL_CMD_QUEUE_CAP: usize = 256;
 /// (matches `LIVE_VIEW_CONTROL_QUEUE_CAP` in `ws/mod.rs`).
 pub(super) const REMOTE_LIVE_VIEW_CMD_QUEUE_CAP: usize = 64;
 
-#[derive(Clone)]
-pub(super) struct PreviewCommandTx {
-    queue: mpsc::Sender<ClientFrame>,
-    /// 1-slot priority channel so explicit `LiveViewReleaseControl` ("Give back") is never
-    /// dropped or silently lied about when the 64-slot input queue is saturated.
-    priority_release: Arc<Mutex<Option<ClientFrame>>>,
-    priority_notify: Arc<Notify>,
-}
-
-pub(super) struct TerminalCommandTx {
-    pub(super) queue: mpsc::Sender<ClientFrame>,
-    /// Latched on queue overflow so trailing chunks/newlines of a large paste are dropped quietly
-    /// until the client resubscribes (matching local `terminal::ws` & `PeerTerminalInputGate`).
-    pub(super) stopped: bool,
-    /// Latest resize frame parked out-of-band so resizes are never dropped when input is full.
-    pub(super) pending_resize: Arc<Mutex<Option<ClientFrame>>>,
-    pub(super) resize_notify: Arc<Notify>,
-}
-
 /// Per-UI-connection remote panel subscription registry (terminal streams, workspace watches, PR leases, live-view control).
 #[derive(Default)]
 pub(crate) struct RemotePanelConn {
     next_generation: u64,
-    pub(super) terminal_inputs: TerminalInputMap,
+    terminal_inputs: TerminalInputMap,
     terminal_sub_keys: TerminalSubKeysMap,
     terminal_fallback: fallback::FallbackTerminalMap,
     preview_controls: PreviewControlMap,
@@ -91,7 +84,7 @@ impl Drop for RemotePanelConn {
 }
 
 impl RemotePanelConn {
-    fn alloc_generation(&mut self) -> u64 {
+    pub(super) fn alloc_generation(&mut self) -> u64 {
         self.next_generation = self.next_generation.wrapping_add(1);
         self.next_generation
     }
@@ -113,7 +106,7 @@ impl RemotePanelConn {
                 .unwrap_or_else(|p| p.into_inner());
             if guard
                 .get(&key)
-                .is_some_and(|(id, g, _)| id == sub_id && *g == gen_id)
+                .is_some_and(|(id, g, _)| id.as_ref() == sub_id && *g == gen_id)
             {
                 guard.remove(&key);
             }
@@ -129,123 +122,11 @@ impl RemotePanelConn {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             if let Some(entries) = guard.get_mut(&key) {
-                entries.retain(|(id, g, _)| !(id == sub_id && *g == gen_id));
+                entries.retain(|(id, g, _)| !(id.as_ref() == sub_id && *g == gen_id));
                 if entries.is_empty() {
                     guard.remove(&key);
                 }
             }
-        }
-    }
-}
-
-fn route_remote_live_view_control(
-    conn: &RemotePanelConn,
-    tx: &Tx,
-    machine: &MachineRef,
-    req_id: String,
-    key: PreviewControlKey,
-    peer_frame: ClientFrame,
-    silent_when_absent: bool,
-) -> bool {
-    let sender = {
-        let guard = conn
-            .preview_controls
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        guard
-            .get(&key)
-            .and_then(|entries| entries.last())
-            .map(|(_, _, sender)| sender.clone())
-    };
-    let Some(sender) = sender else {
-        if !silent_when_absent {
-            send(
-                tx,
-                HostFrame::command_err(
-                    req_id,
-                    CommandError {
-                        code: AgentSurfaceErrorCode::Unavailable,
-                        reason: "not_available".into(),
-                        message: "Open remote live view before taking control.".into(),
-                        retryable: false,
-                        details: None,
-                    },
-                ),
-            );
-        }
-        return false;
-    };
-    // Defer capability gating (`MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL`) to `forward_panel_stream`
-    // right after `open_capable` finishes, so pipelined take-control requests during handshake
-    // never race to a false `remote_outdated` refusal (P1-4).
-    match sender.queue.try_send(peer_frame) {
-        Ok(()) => true,
-        Err(mpsc::error::TrySendError::Full(frame)) => {
-            if matches!(frame, ClientFrame::LiveViewReleaseControl { .. }) {
-                let prev = {
-                    let mut slot = sender
-                        .priority_release
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    if sender.queue.is_closed() {
-                        return false;
-                    }
-                    slot.replace(frame)
-                };
-                sender.priority_notify.notify_one();
-                if let Some(prev) = prev
-                    && let Some(prev_req_id) = extract_live_view_req_id(&prev)
-                {
-                    send(
-                        tx,
-                        HostFrame::command_err(
-                            prev_req_id.to_owned(),
-                            CommandError {
-                                code: AgentSurfaceErrorCode::Unavailable,
-                                reason: "overloaded".into(),
-                                message: "Live-view input queue is full; slow down.".into(),
-                                retryable: false,
-                                details: None,
-                            },
-                        ),
-                    );
-                }
-                return true;
-            }
-            if !silent_when_absent {
-                send(
-                    tx,
-                    HostFrame::command_err(
-                        req_id,
-                        CommandError {
-                            code: AgentSurfaceErrorCode::Unavailable,
-                            reason: "overloaded".into(),
-                            message: "Live-view input queue is full; slow down.".into(),
-                            retryable: false,
-                            details: None,
-                        },
-                    ),
-                );
-            }
-            false
-        }
-        Err(mpsc::error::TrySendError::Closed(_)) => {
-            if !silent_when_absent {
-                send(
-                    tx,
-                    HostFrame::command_err(
-                        req_id,
-                        CommandError {
-                            code: AgentSurfaceErrorCode::Unavailable,
-                            reason: "remote_unreachable".into(),
-                            message: format!("{} live view stream closed", machine_label(machine)),
-                            retryable: false,
-                            details: None,
-                        },
-                    ),
-                );
-            }
-            false
         }
     }
 }
@@ -257,6 +138,25 @@ pub(super) fn machine_label(machine: &MachineRef) -> &str {
     } else {
         name
     }
+}
+
+fn spawn_simple_panel_stream(
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    conn: &mut RemotePanelConn,
+    subs: &mut HashMap<String, Sub>,
+    machine: MachineRef,
+    (sub_id, peer_frame, kind): (String, ClientFrame, StreamKind),
+) {
+    conn.unsubscribe(&sub_id);
+    subs.remove(&sub_id);
+    let sub_tx = tx.for_subscription();
+    let live = sub_tx.live.clone();
+    let host = Arc::clone(host);
+    let handle = goat2_host_mesh::caller_authority::spawn(async move {
+        forward_panel_stream(host, sub_tx, machine, peer_frame, None, kind).await;
+    });
+    subs.insert(sub_id, Sub::new(handle, None, live));
 }
 
 /// Intercepts remote-addressed Files, terminal, and Git/Version Control frames on the UI socket.
@@ -272,32 +172,22 @@ pub(in crate::ws) fn handle_ui_frame(
         conn.unsubscribe(sub_id);
         return Some(frame);
     }
-    let Some(machine) = panel_machine(&frame).cloned() else {
+    let Some(machine_ref) = panel_machine(&frame) else {
         clear_reused_local_sub(conn, &frame);
         return Some(frame);
     };
-    if !crate::ws::remote_thread::is_remote(&**host, Some(&machine)) {
+    if !crate::ws::remote_thread::is_remote(&**host, Some(machine_ref)) {
         clear_reused_local_sub(conn, &frame);
         return Some(frame);
     }
-    // N7 remote worktree base picker sends `list_refs` with `machine` and no `threadId` over
-    // `ui_list_refs/1`; let it fall through to `ws/mod.rs` (`vcs_refs::reply_for_host`).
+    // Remote worktree base picker (`list_refs` without `threadId`) falls through to `vcs_refs`.
+    // Machine-scoped settings frames without `threadId` fall through to `remote_settings`.
     if matches!(
         frame,
         ClientFrame::ListRefs {
             thread_id: None,
             ..
-        }
-    ) {
-        return Some(frame);
-    }
-    // Settings > Skills & MCP asks another machine for its own global skills (no thread), and
-    // Settings > Source Control for its own CLIs (no thread): those are settings frames
-    // (`ui_remote_settings.skills_mcp/1`, `ui_remote_settings.source_control/1`,
-    // `remote_settings::handle_ui_frame`).
-    if matches!(
-        frame,
-        ClientFrame::RescanGlobalSkills {
+        } | ClientFrame::RescanGlobalSkills {
             thread_id: None,
             ..
         } | ClientFrame::ForgeProviders {
@@ -323,52 +213,9 @@ pub(in crate::ws) fn handle_ui_frame(
             terminal_id,
             data,
             thread_id,
-            ..
+            machine: Some(machine),
         } => {
-            let Some(thread_id) = thread_id else {
-                error(
-                    tx,
-                    None,
-                    None,
-                    "terminal_error",
-                    format!("{terminal_id}: remote terminal input requires threadId"),
-                );
-                return None;
-            };
-            let peer_frame = ClientFrame::TerminalInput {
-                terminal_id: terminal_id.clone(),
-                data: data.clone(),
-                thread_id: Some(thread_id.clone()),
-                machine: None,
-            };
-            let key = (machine.node_id.clone(), terminal_id.clone());
-            match try_send_terminal_input(conn, &key, peer_frame) {
-                TerminalQueueSend::Sent | TerminalQueueSend::Suppressed => {}
-                TerminalQueueSend::Overflowed => {
-                    error(
-                        tx,
-                        None,
-                        None,
-                        "terminal_error",
-                        format!("{terminal_id}{}", crate::terminal::ws::INPUT_OVERFLOW),
-                    );
-                }
-                TerminalQueueSend::NoStream => {
-                    // Standalone input before `subscribe_terminal` (or when no stream is open) falls
-                    // back to a serialized, coalescing `/mesh/rpc` worker instead of spawning per-keystroke RPCs.
-                    fallback::enqueue_input(
-                        &conn.terminal_fallback,
-                        fallback::FallbackTarget {
-                            host,
-                            tx,
-                            machine,
-                            terminal_id,
-                            thread_id,
-                        },
-                        data,
-                    );
-                }
-            }
+            handle_terminal_input(host, tx, conn, machine, terminal_id, data, thread_id);
             None
         }
         ClientFrame::TerminalResize {
@@ -376,40 +223,17 @@ pub(in crate::ws) fn handle_ui_frame(
             cols,
             rows,
             thread_id,
-            ..
+            machine: Some(machine),
         } => {
-            let Some(thread_id) = thread_id else {
-                error(
-                    tx,
-                    None,
-                    None,
-                    "terminal_error",
-                    format!("{terminal_id}: remote terminal resize requires threadId"),
-                );
-                return None;
-            };
-            let peer_frame = ClientFrame::TerminalResize {
-                terminal_id: terminal_id.clone(),
-                cols,
-                rows,
-                thread_id: Some(thread_id.clone()),
-                machine: None,
-            };
-            let key = (machine.node_id.clone(), terminal_id.clone());
-            if !park_terminal_resize(conn, &key, peer_frame) {
-                fallback::enqueue_resize(
-                    &conn.terminal_fallback,
-                    fallback::FallbackTarget {
-                        host,
-                        tx,
-                        machine,
-                        terminal_id,
-                        thread_id,
-                    },
-                    cols,
-                    rows,
-                );
-            }
+            handle_terminal_resize(
+                host,
+                tx,
+                conn,
+                machine,
+                terminal_id,
+                (cols, rows),
+                thread_id,
+            );
             None
         }
         ClientFrame::SubscribeTerminal {
@@ -420,85 +244,24 @@ pub(in crate::ws) fn handle_ui_frame(
             rows,
             thread_id,
             resize_notifications,
-            ..
+            machine: Some(machine),
         } => {
-            let Some(thread_id) = thread_id else {
-                error(
-                    tx,
-                    Some(sub_id),
-                    None,
-                    "bad_frame",
-                    "remote subscribe_terminal requires threadId",
-                );
-                return None;
-            };
-            conn.unsubscribe(&sub_id);
-            subs.remove(&sub_id);
-            let (cmd_tx, cmd_rx) = mpsc::channel(REMOTE_TERMINAL_CMD_QUEUE_CAP);
-            let pending_resize = Arc::new(Mutex::new(None));
-            let resize_notify = Arc::new(Notify::new());
-            let key = (machine.node_id.clone(), terminal_id.clone());
-            fallback::clear_for_terminal(&conn.terminal_fallback, &key);
-            let generation = conn.alloc_generation();
-            conn.terminal_sub_keys
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(sub_id.clone(), (generation, key.clone()));
-            conn.terminal_inputs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(
-                    key.clone(),
-                    (
-                        sub_id.clone(),
-                        generation,
-                        TerminalCommandTx {
-                            queue: cmd_tx,
-                            stopped: false,
-                            pending_resize: pending_resize.clone(),
-                            resize_notify: resize_notify.clone(),
-                        },
-                    ),
-                );
-            let sub_tx = tx.for_subscription();
-            let live = sub_tx.live.clone();
-            let initial = ClientFrame::SubscribeTerminal {
-                sub_id: sub_id.clone(),
-                terminal_id,
-                after,
-                cols,
-                rows,
-                thread_id: Some(thread_id),
-                machine: None,
-                resize_notifications,
-            };
-            let cleanup_guard = TerminalSubGuard {
-                sub_id: sub_id.clone(),
-                generation,
-                key,
-                inputs: conn.terminal_inputs.clone(),
-                sub_keys: conn.terminal_sub_keys.clone(),
-            };
-            let stream_sub_id = sub_id.clone();
-            let host = host.clone();
-            let handle: JoinHandle<()> = goat2_host_mesh::caller_authority::spawn(async move {
-                let _guard = cleanup_guard;
-                forward_panel_stream(
-                    host,
-                    sub_tx,
-                    machine,
-                    stream_sub_id,
-                    initial,
-                    Some(StreamCommands::Terminal {
-                        queue: cmd_rx,
-                        pending_resize,
-                        resize_notify,
-                    }),
-                    StreamKind::Terminal,
-                )
-                .await;
-            });
-            subs.insert(sub_id, Sub::new(handle, None, live));
+            subscribe_terminal(
+                host,
+                tx,
+                conn,
+                subs,
+                machine,
+                SubscribeTerminalArgs {
+                    sub_id,
+                    terminal_id,
+                    after,
+                    cols,
+                    rows,
+                    thread_id,
+                    resize_notifications,
+                },
+            );
             None
         }
         ClientFrame::SubscribeWorkspace {
@@ -506,7 +269,7 @@ pub(in crate::ws) fn handle_ui_frame(
             cwd,
             directories,
             thread_id,
-            ..
+            machine: Some(machine),
         } => {
             let Some(thread_id) = thread_id else {
                 error(
@@ -525,41 +288,45 @@ pub(in crate::ws) fn handle_ui_frame(
                 thread_id: Some(thread_id),
                 machine: None,
             };
-            let reused = {
+            let peer_frame = {
                 let guard = conn
                     .workspace_updates
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
-                guard.get(&sub_id).is_some_and(|(node_id, sender)| {
-                    node_id == &machine.node_id && sender.send(Some(peer_frame.clone())).is_ok()
-                })
+                if let Some((node_id, sender)) = guard.get(sub_id.as_str())
+                    && node_id.as_ref() == machine.node_id.as_str()
+                {
+                    match sender.send(Some(peer_frame)) {
+                        Ok(()) => return None,
+                        Err(watch::error::SendError(Some(returned))) => returned,
+                        Err(watch::error::SendError(None)) => unreachable!(),
+                    }
+                } else {
+                    peer_frame
+                }
             };
-            if reused {
-                return None;
-            }
             conn.unsubscribe(&sub_id);
             subs.remove(&sub_id);
             let (cmd_tx, cmd_rx) = watch::channel(None);
+            let sub_id_key: Arc<str> = Arc::from(sub_id.as_str());
             let ws_guard = WorkspaceSubGuard {
-                sub_id: sub_id.clone(),
+                sub_id: Arc::clone(&sub_id_key),
                 sender: cmd_tx.clone(),
-                updates: conn.workspace_updates.clone(),
+                updates: Arc::clone(&conn.workspace_updates),
             };
             conn.workspace_updates
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert(sub_id.clone(), (machine.node_id.clone(), cmd_tx));
+                .insert(sub_id_key, (Arc::from(machine.node_id.as_str()), cmd_tx));
             let sub_tx = tx.for_subscription();
             let live = sub_tx.live.clone();
-            let host = host.clone();
-            let id = sub_id.clone();
+            let host = Arc::clone(host);
             let handle = goat2_host_mesh::caller_authority::spawn(async move {
                 let _guard = ws_guard;
                 forward_panel_stream(
                     host,
                     sub_tx,
                     machine,
-                    id,
                     peer_frame,
                     Some(StreamCommands::Workspace(cmd_rx)),
                     StreamKind::Workspace,
@@ -569,106 +336,17 @@ pub(in crate::ws) fn handle_ui_frame(
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
         }
-        // H6: the thread's machine captures and gates; this host relays its frames latest-only.
-        // For browser live view, keep a bidirectional command channel on the same `/mesh/panel_stream`
-        // so takeover & input ride the active stream and closing/unsubscribing releases control on the peer.
-        ClientFrame::SubscribePreviewFrames {
-            sub_id,
-            thread_id,
-            surface,
-            tab_id,
-            bundle_id,
-            target,
-            max_width,
-            frame_interval_ms,
-            frame_cap,
-            ..
+        mut frame @ ClientFrame::SubscribePreviewFrames {
+            machine: Some(_), ..
         } => {
-            conn.unsubscribe(&sub_id);
-            subs.remove(&sub_id);
-            let effective_surface = surface.unwrap_or(PreviewFrameSurface::Desktop);
-            let stream_kind = match effective_surface {
-                PreviewFrameSurface::Browser => StreamKind::BrowserPreview,
-                PreviewFrameSurface::Desktop => StreamKind::Preview,
+            let ClientFrame::SubscribePreviewFrames {
+                ref mut machine, ..
+            } = frame
+            else {
+                return None;
             };
-            let peer_frame = ClientFrame::SubscribePreviewFrames {
-                sub_id: sub_id.clone(),
-                thread_id: thread_id.clone(),
-                machine: None,
-                surface,
-                tab_id,
-                bundle_id,
-                target,
-                max_width,
-                frame_interval_ms,
-                frame_cap,
-            };
-            let (commands_rx, cleanup_key) = if matches!(
-                stream_kind,
-                StreamKind::Preview | StreamKind::BrowserPreview
-            ) {
-                let (cmd_tx, cmd_rx) = mpsc::channel(REMOTE_LIVE_VIEW_CMD_QUEUE_CAP);
-                let priority_release = Arc::new(Mutex::new(None));
-                let priority_notify = Arc::new(Notify::new());
-                let key = (
-                    machine.node_id.clone(),
-                    thread_id.as_str().to_owned(),
-                    effective_surface,
-                );
-                let generation = conn.alloc_generation();
-                conn.preview_sub_keys
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(sub_id.clone(), (generation, key.clone()));
-                conn.preview_controls
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .entry(key.clone())
-                    .or_default()
-                    .push((
-                        sub_id.clone(),
-                        generation,
-                        PreviewCommandTx {
-                            queue: cmd_tx,
-                            priority_release: priority_release.clone(),
-                            priority_notify: priority_notify.clone(),
-                        },
-                    ));
-                (
-                    Some(StreamCommands::Preview {
-                        queue: cmd_rx,
-                        priority_release,
-                        priority_notify,
-                    }),
-                    Some(PreviewSubGuard {
-                        sub_id: sub_id.clone(),
-                        generation,
-                        key,
-                        controls: conn.preview_controls.clone(),
-                        sub_keys: conn.preview_sub_keys.clone(),
-                    }),
-                )
-            } else {
-                (None, None)
-            };
-            let sub_tx = tx.for_subscription();
-            let live = sub_tx.live.clone();
-            let host = host.clone();
-            let id = sub_id.clone();
-            let handle = goat2_host_mesh::caller_authority::spawn(async move {
-                let _guard = cleanup_key;
-                forward_panel_stream(
-                    host,
-                    sub_tx,
-                    machine,
-                    id,
-                    peer_frame,
-                    commands_rx,
-                    stream_kind,
-                )
-                .await;
-            });
-            subs.insert(sub_id, Sub::new(handle, None, live));
+            let machine = machine.take()?;
+            subscribe_preview_frames(host, tx, conn, subs, machine, frame);
             None
         }
         ClientFrame::LiveViewTakeControl {
@@ -677,22 +355,17 @@ pub(in crate::ws) fn handle_ui_frame(
             thread_id,
             surface,
             tab_id,
-            ..
+            machine: Some(machine),
         } => {
-            let key = (
-                machine.node_id.clone(),
-                thread_id.as_str().to_owned(),
-                surface,
-            );
             let peer_frame = ClientFrame::LiveViewTakeControl {
-                req_id: req_id.clone(),
+                req_id,
                 client_request_id,
                 thread_id,
                 machine: None,
                 surface,
                 tab_id,
             };
-            route_remote_live_view_control(conn, tx, &machine, req_id, key, peer_frame, false);
+            route_live_view_or_error(conn, tx, &machine, peer_frame);
             None
         }
         ClientFrame::LiveViewReleaseControl {
@@ -701,50 +374,17 @@ pub(in crate::ws) fn handle_ui_frame(
             thread_id,
             surface,
             tab_id,
-            ..
+            machine: Some(machine),
         } => {
-            let key = (
-                machine.node_id.clone(),
-                thread_id.as_str().to_owned(),
-                surface,
-            );
             let peer_frame = ClientFrame::LiveViewReleaseControl {
-                req_id: req_id.clone(),
+                req_id,
                 client_request_id,
-                thread_id: thread_id.clone(),
+                thread_id,
                 machine: None,
                 surface,
-                tab_id: tab_id.clone(),
+                tab_id,
             };
-            if !route_remote_live_view_control(
-                conn,
-                tx,
-                &machine,
-                req_id.clone(),
-                key,
-                peer_frame,
-                true,
-            ) {
-                send(
-                    tx,
-                    HostFrame::command_ok(
-                        req_id,
-                        CommandValue {
-                            live_view_control: Some(Box::new(LiveViewControlState {
-                                thread_id,
-                                surface,
-                                tab_id,
-                                controller: LiveViewController::None,
-                                can_operate: true,
-                                generation: 0,
-                                viewport_width: None,
-                                viewport_height: None,
-                            })),
-                            ..CommandValue::default()
-                        },
-                    ),
-                );
-            }
+            route_live_view_release(conn, tx, &machine, peer_frame);
             None
         }
         ClientFrame::LiveViewInput {
@@ -753,22 +393,17 @@ pub(in crate::ws) fn handle_ui_frame(
             surface,
             tab_id,
             event,
-            ..
+            machine: Some(machine),
         } => {
-            let key = (
-                machine.node_id.clone(),
-                thread_id.as_str().to_owned(),
-                surface,
-            );
             let peer_frame = ClientFrame::LiveViewInput {
-                req_id: req_id.clone(),
+                req_id,
                 thread_id,
                 machine: None,
                 surface,
                 tab_id,
                 event,
             };
-            route_remote_live_view_control(conn, tx, &machine, req_id, key, peer_frame, false);
+            route_live_view_or_error(conn, tx, &machine, peer_frame);
             None
         }
         ClientFrame::LiveViewNavigate {
@@ -778,15 +413,10 @@ pub(in crate::ws) fn handle_ui_frame(
             tab_id,
             url,
             open_new_tab,
-            ..
+            machine: Some(machine),
         } => {
-            let key = (
-                machine.node_id.clone(),
-                thread_id.as_str().to_owned(),
-                PreviewFrameSurface::Browser,
-            );
             let peer_frame = ClientFrame::LiveViewNavigate {
-                req_id: req_id.clone(),
+                req_id,
                 client_request_id,
                 thread_id,
                 machine: None,
@@ -794,7 +424,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 url,
                 open_new_tab,
             };
-            route_remote_live_view_control(conn, tx, &machine, req_id, key, peer_frame, false);
+            route_live_view_or_error(conn, tx, &machine, peer_frame);
             None
         }
         ClientFrame::SubscribePullRequest {
@@ -802,7 +432,7 @@ pub(in crate::ws) fn handle_ui_frame(
             cwd,
             pull_request,
             thread_id,
-            ..
+            machine: Some(machine),
         } => {
             let Some(thread_id) = thread_id else {
                 error(
@@ -814,8 +444,6 @@ pub(in crate::ws) fn handle_ui_frame(
                 );
                 return None;
             };
-            conn.unsubscribe(&sub_id);
-            subs.remove(&sub_id);
             let peer_frame = ClientFrame::SubscribePullRequest {
                 sub_id: sub_id.clone(),
                 cwd,
@@ -823,23 +451,14 @@ pub(in crate::ws) fn handle_ui_frame(
                 thread_id: Some(thread_id),
                 machine: None,
             };
-            let sub_tx = tx.for_subscription();
-            let live = sub_tx.live.clone();
-            let host = host.clone();
-            let id = sub_id.clone();
-            let handle = goat2_host_mesh::caller_authority::spawn(async move {
-                forward_panel_stream(
-                    host,
-                    sub_tx,
-                    machine,
-                    id,
-                    peer_frame,
-                    None,
-                    StreamKind::PullRequest,
-                )
-                .await;
-            });
-            subs.insert(sub_id, Sub::new(handle, None, live));
+            spawn_simple_panel_stream(
+                host,
+                tx,
+                conn,
+                subs,
+                machine,
+                (sub_id, peer_frame, StreamKind::PullRequest),
+            );
             None
         }
         ClientFrame::SubscribeVcsStatus {
@@ -848,7 +467,7 @@ pub(in crate::ws) fn handle_ui_frame(
             thread_id,
             include_pr,
             include_branch_changes,
-            ..
+            machine: Some(machine),
         } => {
             let Some(thread_id) = thread_id else {
                 error(
@@ -860,8 +479,6 @@ pub(in crate::ws) fn handle_ui_frame(
                 );
                 return None;
             };
-            conn.unsubscribe(&sub_id);
-            subs.remove(&sub_id);
             let peer_frame = ClientFrame::SubscribeVcsStatus {
                 sub_id: sub_id.clone(),
                 cwd,
@@ -870,30 +487,21 @@ pub(in crate::ws) fn handle_ui_frame(
                 include_branch_changes,
                 machine: None,
             };
-            let sub_tx = tx.for_subscription();
-            let live = sub_tx.live.clone();
-            let host = host.clone();
-            let id = sub_id.clone();
-            let handle = goat2_host_mesh::caller_authority::spawn(async move {
-                forward_panel_stream(
-                    host,
-                    sub_tx,
-                    machine,
-                    id,
-                    peer_frame,
-                    None,
-                    StreamKind::VcsStatus,
-                )
-                .await;
-            });
-            subs.insert(sub_id, Sub::new(handle, None, live));
+            spawn_simple_panel_stream(
+                host,
+                tx,
+                conn,
+                subs,
+                machine,
+                (sub_id, peer_frame, StreamKind::VcsStatus),
+            );
             None
         }
         ClientFrame::SubscribeVcsBranch {
             sub_id,
             cwd,
             thread_id,
-            ..
+            machine: Some(machine),
         } => {
             let Some(thread_id) = thread_id else {
                 error(
@@ -905,37 +513,28 @@ pub(in crate::ws) fn handle_ui_frame(
                 );
                 return None;
             };
-            conn.unsubscribe(&sub_id);
-            subs.remove(&sub_id);
             let peer_frame = ClientFrame::SubscribeVcsBranch {
                 sub_id: sub_id.clone(),
                 cwd,
                 thread_id: Some(thread_id),
                 machine: None,
             };
-            let sub_tx = tx.for_subscription();
-            let live = sub_tx.live.clone();
-            let host = host.clone();
-            let id = sub_id.clone();
-            let handle = goat2_host_mesh::caller_authority::spawn(async move {
-                forward_panel_stream(
-                    host,
-                    sub_tx,
-                    machine,
-                    id,
-                    peer_frame,
-                    None,
-                    StreamKind::VcsBranch,
-                )
-                .await;
-            });
-            subs.insert(sub_id, Sub::new(handle, None, live));
+            spawn_simple_panel_stream(
+                host,
+                tx,
+                conn,
+                subs,
+                machine,
+                (sub_id, peer_frame, StreamKind::VcsBranch),
+            );
             None
         }
-        ClientFrame::WorkspaceAssetUrl { ref req_id, .. } => {
-            // H3: that machine mints the URL, this host serves its bytes over the peer link.
-            let (host, tx, req_id) = (host.clone(), tx.clone(), req_id.clone());
-            let frame = frame.clone();
+        frame @ ClientFrame::WorkspaceAssetUrl { .. } => {
+            let machine = panel_machine(&frame).cloned()?;
+            let ClientFrame::WorkspaceAssetUrl { ref req_id, .. } = frame else {
+                return None;
+            };
+            let (host, tx, req_id) = (Arc::clone(host), tx.clone(), req_id.clone());
             goat2_host_mesh::caller_authority::spawn(async move {
                 let reply = Box::pin(host.remote_asset_url(&machine, frame)).await;
                 send(
@@ -949,7 +548,8 @@ pub(in crate::ws) fn handle_ui_frame(
             None
         }
         frame @ ClientFrame::GitRunAction { .. } => {
-            let (host, tx) = (host.clone(), tx.clone());
+            let machine = panel_machine(&frame).cloned()?;
+            let (host, tx) = (Arc::clone(host), tx.clone());
             let boxed = Box::new(frame);
             goat2_host_mesh::caller_authority::spawn(async move {
                 super::git_action_stream::forward_git_run_action_stream(host, tx, machine, boxed)
@@ -958,7 +558,8 @@ pub(in crate::ws) fn handle_ui_frame(
             None
         }
         other => {
-            let (host, tx) = (host.clone(), tx.clone());
+            let machine = panel_machine(&other).cloned()?;
+            let (host, tx) = (Arc::clone(host), tx.clone());
             let boxed = Box::new(other);
             goat2_host_mesh::caller_authority::spawn(async move {
                 forward_unary(host, tx, machine, boxed).await;

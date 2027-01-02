@@ -1,6 +1,9 @@
 //! Live stream ingestion, seeding, binding resolution, and fast-path appends for [super::RowProjector].
 
-use super::types::{Stream, StreamKey, binding_matches, live_lane, nonblank, row_lane};
+use super::types::{
+    ItemRef, ItemRefBorrow, ItemRefLookup, Stream, StreamKey, StreamKeyBorrow, StreamKeyLookup,
+    binding_matches, live_lane, nonblank, row_lane,
+};
 use super::{ProjectionError, RowProjector};
 use crate::ClientCore;
 use crate::changes::{Change, ChangeBatch};
@@ -39,7 +42,12 @@ impl RowProjector {
                     });
                 }
                 let lane = Utf16Text::new(text.base_utf16, &text.text);
-                held.push(((text.item, StreamLane::Text), text.kind, lane, false));
+                held.push((
+                    StreamKey(text.item, StreamLane::Text),
+                    text.kind,
+                    lane,
+                    false,
+                ));
             }
             for output in core.tool_outputs(&self.scope, &source) {
                 let out_len = utf16_len(&output.text);
@@ -56,7 +64,7 @@ impl RowProjector {
                 let lane = Utf16Text::new(output.base, &output.text);
                 let finished = output.finished_run_id.is_some();
                 held.push((
-                    (output.item, StreamLane::ToolOutput),
+                    StreamKey(output.item, StreamLane::ToolOutput),
                     output.kind,
                     lane,
                     finished,
@@ -82,28 +90,31 @@ impl RowProjector {
             self.touch_stream_rows(key);
         }
         for (key, kind, lane, finished) in held {
-            match self.streams.get_mut(&key) {
-                Some(stream) => {
-                    if stream.settled
-                        || stream.text.base() != lane.base()
-                        || stream.text.as_str() != lane.as_str()
-                    {
-                        // The core's text wins; a stream that had ended is a new generation.
-                        if stream.settled {
-                            self.next_seq += 1;
-                            stream.seq = self.next_seq;
-                        }
-                        stream.nonblank = nonblank(lane.as_str());
-                        stream.text = lane;
-                        stream.tick = tick;
-                        stream.settled = false;
+            let item = &key.0;
+            let stream_lane = key.1;
+            let lookup = StreamKeyBorrow(item, stream_lane);
+            if let Some(stream) = self.streams.get_mut(&lookup as &dyn StreamKeyLookup) {
+                if stream.settled
+                    || stream.text.base() != lane.base()
+                    || stream.text.as_str() != lane.as_str()
+                {
+                    // The core's text wins; a stream that had ended is a new generation.
+                    if stream.settled {
+                        self.next_seq += 1;
+                        stream.seq = self.next_seq;
                     }
-                    stream.kind = kind;
-                    stream.finished = finished;
+                    stream.nonblank = nonblank(lane.as_str());
+                    stream.text = lane;
+                    stream.tick = tick;
+                    stream.settled = false;
                 }
-                None => self.insert_stream(key.clone(), kind, lane, tick, finished),
+                stream.kind = kind;
+                stream.finished = finished;
+                self.touch_stream_rows(&key);
+            } else {
+                self.touch_stream_rows(&key);
+                self.insert_stream(key, kind, lane, tick, finished);
             }
-            self.touch_stream_rows(&key);
         }
         self.change_revision = Some(core.revision());
         self.structure = true;
@@ -120,7 +131,7 @@ impl RowProjector {
         finished: bool,
     ) {
         self.next_seq += 1;
-        let item = (key.0.source_thread.clone(), key.0.item_id.clone());
+        let item = ItemRef(key.0.source_thread.clone(), key.0.item_id.clone());
         let stream = Stream {
             kind,
             nonblank: nonblank(text.as_str()),
@@ -137,24 +148,42 @@ impl RowProjector {
         self.streams.insert(key, stream);
     }
 
-    fn drop_stream(&mut self, key: &StreamKey) {
-        self.touch_stream_rows(key);
-        if self.streams.remove(key).is_none() {
+    fn drop_stream_ref(&mut self, item: &crate::scope::ItemKey, lane: StreamLane) {
+        self.touch_stream_rows_parts(item, lane);
+        let lookup = StreamKeyBorrow(item, lane);
+        if self
+            .streams
+            .remove(&lookup as &dyn StreamKeyLookup)
+            .is_none()
+        {
             return;
         }
-        let item = (key.0.source_thread.clone(), key.0.item_id.clone());
-        if let Some(keys) = self.streams_by_item.get_mut(&item) {
-            keys.retain(|k| k != key);
-            if keys.is_empty() {
-                self.streams_by_item.remove(&item);
-            }
+        let item_ref = ItemRefBorrow(&item.source_thread, &item.item_id);
+        let mut empty = false;
+        if let Some(keys) = self
+            .streams_by_item
+            .get_mut(&item_ref as &dyn ItemRefLookup)
+        {
+            keys.retain(|k| k.0 != *item || k.1 != lane);
+            empty = keys.is_empty();
         }
+        if empty {
+            self.streams_by_item.remove(&item_ref as &dyn ItemRefLookup);
+        }
+    }
+
+    fn drop_stream(&mut self, key: &StreamKey) {
+        self.drop_stream_ref(&key.0, key.1);
     }
 
     /// Mark the rows a stream may show in for a fresh look (and the structure, for unlisted replies).
     fn touch_stream_rows(&mut self, key: &StreamKey) {
-        let item = (key.0.source_thread.clone(), key.0.item_id.clone());
-        if let Some(rows) = self.bindings.get(&item) {
+        self.touch_stream_rows_parts(&key.0, key.1);
+    }
+
+    fn touch_stream_rows_parts(&mut self, item: &crate::scope::ItemKey, lane: StreamLane) {
+        let item_ref = ItemRefBorrow(&item.source_thread, &item.item_id);
+        if let Some(rows) = self.bindings.get(&item_ref as &dyn ItemRefLookup) {
             for id in rows {
                 self.dirty.insert(id.clone());
             }
@@ -162,9 +191,9 @@ impl RowProjector {
                 .iter()
                 .any(|id| self.listed.get(id).is_some_and(|l| l.hide_while_blank));
         }
-        if self.options.show_unlisted_replies && key.1 == StreamLane::Text {
+        if self.options.show_unlisted_replies && lane == StreamLane::Text {
             self.structure = true;
-            self.dirty.insert(live_row_id(&key.0));
+            self.dirty.insert(live_row_id(item));
         }
     }
 
@@ -190,18 +219,21 @@ impl RowProjector {
         }
     }
 
-    fn rows_showing_bound(&self, key: &StreamKey) -> Vec<String> {
-        self.rows_showing(key)
-    }
-
     /// The listed rows whose binding picks this stream.
     fn rows_showing(&self, key: &StreamKey) -> Vec<String> {
-        let item = (key.0.source_thread.clone(), key.0.item_id.clone());
-        let Some(rows) = self.bindings.get(&item) else {
+        self.rows_showing_parts(&key.0, key.1)
+    }
+
+    fn rows_showing_parts(&self, item: &crate::scope::ItemKey, lane: StreamLane) -> Vec<String> {
+        let item_ref = ItemRefBorrow(&item.source_thread, &item.item_id);
+        let Some(rows) = self.bindings.get(&item_ref as &dyn ItemRefLookup) else {
             return Vec::new();
         };
         rows.iter()
-            .filter(|id| self.bound_stream(id).is_some_and(|(k, _)| k == key))
+            .filter(|id| {
+                self.bound_stream(id)
+                    .is_some_and(|(k, _)| k.0 == *item && k.1 == lane)
+            })
             .cloned()
             .collect()
     }
@@ -211,9 +243,8 @@ impl RowProjector {
         let listed = self.listed.get(id)?;
         let binding = listed.live.as_ref()?;
         let (lane, stream_lane) = live_lane(listed.body.kind())?;
-        let keys = self
-            .streams_by_item
-            .get(&(binding.source_thread.clone(), binding.item_id.clone()))?;
+        let item_ref = ItemRefBorrow(&binding.source_thread, &binding.item_id);
+        let keys = self.streams_by_item.get(&item_ref as &dyn ItemRefLookup)?;
         keys.iter()
             .filter(|key| binding_matches(binding, key, stream_lane))
             .max_by_key(|key| self.streams[*key].seq)
@@ -230,27 +261,46 @@ impl RowProjector {
     }
 
     /// True when no listed row binds this stream.
-    fn unbound(&self, key: &StreamKey) -> bool {
-        let item = (key.0.source_thread.clone(), key.0.item_id.clone());
-        !self.bindings.get(&item).is_some_and(|rows| {
-            rows.iter().any(|id| {
-                let listed = &self.listed[id];
-                listed.live.as_ref().is_some_and(|b| {
-                    live_lane(listed.body.kind())
-                        .is_some_and(|(_, lane)| binding_matches(b, key, lane))
+    fn unbound_parts(&self, item: &crate::scope::ItemKey, lane: StreamLane) -> bool {
+        let item_ref = ItemRefBorrow(&item.source_thread, &item.item_id);
+        !self
+            .bindings
+            .get(&item_ref as &dyn ItemRefLookup)
+            .is_some_and(|rows| {
+                rows.iter().any(|id| {
+                    let listed = &self.listed[id];
+                    listed.live.as_ref().is_some_and(|b| {
+                        live_lane(listed.body.kind()).is_some_and(|(_, want_lane)| {
+                            lane == want_lane
+                                && item.source_thread == b.source_thread
+                                && item.item_id == b.item_id
+                                && match (&b.run_id, &item.run_id) {
+                                    (None, _) | (_, None) => true,
+                                    (Some(want), Some(have)) => want == have,
+                                }
+                        })
+                    })
                 })
             })
-        })
     }
 
     /// A stream shown as its own row (`show_unlisted_replies`).
     pub(super) fn unlisted_reply(&self, key: &StreamKey, stream: &Stream) -> bool {
+        self.unlisted_reply_parts(&key.0, key.1, stream)
+    }
+
+    fn unlisted_reply_parts(
+        &self,
+        item: &crate::scope::ItemKey,
+        lane: StreamLane,
+        stream: &Stream,
+    ) -> bool {
         self.options.show_unlisted_replies
-            && key.1 == StreamLane::Text
+            && lane == StreamLane::Text
             && stream.kind == StreamKind::AssistantText
             && stream.nonblank
-            && !self.listed.contains_key(&live_row_id(&key.0))
-            && self.unbound(key)
+            && !self.listed.contains_key(&live_row_id(item))
+            && self.unbound_parts(item, lane)
     }
 
     /// Apply one drained core batch (hand every batch to every projector: changes of other scopes are skipped).
@@ -298,41 +348,40 @@ impl RowProjector {
                 text,
                 ..
             } => {
-                let key = (item.clone(), *lane);
                 let text_len = utf16_len(text);
                 if *base > MAX_SAFE_INTEGER
                     || base
                         .checked_add(text_len)
                         .is_none_or(|end| end > MAX_SAFE_INTEGER)
                 {
-                    self.drop_stream(&key);
+                    self.drop_stream_ref(item, *lane);
                     return Err(ProjectionError::TextMismatch {
                         item_id: item.item_id.clone(),
                     });
                 }
-                match self.streams.get_mut(&key) {
-                    Some(stream) => {
-                        if stream.settled {
-                            // A new stream for the same key (a re-stream after a reset): a new generation, not finished.
-                            self.next_seq += 1;
-                            stream.seq = self.next_seq;
-                            stream.finished = false;
-                        }
-                        stream.text = Utf16Text::new(*base, text);
-                        stream.kind = kind.clone();
-                        stream.tick = tick;
-                        stream.settled = false;
-                        stream.nonblank = nonblank(text);
+                let lookup = StreamKeyBorrow(item, *lane);
+                if let Some(stream) = self.streams.get_mut(&lookup as &dyn StreamKeyLookup) {
+                    if stream.settled {
+                        // A new stream for the same key (a re-stream after a reset): a new generation, not finished.
+                        self.next_seq += 1;
+                        stream.seq = self.next_seq;
+                        stream.finished = false;
                     }
-                    None => self.insert_stream(
-                        key.clone(),
+                    stream.text = Utf16Text::new(*base, text);
+                    stream.kind = kind.clone();
+                    stream.tick = tick;
+                    stream.settled = false;
+                    stream.nonblank = nonblank(text);
+                } else {
+                    self.insert_stream(
+                        StreamKey(item.clone(), *lane),
                         kind.clone(),
                         Utf16Text::new(*base, text),
                         tick,
                         false,
-                    ),
+                    );
                 }
-                self.stream_text_changed(&key, None);
+                self.stream_text_changed(item, *lane, None);
             }
             Change::TextAppended {
                 item,
@@ -343,30 +392,36 @@ impl RowProjector {
                 base,
                 ..
             } => {
-                let key = (item.clone(), *lane);
+                let lookup = StreamKeyBorrow(item, *lane);
                 let next_end = offset.checked_add(utf16_len(text));
                 let continues = *offset <= MAX_SAFE_INTEGER
                     && *base <= MAX_SAFE_INTEGER
                     && next_end.is_some_and(|end| {
                         end <= MAX_SAFE_INTEGER
-                            && self.streams.get(&key).is_some_and(|stream| {
-                                stream.text.checked_end() == Some(*offset)
-                                    && *base >= stream.text.base()
-                                    && *base <= end
-                            })
+                            && self
+                                .streams
+                                .get(&lookup as &dyn StreamKeyLookup)
+                                .is_some_and(|stream| {
+                                    stream.text.checked_end() == Some(*offset)
+                                        && *base >= stream.text.base()
+                                        && *base <= end
+                                })
                     });
                 if !continues {
-                    self.drop_stream(&key);
+                    self.drop_stream_ref(item, *lane);
                     return Err(ProjectionError::TextMismatch {
                         item_id: item.item_id.clone(),
                     });
                 }
-                let resumed = self.streams.get(&key).is_some_and(|stream| stream.settled);
+                let resumed = self
+                    .streams
+                    .get(&lookup as &dyn StreamKeyLookup)
+                    .is_some_and(|stream| stream.settled);
                 if resumed {
                     // A settled stream goes on: its rows' fields (streaming) and sources change, not just the text.
-                    self.touch_stream_rows(&key);
+                    self.touch_stream_rows_parts(item, *lane);
                 }
-                let Some(stream) = self.streams.get_mut(&key) else {
+                let Some(stream) = self.streams.get_mut(&lookup as &dyn StreamKeyLookup) else {
                     return Ok(());
                 };
                 stream.text.push_str(text);
@@ -383,33 +438,34 @@ impl RowProjector {
                 } else if !stream.nonblank {
                     stream.nonblank = nonblank(text);
                 }
-                self.stream_text_changed(&key, Some((*offset, text.as_str(), *base)));
+                self.stream_text_changed(item, *lane, Some((*offset, text.as_str(), *base)));
             }
             Change::ItemCleared { item, lane, .. } => {
-                let key = (item.clone(), *lane);
-                if let Some(stream) = self.streams.get_mut(&key) {
+                let lookup = StreamKeyBorrow(item, *lane);
+                if let Some(stream) = self.streams.get_mut(&lookup as &dyn StreamKeyLookup) {
                     stream.settled = true;
                 }
-                if self.streams.contains_key(&key) {
-                    self.touch_stream_rows(&key);
-                    let shown_anywhere = !self.rows_showing(&key).is_empty()
+                if self.streams.contains_key(&lookup as &dyn StreamKeyLookup) {
+                    self.touch_stream_rows_parts(item, *lane);
+                    let stream = &self.streams[&lookup as &dyn StreamKeyLookup];
+                    let shown_anywhere = !self.rows_showing_parts(item, *lane).is_empty()
                         || self.shown.contains_key(&live_row_id(item))
-                        || self.unlisted_reply(&key, &self.streams[&key]);
+                        || self.unlisted_reply_parts(item, *lane, stream);
                     if !shown_anywhere {
-                        self.drop_stream(&key);
+                        self.drop_stream_ref(item, *lane);
                     }
                 }
             }
             Change::ToolOutputFinished { item, .. } => {
-                let key = (item.clone(), StreamLane::ToolOutput);
-                if let Some(stream) = self.streams.get_mut(&key) {
+                let lookup = StreamKeyBorrow(item, StreamLane::ToolOutput);
+                if let Some(stream) = self.streams.get_mut(&lookup as &dyn StreamKeyLookup) {
                     stream.finished = true;
                     let seq = stream.seq;
-                    for id in self.rows_showing_bound(&key) {
+                    for id in self.rows_showing_parts(item, StreamLane::ToolOutput) {
                         let binding = self.listed.get(&id).and_then(|row| row.live.clone());
                         self.finished_latch.insert(id, (seq, binding));
                     }
-                    self.touch_stream_rows(&key);
+                    self.touch_stream_rows_parts(item, StreamLane::ToolOutput);
                 }
             }
             Change::SourceReset { source_thread, .. } => {
@@ -437,77 +493,89 @@ impl RowProjector {
 
     /// Show a stream's new text: a direct lane op on every shown row that shows it and holds exactly the text before
     /// this change (the streaming fast path: no structural pass), a fresh look for anything else.
-    fn stream_text_changed(&mut self, key: &StreamKey, append: Option<(u64, &str, u64)>) {
-        let item = (key.0.source_thread.clone(), key.0.item_id.clone());
+    fn stream_text_changed(
+        &mut self,
+        item: &crate::scope::ItemKey,
+        stream_lane: StreamLane,
+        append: Option<(u64, &str, u64)>,
+    ) {
+        let item_ref = ItemRefBorrow(&item.source_thread, &item.item_id);
         let mut targets: Vec<String> = Vec::new();
-        if let Some(rows) = self.bindings.get(&item) {
+        if let Some(rows) = self.bindings.get(&item_ref as &dyn ItemRefLookup) {
             for id in rows {
-                if self.bound_stream(id).is_some_and(|(k, _)| k == key) {
+                if self
+                    .bound_stream(id)
+                    .is_some_and(|(k, _)| k.0 == *item && k.1 == stream_lane)
+                {
                     targets.push(id.clone());
                 } else {
                     self.dirty.insert(id.clone());
                 }
             }
         }
-        let stream = &self.streams[key];
-        let live_id = live_row_id(&key.0);
-        if self.unlisted_reply(key, stream) || self.shown.contains_key(&live_id) {
+        let lookup = StreamKeyBorrow(item, stream_lane);
+        let stream = &self.streams[&lookup as &dyn StreamKeyLookup];
+        let live_id = live_row_id(item);
+        if self.unlisted_reply_parts(item, stream_lane, stream) || self.shown.contains_key(&live_id)
+        {
             targets.push(live_id);
         }
         for id in targets {
-            let lane = row_lane(key.1);
+            let lane = row_lane(stream_lane);
             let hidden_rule = self.listed.get(&id).is_some_and(|l| l.hide_while_blank)
                 || !self.listed.contains_key(&id);
             let Some(shown) = self.shown.get(&id) else {
                 self.structure = true;
                 continue;
             };
-            if hidden_rule && !self.streams[key].nonblank {
+            let stream = &self.streams[&lookup as &dyn StreamKeyLookup];
+            if hidden_rule && !stream.nonblank {
                 // Went blank: hidden rows leave.
                 self.structure = true;
                 continue;
             }
-            let stream = &self.streams[key];
-            let mirrored = self.mirrors.get(&(id.clone(), lane)) == Some(&stream.seq);
-            let op = match append {
+            let seq = stream.seq;
+            let mirrored = self
+                .mirrors
+                .get(id.as_str())
+                .and_then(|lanes| lanes[lane.index()])
+                == Some(seq);
+            match append {
                 Some((offset, text, base))
                     if mirrored
                         && shown
                             .lane(lane)
                             .is_some_and(|l| l.end() == offset && l.base() <= base) =>
                 {
-                    Some(RowOp::AppendText {
-                        id: id.clone(),
+                    // `mirrors` already holds `Some(seq)` for `(id, lane)` and `emit(AppendText)` preserves it.
+                    self.emit(RowOp::AppendText {
+                        id,
                         lane,
                         offset,
                         text: text.to_owned(),
                         base,
-                    })
+                    });
                 }
                 Some(_) => {
-                    self.dirty.insert(id.clone());
-                    None
+                    self.dirty.insert(id);
                 }
                 None => {
                     // A replace (a new stream, or a restart): the body may change too (`streaming`, kind).
                     self.dirty.insert(id.clone());
                     if self.listed.contains_key(&id) {
-                        Some(RowOp::ReplaceText {
+                        let base = stream.text.base();
+                        let text = stream.text.as_str().to_owned();
+                        self.emit(RowOp::ReplaceText {
                             id: id.clone(),
                             lane,
-                            base: stream.text.base(),
-                            text: stream.text.as_str().to_owned(),
-                        })
+                            base,
+                            text,
+                        });
+                        self.mirrors.entry(id).or_default()[lane.index()] = Some(seq);
                     } else {
                         self.structure = true;
-                        None
                     }
                 }
-            };
-            let seq = stream.seq;
-            if let Some(op) = op {
-                self.emit(op);
-                self.mirrors.insert((id, lane), seq);
             }
         }
     }

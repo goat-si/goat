@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use goat2_engine_api::macos_asks::would_ask;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
 use goat2_engine_api::vault_fence::FenceScope;
 
@@ -35,8 +36,10 @@ pub(super) fn select(driver: &str, paths: impl Iterator<Item = PathBuf>) -> Opti
     // Preserve presence-only detection for a single unambiguous install.
     let competing = driver != "codex" && paths.peek().is_some();
     std::iter::once(first).chain(paths).find(|path| {
-        matches_driver_identity(driver, path)
-            && (!competing || probe_version_line(path, VERSION_PROBE_TIMEOUT).is_some())
+        // One that macOS asks a person about is installed, and that is all GOAT finds out.
+        (would_ask(path) && !is_anothers(driver, path))
+            || matches_driver_identity(driver, path)
+                && (!competing || probe_version_line(path, VERSION_PROBE_TIMEOUT).is_some())
     })
 }
 
@@ -44,6 +47,8 @@ pub(super) fn select(driver: &str, paths: impl Iterator<Item = PathBuf>) -> Opti
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Answer {
     Version(String),
+    /// Not started, because macOS asks a person about it first.
+    Held,
     /// It does not start, takes too long, or says no version.
     Silent,
     /// Another provider's program: Grok and Cursor both install an `agent`.
@@ -54,6 +59,9 @@ pub(super) enum Answer {
 pub(super) fn answer_of(driver: &str, path: &Path, within: Duration) -> Answer {
     if is_anothers(driver, path) {
         return Answer::Other;
+    }
+    if would_ask(path) {
+        return Answer::Held;
     }
     let Some(banner) = probe_version_line(path, within) else {
         return Answer::Silent;

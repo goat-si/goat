@@ -114,6 +114,7 @@ async fn run_refresh(launch: Option<&LaunchSpec>, cwd: &Path, bound: Duration) {
     }
     command.args.extend(["models", "--refresh"].map(Into::into));
     command.cwd = Some(cwd.to_path_buf());
+    crate::runtime::suppress_linux_dbus_autolaunch(&mut command);
     let Ok(mut child) = ChildProcess::spawn(&command) else {
         return;
     };

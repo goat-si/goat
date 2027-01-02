@@ -200,3 +200,94 @@ fn picture_fingerprint_is_stable_and_sees_every_bit_and_the_length() {
     );
     assert_ne!(picture_fingerprint(&[]), picture_fingerprint(&[0]));
 }
+
+#[test]
+fn jpeg_direct_reencode_and_webp_ingest() {
+    let auto = IngestOptions::default();
+    let (mut always, mut as_png) = (auto, auto);
+    always.always_encode = true;
+    (as_png.always_encode, as_png.codec) = (true, Some(ImageCodec::Png));
+    let jpg = |img: DynamicImage| jpeg(&img.to_rgb8(), DEFAULT_JPEG_QUALITY).unwrap();
+    let webp = |img: DynamicImage| {
+        let mut out = Vec::new();
+        img.write_to(&mut Cursor::new(&mut out), ImageFormat::WebP)
+            .unwrap();
+        out
+    };
+    let check = |raw: &[u8], opts, dims: (u32, u32), mime, pngs| {
+        PNG_ENCODE_CALLS.with(|c| c.set(0));
+        let o = ingest(raw, &opts).unwrap();
+        assert_eq!((o.mime_type, o.width, o.height), (mime, dims.0, dims.1));
+        assert!(!o.bytes.ends_with(b"<script>"));
+        assert_eq!(o.bytes.starts_with(&[0xFF, 0xD8]), mime == "image/jpeg");
+        assert_eq!(PNG_ENCODE_CALLS.with(std::cell::Cell::get), pngs);
+    };
+    let small_jpg = jpg(flat(300, 200));
+    let tail = [&small_jpg[..], b"<script>"].concat();
+    check(&tail, always, (300, 200), "image/jpeg", 0);
+    check(&jpg(noisy(1280, 800)), always, (1280, 800), "image/jpeg", 0);
+    check(&jpg(noisy(2880, 1800)), auto, (1280, 800), "image/jpeg", 0);
+    check(&small_jpg, as_png, (300, 200), "image/png", 1);
+    let small = webp(flat(300, 200));
+    let k = ingest(&small, &auto).unwrap();
+    assert!(k.mime_type == "image/webp" && (k.width, k.height) == (300, 200) && k.bytes == small);
+    let small_tail = [&small[..], b"<script>"].concat();
+    for opts in [always, auto] {
+        let cl = ingest(&small_tail, &opts).unwrap();
+        assert!(cl.mime_type == "image/png" && !cl.bytes.ends_with(b"<script>"));
+    }
+    let mut alpha = RgbaImage::from_pixel(120, 80, Rgba([20, 40, 60, 255]));
+    alpha.put_pixel(3, 4, Rgba([10, 20, 30, 12]));
+    let re = ingest(&webp(DynamicImage::ImageRgba8(alpha)), &always).unwrap();
+    let px = image::load_from_memory(&re.bytes).unwrap().to_rgba8();
+    assert!(re.mime_type == "image/png" && px.get_pixel(3, 4).0[3] == 12);
+    let wide_webp = webp(noisy(2880, 1800));
+    assert!(wide_webp.len() > 256 * 1024 && wide_webp.len() < 10 * 1024 * 1024);
+    let b = ingest(&wide_webp, &auto).unwrap();
+    assert_eq!((b.mime_type, b.width, b.height), ("image/jpeg", 1280, 800));
+    assert_eq!((b.source_width, b.source_height), (2880, 1800));
+    let mut inflated_riff = small.clone();
+    inflated_riff[4..8].copy_from_slice(&(small.len() as u32 + 16).to_le_bytes());
+    let mut huff_bomb = Vec::with_capacity(270_025);
+    huff_bomb.extend_from_slice(b"RIFF");
+    huff_bomb.extend_from_slice(&(270_018u32).to_le_bytes());
+    huff_bomb.extend_from_slice(b"WEBPVP8L");
+    huff_bomb.extend_from_slice(&(270_005u32).to_le_bytes());
+    huff_bomb.extend_from_slice(&[0x2F, 0x0F, 0xC0, 0x03, 0x00, 0x04]);
+    huff_bomb.resize(270_026, 0);
+    for bad in [
+        &b"RIFF\x04\0\0\0WEB"[..],
+        b"RIFF\x04\0\0\0WAVE1234",
+        b"RIFF\x04\0\0\0WEBP",
+        &small[..small.len() / 2],
+        &inflated_riff,
+        b"RIFF\x10\0\0\0WEBPVP8L\x04\0\0\0\x2f\xff\xff\xff",
+        b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x00\x40\x00\x00\x00\x00",
+        b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x00\x00\x00\x00\x40\x00",
+        b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\xff\x3f\x00\xff\x3f\x00",
+        b"RIFF\x14\0\0\0WEBPVP8L\x08\0\0\0\x2f\x3f\xdf\xd5\x16\0\0\0",
+        b"RIFF\x16\0\0\0WEBPVP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\x00\x20\x70\x1c",
+        b"RIFF\x28\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\0\0\0\0\0\0VP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\xff\x3f\xff\x3f",
+        b"RIFF\x24\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0ANIM\x06\0\0\0\0\0\0\0\0\0",
+        b"RIFF\x32\0\0\0WEBPVP8X\x0a\0\0\0\x10\0\0\0\xdf\x15\x00\xdf\x15\x00ALPH\x01\0\0\0\x01\0VP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\xe0\x15\xe0\x15",
+        b"RIFF\x26\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x6f\x17\x00\x6f\x17\x00VP8L\x08\0\0\0\x2f\x6f\xd7\xdb\x15\0\0\0",
+        &huff_bomb,
+    ] {
+        assert_eq!(validate_webp(bad), None);
+        assert_eq!(ingest(bad, &auto), Err(IngestError::Unreadable));
+    }
+    huff_bomb[25] = 0x00;
+    assert_eq!(validate_webp(&huff_bomb), Some(270_026));
+    assert_eq!(
+        validate_webp(b"RIFF\x32\0\0\0WEBPVP8X\x0a\0\0\0\x10\0\0\0\xdf\x15\x00\xdf\x15\x00ALPH\x01\0\0\0\x00\0VP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\xe0\x15\xe0\x15"),
+        Some(58)
+    );
+    assert_eq!(
+        validate_webp(b"RIFF\x26\0\0\0WEBPVP8X\x0a\0\0\0\x10\0\0\0\x6f\x17\x00\x6f\x17\x00VP8L\x08\0\0\0\x2f\x6f\xd7\xdb\x15\0\0\0"),
+        Some(46)
+    );
+    assert_eq!(
+        validate_webp(b"RIFF\x14\0\0\0WEBPVP8L\x08\0\0\0\x2f\x9f\xcf\xe7\x13\0\0\0"),
+        Some(28)
+    );
+}

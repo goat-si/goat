@@ -156,9 +156,19 @@ pub fn validate_nonce(nonce: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// How the broker names the profile of a valid instance id.
+/// How the broker names the profile of a valid instance id (Chrome default).
 pub fn profile_key(instance_id: &str) -> String {
-    format!("chrome:{}", instance_id.get(..8).unwrap_or(instance_id))
+    profile_key_for_family("chrome", instance_id)
+}
+
+/// How the broker names the profile of a valid instance id for a given browser family.
+pub fn profile_key_for_family(browser_family: &str, instance_id: &str) -> String {
+    let prefix = if browser_family.eq_ignore_ascii_case("aside") {
+        "aside"
+    } else {
+        "chrome"
+    };
+    format!("{prefix}:{}", instance_id.get(..8).unwrap_or(instance_id))
 }
 
 /// Sanitize a user-editable profile label, falling back to `"Profile <short-id>"`.
@@ -592,7 +602,7 @@ pub fn complete_handshake(
     }
     let expected_session_id = response.session_id;
     let server_proof = derive_hmac_tag(&pending.pair_secret, &hmac_ctx, "server")?;
-    let profile_key = profile_key(&pending.instance_id);
+    let profile_key = profile_key_for_family(&pending.browser_family, &pending.instance_id);
     let ok = AuthOkFrame {
         v: PROTOCOL_VERSION,
         t: "auth.ok".to_owned(),

@@ -109,6 +109,16 @@ impl<S: BoardStore + 'static> BoardService for StoreBoardService<S> {
         self.run(move |store| store.read(&caller, &input)).await
     }
 
+    async fn read_mail_batch(
+        &self,
+        caller: &BoardCaller,
+        input: BoardReadInput,
+    ) -> BoardServiceResult<goat2_board::BoardMailBatchResult> {
+        let caller = caller.clone();
+        self.run(move |store| store.read_mail_batch(&caller, &input))
+            .await
+    }
+
     async fn post(
         &self,
         caller: &BoardCaller,

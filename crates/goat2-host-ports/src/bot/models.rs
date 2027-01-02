@@ -46,6 +46,11 @@ pub fn validate_persistence(
     providers: Option<&[ServerProviderEntry]>,
     selection: &ModelSelection,
 ) -> Result<(), &'static str> {
+    if goat2_engine_api::service_tier_policy::validate_model_selection(selection).is_err() {
+        return Err(
+            "The selected model does not allow priority, fast, or ultrafast service tiers (service_tier_policy_denied).",
+        );
+    }
     let options = selection.options.as_deref().unwrap_or_default();
     validate_persistence_options(options)?;
     if selection.persistence_mode() != Some(true) {
@@ -224,6 +229,7 @@ pub fn sanitize_selection_options_reporting_with(
     }
     let entry =
         providers.and_then(|list| list.iter().find(|e| e.instance_id == selection.instance_id));
+    let aside_style = entry.is_some_and(|e| e.acp_agent_id.as_deref() == Some("aside"));
     let same_driver = entry.map_or(!cross_provider, |e| {
         e.driver == goat2_contracts::EngineDriver::Codex.driver_kind()
     });
@@ -234,6 +240,7 @@ pub fn sanitize_selection_options_reporting_with(
     {
         out = selection.without_persistence();
     }
+    goat2_engine_api::service_tier_policy::normalize_saved_model_selection(&mut out, aside_style);
     let model = entry.and_then(|e| e.probe.models.iter().find(|m| m.slug == selection.model));
     let descriptors = model
         .and_then(|m| m.capabilities.as_ref())

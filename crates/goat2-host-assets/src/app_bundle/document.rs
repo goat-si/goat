@@ -21,6 +21,17 @@ const BUNDLE_URL: &str = "goat-app://bundle/";
 /// Most bytes of a page with everything that is written into it. It may name one file many times, and the file is written
 /// into it each time. An app of the largest size fits with each of its files in the page once.
 const MAX_PAGE_BYTES: usize = 2 * GOAT_APP_MAX_BUNDLE_BYTES as usize;
+/// Cap eager base64 inlining of expanded font/image assets into `BUNDLE_FETCH` so bundled media
+/// does not inflate initial `srcdoc` HTML parse/RAM before custom-scheme streaming lands.
+const MAX_PRELUDE_MEDIA_FILE_BYTES: usize = 256 * 1024;
+const MAX_PRELUDE_MEDIA_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+
+fn is_capped_prelude_media(path: &str) -> bool {
+    matches!(
+        path.rsplit_once('.').map(|(_, ext)| ext),
+        Some("woff2" | "ttf" | "otf" | "jpg" | "webp")
+    )
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct AppPage {
@@ -73,13 +84,32 @@ fn page_within(
     let end = html.rfind("</body").unwrap_or(html.len());
     html.insert_str(end, &written.deferred);
     let mut files = serde_json::Map::new();
+    let mut capped_media: Vec<(&String, &'static str, &Vec<u8>)> = Vec::new();
     for (path, bytes) in bundle {
         // None: a file of the program beside the page.
         let mime = goat_app_mime(path).filter(|_| !written.used.contains(path));
         if let Some(mime) = mime {
+            if is_capped_prelude_media(path) {
+                if bytes.len() <= MAX_PRELUDE_MEDIA_FILE_BYTES {
+                    capped_media.push((path, mime, bytes));
+                }
+                continue;
+            }
             let data = written.base64(bytes)?;
             files.insert(path.clone(), serde_json::json!([mime, data]));
         }
+    }
+    // Allocate the eager prelude media budget smallest-first so small icons/fonts are never starved.
+    capped_media.sort_by_key(|(path, _, bytes)| (bytes.len(), path.as_str()));
+    let mut prelude_media_bytes = 0usize;
+    for (path, mime, bytes) in capped_media {
+        let next_total = prelude_media_bytes.saturating_add(bytes.len());
+        if next_total > MAX_PRELUDE_MEDIA_TOTAL_BYTES {
+            break;
+        }
+        prelude_media_bytes = next_total;
+        let data = written.base64(bytes)?;
+        files.insert(path.clone(), serde_json::json!([mime, data]));
     }
     let prelude = if files.is_empty() && origins.is_empty() {
         String::new()
@@ -311,6 +341,9 @@ impl Inliner<'_> {
             ));
         };
         let mime = goat_app_mime(path).unwrap_or("application/octet-stream");
+        if is_capped_prelude_media(path) {
+            self.used.push(path.to_owned());
+        }
         let head = format!("data:{};base64,", mime.replace(' ', ""));
         self.count(head.len())?;
         Ok(head + &self.base64(bytes)?)
@@ -479,5 +512,46 @@ mod tests {
         }
         let alone = bundle(&[("index.html", page), ("a.js", "run('./b.json')")]);
         assert_eq!(check_page("index.html", &alone), Ok(()));
+    }
+
+    #[test]
+    fn large_bundled_fonts_and_images_are_not_eagerly_inlined_into_prelude() {
+        let mut app = bundle(&[
+            ("index.html", "<link rel=stylesheet href=app.css><p>ok</p>"),
+            ("app.css", "@font-face{src:url(fonts/small.woff2)}"),
+            ("fonts/small.woff2", "woff2-small"),
+            ("images/thumb.webp", "webp-small"),
+        ]);
+        // Large font exceeds per-file cap; large JPEG exceeds total cap even if split.
+        app.insert(
+            "fonts/large.ttf".into(),
+            vec![b'f'; MAX_PRELUDE_MEDIA_FILE_BYTES + 1],
+        );
+        for i in 0..10 {
+            app.insert(
+                format!("images/photo_{i}.jpg"),
+                vec![b'j'; MAX_PRELUDE_MEDIA_FILE_BYTES],
+            );
+        }
+        let written = app_page("index.html", &app, &[]).unwrap();
+        assert!(written.html.contains("data:font/woff2;base64,"));
+        // Already inlined into CSS, so not duplicated into BUNDLE_FETCH.
+        assert!(!written.prelude.contains("fonts/small.woff2"));
+        // Small unreferenced webp stays available in BUNDLE_FETCH.
+        assert!(
+            written
+                .prelude
+                .contains(r#""images/thumb.webp":["image/webp""#)
+        );
+        // Oversized font is skipped from eager BUNDLE_FETCH inlining.
+        assert!(!written.prelude.contains("fonts/large.ttf"));
+        // Total prelude media budget caps how many 256 KiB JPEGs are eagerly inlined.
+        let inlined_jpegs = (0..10)
+            .filter(|i| written.prelude.contains(&format!("images/photo_{i}.jpg")))
+            .count();
+        assert!(
+            inlined_jpegs < 10 && inlined_jpegs > 0,
+            "expected budget cap to inline some but not all JPEGs, got {inlined_jpegs}"
+        );
     }
 }

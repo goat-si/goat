@@ -24,6 +24,56 @@ impl McpSurface {
     pub fn of(host: &Host) -> &Self {
         Self::ref_cast(host)
     }
+
+    /// Starts a generation-fenced sequential tool batch on `thread_id` for this host.
+    pub fn start_sequential_tool_batch(
+        &self,
+        thread_id: &goat2_contracts::ThreadId,
+        batch_id: impl Into<String>,
+        run_id: Option<goat2_contracts::RunId>,
+        calls: Vec<crate::tool_batch::ToolBatchCallSpec>,
+    ) -> Result<u64, crate::tool_batch::ToolBatchError> {
+        crate::tool_batch::global_registry().start_batch_for_thread(
+            self.0.options().host_generation,
+            thread_id,
+            batch_id,
+            run_id,
+            calls,
+        )
+    }
+
+    /// Interrupts `thread_id`'s active sequential tool batch only if `expected_generation` matches.
+    pub fn interrupt_sequential_tool_batch(
+        &self,
+        thread_id: &goat2_contracts::ThreadId,
+        expected_generation: u64,
+        reason: impl Into<String>,
+    ) -> Result<Option<crate::tool_batch::InterruptBatchOutcome>, crate::tool_batch::ToolBatchError>
+    {
+        crate::tool_batch::global_registry().interrupt_for_thread_if_generation(
+            self.0.options().host_generation,
+            thread_id,
+            expected_generation,
+            reason,
+        )
+    }
+
+    /// Validates and applies a generation-fenced steer on `thread_id`.
+    pub fn steer_sequential_tool_batch(
+        &self,
+        thread_id: &goat2_contracts::ThreadId,
+        expected_generation: u64,
+        interrupt_active: bool,
+        reason: impl Into<String>,
+    ) -> Result<crate::tool_batch::SteerBatchOutcome, crate::tool_batch::ToolBatchError> {
+        crate::tool_batch::global_registry().steer_for_thread(
+            self.0.options().host_generation,
+            thread_id,
+            expected_generation,
+            interrupt_active,
+            reason,
+        )
+    }
 }
 
 impl std::ops::Deref for McpSurface {

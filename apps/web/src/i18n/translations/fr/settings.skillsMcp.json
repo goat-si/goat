@@ -118,6 +118,8 @@
   "settings.skillsMcp.secretCountEnvOne": "1 secret d’environnement stocké",
   "settings.skillsMcp.secretCountHeaderMany": "{count} secrets d’en-tête stockés",
   "settings.skillsMcp.secretCountHeaderOne": "1 secret d’en-tête stocké",
+  "settings.skillsMcp.showPinnedInComposerDescription": "Affiche jusqu'à trois compétences épinglées en accès rapide dans la barre. Elles restent toujours en haut du menu /.",
+  "settings.skillsMcp.showPinnedInComposerTitle": "Afficher les compétences épinglées dans la barre",
   "settings.skillsMcp.skillsFolderPrefix": "Placez un dossier de compétence contenant un SKILL.md dans le dossier des compétences de cet hôte, puis relancez l’analyse. Appelez-la dans un message avec",
   "settings.skillsMcp.skillsFolderRescanHint": "Relancez l’analyse pour afficher le chemin du dossier.",
   "settings.skillsMcp.skillsFolderTitle": "Dossier des compétences"

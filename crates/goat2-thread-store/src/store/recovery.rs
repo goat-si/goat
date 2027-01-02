@@ -576,6 +576,9 @@ impl Store {
                 slot.fold = file.fold;
                 slot.native_loaded = true;
                 fold::refresh_counts(&mut slot.card, &slot.fold);
+                if !slot.recorded_boot_bound {
+                    slot.boot_applied_seq = slot.card.applied_seq;
+                }
             } else if file.card.applied_seq == slot.card.applied_seq
                 && has_repository_identity(&file.card)
             {
@@ -716,6 +719,9 @@ impl Store {
                     slot.fold = replayed.fold;
                     slot.health = replayed.health;
                     slot.native_loaded = true;
+                    if !slot.recorded_boot_bound {
+                        slot.boot_applied_seq = slot.card.applied_seq;
+                    }
                     if let Some(identity) = replayed.identity {
                         slot.log_file_id = Some(identity);
                     }
@@ -813,6 +819,9 @@ impl Store {
                 slot.card.card_seq = card_seq;
                 slot.fold = cp.fold.clone();
                 fold::refresh_counts(&mut slot.card, &slot.fold);
+                if !slot.recorded_boot_bound {
+                    slot.boot_applied_seq = slot.card.applied_seq;
+                }
                 after = line.seq;
                 lines.remove(0);
             }
@@ -833,6 +842,9 @@ impl Store {
                     break;
                 }
             }
+        }
+        if !slot.recorded_boot_bound {
+            slot.boot_applied_seq = slot.card.applied_seq;
         }
         Ok(())
     }

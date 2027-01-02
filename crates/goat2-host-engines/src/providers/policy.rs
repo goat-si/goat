@@ -22,6 +22,12 @@ use super::{ProviderInstance, Providers};
 /// Canonical fail-closed error reason when a provider is rejected by `allowedModelProviders`.
 pub const ERR_MODEL_PROVIDER_NOT_ALLOWED: &str = "model_provider_not_allowed";
 
+pub use goat2_engine_api::service_tier_policy::{
+    ERR_SERVICE_TIER_POLICY_DENIED, ServiceTierPolicyError,
+    normalize_saved_model_selection as normalize_legacy_model_selection,
+    validate_model_selection as check_model_service_tier_policy,
+};
+
 /// Failure details returned when a provider violates [`ModelProviderPolicy`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelProviderPolicyViolation {

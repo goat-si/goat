@@ -155,7 +155,7 @@ pub(in crate::apps) fn rig(commits: &[(&'static str, Value, &str)]) -> Rig {
 pub(in crate::apps) fn hub(
     dir: &Path,
     render: Option<Arc<ArtifactRenderService>>,
-    source: Arc<Commits>,
+    source: Arc<dyn AppSource>,
     programs: &Arc<Programs>,
     servers: &Arc<Servers>,
     wakes: &Arc<Wakes>,

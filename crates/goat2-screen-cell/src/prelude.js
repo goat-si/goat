@@ -92,7 +92,7 @@ class ScreenError extends __guestError {
     Object.defineProperty(this, 'code', { value: code, enumerable: true, writable: true, configurable: true });
     Object.defineProperty(this, 'nothingSent', { value: nothingSent, enumerable: true, writable: true, configurable: true });
     if (host)
-      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'rawCode', 'recoveryAction', 'retryAfterMs', 'retryable', 'candidates', 'candidateWindows', 'evidence', 'receipts', 'limit', 'batchSummary'])
+      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'rawCode', 'recoveryAction', 'retryAfterMs', 'retryable', 'candidates', 'candidateWindows', 'changingNodes', 'evidence', 'receipts', 'limit', 'batchSummary'])
         if (host[key] !== undefined)
           Object.defineProperty(this, key, { value: __guestValue(host[key]), enumerable: true, writable: true, configurable: true });
   }
@@ -469,6 +469,7 @@ const __appFillTarget = (aim, target) => {
 };
 // The observed element a fill just clicked: the host needs it when the field is in a frame of another origin.
 const __clicked = (aimed) => (aimed.ref === undefined ? {} : { clickedRef: aimed.ref });
+const __tabOnly = (tab, label, run) => { if (!tab) throw new ScreenError('unsupported', `${label} only available on tabs.`, true); return run(); };
 const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   fillLogin: async (secretRef, target, passwordTarget) => {
     if (!tab) {
@@ -556,48 +557,27 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
         }
       : answer.result);
   },
-  logs: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'Logs are only available on tabs.', true);
-    return call('tab_logs', __only('logs options', options, ['since']));
-  },
-  emulate: (options) => {
-    if (!tab) throw new ScreenError('unsupported', 'Emulation is only available on tabs.', true);
-    return call('tab_emulate', __only('emulate options', options, ['viewport', 'colorScheme', 'reducedMotion', 'offline', 'latencyMs', 'javaScriptEnabled', 'reset']));
-  },
-  setViewport: (width, height, options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'Viewport emulation is only available on tabs.', true);
-    return call('tab_emulate', { viewport: { width, height, ...__only('setViewport options', options, ['deviceScaleFactor', 'isMobile', 'hasTouch']) } });
-  },
-  clearStorage: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'Clearing site storage is only available on tabs.', true);
-    return call('tab_clear_storage', __only('clearStorage options', options, ['storages']));
-  },
+  logs: (options = {}) => __tabOnly(tab, 'Logs are', () => call('tab_logs', __only('logs options', options, ['since']))),
+  emulate: (options) => __tabOnly(tab, 'Emulation is', () => call('tab_emulate', __only('emulate options', options, ['viewport', 'colorScheme', 'reducedMotion', 'offline', 'latencyMs', 'javaScriptEnabled', 'reset']))),
+  setViewport: (width, height, options = {}) => __tabOnly(tab, 'Viewport emulation is', () => call('tab_emulate', { viewport: { width, height, ...__only('setViewport options', options, ['deviceScaleFactor', 'isMobile', 'hasTouch']) } })),
+  clearStorage: (options = {}) => __tabOnly(tab, 'Clearing site storage is', () => call('tab_clear_storage', __only('clearStorage options', options, ['storages']))),
   network: (options = {}) => __readNetwork(tab, call, options),
   waitForResponse: (options) => __waitForResponse(tab, call, options),
   extract: (options) => __extractRows(tab, call, options),
   collect: (options) => __collectRows(tab, call, act, options),
   crawl: (options) => __crawlPages(tab, call, act, options),
-  wsFrames: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'WebSocket inspection is only available on tabs.', true);
-    return call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']));
-  },
-  analyze: () => {
-    if (!tab) throw new ScreenError('unsupported', 'Site analysis is only available on tabs.', true);
-    return call('tab_analyze', {});
-  },
+  wsFrames: (options = {}) => __tabOnly(tab, 'WebSocket inspection is', () => call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']))),
+  analyze: () => __tabOnly(tab, 'Site analysis is', () => call('tab_analyze', {})),
   // Polls a read-only expression (the browser refuses side effects) until it is truthy; cookies are refused.
-  waitForFunction: (expression, options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'waitForFunction is only available on tabs.', true);
+  waitForFunction: (expression, options = {}) => __tabOnly(tab, 'waitForFunction is', () => {
     if (typeof expression !== 'string' || expression.trim().length === 0)
       throw new ScreenError('invalid_argument', 'waitForFunction takes an expression string (not a function); nothing was sent.', true);
     return call('tab_wait_for_function', { expression, ...(typeof options === 'number' ? { timeoutMs: options } : __only('waitForFunction options', options, ['timeoutMs', 'pollingMs'])) });
-  },
+  }),
   waitForDownload: (options) => __waitForDownload(tab, call, options),
-  pdf: (options = {}) => { if (!tab) throw new ScreenError('unsupported', 'PDF printing is only available on tabs.', true); return call('tab_pdf', __only('pdf options', options, ['landscape', 'printBackground', 'scale', 'paper', 'pageRanges'])); },
-  exportHar: (options = {}) => {
-    if (!tab) throw new ScreenError('unsupported', 'HAR export is only available on tabs.', true);
-    return call('tab_export_har', __only('exportHar options', options, ['url', 'limit']));
-  },
+  domSettle: (options = {}) => __tabOnly(tab, 'domSettle is', () => call('tab_dom_settle', __only('domSettle options', options, ['quietMs', 'noisyCeilingMs', 'timeoutMs']))),
+  pdf: (options = {}) => __tabOnly(tab, 'PDF printing is', () => call('tab_pdf', __only('pdf options', options, ['landscape', 'printBackground', 'scale', 'paper', 'pageRanges']))),
+  exportHar: (options = {}) => __tabOnly(tab, 'HAR export is', () => call('tab_export_har', __only('exportHar options', options, ['url', 'limit']))),
   route: (pattern, spec, options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'Routes are only available on tabs.', true);
     if (typeof pattern !== 'string' || pattern.length === 0)
@@ -1753,7 +1733,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
           'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action, waitForSettle; nothing was sent.',
           true,
         );
-      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action', 'waitForSettle'])]);
+      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked', 'holdMs'] : ['action', 'waitForSettle'])]);
+      __checkHold(tab, options);
       if (['send', 'verify', 'checked', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and checked must be booleans; nothing was sent.', true);
       if (options.button !== undefined && options.button !== 'left' && options.button !== 'right')
@@ -1768,6 +1749,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...aim(target),
           ...(options.count !== undefined ? { count: options.count } : {}),
           ...(tab && options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          ...(options.holdMs !== undefined ? { holdMs: options.holdMs } : {}),
           ...(tab && options.checked !== undefined ? { checked: options.checked } : {}),
           ...(!tab && options.send === true ? { send: true } : {}),
           ...(!tab && options.action !== undefined ? { action: options.action } : {}),
@@ -1833,10 +1815,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         throw new ScreenError('invalid_argument', 'Pass either delivery_mode or deliveryMode, not conflicting values; nothing was sent.', true);
       if (['send', 'destructive', 'verify', 'throwOnRefusal'].some((field) => actualOpts[field] !== undefined && typeof actualOpts[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, destructive, verify and throwOnRefusal must be booleans; nothing was sent.', true);
-      if (actualOpts.holdMs !== undefined && (!Number.isInteger(actualOpts.holdMs) || actualOpts.holdMs < 0 || actualOpts.holdMs > 30000))
-        throw new ScreenError('invalid_argument', 'holdMs must be an integer from 0 to 30000; nothing was sent.', true);
-      if (tab && actualOpts.holdMs !== undefined)
-        throw new ScreenError('unsupported', 'Held keys are unavailable for tabs; nothing was sent.', true, { nextStep: 'Use an app target for held keys.' });
+      __checkHold(tab, actualOpts);
       if (deliveryMode !== undefined && deliveryMode !== 'background' && deliveryMode !== 'foreground')
         throw new ScreenError('invalid_argument', 'delivery_mode is "background" or "foreground"; nothing was sent.', true);
       if (deliveryMode === 'foreground' && actualOpts.send === true)
@@ -1853,7 +1832,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         // Like send, destructive applies only to apps and only when the person asked.
         ...(!tab && actualOpts.destructive === true ? { destructive: true } : {}),
         ...(!tab && actualOpts && actualOpts.verify === true ? { verify: true } : {}),
-        ...(!tab && actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
+        ...(actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
         ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
@@ -2095,18 +2074,15 @@ const __target = (binding, note, owner, extraProps = {}) => {
     },
     // One screenshot call, whatever its options (no observation snapshot is taken for it);
     // element numbers retire so they wait for the next observe().
-    screenshot: async (arg = {}) => {
+    screenshot: __withShotTarget(locate, async (arg) => {
       const opts = __shotOptions(arg, 'screenshot options', [...__shotKeys, 'fullPage', 'path', 'includeImage']);
       const image = await call('screenshot', opts);
       seen.observation = undefined;
       observationScope = undefined;
-      if (opts.fullPage || opts.includeImage === false) {
-        retire();
-      } else if (image && typeof image === 'object') {
-        holdShot(image);
-      }
+      if (opts.fullPage || opts.includeImage === false) retire();
+      else if (image && typeof image === 'object') holdShot(image);
       return __shownShot(image);
-    },
+    }),
     batch: async (steps, opts = {}) => {
       if (!Array.isArray(steps) || steps.length < 1 || steps.length > 25)
         throw new ScreenError('invalid_argument', 'tab.batch(steps, opts?) requires an array of 1 to 25 steps; nothing was sent.', true);
@@ -2438,7 +2414,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     return out;
   };
-  Object.assign(locatorPage.own, { paste: surface.paste, select: surface.select });
+  Object.assign(locatorPage.own, { paste: surface.paste, select: surface.select, screenshot: surface.screenshot });
   // Each method's arguments are checked before normalizing could drop anything; a handle only fills a target slot.
   const targetSlots = { click: [0], hover: [0], type: [1], paste: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], selectOption: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
   for (const key of Object.keys(surface)) {
@@ -2924,7 +2900,7 @@ const __phone = (bound) => {
     waitFor: (text, opts = {}) => phoneCall('phone_wait_for', __phoneWaitText('phone.waitFor', text, opts)),
     waitGone: (text, opts = {}) => phoneCall('phone_wait_gone', __phoneWaitText('phone.waitGone', text, opts)),
     waitStable: (opts = {}) => {
-      const checked = __only('phone waitStable options', opts, ['stableMs', 'timeoutMs']);
+      const checked = __only('phone waitStable options', opts, ['stableMs', 'timeoutMs', 'ignore']);
       if (checked.stableMs !== undefined && (!Number.isInteger(checked.stableMs) || checked.stableMs < 50 || checked.stableMs > 10000))
         throw new ScreenError('invalid_argument', 'phone.waitStable stableMs must be an integer from 50 to 10000; nothing was sent.', true);
       if (checked.timeoutMs !== undefined && (!Number.isInteger(checked.timeoutMs) || checked.timeoutMs < 1 || checked.timeoutMs > 60000))
@@ -3412,7 +3388,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'select_option', 'find_text', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_paste', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
-    'tab_analyze', 'tab_wait_for_function', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',
+    'tab_analyze', 'tab_wait_for_function', 'tab_dom_settle', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',
     'tab_clear_storage', 'tab_batch', 'read_site_note', 'write_site_note', 'app_fill_secret', 'app_fill_login',
     'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',

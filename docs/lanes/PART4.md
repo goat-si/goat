@@ -1,5 +1,8 @@
 # GOAT 2 Part 4 lanes (device mesh and remote)
 
+> Status 2027-01-02: landing follows [landing speed](../operations/landing-speed.md). The merge-lock and direct-push steps named
+> below no longer apply.
+
 Design source of truth (read first): PRD `part4/plan`, plus
 PRD `lifecycle`, `home`, `mesh`, `mesh-design`. Source pages in the design PRD:
 `prd-src/part4/plan.md`, `lifecycle.md`, `home.md`, `mesh.md`, `mesh-design.md`;

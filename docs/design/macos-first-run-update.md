@@ -1,5 +1,7 @@
 # macOS first run and desktop updates: Devin probe findings (lane MF, 2026-12-07)
 
+Status: record of 2026-12-07. S1, S2 and S3 are in the code now. The versions, evidence and the NOT RUN list are from that day.
+
 A Devin probe on a fresh macOS VM (macOS 26.6.2 25G83 arm64) installed GOAT 2 Nightly 0.1.0-nightly.20261207.1, which
 updated itself to .2 and then .3. This document checks each finding against the published artifacts and the source at
 `64bde42aef` (`goat2`), records what is real, and plans the fixes. The rules it applies are in

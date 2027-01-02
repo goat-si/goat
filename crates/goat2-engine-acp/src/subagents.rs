@@ -341,6 +341,14 @@ pub struct SubagentTracker {
     finished_children: std::collections::VecDeque<(String, String)>,
     /// Finished subagents' bounded live step snapshots for drivers without a disk transcript.
     finished_details: std::collections::VecDeque<(String, FinishedSubagentDetail)>,
+    /// Sequence number when each child session first saw a `subagent_update` (for v2 rewind pruning).
+    child_first_seq: HashMap<String, u64>,
+    /// Parent session id for each child session (for transitive descendant rewind pruning).
+    child_parents: HashMap<String, String>,
+    /// Backfilled subagent working directories (e.g. from `thread/read`).
+    subagent_cwds: HashMap<String, String>,
+    /// Preserved subagent reasoning effort (never clobbered by `thread/read` cwd backfill).
+    subagent_reasoning_efforts: HashMap<String, String>,
 }
 
 /// What [SubagentTracker::idle_watch_due] hands to the off-lock idle watch loop.
@@ -973,5 +981,6 @@ impl SubagentTracker {
 mod events;
 mod idle;
 mod images;
+mod rewind;
 #[cfg(test)]
 mod tests;

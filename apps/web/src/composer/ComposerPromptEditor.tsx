@@ -64,6 +64,7 @@ import {
   trySubmitComposerEnter,
 } from "./composerImeKeys.ts";
 import { holdMessage } from "./composerSendCheck.ts";
+import { attachEditorSkillBridge } from "./composerSkillChipBridge.ts";
 import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
 import { focusAfterDictation } from "./useDictationShortcut.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
@@ -634,15 +635,9 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
 
     useImperativeHandle(
       ref,
-      () => ({
-        focus: () => {
-          if (editor?.isDestroyed) return;
-          editor?.commands.focus();
-        },
-        focusAtEnd: () => {
-          if (editor?.isDestroyed) return;
-          editor?.commands.focus("end");
-        },
+      () => attachEditorSkillBridge({
+        focus: () => { if (!editor?.isDestroyed) editor?.commands.focus(); },
+        focusAtEnd: () => { if (!editor?.isDestroyed) editor?.commands.focus("end"); },
         insertText: (text: string) => {
           if (!editor || editor.isDestroyed || !text) return;
           const { state } = editor;
@@ -845,7 +840,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           editor.view.dispatch(tr);
           callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
         },
-      }),
+      }, editor, () => callbacksRef.current, () => callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null })),
       [editor, insertTextAtCursor],
     );
 

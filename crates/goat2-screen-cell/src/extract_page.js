@@ -4,326 +4,306 @@
 (function (spec) {
   // The host gets each text as the page has it: it looks for known secrets letter by letter, and some show only at the start
   // of a line. The cell cleans up after the masking.
-  const raw = (s) => String(s ?? '').toWellFormed();
-  const flat = (s) => s.normalize('NFC').replace(/\s+/g, ' ').trim();
-  const part = (s, from, length) => s.slice(from, from + length).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '');
+  const {max,min,abs,round}=Math;
+  const q=(e,s)=>e.querySelector(s),qa=(e,s)=>e.querySelectorAll(s),ga=(e,k)=>e.getAttribute(k),tn=e=>e.tagName;
+  const up=e=>e?.parentElement,mt=(e,s)=>e.matches(s),css=e=>getComputedStyle(e),rect=e=>e.getBoundingClientRect();
+  const raw=s=>String(s??'').toWellFormed(),flat=s=>s.normalize('NFC').replace(/\s+/g,' ').trim(),it=e=>raw(e.innerText);
+  const part=(s,i,n)=>s.slice(i,i+n).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g,'');
+  const tc=e=>e.textContent.trim(),set=x=>new Set(x),map=()=>new Map(),hasE=(a,b)=>a.contains(b),js=JSON.stringify;
   // What a person typed is no page text. The text around an input or textarea never has it.
-  const editor = ['[contenteditable]:not([contenteditable="false"])', '[role="textbox"]', '[role="searchbox"]']
-    .map((kind) => kind + ':not(input, textarea)').join();
+  const editor=['[contenteditable]:not([contenteditable="false"])','[role="textbox"]','[role="searchbox"]'].map(k=>k+':not(input, textarea)').join();
   // false says that a value is left out. A longer one could be part of a secret that no piece of the row has whole.
-  const short = (value) => value.length <= 2000 && value;
-  const textOf = (el) => (el.closest(editor + ', textarea') || el.querySelector(editor) ? false : short(raw(el.innerText)));
-  const linkOf = (el) => {
-    const link = el.closest('a[href]') ?? el.querySelector('a[href]');
-    if (!link || typeof link.href !== 'string' || !/^https?:$/.test(link.protocol) || link.username || link.password) return null;
-    return short(link.href);
+  const short=v=>v.length<=2000&&v;
+  const textOf=e=>(e.closest(editor+', textarea')||q(e,editor)?false:short(it(e)));
+  const linkOf=e=>{
+    const l=e.closest('a[href]')??q(e,'a[href]');
+    return l&&typeof l.href==='string'&&/^https?:$/.test(l.protocol)&&!l.username&&!l.password?short(l.href):null;
   };
-  const labelOf = (el) => {
-    const label = raw(el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title'));
-    return label === '' ? null : short(label);
-  };
-  const read = (el, get) => (get === 'href' ? linkOf(el) : get === 'label' ? labelOf(el) : textOf(el));
+  const labelOf=e=>{const l=raw(ga(e,'aria-label')||ga(e,'alt')||ga(e,'title'));return l===''?null:short(l);};
+  const read=(e,g)=>g==='href'?linkOf(e):g==='label'?labelOf(e):textOf(e);
   // A row can have no box of its own (display: contents).
-  const isShown = (el) => {
-    const inside = document.createRange();
-    inside.selectNodeContents(el);
-    return el.getClientRects().length > 0 || inside.getClientRects().length > 0;
-  };
-  const valuesOf = (row) => spec.fields.map(({ selector, get }) => {
-    const el = selector ? row.querySelector(selector) : row;
-    return el ? read(el, get) : null;
-  });
-  const shownRows = () => Array.from(document.querySelectorAll(spec.rows)).filter(isShown);
-  try {
-    for (const selector of [spec.rows, spec.list?.box]) if (selector) document.querySelector(selector);
-    for (const { selector } of spec.fields) if (selector) document.querySelector(selector);
-  } catch (_) { return ['invalid_selector']; }
-  const readFrom = (shown, from) => {
-    const rows = [];
-    const bytes = new TextEncoder();
-    let left = spec.maxChars;
-    // Desktop refuses an answer over 64,000 bytes, and masks can make it longer.
-    let room = 48000;
-    for (const row of shown.slice(from, from + spec.maxRows)) {
-      const values = valuesOf(row);
-      const texts = values.map((value, index) => (spec.fields[index].get === 'text' && value ? flat(value) : ''));
-      // Desktop cuts a text over 4096 characters. Pieces overlap, so what stands up to 800 characters before or after a value is
-      // in a piece with it. Other secrets show only on one line, so the text goes a second time without breaks.
-      const text = raw(row.innerText);
-      let pieces = [];
-      for (const form of new Set([text, flat(text)]))
-        for (let at = 0; at === 0 || at + 2800 < form.length; at += 800) {
-          const piece = part(form, at, 3600);
-          const line = flat(piece);
-          const held = texts.map((value) => value !== '' && line.includes(value));
-          if (held.includes(true)) pieces.push([piece, held]);
+  const isShown=e=>{const rg=document.createRange();rg.selectNodeContents(e);return e.getClientRects().length>0||rg.getClientRects().length>0;};
+  // Logical 2D table grid (colspan/rowspan within HTML5 row groups) and label-value bulletin formatting.
+  const grids=new WeakMap();
+  const rowGrid=tr=>{
+    const tb=tn(tr)==='TR'&&tr.closest('table');
+    if(!tb)return null;
+    let info=grids.get(tb);
+    if(!info){
+      const m=map(),secs=[tb.tHead,...tb.tBodies,tb.tFoot].filter(Boolean);
+      let sp=0;
+      for(const trs of secs.length?secs.map(s=>s.rows):[tb.rows]){
+        const g=[];
+        for(let i=0;i<trs.length;i++){
+          const ln=(g[i]??=[]);
+          let c=0;
+          for(const td of trs[i].cells){
+            while(ln[c])c++;
+            const cs=max(1,min(200,td.colSpan||1)),rs=ga(td,'rowspan')==='0'?trs.length-i:max(1,min(trs.length-i,td.rowSpan||1));
+            sp|=cs>1||rs>1;
+            for(let y=0;y<rs;y++)for(let x=0;x<cs;x++)(g[i+y]??=[])[c+x]=td;
+            c+=cs;
+          }
+          m.set(trs[i],ln);
         }
-      // For each field how many pieces have its value, as single letters: masks take digits or a word for part of a secret.
-      const marks = texts.map((_, index) => String.fromCharCode(97 + Math.min(25, pieces.filter(([, held]) => held[index]).length))).join(' ');
-      pieces = pieces.map(([piece]) => piece);
-      let answer = [pieces, values, marks];
-      // A row that no answer has room for keeps its place, without its texts.
-      if (bytes.encode(JSON.stringify(answer)).length > 48000)
-        answer = [[], values.map((value, index) => (spec.fields[index].get === 'text' && value ? false : value)), marks];
-      left -= answer[1].reduce((sum, value) => sum + (value || '').length, 0);
-      room -= bytes.encode(JSON.stringify(answer)).length;
-      // Half a row is worse than none.
-      if (left < 0 || room < 0) break;
-      rows.push(answer);
+      }
+      grids.set(tb,(info={m,sp}));
     }
-    return ['ok', shown.length > from + rows.length, shown.length, rows];
+    const cs=info.m.get(tr);
+    return cs&&{cs,sp:info.sp};
   };
-  if (!spec.list) return readFrom(shownRows(), 0);
-  // A list that scrolls. Its rows can change at any time, so the text and links of all rows before a place make a print.
-  const { known, print, before, waitMs, expected, box: boxSelector, kept, first, drops, dull } = spec.list;
-  const lettersOf = (text) => {
-    let [a, b] = [5381, 52711];
-    for (const char of text) [a, b] = [(a * 33 ^ char.codePointAt(0)) | 0, (b * 31 + char.codePointAt(0)) | 0];
-    // Letters, because masks take digits for a part of a secret.
-    return [a, b].map((n) => (n >>> 0).toString(26).replace(/\d/g, (digit) => 'qrstuvwxyz'[digit])).join(' ');
+  const cellIn=(cs,sel)=>{
+    const s=sel.trim().replace(/^>\s*/,'');
+    let m=/^(?:(td|th)|:is\(\s*(?:(td|th)|td\s*,\s*th|th\s*,\s*td)\s*\))(?::(first|last|nth)-(child|of-type)(?:\((\d+)\))?)?(?:(?:\s*>\s*|\s+)([^+~].*))?$/i.exec(s),c,tail;
+    if(m){
+      const tg=(m[1]||m[2])?.toUpperCase(),k=m[3]?.toLowerCase(),p=m[4]?.toLowerCase()==='child'?cs:tg?cs.filter(x=>tn(x)===tg):cs;
+      tail=m[6];
+      if(!k&&tail){for(const x of set(p))if(!tg||tn(x)===tg){const hit=q(x,tail);if(hit)return hit;}return null;}
+      c=k==='last'?p.at(-1):k==='nth'?p[+m[5]-1]:p[0];
+      if(c&&tg&&tn(c)!==tg)c=null;
+    }else if((m=/^((?:(?:td|th)\s*\+\s*)+(?:td|th))(?:(?:\s*>\s*|\s+)(.+))?$/i.exec(s))){
+      const ch=m[1].toUpperCase().split(/\s*\+\s*/),u=cs.filter((x,i)=>x&&x!==cs[i-1]);
+      c=ch.every(t=>t===ch[0])?cs.filter(x=>tn(x)===ch[0])[ch.length-1]
+        :u.find((_,i)=>i>=ch.length-1&&ch.every((t,k)=>tn(u[i-ch.length+1+k])===t));
+      tail=m[2];
+    }else return;
+    return c?(tail?q(c,tail):c):null;
   };
-  const printOf = (rows) => lettersOf(rows.map((row) => {
-    const links = [row, ...row.querySelectorAll('a[href], img, [aria-label], [title]')]
-      .map((el) => [el.href, el.currentSrc, ...['alt', 'aria-label', 'title'].map((key) => el.getAttribute(key))].join(' '));
-    return [row.textContent, ...links, '\n'].join('\n');
-  }).join(''));
-  const scrolls = (el) => el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY);
-  const root = document.scrollingElement ?? document.documentElement;
-  const isFilled = (row) => row.textContent.trim() !== '' || row.querySelector('img, svg, video, canvas, input') !== null;
-  const boxOf = (row) => {
-    const inside = document.createRange();
-    inside.selectNodeContents(row);
-    return (row.getClientRects().length > 0 ? row : inside).getBoundingClientRect();
-  };
-  const isPage = (el) => el === document.body || el === document.documentElement;
-  const scrollerOf = (shown) => {
-    // The same selector can match things outside the named element, such as a footer.
-    const named = boxSelector ? document.querySelector(boxSelector) : null;
-    const inside = named ? shown.filter((el) => named.contains(el)) : [];
-    const rows = inside.length > 0 ? inside : shown;
-    // One that was used stays in use: it can show only placeholders for a moment.
-    if (kept && named && inside.length === 0) return [[named, ...named.querySelectorAll('*')].find(scrolls) ?? named, 'named'];
-    const row = rows.findLast(isFilled) ?? rows.at(-1);
-    let list = row?.parentElement;
-    while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
-    const other = list && !isPage(list);
-    // A named element that is taller than the view and has no room in it does not scroll, such as the frame of a wide table.
-    // A smaller one can have all its rows in view.
-    if (named && !isPage(named) && (!row || named.contains(row)) && !/visible|clip/.test(getComputedStyle(named).overflowY) &&
-      (named.scrollHeight > named.clientHeight + 1 || named.clientHeight <= (other ? list.clientHeight : innerHeight))) return [named, 'named'];
-    // A panel around the element that scrolls.
-    if (other && named && named !== list && named.contains(list)) return [list, 'named'];
-    // The rows of the named element can still come.
-    const early = named !== null && !isPage(named) && !named.contains(row);
-    return other ? [list, 'other', early] : [document.body.scrollTop > 0 ? document.body : root, 'page', early];
-  };
-  // The element that holds the rows, and whether what follows them in it can be something else, such as the footer of the page.
-  const holderOf = (rows, { inView, scroller, inner }) => {
-    if (rows.length === 0) return [scroller, false];
-    const around = (first, last) => {
-      let list = first.parentElement;
-      while (list && !list.contains(last)) list = list.parentElement;
-      return list;
-    };
-    let list = around(rows[0], rows.at(-1));
-    if (rows.length === 1) {
-      if (inner) return [scroller, false];
-      while (!isPage(list) && list.children.length === 1) list = list.parentElement;
-      return [list, true];
+  // Preserve whitespace after auth/flag labels and guard split card numbers, header lines, and carried rowspan secret rows.
+  const noCol=/(?:^|\s)(?:bearer|basic|--?[a-z0-9_-]*(?:token|key|secret|passw\w*|cred\w*))$|[=-]$/i;
+  const cue=/\b(?:bearer|basic|authorization|cookie|set-cookie|token|secret|passw\w*|passphrase|api[-_]?key|private[-_]?key|access[-_]?key|cred\w*)\b/i;
+  const hdrLine=/(?:^|\n)[ \t]*(?:proxy-)?(?:authorization|cookie|set-cookie)[ \t]*:/i;
+  const cardRe=/\d(?:[\s-]?\d){12,18}/;
+  const joinVals=vs=>{const fs=vs.filter(Boolean);return fs.length?fs.reduce((a,b)=>a+(noCol.test(a)||/^=/.test(b)?' ':', ')+b):'';};
+  const unsafeCar=(row,u)=>u.some(c=>{const o=up(c);if(!o||o===row)return false;const t=it(o);return cue.test(t)||cardRe.test(flat(t));});
+  const fmt=(row,wit)=>{
+    const rd=e=>wit?it(e):textOf(e),g=rowGrid(row);
+    const u=g?g.cs.filter((c,i)=>c&&c!==g.cs[i-1])
+      :tn(row)==='DL'?[...row.children].flatMap(c=>tn(c)==='DIV'?[...c.children]:[c]).filter(c=>tn(c)==='DT'||tn(c)==='DD'):0;
+    if(!u?.length)return null;
+    const kt=g?'TH':'DT',vt=g?'TD':'DD',kv=u.some((c,i)=>tn(c)===kt&&u[i+1]&&tn(u[i+1])===vt);
+    if(!kv&&!g?.sp)return null;
+    const hasCar=g&&u.some(c=>up(c)&&up(c)!==row);
+    if(!wit&&hasCar&&unsafeCar(row,u))return false;
+    const joined=u.map(it).join(' ');
+    if(!wit&&(cardRe.test(flat(joined))||hdrLine.test(it(row))||hdrLine.test(joined)))return hasCar?false:null;
+    const out=[];
+    for(let i=0;i<u.length;){
+      if(kv&&tn(u[i])===kt&&u[i+1]&&tn(u[i+1])===vt){
+        const k=rd(u[i++]),vs=[];
+        if(k===false)return false;
+        while(i<u.length&&tn(u[i])===vt){const v=rd(u[i++]);if(v===false)return false;vs.push(flat(v));if(g)break;}
+        const fk=flat(k),j=joinVals(vs);
+        out.push(fk?fk+(noCol.test(fk)||/^=/.test(j)?' ':': ')+j:j);
+      }else{const t=rd(u[i++]);if(t===false)return false;out.push(flat(t));}
     }
-    if (isPage(list) && inView.length > 1) list = around(inView[0].row, inView.at(-1).row);
-    if (!isPage(list)) return [list, false];
-    const lowest = inView.reduce((found, item) => (found && found.box.bottom >= item.box.bottom ? found : item), null)?.row ?? rows.at(-1);
-    return [lowest.parentElement, true];
+    const s=out.join(kv?'\n':'\t');
+    return wit?[s,joined]:short(s);
   };
-  // All that is no row in the list.
-  const othersIn = (list, rows) => {
-    const own = new Set(rows);
-    const holders = new Set([list]);
-    for (const row of rows) for (let el = row.parentElement; el && !holders.has(el); el = el.parentElement) holders.add(el);
-    const others = [];
-    const visit = (el) => {
-      if (own.has(el)) return;
-      const box = el.getBoundingClientRect();
-      if (holders.has(el) || (el.children.length > 0 && box.height < 2)) Array.from(el.children).forEach(visit);
-      else others.push({ el, box, kind: el.tagName + ' ' + el.getAttribute('class') });
-    };
-    visit(list);
-    return others.sort((a, b) => a.box.top - b.box.top);
-  };
-  // Gives each of them the row it goes with: the one in the same wrapper when each row has its own, or else the one above it.
-  const ownersIn = (list, rows, others) => {
-    const itemOf = (el) => {
-      while (el.parentElement && el.parentElement !== list) el = el.parentElement;
-      return el;
-    };
-    const items = new Map(rows.map((row) => [itemOf(row), row]));
-    const wrapped = rows.length > 1 && items.size === rows.length && !items.has(rows[0]);
-    const order = rows.map((row) => ({ row, top: boxOf(row).top })).sort((a, b) => a.top - b.top);
-    let at = -1;
-    for (const other of others) {
-      while (at + 1 < order.length && order[at + 1].top <= other.box.top) at += 1;
-      other.owner = wrapped ? items.get(itemOf(other.el)) : order[at]?.row;
-    }
-    return wrapped;
-  };
-  const headings = 'h1, h2, h3, h4, h5, h6, dt, [role="heading"], tr:has(> th):not(:has(> td))';
-  const controls = 'a[href], button';
-  const media = 'img, svg, video, canvas, iframe, input, button, a[href]';
-  const whatOf = (el) => el.textContent.trim() || Array.from(el.matches('img') ? [el] : el.querySelectorAll('img'), (img) => img.currentSrc).join(' ');
-  const isEmpty = (el) => whatOf(el) === '' && !el.matches(media) && el.querySelector(media) === null;
-  // What is in the list beside its rows, and whether most other rows have the same.
-  const besides = (rows, view) => {
-    const [list, loose] = holderOf(rows, view);
-    // One row does not tell how many wrappers it has, so all that is empty on the page counts.
-    const alone = rows.length === 1 && !view.inner;
-    const others = othersIn(alone ? document.body : list, rows).filter(({ el }) => !alone || list.contains(el) || isEmpty(el));
-    const wrapped = ownersIn(list, rows, others);
-    const kinds = new Map();
-    for (const { el, kind, owner } of others) {
-      if (!owner) continue;
-      if (!kinds.has(kind)) kinds.set(kind, { owners: new Set(), whats: new Set() });
-      kinds.get(kind).owners.add(owner);
-      kinds.get(kind).whats.add(whatOf(el));
-    }
-    const most = ({ kind, owner }) => owner && (kinds.get(kind).owners.size - 1) * (wrapped ? 2 : 1.25) >= rows.length - 1;
-    return { others, loose, wrapped, kinds, most, half: Math.max(view.usual, 20) / 2 };
-  };
-  // The empty places between the rows and above the first one. Rows can load in any order.
-  const gapsIn = (rows, start, { others, loose, wrapped, most, half }) => {
-    if (loose && rows.length > 1) return [];
-    const boxes = rows.map(boxOf);
-    return others.filter((other) => {
-      const { el, box } = other;
-      if (box.bottom <= start + 1 || box.height <= half || box.width <= half || (wrapped && other.owner) || most(other)) return false;
-      if (!isEmpty(el) || getComputedStyle(el).visibility === 'hidden') return false;
-      if (!boxes.some((row) => row.top >= box.bottom - 2)) return false;
-      return !boxes.some((row) => row.top < box.bottom - 2 && row.bottom > box.top + 2 && row.left < box.right - 2 && row.right > box.left + 2);
+  const valsOf=row=>{
+    const g=rowGrid(row);
+    return spec.fields.map(({selector:s,get})=>{
+      if(!s)return(get==='text'?fmt(row,false):null)??read(row,get);
+      let el=g?.sp?cellIn(g.cs,s):undefined;
+      if(el===undefined){
+        el=q(row,s);
+        if(!el&&g?.sp)for(const c of set(g.cs))if(c&&!hasE(row,c)&&(el=mt(c,s)?c:q(c,s)))break;
+      }
+      return el?read(el,get):null;
     });
   };
-  // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
-  // wrapper, one can stand for many rows, some have words, and they can come before the rows in the document or inside the wrapper of
-  // one. So all that is no row counts, by where it shows, except a heading right above rows and what most other rows have as well. What
-  // is the same in all of them says nothing, such as "Loading", unless a person can use it.
-  const standsIn = (rows, { edge, low, usual }, { others, loose, kinds, most, half }, closed) => {
-    if (low >= edge - 1) return false;
-    const used = new Set();
-    const belongs = (other) => {
-      const { el, kind, owner } = other;
-      if (whatOf(el) === '' || rows.length < 2 || !most(other)) return false;
-      if (kinds.get(kind).whats.size < 2 && !el.matches(controls) && !el.querySelector(controls)) return false;
-      // One of a kind for each row: a loader can look like the line above it.
-      const key = rows.indexOf(owner) + ' ' + kind;
-      return !used.has(key) && used.add(key);
+  const shownRows=()=>[...document.querySelectorAll(spec.rows)].filter(isShown);
+  try{
+    for(const s of[spec.rows,spec.list?.box])if(s)document.querySelector(s);
+    for(const{selector:s}of spec.fields)if(s)document.querySelector(s);
+  }catch(_){return['invalid_selector'];}
+  const readFrom=(shown,from)=>{
+    const rows=[],enc=new TextEncoder();
+    let left=spec.maxChars,room=48000;
+    for(const row of shown.slice(from,from+spec.maxRows)){
+      const vals=valsOf(row),txs=vals.map((v,i)=>spec.fields[i].get==='text'&&v?flat(v):'');
+      const tx=it(row),ex=fmt(row,true),g=rowGrid(row),forms=[tx,flat(tx)];
+      if(ex)for(const s of ex)forms.push(s,flat(s));
+      if(g)for(const c of set(g.cs))if(up(c)&&up(c)!==row){const ot=it(up(c));forms.push(ot,flat(ot));}
+      let pcs=[];
+      for(const f of set(forms))
+        for(let at=0;at===0||at+2800<f.length;at+=800){
+          const p=part(f,at,3600),ln=flat(p),h=txs.map(v=>v!==''&&ln.includes(v));
+          if(h.includes(true))pcs.push([p,h]);
+        }
+      const mk=txs.map((_,i)=>String.fromCharCode(97+min(25,pcs.filter(([,h])=>h[i]).length))).join(' ');
+      pcs=pcs.map(([p])=>p);
+      let ans=[pcs,vals,mk];
+      if(enc.encode(js(ans)).length>48000)ans=[[],vals.map((v,i)=>spec.fields[i].get==='text'&&v?false:v),mk];
+      left-=ans[1].reduce((n,v)=>n+(v||'').length,0);
+      room-=enc.encode(js(ans)).length;
+      if(left<0||room<0)break;
+      rows.push(ans);
+    }
+    return['ok',shown.length>from+rows.length,shown.length,rows];
+  };
+  if(!spec.list)return readFrom(shownRows(),0);
+  // A list that scrolls. Its rows can change at any time, so the text and links of all rows before a place make a print.
+  const{known,print,before,waitMs,expected:exp,box:boxSel,kept,first,drops,dull}=spec.list;
+  const hash=tx=>{
+    let a=5381,b=52711;
+    for(const ch of tx)[a,b]=[(a*33^ch.codePointAt(0))|0,(b*31+ch.codePointAt(0))|0];
+    // Letters, because masks take digits for a part of a secret.
+    return[a,b].map(n=>(n>>>0).toString(26).replace(/\d/g,k=>'qrstuvwxyz'[k])).join(' ');
+  };
+  const prt=rs=>hash(rs.map(r=>[r.textContent,...[r,...qa(r,'a[href],img,[aria-label],[title]')].map(e=>[e.href,e.currentSrc,ga(e,'alt'),ga(e,'aria-label'),ga(e,'title')].join(' ')),'\n'].join('\n')).join(''));
+  const scr=e=>e.scrollHeight>e.clientHeight+1&&/auto|scroll/.test(css(e).overflowY);
+  const root=document.scrollingElement??document.documentElement;
+  const filled=r=>tc(r)!==''||q(r,'img,svg,video,canvas,input')!==null;
+  const bxOf=r=>{const rg=document.createRange();rg.selectNodeContents(r);return rect(r.getClientRects().length>0?r:rg);};
+  const isPg=e=>e===document.body||e===document.documentElement;
+  const scrOf=sh=>{
+    const nm=boxSel?document.querySelector(boxSel):null,ins=nm?sh.filter(e=>hasE(nm,e)):[],rs=ins.length?ins:sh;
+    if(kept&&nm&&!ins.length)return[[nm,...qa(nm,'*')].find(scr)??nm,'named'];
+    const row=rs.findLast(filled)??rs.at(-1);
+    let l=up(row);
+    while(l&&l!==document.body&&!scr(l))l=up(l);
+    const oth=l&&!isPg(l);
+    if(nm&&!isPg(nm)&&(!row||hasE(nm,row))&&!/visible|clip/.test(css(nm).overflowY)&&
+      (nm.scrollHeight>nm.clientHeight+1||nm.clientHeight<=(oth?l.clientHeight:innerHeight)))return[nm,'named'];
+    if(oth&&nm&&nm!==l&&hasE(nm,l))return[l,'named'];
+    const early=nm!==null&&!isPg(nm)&&!hasE(nm,row);
+    return oth?[l,'other',early]:[document.body.scrollTop>0?document.body:root,'page',early];
+  };
+  const hldOf=(rs,{iv,sc,inn})=>{
+    if(!rs.length)return[sc,false];
+    const ar=(a,b)=>{let l=up(a);while(l&&!hasE(l,b))l=up(l);return l;};
+    let l=ar(rs[0],rs.at(-1));
+    if(rs.length===1){if(inn)return[sc,false];while(!isPg(l)&&l.children.length===1)l=up(l);return[l,true];}
+    if(isPg(l)&&iv.length>1)l=ar(iv[0].row,iv.at(-1).row);
+    if(!isPg(l))return[l,false];
+    return[up(iv.reduce((f,x)=>f&&f.box.bottom>=x.box.bottom?f:x,null)?.row??rs.at(-1)),true];
+  };
+  const othIn=(l,rs)=>{
+    const own=set(rs),hs=set([l]),ot=[];
+    for(const r of rs)for(let e=up(r);e&&!hs.has(e);e=up(e))hs.add(e);
+    const v=e=>{
+      if(own.has(e))return;
+      const box=rect(e);
+      if(hs.has(e)||(e.children.length>0&&box.height<2))[...e.children].forEach(v);
+      else ot.push({el:e,box,kind:tn(e)+' '+ga(e,'class')});
     };
-    const isHeading = ({ el, box }) => el.matches(headings) && rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < half);
-    let end = low;
-    const left = others.filter((other) => {
-      const { el, box } = other;
-      if (box.top >= edge - 1 || box.height < 1 || box.bottom <= low + 2 || closed.includes(other)) return false;
-      if ((loose && box.height >= usual * 2 && whatOf(el) !== '') || getComputedStyle(el).visibility === 'hidden') return false;
-      if (!belongs(other) && !isHeading(other)) return true;
-      end = Math.max(end, box.bottom);
+    v(l);
+    return ot.sort((a,b)=>a.box.top-b.box.top);
+  };
+  const ownIn=(l,rs,ot)=>{
+    const io=e=>{while(up(e)&&up(e)!==l)e=up(e);return e;};
+    const its=new Map(rs.map(r=>[io(r),r])),wr=rs.length>1&&its.size===rs.length&&!its.has(rs[0]);
+    const ord=rs.map(r=>({row:r,top:bxOf(r).top})).sort((a,b)=>a.top-b.top);
+    let at=-1;
+    for(const o of ot){while(at+1<ord.length&&ord[at+1].top<=o.box.top)at++;o.owner=wr?its.get(io(o.el)):ord[at]?.row;}
+    return wr;
+  };
+  const hds='h1,h2,h3,h4,h5,h6,dt,[role="heading"],tr:has(>th):not(:has(>td))',ctrls='a[href],button',media='img,svg,video,canvas,iframe,input,button,a[href]';
+  const what=e=>tc(e)||[...(mt(e,'img')?[e]:qa(e,'img'))].map(i=>i.currentSrc).join(' ');
+  const isEmp=e=>what(e)===''&&!mt(e,media)&&q(e,media)===null;
+  const bsd=(rs,vw)=>{
+    const[l,loose]=hldOf(rs,vw),al=rs.length===1&&!vw.inn;
+    const ot=othIn(al?document.body:l,rs).filter(({el})=>!al||hasE(l,el)||isEmp(el));
+    const wr=ownIn(l,rs,ot),ks=map();
+    for(const{el,kind,owner}of ot){
+      if(!owner)continue;
+      if(!ks.has(kind))ks.set(kind,{os:set(),ws:set()});
+      ks.get(kind).os.add(owner);ks.get(kind).ws.add(what(el));
+    }
+    const most=({kind,owner})=>owner&&(ks.get(kind).os.size-1)*(wr?2:1.25)>=rs.length-1;
+    return{ot,loose,wr,ks,most,half:max(vw.us,20)/2};
+  };
+  const gapsIn=(rs,st,{ot,loose,wr,most,half})=>{
+    if(loose&&rs.length>1)return[];
+    const bx=rs.map(bxOf);
+    return ot.filter(o=>{
+      const{el,box:b}=o;
+      if(b.bottom<=st+1||b.height<=half||b.width<=half||(wr&&o.owner)||most(o))return false;
+      if(!isEmp(el)||css(el).visibility==='hidden'||!bx.some(r=>r.top>=b.bottom-2))return false;
+      return!bx.some(r=>r.top<b.bottom-2&&r.bottom>b.top+2&&r.left<b.right-2&&r.right>b.left+2);
+    });
+  };
+  const stdIn=(rs,{edge,low,us},{ot,loose,ks,most,half},cl)=>{
+    if(low>=edge-1)return false;
+    const used=set();
+    const bl=o=>{
+      const{el,kind,owner}=o;
+      if(what(el)===''||rs.length<2||!most(o))return false;
+      if(ks.get(kind).ws.size<2&&!mt(el,ctrls)&&!q(el,ctrls))return false;
+      const k=rs.indexOf(owner)+' '+kind;
+      return!used.has(k)&&used.add(k);
+    };
+    const isH=({el,box})=>mt(el,hds)&&rs.some(r=>abs(bxOf(r).top-box.bottom)<half);
+    let end=low;
+    const lf=ot.filter(o=>{
+      const{el,box:b}=o;
+      if(b.top>=edge-1||b.height<1||b.bottom<=low+2||cl.includes(o))return false;
+      if((loose&&b.height>=us*2&&what(el)!=='')||css(el).visibility==='hidden')return false;
+      if(!bl(o)&&!isH(o))return true;
+      end=max(end,b.bottom);
       return false;
     });
-    // Short ones count by how far they reach together, from below the lines of the last row or beside them.
-    return left.some(({ box }) => (box.top >= low && box.height > half) || Math.min(box.bottom, edge) - (box.top >= end - 2 ? end : low) > half);
+    return lf.some(({box:b})=>(b.top>=low&&b.height>half)||min(b.bottom,edge)-(b.top>=end-2?end:low)>half);
   };
-  // Whether the list took its first rows out of the page. One of them that stands further up than it did tells it. A changed text
-  // does not, such as a count, and new rows above do not.
-  const wordsOf = (row) => lettersOf(flat(raw(row.textContent)));
-  const isShorter = (shown) => {
-    if (known === 0 || first.length === 0) return false;
-    const now = shown.slice(0, 50).map(wordsOf);
-    const there = first.filter((words) => now.includes(words));
-    return there.length < first.length - 1 || there.some((words) => now.indexOf(words) < first.indexOf(words));
+  const wds=r=>hash(flat(raw(r.textContent)));
+  const shortr=sh=>{
+    if(!known||!first.length)return false;
+    const now=sh.slice(0,50).map(wds),th=first.filter(w=>now.includes(w));
+    return th.length<first.length-1||th.some(w=>now.indexOf(w)<first.indexOf(w));
   };
-  const repeated = new Set();
-  const placeOf = (shown, lossy) => {
-    const [scroller, kind, early] = scrollerOf(shown);
-    const inner = kind !== 'page';
-    const rows = inner ? shown.filter((row) => scroller.contains(row)) : shown;
-    const start = inner ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;
-    const height = inner ? scroller.clientHeight : innerHeight;
-    const edge = start + height;
-    const inView = rows.map((row) => ({ row, box: boxOf(row) })).filter(({ box }) => box.bottom > start + 1 && box.top < edge - 1);
-    const boxes = rows.filter(isFilled).map(boxOf).sort((a, b) => a.bottom - b.bottom);
-    // How far the rows go on below the edge. After a gap the rows between can be missing, as above the last row of a table that
-    // shows a part of its rows. A list that starts below the edge has none there.
-    let reach = inView.length === 0 && boxes.length > 0 ? Math.max(edge, boxes[0].top) : edge;
-    for (const box of boxes) {
-      if (box.top - reach > height / 2) break;
-      reach = Math.max(reach, box.bottom);
+  const rep=set();
+  const plOf=(sh,lossy)=>{
+    const[sc,kind,early]=scrOf(sh),inn=kind!=='page',rs=inn?sh.filter(r=>hasE(sc,r)):sh;
+    const st=inn?rect(sc).top+sc.clientTop:0,h=inn?sc.clientHeight:innerHeight,edge=st+h;
+    const iv=rs.map(row=>({row,box:bxOf(row)})).filter(({box:b})=>b.bottom>st+1&&b.top<edge-1);
+    const bx=rs.filter(filled).map(bxOf).sort((a,b)=>a.bottom-b.bottom);
+    let reach=!iv.length&&bx.length?max(edge,bx[0].top):edge;
+    for(const b of bx){if(b.top-reach>h/2)break;reach=max(reach,b.bottom);}
+    const hs=iv.map(({box})=>box.height).sort((a,b)=>a-b),us=hs[hs.length>>1]??0;
+    const has=v=>v!==null&&v!==''&&(typeof v!=='string'||flat(v)!=='');
+    const seen=set(),all=iv.map(({row})=>valsOf(row));
+    let ld=!sh.length&&known>0;
+    for(const[at,{row,box:b}]of iv.entries()){
+      const vs=all[at];
+      if(!vs.some(has)){if(tc(row)===''?filled(row)||(b.height>us/2&&b.height<us*2):vs.includes(''))ld=true;continue;}
+      const sg=js(vs);
+      if(seen.has(sg))rep.add(sg);
+      seen.add(sg);
+      if(exp.some(i=>!has(vs[i])))ld=true;
     }
-    // Rows in view that are still loading: the fields asked for are empty, or lack what every row before had, or are the same as
-    // in another row. An empty row of another height is a spacer.
-    const heights = inView.map(({ box }) => box.height).sort((a, b) => a - b);
-    const usual = heights[Math.floor(heights.length / 2)] ?? 0;
-    const has = (value) => value !== null && value !== '' && (typeof value !== 'string' || flat(value) !== '');
-    const seen = new Set();
-    const all = inView.map(({ row }) => valuesOf(row));
-    // No row is left of a list that had some: all of them are drawn again.
-    let loading = shown.length === 0 && known > 0;
-    for (const [at, { row, box }] of inView.entries()) {
-      const values = all[at];
-      if (!values.some(has)) {
-        const sized = box.height > usual / 2 && box.height < usual * 2;
-        // A heading between the rows has words and none of the fields.
-        if (row.textContent.trim() === '' ? isFilled(row) || sized : values.includes('')) loading = true;
-        continue;
-      }
-      const sign = JSON.stringify(values);
-      if (seen.has(sign)) repeated.add(sign);
-      seen.add(sign);
-      if (expected.some((index) => !has(values[index]))) loading = true;
+    if([...seen].some(s=>rep.has(s)))ld=true;
+    const low=max(st,...iv.map(({box})=>box.bottom))-1;
+    let gap=false,emp=[];
+    if(rs.length||inn){
+      const vw={st,edge,low,us,sc,inn,iv},bs=bsd(rs,vw),gs=gapsIn(rs,st,bs);
+      gap=gs.length>0;
+      const op=gs.filter(({kind:k})=>!dull.includes(hash(k)));
+      emp=op.filter(({box})=>box.top<edge-1).map(({kind:k})=>hash(k));
+      if(stdIn(rs,vw,bs,gs.filter(g=>!op.includes(g))))ld=true;
+      if(lossy){if(emp.length)ld=true;reach=min(reach,...op.map(({box})=>box.top).filter(x=>x>=edge-1));}
     }
-    if (Array.from(seen).some((sign) => repeated.has(sign))) loading = true;
-    const low = Math.max(start, ...inView.map(({ box }) => box.bottom)) - 1;
-    let gapped = false;
-    let empty = [];
-    if (rows.length > 0 || inner) {
-      const view = { start, edge, low, usual, scroller, inner, inView };
-      const beside = besides(rows, view);
-      const gaps = gapsIn(rows, start, beside);
-      gapped = gaps.length > 0;
-      // Of a kind that stayed empty for a whole wait, no more is waited for.
-      const open = gaps.filter(({ kind: sort }) => !dull.includes(lettersOf(sort)));
-      empty = open.filter(({ box }) => box.top < edge - 1).map(({ kind: sort }) => lettersOf(sort));
-      if (standsIn(rows, view, beside, gaps.filter((gap) => !open.includes(gap)))) loading = true;
-      // A list that keeps its rows in the page shows a late one to a later read. Many pages leave room for advertisements there.
-      if (lossy) {
-        if (empty.length > 0) loading = true;
-        // The next scroll brings one that is further down into view.
-        reach = Math.min(reach, ...open.map(({ box }) => box.top).filter((from) => from >= edge - 1));
-      }
-    }
-    // A field that is empty in every row can be one that loads later. Waited for once, because it can be really empty.
-    const blank = before === null && (early || (all.length > 1 && spec.fields.some((_, index) => all.every((values) => values[index] === ''))));
+    const blank=before===null&&(early||(all.length>1&&spec.fields.some((_,i)=>all.every(v=>v[i]===''))));
     // Not named top: the host takes that for the window and refuses the script.
-    const offset = scroller.scrollTop;
-    return { below: Math.round(reach - edge), height, inner, offset: Math.round(offset), room: scroller.scrollHeight - scroller.clientHeight - offset > 1,
-      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading, blank, kind, gapped, empty };
+    const off=sc.scrollTop;
+    return{below:round(reach-edge),h,inn,off:round(off),room:sc.scrollHeight-sc.clientHeight-off>1,
+      ahead:bx.length>0&&bx.at(-1).bottom>edge+1,ld,blank,kind,gap,emp};
   };
-  const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
-  return (async () => {
-    const end = performance.now() + waitMs;
+  const pause=()=>new Promise(resolve=>setTimeout(resolve,60));
+  return(async()=>{
+    const end=performance.now()+waitMs;
     let was;
-    for (;;) {
-      const shown = shownRows();
-      const gone = drops || isShorter(shown);
-      const place = placeOf(shown, before === null || gone);
-      const same = known === 0 || (shown.length >= known && printOf(shown.slice(0, known)) === print);
-      const changed = !same || shown.length > known;
-      // Rows below the edge are read already. Without them, rows may still come.
-      const moved = before !== null && place.offset !== before && place.ahead;
-      if (performance.now() >= end || (place.offset === was && !place.loading && !place.blank && (changed || moved))) {
-        const from = same ? known : 0;
-        const read = readFrom(shown, from);
-        const { below, height, inner, offset, room, loading, kind, gapped, empty } = place;
+    for(;;){
+      const sh=shownRows(),gone=drops||shortr(sh),pl=plOf(sh,before===null||gone);
+      const same=!known||(sh.length>=known&&prt(sh.slice(0,known))===print);
+      const moved=before!==null&&pl.off!==before&&pl.ahead;
+      if(performance.now()>=end||(pl.off===was&&!pl.ld&&!pl.blank&&(!same||sh.length>known||moved))){
+        const from=same?known:0,got=readFrom(sh,from);
+        const{below,h,inn,off,room,ld,kind,gap,emp}=pl;
         // The break keeps Desktop from masking the rest after a row that ends in "password=".
-        return [...read, '\n', [below, height, inner, offset, room, loading, kind, gapped, gone, empty.slice(0, 9), shown.slice(0, 3).map(wordsOf)], from, printOf(shown.slice(0, from + read[3].length))];
+        return[...got,'\n',[below,h,inn,off,room,ld,kind,gap,gone,emp.slice(0,9),sh.slice(0,3).map(wds)],from,prt(sh.slice(0,from+got[3].length))];
       }
-      was = place.offset;
+      was=pl.off;
       await pause();
     }
   })();

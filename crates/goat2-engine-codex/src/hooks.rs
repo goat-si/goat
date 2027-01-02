@@ -41,6 +41,7 @@ use crate::engine::{
 const FORCE_KILL_AFTER: Duration = Duration::from_secs(2);
 use crate::home_layout::Redactor;
 use crate::process::ChildProcess;
+use crate::program_fallback::ProgramAttempts;
 use crate::protocol::client::InitializeParams;
 use crate::protocol::methods;
 use crate::transport::{CallError, Connection};
@@ -739,7 +740,12 @@ where
     // failures or transport closure before the initialize reply.
     let deadline = tokio::time::Instant::now() + HOOKS_RPC_TIMEOUT;
     let timed_out = || EngineError::Unavailable("Codex hooks request timed out.".into());
-    let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
+    // The window asks for the list by itself when it shows a thread.
+    let mut attempts = if purpose == Purpose::Settings {
+        ProgramAttempts::new(&launch)
+    } else {
+        ProgramAttempts::for_a_check(&launch)
+    };
     let mut exchange = Some(f);
     loop {
         let Some(candidate) = attempts.next() else {

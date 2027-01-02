@@ -3,9 +3,8 @@ use goat2_host_kit::fenced_start::test_support::FakeFence;
 
 use super::*;
 
-/// Lets the launcher wait for a file. The question for pnpm's folder is answered at once.
-const WAITS: &str = "case \"$*\" in *' store path') ;; \
-    *) touch \"$here/waits\"; while [ ! -e \"$here/go\" ]; do sleep 0.05; done;; esac";
+/// Lets the launcher wait for a file.
+const WAITS: &str = "touch \"$here/waits\"; while [ ! -e \"$here/go\" ]; do sleep 0.05; done";
 
 struct Place {
     dir: tempfile::TempDir,
@@ -226,7 +225,7 @@ async fn run(
 #[tokio::test]
 async fn a_check_runs_behind_the_fence_and_its_limit_starts_with_it() {
     let place = Place::new();
-    let slow = "case \"$*\" in *' store path') ;; *) sleep 3;; esac";
+    let slow = "sleep 3";
     let (_fence, _seen) = FakeFence::with_launcher(slow).on_this_thread();
     let command = "echo \"fence:$TEST_BEHIND_THE_FENCE\"; echo two >&2; echo three; exit 6";
     let (outcome, lines) = run(&place, command, Duration::from_millis(2500)).await;
@@ -269,7 +268,6 @@ fn facts_of(mut before: std::process::Command, place: &Place) -> Vec<String> {
     .ok();
     let options = crate::worktree::setup_script::SetupScriptEnvOptions {
         scratch_dir: scratch.as_deref(),
-        home: home.as_deref(),
     };
     goat2_engine_api::process::scrub_host_runtime_env(&mut before);
     before

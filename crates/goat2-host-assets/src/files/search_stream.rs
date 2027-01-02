@@ -576,4 +576,8 @@ pub(crate) mod toctou_hook {
             }
         });
     }
+
+    pub(crate) fn has_active_hook() -> bool {
+        HOOK.with(|h| h.borrow().is_some())
+    }
 }

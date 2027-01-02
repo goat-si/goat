@@ -1,15 +1,19 @@
 # GOAT 2 Native Android (`apps/mobile-android`)
 
-Standalone pure Jetpack Compose + Material 3 Android client for GOAT 2 Native (M2-C scaffold), designed for side-by-side preview (`si.goat.goat2.native`) and zero-data-loss M5 cutover to `si.goat.goat2.mobile`.
+The GOAT 2 Android app: Jetpack Compose and Material 3 on top of the shared Rust client core. It needs Android 7 (API 24). The Rust core
+holds the Pen 2 transport, the wire protocol and the conversation cache, and the app reaches it through UniFFI
+([`goat2-client-ffi`](../../crates/goat2-client-ffi), built by [`native/goat-pen-rs`](../../native/goat-pen-rs)).
 
 ## Build Flavors & Identities
 
 | Flavor | `applicationId` | URL Scheme | `GOAT_PEN_CHANNEL` | Purpose |
 |---|---|---|---|---|
-| `preview` (default) | `si.goat.goat2.native` | `goat2-native` | `release` | Side-by-side internal beta preview |
-| `dev` | `si.goat.goat2.native.dev` | `goat2-native-dev` | `dev` | Local development against dev relay |
-| `devCutover` | `si.goat.goat2.mobile.dev` | `goat2-dev` | `dev` | In-place cutover over RN Dev (`si.goat.goat2.mobile.dev`; supply RN `debug.keystore` via `-PgoatAndroidDevCutoverKeystoreFile`) |
-| `production` | `si.goat.goat2.mobile` | `goat2` | `release` | M5 cutover (Play App Signing continuity) |
+| `preview` (default) | `si.goat.goat2.native` | `goat2-native`, `goat2-preview` | `release` | Nightly, installs beside Stable |
+| `dev` | `si.goat.goat2.native.dev` | `goat2-native-dev`, `goat2-dev` | `dev` | Local development against dev relay |
+| `devCutover` | `si.goat.goat2.mobile.dev` | `goat2-dev` | `dev` | Installs over the retired React Native dev app (give its `debug.keystore` with `-PgoatAndroidDevCutoverKeystoreFile`) |
+| `production` | `si.goat.goat2.mobile` | `goat2` | `release` | Stable. Same ID and Play App Signing as the retired React Native app |
+
+Releases go through the [mobile release pipeline](../../docs/operations/mobile-release-pipeline.md).
 
 ## Commands
 
@@ -25,16 +29,20 @@ Standalone pure Jetpack Compose + Material 3 Android client for GOAT 2 Native (M
 ../../native/goat-pen-rs/scripts/build-host-test-ffi.sh
 (set -a; . ../../target/goat-pen-rs/host-jvm/gradle.env; set +a; ./gradlew :app:testPreviewDebugRustListUnitTest)
 
+# Build the Rust library and its bindings for the app. Without them the app compiles but cannot connect to a computer
+../../native/goat-pen-rs/scripts/build-goat-pen-rs.sh android
+
 # Build debug APK (preview flavor)
 ./gradlew :app:assemblePreviewDebug
 
-# Build release APK (supply Play App Signing / upload keystore and google-services.json via env or -P properties)
+# Build release APK (supply Play App Signing / upload keystore and google-services.json via env or -P properties).
+# goatRequireNativeFfi stops a build that lacks the Rust library
 GOAT_ANDROID_GOOGLE_SERVICES_FILE=/path/to/google-services.json \
 GOAT_ANDROID_KEYSTORE_FILE=... \
 GOAT_ANDROID_KEYSTORE_PASSWORD=... \
 GOAT_ANDROID_KEY_ALIAS=... \
 GOAT_ANDROID_KEY_PASSWORD=... \
-./gradlew :app:assemblePreviewRelease
+./gradlew :app:assemblePreviewRelease -PgoatRequireNativeFfi=true
 ```
 
 ## Push notifications
@@ -61,7 +69,8 @@ needs `goatAllowReleaseWithoutPush` as well.
 
 ## Architecture & Cutover Contracts
 
-- **Core FFI Seam (`si.goat.mobile.core`)**: `GoatCoreClient` isolates UI state holders from the Rust UniFFI runtime (`M1-INT`) and shared Expo-free Android libraries (`M2-A` under `native/android/libs/*`, opt-in via `-PgoatIncludeSharedNativeLibs=true`). Until linked, `UnboundGoatCoreClient` reports `CoreConnectionState.Unbound` honestly without fake data.
-- **16 KB ELF + JNA/R8 Continuity**: Pins `net.java.dev.jna:jna:5.17.0@aar`, enables `packaging.jniLibs.useLegacyPackaging = false`, and preserves `GhosttyBridge`, `HighlightsNative`, `com.sun.jna.**`, and `expo.modules.goatpenrs.core.**` in `app/proguard-rules.pro`. All native C/Rust `.so` targets linked into this app must pass `-Wl,-z,max-page-size=16384`.
-- **Zero-Data-Loss Cutover (`si.goat.mobile.cutover`)**: `LegacyExpoSecureStoreMigrator` decrypts `expo-secure-store` entries from `SharedPreferences("SecureStore")` across both suffixed (`AES/GCM/NoPadding:key_v1:keystoreUnauthenticated`) and legacy unsuffixed (`AES/GCM/NoPadding:key_v1`) AndroidKeyStore aliases plus RSA hybrid fallback, writing idempotently into `EncryptedSharedPreferences`.
-- **Process Lifecycle & Memory (`si.goat.mobile.lifecycle`)**: `GoatAndroidLifecycleDriver` quiesces SQLite WAL handles strictly on `ProcessLifecycleOwner` `ON_STOP` (never `ON_PAUSE`, avoiding Split-Screen/DeX false quiescence), routes `TRIM_MEMORY_UI_HIDDEN` to WebView/UI cache eviction, and routes `TRIM_MEMORY_RUNNING_LOW`+ / `onLowMemory` to `ConversationCache.trimMemory()`.
+- **Rust core (`si.goat.mobile.core`)**: screens use `GoatCoreClient` (`core/models`). `LiveGoatCoreClient` (`core/rpc`) implements it over the UniFFI bindings in `core/ffi`. Gradle compiles `src/uniffiDirect` when the bindings exist and have every export the app needs, and `src/uniffiStub` with the stand-ins in `src/coreStandIn` otherwise. Such a build runs `UnboundGoatCoreClient`, which reports `CoreConnectionState.Unbound` and never shows fake data.
+- **Shared Android libraries (`native/android/libs/*`)**: every build links `goat-terminal-core` (libghostty-vt). The others are opt-in with `-PgoatIncludeSharedNativeLibs=true`.
+- **16 KB pages and R8**: `net.java.dev.jna:jna:5.17.0@aar` is pinned, `packaging.jniLibs.useLegacyPackaging` is `false`, and `app/proguard-rules.pro` keeps `GhosttyBridge`, `HighlightsNative`, `com.sun.jna.**` and `expo.modules.goatpenrs.core.**`, the package name the UniFFI bindings still have from the React Native app. All native C/Rust `.so` targets linked into this app must pass `-Wl,-z,max-page-size=16384`.
+- **Data of the React Native app (`core/storage`)**: `LegacyExpoSecureStoreMigrator` decrypts `expo-secure-store` entries from `SharedPreferences("SecureStore")` (AES-GCM and the RSA hybrid format, current and legacy key aliases) and writes them idempotently into `EncryptedSharedPreferences`. The live client opens only after that.
+- **Process lifecycle and memory (`app/GoatAndroidLifecycleDriver.kt`)**: closes the SQLite stores strictly on `ProcessLifecycleOwner` `ON_STOP`, never on `ON_PAUSE`, because Split-Screen and DeX pause an app that is still visible. `TRIM_MEMORY_UI_HIDDEN` empties WebView and UI caches. `TRIM_MEMORY_RUNNING_LOW` and above, and `onLowMemory`, trim the Rust caches.

@@ -45,6 +45,8 @@ const EDITABLE_AT_POINT_FN: &str = "(function (x, y) { var element = document.el
 pub(crate) struct LiveState {
     /// The person holds the tab: agent ops wait.
     pub(crate) active: bool,
+    /// A person asked for the tab, and waits until then for the running call to end.
+    pub(crate) wanted_until: Option<tokio::time::Instant>,
     /// Frames timed up to then ([cast::now_micros]) may show the tab in a person's hands.
     held_until: u64,
     /// Keys the person pressed and has not let go, by code (or key): (key, code).
@@ -55,12 +57,20 @@ pub(crate) struct LiveState {
     pub(crate) cast: Option<cast::CastSlot>,
 }
 
+impl LiveState {
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.wanted_until
+            .is_some_and(|until| tokio::time::Instant::now() < until)
+    }
+}
+
 /// Whether `op` may run while a person holds the tab (tabActions.ts takeover gate).
 pub(crate) fn allowed_during_takeover(op: &str, request: &Map<String, Value>) -> bool {
     matches!(
         op,
         "human_take_control" | "human_release_control" | "human_input" | "human_navigate"
     ) || (op == "live_frame" && request.get("allowHumanOwner") == Some(&Value::Bool(true)))
+        || (op == "observe" && request.get("internal") == Some(&Value::Bool(true)))
 }
 
 /// Lease holder of the person using live view. The live-view hub admits one viewer per tab

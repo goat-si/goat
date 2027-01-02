@@ -299,6 +299,22 @@ pub async fn probe_provider(factory: &crate::engine::AcpEngineFactory) -> Provid
     }
 }
 
+/// The program that [probe_instance_full] starts first.
+pub(crate) fn checked_program(
+    factory: &crate::engine::AcpEngineFactory,
+    target: &goat2_engine_api::ProviderTarget,
+) -> Option<PathBuf> {
+    let factory = instance_factory(factory, target).ok()?;
+    let config = factory.probe_config();
+    if factory.flavor().driver() == "antigravity" {
+        return antigravity::first_program(config);
+    }
+    let cwd = config.cwd.clone().or_else(support::safe_process_cwd);
+    let command = effective_command(&factory, config, &cwd.unwrap_or_else(|| ".".into())).ok()?;
+    let (_, env) = support::command_environments(&command);
+    support::cli_candidates(&command.program, &env).next()
+}
+
 /// `EngineFactory::probe_instance`: [probe_provider] for one provider instance. `target.launch`
 /// applies over [ProbeConfig::launch] the way `SessionSpec.launch` applies to a session's
 /// command (binary replaces, non-empty args replace, env adds); `target.home` selects the

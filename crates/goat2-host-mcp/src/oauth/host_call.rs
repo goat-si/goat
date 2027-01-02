@@ -122,6 +122,15 @@ impl HostCall {
         if !self.still_allowed() {
             return None;
         }
+        if self.grant.has_forbidden_header
+            || self
+                .grant
+                .headers
+                .keys()
+                .any(|name| goat2_contracts::is_forbidden_mcp_http_header(name))
+        {
+            return None;
+        }
         // GOAT itself answers for a declarative connector. Its address is no MCP server.
         if !matches!(self.broker.declarative_connector(self.server()), Ok(None)) {
             return None;

@@ -7,11 +7,22 @@ use crate::forge::native::{ForgeAuth, ForgeHttpClient, ForgeHttpConfig, ForgeReq
 
 use super::*;
 
-const API: &str = "https://api.github.com";
+pub(super) const API: &str = "https://api.github.com";
 /// Where GitHub's API sends a reader of an archive.
 const ARCHIVES: &str = "https://codeload.github.com";
 
 impl ForgeHost {
+    /// The GitHub account of this machine that reads `owner/repo`.
+    pub(super) async fn github_account(
+        &self,
+        repository: &str,
+    ) -> Result<CredentialSnapshot, ForgeError> {
+        let source = self.resolve_credential_source_typed(Some("github.com"), Some(repository));
+        let (source, _) = source.await.map_err(|_| ForgeError::Unauthenticated)?;
+        let account = source.snapshot().await;
+        account.map_err(|_| ForgeError::Unauthenticated)
+    }
+
     /// The zip archive of `owner/repo` at a full commit SHA, read with the GitHub account of this machine. A repository
     /// that account cannot read is NotFound, as GitHub says.
     pub async fn github_archive(
@@ -20,13 +31,28 @@ impl ForgeHost {
         commit_sha: &str,
         max_bytes: usize,
     ) -> Result<Vec<u8>, ForgeError> {
-        let source = self.resolve_credential_source_typed(Some("github.com"), Some(repository));
-        let (source, _) = source.await.map_err(|_| ForgeError::Unauthenticated)?;
-        let account = source.snapshot().await;
-        let account = account.map_err(|_| ForgeError::Unauthenticated)?;
+        let account = self.github_account(repository).await?;
         let route = format!("/repos/{repository}/zipball/{commit_sha}");
         archive(API, ARCHIVES, &account, &route, max_bytes).await
     }
+}
+
+/// A request to the API in the name of `account`. A redirect comes back to the caller, without being followed.
+pub(super) fn as_account(
+    account: &CredentialSnapshot,
+    url: url::Url,
+    accept: &str,
+) -> Result<ForgeRequest, ForgeError> {
+    let identity = account.identity();
+    if identity.provider() != "github" {
+        return Err(ForgeError::Unauthenticated);
+    }
+    let token = account.value().ok_or(ForgeError::Unauthenticated)?;
+    Ok(ForgeRequest::get(url)
+        .auth(ForgeAuth::bearer(token))
+        .credential(identity)
+        .header("accept", accept)
+        .manual_redirects())
 }
 
 /// The API answers with an address that is valid for five minutes and is a credential itself. It is asked for without the
@@ -38,17 +64,8 @@ async fn archive(
     route: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ForgeError> {
-    let identity = account.identity();
-    if identity.provider() != "github" {
-        return Err(ForgeError::Unauthenticated);
-    }
-    let token = account.value().ok_or(ForgeError::Unauthenticated)?;
     let client = ForgeHttpClient::new(api, ForgeHttpConfig::default())?;
-    let request = ForgeRequest::get(client.url(route)?)
-        .auth(ForgeAuth::bearer(token))
-        .credential(identity)
-        .header("accept", "application/vnd.github+json")
-        .manual_redirects();
+    let request = as_account(account, client.url(route)?, "application/vnd.github+json")?;
     let answer = client.send(request).await?;
     if answer.status() != 302 {
         // Also a success is no archive here: GitHub always sends the reader on.

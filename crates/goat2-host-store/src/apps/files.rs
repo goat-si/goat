@@ -17,6 +17,16 @@ pub struct AppFile {
     pub bytes: Vec<u8>,
 }
 
+/// The folder of the programs as they run.
+const PROGRAMS: &str = "run";
+
+fn remove_folder(path: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 pub(super) struct Files {
     root: PathBuf,
 }
@@ -33,6 +43,10 @@ impl Files {
         // Nothing else writes here while the store opens, so these are leftovers of a crash.
         for entry in std::fs::read_dir(blobs::tmp_dir(root))? {
             blobs::remove_if_exists(&entry?.path())?;
+        }
+        // No program runs yet, and each one starts in a fresh folder.
+        if let Err(error) = remove_folder(&root.join(PROGRAMS)) {
+            tracing::warn!(%error, "an unpacked app program is still there");
         }
         Ok(Self { root: root.into() })
     }
@@ -85,7 +99,7 @@ impl Files {
 
     fn run_dir(&self, app_id: &str) -> PathBuf {
         // The prefix keeps an id such as `con` from being a device on Windows.
-        self.root.join("run").join(format!("app-{app_id}"))
+        self.root.join(PROGRAMS).join(format!("app-{app_id}"))
     }
 
     /// The folder a program of `bundle_id` runs in, written anew from the checked files. Folders of other
@@ -110,10 +124,7 @@ impl Files {
     }
 
     pub(super) fn remove_unpacked(&self, app_id: &str) -> io::Result<()> {
-        match std::fs::remove_dir_all(self.run_dir(app_id)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        remove_folder(&self.run_dir(app_id))
     }
 
     pub(super) fn remove(&self, sha256: &str) -> io::Result<()> {

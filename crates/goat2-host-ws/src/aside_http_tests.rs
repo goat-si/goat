@@ -192,15 +192,26 @@ async fn rejects_unauthenticated_requests_and_sets_no_store_headers() {
     );
     let (status, _, _) = call_app(&mut app, revoke_req).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let revoke_app_req = request(
+        "POST",
+        PATH_REVOKE_APP_GRANT,
+        false,
+        r#"{"grantId":"app-grant-1"}"#,
+    );
+    let (status, headers, _) = call_app(&mut app, revoke_app_req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(headers["cache-control"], "no-store");
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
+    const AGENT_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
     let dir = tempfile::tempdir().expect("tempdir");
     let cli = fake_aside_cli(dir.path());
-    let revoked_paths: Arc<tokio::sync::Mutex<Vec<String>>> = Arc::default();
-    let state_paths = Arc::clone(&revoked_paths);
+    let revoked_calls: Arc<tokio::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
+    let state_calls = Arc::clone(&revoked_calls);
 
     let mock_aside = Router::new()
         .route(
@@ -216,17 +227,29 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
             post(
                 move |AxumPath((_host, proc_name)): AxumPath<(String, String)>,
                       axum::Json(payload): axum::Json<Value>| {
-                    let state_paths = Arc::clone(&state_paths);
+                    let state_calls = Arc::clone(&state_calls);
                     async move {
-                        if proc_name == "settings.listFolderGrants" {
-                            axum::Json(json!({
-                                "result": [{ "id": "g1", "path": "/Users/dev/project", "scope": "read-write" }]
-                            }))
-                        } else {
-                            if let Some(p) = payload.get("path").and_then(Value::as_str) {
-                                state_paths.lock().await.push(p.to_owned());
+                        match proc_name.as_str() {
+                            "agents.list" => axum::Json(json!({
+                                "result": [{ "id": AGENT_UUID, "isActive": true }]
+                            })),
+                            "settings.listFolderGrants" => {
+                                state_calls.lock().await.push((proc_name, payload));
+                                axum::Json(json!({
+                                    "result": [{ "id": "g1", "path": "/Users/dev/project", "scope": "read-write" }]
+                                }))
                             }
-                            axum::Json(json!({ "result": { "revoked": true } }))
+                            "settings.listAppGrants" => {
+                                state_calls.lock().await.push((proc_name, payload));
+                                axum::Json(json!({
+                                    "result": [{ "id": "ag1", "appName": "Terminal", "bundleId": "com.apple.Terminal", "scope": "control" }]
+                                }))
+                            }
+                            "settings.revokeFolderGrant" | "settings.revokeAppGrant" => {
+                                state_calls.lock().await.push((proc_name, payload));
+                                axum::Json(json!({ "result": { "removed": true } }))
+                            }
+                            _ => axum::Json(json!({ "error": "unexpected" })),
                         }
                     }
                 },
@@ -274,10 +297,13 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
     assert_eq!(body["diagnostics"]["config"]["hasApiToken"], true);
     assert_eq!(body["diagnostics"]["config"]["account"], "u0");
     assert_eq!(body["diagnostics"]["grantsAvailable"], true);
+    assert_eq!(body["diagnostics"]["remoteAgentId"], AGENT_UUID);
     assert_eq!(
         body["diagnostics"]["folderGrants"][0]["path"],
         "/Users/dev/project"
     );
+    assert_eq!(body["diagnostics"]["appGrants"][0]["grantId"], "ag1");
+    assert_eq!(body["diagnostics"]["appGrants"][0]["appName"], "Terminal");
     assert_eq!(body["diagnostics"]["accounts"][0]["selector"], "u0");
 
     // This fake CLI does not say what Aside has.
@@ -388,12 +414,54 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
     let (status, _, _) = call_app(&mut app, bad_revoke).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // Valid revoke succeeds.
+    // Valid folder revoke succeeds with `{ agentId, grantId }` and `{ removed: true }`.
     let body = r#"{"instanceId":"aside","path":"/Users/dev/project","grantId":"g1"}"#;
     let ok_revoke = request("POST", PATH_REVOKE_GRANT, true, body);
     let (status, _, body) = call_app(&mut app, ok_revoke).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["removed"], true);
     assert_eq!(body["revoked"], true);
-    assert_eq!(*revoked_paths.lock().await, vec!["/Users/dev/project"]);
+
+    // Invalid app grant id rejected with 400 before network call.
+    let bad_app_revoke = request(
+        "POST",
+        PATH_REVOKE_APP_GRANT,
+        true,
+        r#"{"instanceId":"aside","grantId":"../escape"}"#,
+    );
+    let (status, _, _) = call_app(&mut app, bad_app_revoke).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Valid app revoke succeeds with `{ agentId, grantId }` and `{ removed: true }`.
+    let ok_app_revoke = request(
+        "POST",
+        PATH_REVOKE_APP_GRANT,
+        true,
+        r#"{"instanceId":"aside","grantId":"ag1"}"#,
+    );
+    let (status, headers, body) = call_app(&mut app, ok_app_revoke).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(body["removed"], true);
+    assert_eq!(body["revoked"], true);
+    assert_eq!(body["grantId"], "ag1");
+
+    let calls = revoked_calls.lock().await;
+    assert!(calls.contains(&(
+        "settings.listFolderGrants".to_owned(),
+        json!({ "agentId": AGENT_UUID })
+    )));
+    assert!(calls.contains(&(
+        "settings.listAppGrants".to_owned(),
+        json!({ "agentId": AGENT_UUID })
+    )));
+    assert!(calls.contains(&(
+        "settings.revokeFolderGrant".to_owned(),
+        json!({ "agentId": AGENT_UUID, "grantId": "g1" })
+    )));
+    assert!(calls.contains(&(
+        "settings.revokeAppGrant".to_owned(),
+        json!({ "agentId": AGENT_UUID, "grantId": "ag1" })
+    )));
     server.abort();
 }

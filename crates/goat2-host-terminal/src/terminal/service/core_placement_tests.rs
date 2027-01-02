@@ -99,12 +99,21 @@ fn embedded_core_drops_inherited_vte_version() {
         },
     ] {
         let command = core_command(Path::new("hc"), "start", &placement);
-        assert!(
-            command
-                .as_std()
-                .get_envs()
-                .any(|(key, value)| key == "VTE_VERSION" && value.is_none())
-        );
+        for key_name in [
+            "VTE_VERSION",
+            "NO_COLOR",
+            "COLORFGBG",
+            "TERM_PROGRAM",
+            "TERM_PROGRAM_VERSION",
+        ] {
+            assert!(
+                command
+                    .as_std()
+                    .get_envs()
+                    .any(|(k, v)| k == key_name && v.is_none()),
+                "{key_name}"
+            );
+        }
     }
 }
 

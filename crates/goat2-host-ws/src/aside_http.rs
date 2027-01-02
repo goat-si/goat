@@ -23,7 +23,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use goat2_aside_acp::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
 use goat2_aside_acp::errors::AsideError;
-use goat2_aside_acp::ext::{self, RevokeFolderGrantRequest};
+use goat2_aside_acp::ext::{self, RevokeAppGrantRequest, RevokeFolderGrantRequest};
 use goat2_aside_acp::goat_tools::{self, Account};
 use goat2_host_engines::providers::aside_config::{
     AsideConfigError, ResolvedAsideInstance, aside_instance_ids, resolve_aside_instance,
@@ -52,6 +52,7 @@ const PATH_GOAT_TOOLS: &str = "/api/providers/aside/goat-tools";
 const PATH_GOAT_TOOLS_KEY: &str = "/api/providers/aside/goat-tools/key";
 const PATH_SHOW_ASIDE: &str = "/api/providers/aside/goat-tools/show-aside";
 const PATH_REVOKE_GRANT: &str = "/api/providers/aside/folder-grants/revoke";
+const PATH_REVOKE_APP_GRANT: &str = "/api/providers/aside/app-grants/revoke";
 
 static REVOKE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -80,9 +81,24 @@ impl HttpSurfaceGuard for AsideHttpState {
 struct RevokeBody {
     #[serde(default)]
     instance_id: Option<String>,
+    #[serde(default)]
     path: String,
     #[serde(default)]
     grant_id: Option<String>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    host_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevokeAppBody {
+    #[serde(default)]
+    instance_id: Option<String>,
+    grant_id: String,
+    #[serde(default)]
+    agent_id: Option<String>,
     #[serde(default)]
     host_id: Option<String>,
 }
@@ -136,6 +152,10 @@ fn build_router(state: AsideHttpState) -> Router {
         PATH_REVOKE_GRANT,
         post(post_revoke_grant).options(preflight_post),
     )
+    .route(
+        PATH_REVOKE_APP_GRANT,
+        post(post_revoke_app_grant).options(preflight_post),
+    )
     .with_state(state)
 }
 
@@ -165,7 +185,7 @@ async fn preflight_key(State(state): State<AsideHttpState>, headers: HeaderMap) 
 const PEER_POLICY: PeerPolicy<'static> = PeerPolicy {
     forbidden: Some("This machine does not have permission to manage Aside settings on that host."),
     outdated: Outdated::MissingRouteWithoutCode,
-    outdated_message: "Update GOAT 2 on that machine to inspect Aside diagnostics and folder grants.",
+    outdated_message: "Update GOAT 2 on that machine to inspect Aside diagnostics and grants.",
     body: PeerBody::AsSent,
 };
 
@@ -528,18 +548,32 @@ async fn post_show_aside(
     ))
 }
 
-async fn post_revoke_grant(
-    State(state): State<AsideHttpState>,
-    RawQuery(raw_query): RawQuery,
+struct RevokeRouteSpec {
+    path: &'static str,
+    label: &'static str,
+}
+
+async fn run_revoke_route<T, Res, F, Fut>(
+    state: AsideHttpState,
+    raw_query: Option<String>,
     headers: HeaderMap,
     body: Body,
-) -> HttpAnswer {
+    spec: RevokeRouteSpec,
+    instance_of: fn(&T) -> Option<&str>,
+    action: F,
+) -> HttpAnswer
+where
+    T: serde::de::DeserializeOwned,
+    Res: serde::Serialize,
+    F: FnOnce(AsideAcpConfig, T) -> Fut,
+    Fut: std::future::Future<Output = Result<Res, AsideError>>,
+{
     check_bearer_auth(&state, &headers)?;
     let bytes = read_bounded(&state, &headers, body, MAX_BODY_BYTES).await?;
 
     let request = PeerHttpRequest {
         method: "POST",
-        path_and_query: PATH_REVOKE_GRANT,
+        path_and_query: spec.path,
         content_type: Some("application/json"),
         body: &bytes,
         max_response_bytes: MAX_RESPONSE_BYTES,
@@ -549,7 +583,7 @@ async fn post_revoke_grant(
         return Ok(answer);
     }
 
-    let req: RevokeBody = match serde_json::from_slice(&bytes) {
+    let req: T = match serde_json::from_slice(&bytes) {
         Ok(parsed) => parsed,
         Err(_) => {
             return Ok(error_json(
@@ -557,14 +591,12 @@ async fn post_revoke_grant(
                 &headers,
                 StatusCode::BAD_REQUEST,
                 "invalid_json",
-                "Invalid JSON body for folder grant revocation.",
+                &format!("Invalid JSON body for {} revocation.", spec.label),
             ));
         }
     };
 
-    let instance_id = req
-        .instance_id
-        .as_deref()
+    let instance_id = instance_of(&req)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("aside")
@@ -578,15 +610,9 @@ async fn post_revoke_grant(
         }
     };
     let cfg = to_aside_config(&resolved);
-
-    let revoke_req = RevokeFolderGrantRequest {
-        path: req.path,
-        grant_id: req.grant_id,
-        host_id: req.host_id,
-    };
     let outcome = tokio::time::timeout(LOCAL_REVOKE_BUDGET, async {
         let _guard = REVOKE_LOCK.lock().await;
-        ext::revoke_folder_grant(&cfg, &revoke_req).await
+        action(cfg.clone(), req).await
     })
     .await;
     Ok(match outcome {
@@ -606,9 +632,66 @@ async fn post_revoke_grant(
             &headers,
             StatusCode::GATEWAY_TIMEOUT,
             "revoke_timeout",
-            "Folder grant revocation timed out before completing.",
+            &format!("{} revocation timed out before completing.", spec.label),
         ),
     })
+}
+
+async fn post_revoke_grant(
+    State(state): State<AsideHttpState>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> HttpAnswer {
+    run_revoke_route(
+        state,
+        raw_query,
+        headers,
+        body,
+        RevokeRouteSpec {
+            path: PATH_REVOKE_GRANT,
+            label: "Folder grant",
+        },
+        |req: &RevokeBody| req.instance_id.as_deref(),
+        |cfg, req| async move {
+            let revoke_req = RevokeFolderGrantRequest {
+                path: req.path,
+                grant_id: req.grant_id,
+                agent_id: req.agent_id,
+                host_id: req.host_id,
+            };
+            ext::revoke_folder_grant(&cfg, &revoke_req).await
+        },
+    )
+    .await
+}
+
+async fn post_revoke_app_grant(
+    State(state): State<AsideHttpState>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> HttpAnswer {
+    run_revoke_route(
+        state,
+        raw_query,
+        headers,
+        body,
+        RevokeRouteSpec {
+            path: PATH_REVOKE_APP_GRANT,
+            label: "App grant",
+        },
+        |req: &RevokeAppBody| req.instance_id.as_deref(),
+        |cfg, req| async move {
+            let revoke_req = RevokeAppGrantRequest {
+                grant_id: req.grant_id,
+                agent_id: req.agent_id,
+                host_id: req.host_id,
+            };
+            ext::revoke_app_grant(&cfg, &revoke_req).await
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

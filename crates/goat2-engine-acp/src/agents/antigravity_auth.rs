@@ -533,7 +533,7 @@ impl AntigravityProfile {
 
 /// v1 `removedEnvironmentKeys` (:65-86): inherited variables that would pick another credential,
 /// profile or browser.
-pub const REMOVED_ENVIRONMENT_KEYS: [&str; 20] = [
+pub const REMOVED_ENVIRONMENT_KEYS: [&str; 30] = [
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
@@ -545,6 +545,16 @@ pub const REMOVED_ENVIRONMENT_KEYS: [&str; 20] = [
     "CLOUDSDK_CORE_PROJECT",
     "AGY_ACP_CCPA_PROJECT",
     "AGY_ACP_ENABLE_OAUTH",
+    "AGY_ACP_ENABLE_GATEWAY_AUTH",
+    "AGY_ADC_AUTH",
+    "AGY_ACCOUNT",
+    "AGY_ALLOWED_DOMAINS",
+    "AGY_CA_CERT",
+    "AGY_LLM_GATEWAY_API_KEY",
+    "AGY_LLM_GATEWAY_API_KEY_HELPER",
+    "AGY_LLM_GATEWAY_API_KEY_HELPER_TTL_SECONDS",
+    "AGY_LLM_GATEWAY_AUTH_TOKEN",
+    "AGY_LLM_GATEWAY_URL",
     "GEMINI_HOME",
     "AGY_ACP_FORCE_FILE_STORAGE",
     "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",

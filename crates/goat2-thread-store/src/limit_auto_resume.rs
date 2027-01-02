@@ -63,6 +63,12 @@ CREATE INDEX idx_limit_auto_resume_due
 pub enum LimitAutoResumeError {
     #[error("limit auto-resume SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("limit auto-resume SQLite open failed: {source} ({diagnostic})")]
+    SqliteOpen {
+        #[source]
+        source: rusqlite::Error,
+        diagnostic: Box<crate::sqlite_open_diag::SqliteOpenDiagnostic>,
+    },
     #[error("unsupported limit auto-resume schema version {0}")]
     SchemaVersion(i64),
     #[error("SQLite did not enable WAL mode for limit auto-resume queue")]
@@ -82,6 +88,28 @@ pub enum LimitAutoResumeError {
 }
 
 type Result<T> = std::result::Result<T, LimitAutoResumeError>;
+
+impl LimitAutoResumeError {
+    fn sqlite_open(path: &Path, source: rusqlite::Error) -> Self {
+        if crate::sqlite_open_diag::is_open_storage_error(&source) {
+            Self::SqliteOpen {
+                diagnostic: Box::new(crate::sqlite_open_diag::probe_sqlite_open_failure(
+                    path, &source,
+                )),
+                source,
+            }
+        } else {
+            Self::Sqlite(source)
+        }
+    }
+
+    pub fn sqlite_open_diagnostic(&self) -> Option<&crate::sqlite_open_diag::SqliteOpenDiagnostic> {
+        match self {
+            Self::SqliteOpen { diagnostic, .. } => Some(diagnostic),
+            _ => None,
+        }
+    }
+}
 
 /// Input record to enqueue or replace a thread's durable usage-limit hold.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,13 +189,19 @@ impl fmt::Debug for LimitAutoResumeQueue {
 impl LimitAutoResumeQueue {
     /// Opens (or initializes) the queue database at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let mut conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        conn.pragma_update(None, "foreign_keys", true)?;
+        let path = path.as_ref();
+        let map_open = |err: rusqlite::Error| LimitAutoResumeError::sqlite_open(path, err);
+        let mut conn = Connection::open(path).map_err(map_open)?;
+        conn.busy_timeout(Duration::from_secs(5))
+            .map_err(map_open)?;
+        conn.pragma_update(None, "foreign_keys", true)
+            .map_err(map_open)?;
         schema_version(&conn)?;
 
-        crate::sqlite_space::prefer_incremental(&conn)?;
-        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        crate::sqlite_space::prefer_incremental(&conn).map_err(map_open)?;
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .map_err(map_open)?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(LimitAutoResumeError::WalUnavailable);
         }

@@ -57,6 +57,7 @@ export const ScreenMethod = Schema.Literals([
   "tab_analyze",
   "tab_wait_for_function",
   "tab_wait_for_download",
+  "tab_dom_settle",
   "tab_pdf",
   "tab_export_har",
   "tab_paste",

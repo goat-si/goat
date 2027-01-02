@@ -444,7 +444,12 @@ pub(super) fn page_request(
             let prompt_text = match args.get("promptText") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayText::new) {
-                    Some(s) => Some(s),
+                    Some(s) => {
+                        if let Err(err) = crate::secrets::refuse_vault_fill_marker(s.as_str()) {
+                            return Err((refused(err.code, &err.to_string(), err.guidance), false));
+                        }
+                        Some(s)
+                    }
                     None => {
                         return Err((
                             invalid_arg(

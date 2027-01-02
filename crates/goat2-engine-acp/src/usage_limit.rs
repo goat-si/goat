@@ -230,7 +230,7 @@ pub fn extract_reset_at(
 
 /// True when `code` or lowercased error text indicates a rate-limit or quota exhaustion error.
 pub fn is_rate_limit_or_quota(code: i32, lower: &str) -> bool {
-    if code == 429 {
+    if code == 429 || code == ACP_QUOTA_EXCEEDED_CODE {
         return true;
     }
     const MARKERS: &[&str] = &[
@@ -440,11 +440,13 @@ pub(crate) fn prompt_account_signal(
             read.get_or_insert_default().code = Some(code);
         }
     }
-    if driver == "grok"
-        && error.code == GROK_RATE_LIMIT_CODE
-        && read.as_ref().is_none_or(|s| s.code.is_none())
-    {
-        read.get_or_insert_default().code = Some(AccountErrorCode::RateLimit);
+    if error.code == ACP_QUOTA_EXCEEDED_CODE && read.as_ref().is_none_or(|s| s.code.is_none()) {
+        let code = if driver == "grok" {
+            AccountErrorCode::RateLimit
+        } else {
+            AccountErrorCode::UsageLimit
+        };
+        read.get_or_insert_default().code = Some(code);
     }
     if auth
         && read
@@ -480,8 +482,11 @@ pub(crate) fn rate_limited_event(reset_at: Option<&str>) -> goat2_engine_api::En
     }
 }
 
-/// The JSON-RPC code Grok answers a rate-limited prompt with.
-pub(crate) const GROK_RATE_LIMIT_CODE: i32 = -32003;
+/// Standard ACP JSON-RPC error code for `QuotaExceeded` (`-32003`).
+pub const ACP_QUOTA_EXCEEDED_CODE: i32 = -32003;
+
+/// Alias for [`ACP_QUOTA_EXCEEDED_CODE`].
+pub(crate) const GROK_RATE_LIMIT_CODE: i32 = ACP_QUOTA_EXCEEDED_CODE;
 
 /// Classify a `session/prompt` JSON-RPC error as a quota/rate-limit failure, returning
 /// `(user_message, optional_rfc3339_reset_at)` for `EngineEvent::UsageLimited`.
@@ -492,7 +497,10 @@ pub fn classify_prompt_usage_limit(
 ) -> Option<(String, Option<String>)> {
     let safe_msg =
         sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
-    if error.code != 429 && is_explicit_mcp_or_tool_prefix(&safe_msg.to_ascii_lowercase()) {
+    if error.code != 429
+        && error.code != ACP_QUOTA_EXCEEDED_CODE
+        && is_explicit_mcp_or_tool_prefix(&safe_msg.to_ascii_lowercase())
+    {
         return None;
     }
     let texts = collect_prompt_error_texts(error);

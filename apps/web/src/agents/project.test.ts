@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { blankCard, item, line } from '../host/fakeHost.ts'
 import { apply, emptyState, emptyThread } from '../host/store.ts'
 import type { NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
-import { workerTree } from './workerTree.ts'
+import { graphRows, workerTree, type Row } from './workerTree.ts'
 import { projectAgents } from './project.ts'
 
 const at = '2026-11-30T00:00:00Z'
@@ -53,6 +53,41 @@ describe('projectAgents', () => {
     const tree = workerTree(root, { p: root }, projection.entries, null)
     expect(tree.children.map(node => node.agent?.subagentId)).toEqual(['other', 'self', 's'])
     expect(tree.children[2]?.children[0]?.agent).toMatchObject({ subagentId: 'child', lifecycle: 'done' })
+  })
+  it('draws active workers under their real parent at any depth and counts only the active ones', () => {
+    const lidge = { nodeId: 'lidge', name: 'lidge' }
+    const launchedBy = (threadId: string, via: 'thread_launch' | 'delegate_task') =>
+      ({ kind: 'launch' as const, via, threadId, threadTitle: threadId, environmentId: 'goat2-local', environmentLabel: null })
+    const card = (id: string, parent: string | null, extra: object = {}) => ({ ...blankCard(id, 'worker', id, at, { botId: null, parent: parent ? { threadId: parent, byItemId: id } : null, model: 'm', cwd: '/' }), ...extra })
+    const run = { status: 'running' as const, activeRunId: 'r' }, done = { latestRunOutcome: 'completed' as const }
+    const root = card('p', null)
+    const cards = (live: object) => Object.fromEntries([
+      root,
+      card('waiting', null, { ...done, launchedBy: launchedBy('p', 'thread_launch') }),
+      card('remote', null, { ...live, machine: lidge, launchedBy: launchedBy('waiting', 'delegate_task') }),
+      card('finished', 'waiting', done),
+      card('deep', 'finished', live),
+      card('failed', null, { latestRunOutcome: 'failed', launchedBy: launchedBy('p', 'thread_launch') }),
+      card('nested', null, { ...live, launchedBy: launchedBy('failed', 'thread_launch') }),
+      card('quiet', null, { ...done, launchedBy: launchedBy('p', 'thread_launch') }),
+      card('stray', null, { ...live, launchedBy: launchedBy('unheld', 'delegate_task') }),
+    ].map(c => [c.id, c]))
+    const outline = (rows: readonly Row[]): unknown[] => rows.map(({ node, status, context, children }) =>
+      [node.card?.id ?? node.agent?.subagentId ?? 'missing', status, ...(context ? ['context'] : []), ...(children.length ? [outline(children)] : [])])
+    const agents = (status: string) => projectAgents({ state: { ...state(), cards: {} }, parentThreadId: 'p',
+      recoveredNative: snapshot([record({ subagentId: 'native', parentTaskId: 'evicted', status })]) }).entries
+
+    const graph = graphRows(workerTree(root, cards(run), agents('running'), null))
+    const waiting = ['waiting', 'waiting', 'context', [
+      ['remote', 'running'], ['finished', 'waiting', 'context', [['deep', 'running']]],
+    ]]
+    const missing = ['missing', 'unavailable', 'context', [['native', 'running']]]
+    expect(outline(graph.active)).toEqual([waiting, ['failed', 'failed', 'context', [['nested', 'running']]], missing])
+    expect(outline(graph.subs)).toEqual([waiting, missing])
+    expect(graph).toMatchObject({ launched: 1, liveDetails: { length: 3 }, history: { length: 8 } })
+
+    const settled = graphRows(workerTree(root, cards(done), agents('completed'), null))
+    expect(settled).toMatchObject({ active: [], subs: [], launched: 0, liveDetails: [], history: { length: 8 } })
   })
   it('keeps the delegated task when a later round re-registers the child (GOAT 1 subagent prompt), timing from the current round', () => {
     // The host records child.started again for each thread.send and each message typed into the child (goat2-host-core

@@ -117,7 +117,7 @@ pub struct ForgeHost {
     text_generator: Option<Arc<dyn GitTextGenerator>>,
     git: Git,
     poll: ForgePollCadence,
-    repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    repo_locks: Mutex<HashMap<PathBuf, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     upstream_fetcher: Arc<UpstreamFetchCoordinator>,
     automatic_git_fetch_interval_tx: watch::Sender<u32>,
     vcs_broadcaster: Arc<VcsStatusBroadcaster>,
@@ -283,6 +283,7 @@ mod origin;
 mod pr_create;
 mod pr_queries;
 mod publish;
+mod release;
 mod revision_probe;
 mod state;
 mod thread_links;
@@ -297,6 +298,7 @@ pub use gh_cli::*;
 pub(super) use origin::parse_origin;
 use origin::*;
 pub use pr_create::*;
+pub use release::*;
 pub use thread_links::*;
 
 #[cfg(test)]

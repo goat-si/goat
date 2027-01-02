@@ -154,16 +154,7 @@ pub fn append_failure_notices(
 }
 
 fn clamp_utf16(raw: &str, max_units: usize) -> String {
-    let mut units = 0usize;
-    let mut end = 0usize;
-    for (idx, ch) in raw.char_indices() {
-        let len = ch.len_utf16();
-        if units + len > max_units {
-            break;
-        }
-        units += len;
-        end = idx + ch.len_utf8();
-    }
+    let end = goat2_host_kit::primitives::utf16_prefix_byte_len(raw, max_units);
     raw[..end].trim().to_owned()
 }
 

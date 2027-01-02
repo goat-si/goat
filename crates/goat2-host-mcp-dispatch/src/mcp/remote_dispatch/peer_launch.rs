@@ -498,7 +498,7 @@ pub(super) async fn execute_remote_launch(
             accounts_ready(host, &start).await;
             let runs = message.as_deref().is_some_and(|m| !m.trim().is_empty())
                 || !files.attachments.is_empty();
-            match resolve_start(host.provider_registry(), start, runs) {
+            match resolve_start(host.provider_registry(), start, runs).await {
                 Ok(selection) => selection,
                 Err(refused) => return refused,
             }

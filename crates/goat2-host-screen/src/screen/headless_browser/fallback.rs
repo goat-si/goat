@@ -647,6 +647,11 @@ impl FallbackTabPort {
     pub fn set_surface_icon_store(&self, store: crate::screen::supervisor::SurfaceIconStoreFn) {
         self.desktop.set_surface_icon_store(store);
     }
+
+    /// Shared turn-less co-browsing coordinator for this host's browser tabs.
+    pub fn cobrowsing(&self) -> &Arc<crate::screen::cobrowsing::CobrowsingHub> {
+        self.desktop.cobrowsing()
+    }
 }
 
 #[async_trait]
@@ -712,6 +717,10 @@ impl TabPort for FallbackTabPort {
     fn favicon_hash_for_tab(&self, thread: &ThreadId, tab_id: &str, url: &str) -> Option<String> {
         // Only desktop tabs report favicons; the headless browser sends none.
         self.desktop.favicon_hash_for_tab(thread, tab_id, url)
+    }
+
+    fn cobrowsing(&self) -> Option<&crate::screen::cobrowsing::CobrowsingHub> {
+        Some(self.desktop.cobrowsing())
     }
 
     fn take_last_fill_diagnostics(

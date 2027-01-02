@@ -12,7 +12,7 @@ use crate::secrets::{
 use goat2_contracts::ManagedSecretEntry;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard};
 
-fn to_surface_result(error: AgentVaultError<Box<SurfaceResult>>) -> SurfaceResult {
+pub(super) fn to_surface_result(error: AgentVaultError<Box<SurfaceResult>>) -> SurfaceResult {
     use VaultError as E;
     let error = match error {
         AgentVaultError::Aborted(refused) => return *refused,
@@ -21,6 +21,50 @@ fn to_surface_result(error: AgentVaultError<Box<SurfaceResult>>) -> SurfaceResul
             return refusal::denied(
                 "secret_never_shared",
                 "The person never shares this secret with agents, so only they can change or delete it.",
+            );
+        }
+        AgentVaultError::SiteBindingImmutable => {
+            return refusal::denied(
+                "site_binding_immutable",
+                "Bound origins and URLs on saved vault logins cannot be added, removed, or modified by agents; update site bindings in the owner Vault UI.",
+            );
+        }
+        AgentVaultError::NoPreviousPassword => {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "no_previous_password",
+                "This login has no previous password stored for fill or rollback.",
+                false,
+            );
+        }
+        AgentVaultError::FieldNotFound => {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "field_not_found",
+                "The requested custom secondary secret field was not found on this login.",
+                false,
+            );
+        }
+        AgentVaultError::AmbiguousItem => {
+            return SurfaceResult::err(
+                ErrorCode::Conflict,
+                "ambiguous_vault_item",
+                "Multiple vault items match that name; pass an explicit id.",
+                false,
+            );
+        }
+        AgentVaultError::NeedsApproval => {
+            return refusal::denied(
+                "vault_approval_required",
+                "This vault item requires owner approval before filling; use handoff.create.",
+            );
+        }
+        AgentVaultError::PasswordGen(err) => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                err.code(),
+                err.to_string(),
+                false,
             );
         }
         AgentVaultError::PartlyDeleted => {
@@ -60,7 +104,7 @@ fn to_surface_result(error: AgentVaultError<Box<SurfaceResult>>) -> SurfaceResul
     SurfaceResult::err(code, reason, error.to_string(), retryable)
 }
 
-fn still_allowed(
+pub(super) fn still_allowed(
     host: &Host,
     caller: &Caller,
     path: &str,
@@ -88,7 +132,7 @@ fn still_allowed(
 ///    fails fast with `VaultError::Locked` when locked without interactive prompts).
 /// 4. Bot registry lock (read inside `effective_thread_capabilities`; write in `update.rs` under
 ///    `policy_fence`).
-async fn in_vault_fenced<T: Send + 'static>(
+pub(super) async fn in_vault_fenced<T: Send + 'static>(
     host: &Host,
     fenced: OwnedMutexGuard<()>,
     policy_fence: OwnedRwLockReadGuard<()>,
@@ -111,7 +155,7 @@ async fn in_vault_fenced<T: Send + 'static>(
 }
 
 /// Keeps a value an agent sent out of the text this host stores until the agent's run ends.
-fn hide_until_run_ends(host: &Host, caller: &Caller, value: &str) {
+pub(super) fn hide_until_run_ends(host: &Host, caller: &Caller, value: &str) {
     let Some(hidden) = goat2_secret_redaction::register_live_secret_variants(value) else {
         return;
     };
@@ -145,7 +189,16 @@ pub(super) async fn handle_save(
         Ok(args) => args,
         Err(message) => return invalid_params(message),
     };
-    hide_until_run_ends(host, caller, args.value.as_str().trim());
+    if let Some(ref val) = args.value {
+        hide_until_run_ends(host, caller, val.as_str().trim());
+    }
+    if let Some(ref fields) = args.custom_fields {
+        for field in fields {
+            if let Some(ref val) = field.value {
+                hide_until_run_ends(host, caller, val.as_str().trim());
+            }
+        }
+    }
     let fenced = match check_live_write(host, caller, path).await {
         Ok(guard) => guard,
         Err(refused) => return refused,
@@ -160,13 +213,71 @@ pub(super) async fn handle_save(
         _ => AgentSaveMode::Set,
     };
     let (host_bg, caller_bg, path_bg) = (host.clone(), caller.clone(), path.to_owned());
+    if args.kind.as_deref() == Some("login") {
+        let Some(site) = args.site.as_deref().and_then(canonical_site) else {
+            return invalid_params("login creation requires a valid https or localhost site");
+        };
+        let login_input = crate::secrets::AgentCreateLoginInput {
+            name: args.name,
+            site,
+            username: args.username.unwrap_or_else(|| "".into()),
+            password: args.value,
+            generate: args.generate,
+            custom_fields: args
+                .custom_fields
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| crate::secrets::AgentCustomFieldInput {
+                    label: f.label,
+                    value: f.value,
+                    generate: f.generate,
+                })
+                .collect(),
+        };
+        let saved = in_vault_fenced(
+            host,
+            fenced,
+            policy_fence,
+            move |vault, fenced, policy_fence| {
+                vault.create_login_for_agent(login_input, || {
+                    still_allowed(&host_bg, &caller_bg, &path_bg, fenced, policy_fence)
+                })
+            },
+        );
+        return match saved.await {
+            Ok(summary) => super::vault_agent_ops::mutation_reply(host, &summary),
+            Err(refusal) => to_surface_result(refusal),
+        };
+    }
+
+    if let Some(spec) = args.generate {
+        let saved = in_vault_fenced(
+            host,
+            fenced,
+            policy_fence,
+            move |vault, fenced, policy_fence| {
+                let site = args.site.as_deref().and_then(canonical_site);
+                vault.save_generated_for_agent(&args.name, site.as_deref(), &spec, mode, || {
+                    still_allowed(&host_bg, &caller_bg, &path_bg, fenced, policy_fence)
+                })
+            },
+        );
+        return match saved.await {
+            Ok(summary) => super::vault_agent_ops::mutation_reply(host, &summary),
+            Err(refusal) => to_surface_result(refusal),
+        };
+    }
+
+    let Some(value) = args.value else {
+        return invalid_params("pass exactly one of value or generate");
+    };
     let saved = in_vault_fenced(
         host,
         fenced,
         policy_fence,
         move |vault, fenced, policy_fence| {
             let site = args.site.as_deref().and_then(canonical_site);
-            vault.save_for_agent(&args.name, site.as_deref(), args.value, mode, || {
+            vault.save_for_agent(&args.name, site.as_deref(), value, mode, || {
                 still_allowed(&host_bg, &caller_bg, &path_bg, fenced, policy_fence)
             })
         },
@@ -174,6 +285,7 @@ pub(super) async fn handle_save(
     match saved.await {
         Ok((AgentSaveOutcome::Created, entry)) => reply(host, "created", &entry),
         Ok((AgentSaveOutcome::Rotated, entry)) => reply(host, "rotated", &entry),
+        Ok((_, entry)) => reply(host, "updated", &entry),
         Err(refusal) => to_surface_result(refusal),
     }
 }

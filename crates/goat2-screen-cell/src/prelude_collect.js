@@ -30,7 +30,7 @@ const __readRows = async (call, what, fields, limits) => {
   const expression = __EXTRACT_PAGE_FN + '(' + __safeStringify(spec) + ')';
   // Desktop refuses a longer one without naming the reason.
   if (expression.length > 16384) throw __locatorProblem('The selectors of ' + what + ' are too long');
-  const answer = await call('tab_evaluate', { expression });
+  const answer = await call('tab_evaluate', { expression, readOnly: true });
   const [status, more, total, read, , place, from, print] = answer && Array.isArray(answer.result) ? answer.result : [];
   if (status === 'invalid_selector') throw __locatorProblem(what + ' got an invalid CSS selector');
   const whole = status === 'ok' && answer.truncated !== true && Array.isArray(read) &&

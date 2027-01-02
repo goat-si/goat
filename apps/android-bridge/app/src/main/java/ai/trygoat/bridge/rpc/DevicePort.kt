@@ -61,6 +61,14 @@ interface DevicePort {
 
     /** See [tap]. The finger stays at the start for [holdMs] first, and then moves for [durationMs]. */
     suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, holdMs: Int, fence: TouchFence): Boolean
+
+    /** Two simultaneous finger paths (pinch or rotate) cancelled together if [fence] is lost. */
+    suspend fun multiStroke(
+        first: List<Pair<Int, Int>>,
+        second: List<Pair<Int, Int>>,
+        durationMs: Int,
+        fence: TouchFence,
+    ): Boolean
     fun focusedInput(deadline: PassDeadline): UiNode?
 
     /**
@@ -102,6 +110,11 @@ interface PresencePort {
 
     /** Moves the control pill out of the way of [path], or throws when there is no free place for it. */
     suspend fun keepClear(path: TouchPath)
+
+    /** Moves the control pill out of the way of every segment in [paths], or throws when no edge is clear. */
+    suspend fun keepClear(paths: List<TouchPath>) {
+        for (path in paths) keepClear(path)
+    }
     suspend fun suppressForScreenshot(suppressed: Boolean)
 
     /** Covers the display while the phone goes back to its home screen. False when the display did not confirm a new cover. */

@@ -25,8 +25,8 @@ the release workflow `.github/workflows/goat2-release.yml`) are submitted for si
 signing request back to that workflow run and its commit; nothing built on a personal machine is submitted. The
 signed files are:
 
-- the five first-party executables: `goat2-host.exe`, `goat2.exe`, `goat2-acp-mcp-bridge.exe`,
-  `goat2-screen-cell.exe` and `goat2-pen.exe`;
+- the first-party executables: `goat2-host.exe`, `goat2.exe`, `goat2-acp-mcp-bridge.exe`, `goat2-screen-cell.exe`,
+  `aside-acp.exe`, and the Pen 2 node under its two names, `goat2-pen.exe` and `goat2-pen-rust.exe`;
 - the desktop app executable (`GOAT 2.exe`, or `GOAT 2 (Nightly).exe`), if SignPath Foundation allows it. The release
   build makes it from Electron's prebuilt `electron.exe`, renamed, with GOAT 2's fuses and app archive integrity
   written in, so it is not compiled from this repository's source. If the Foundation certificate may not sign it, it
@@ -34,7 +34,7 @@ signed files are:
 - the NSIS installer, `GOAT-2-<channel>-<version>-<sha12>-win-<arch>-setup.exe`.
 
 `Uninstall.exe`, which the installer writes at install time, stays unsigned. Third-party files that ship with GOAT 2
-(the bundled Node runtime, Electron's own DLLs, ONNX Runtime, conpty, `hc.exe` and `cua-driver*.exe`) are never
+(Electron's own DLLs, ONNX Runtime, conpty, `hc.exe` and `cua-driver*.exe`) are never
 signed with the project certificate; they keep their upstream form.
 
 A signing problem does not stop a release. A request that fails, is not approved in time, or comes back with a

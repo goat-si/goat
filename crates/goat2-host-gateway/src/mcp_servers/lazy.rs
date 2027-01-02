@@ -133,11 +133,7 @@ fn cache_digest<'a>(
         field(key.as_bytes());
         field(value.as_bytes());
     }
-    mac.finalize()
-        .into_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    goat2_host_kit::primitives::hex_encode(&mac.finalize().into_bytes())
 }
 
 /// Reads the cache digest key of the host with this data dir, creating a random one (0600) when missing. Also makes

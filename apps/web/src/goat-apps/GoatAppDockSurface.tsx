@@ -1,12 +1,12 @@
 // Right Dock App Surface mounted inside V1ThreadRightPanel (`kind === "goat-app"`).
 // Hosts any installed Level 1 or Level 2 app with live selection chip binding into the active thread composer.
-import { useState } from "react";
 import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
+import { appPageId } from "./appPages.ts";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
-import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
+import { goatAppsStore, useGoatAppPermissionsOpen, useGoatAppsState } from "./GoatAppsStore.ts";
 import { openGoatAppsHub } from "./navigation.ts";
 import "./goatApps.css";
 
@@ -19,7 +19,8 @@ export function GoatAppDockSurface(props: {
 }) {
   const t = useWebT();
   const snap = useGoatAppsState();
-  const [showPermissions, setShowPermissions] = useState(false);
+  const pageId = appPageId(props.panelId, props.appId);
+  const showPermissions = useGoatAppPermissionsOpen(pageId);
 
   goatAppsStore.ensureLoaded();
 
@@ -65,17 +66,12 @@ export function GoatAppDockSurface(props: {
         slot="right_dock"
         visible={props.visible}
         noPage={noPage}
-        onOpenPermissions={() => setShowPermissions((prev) => !prev)}
-        onOpenFullTab={() => {
-          goatAppsStore.openTab(installedApp.manifest.id);
-          openGoatAppsHub(installedApp.manifest.id);
-        }}
       />
       {showPermissions ? (
         <div className="goat-app-dock-drawer" data-dock-permissions="">
           <AppPermissionsPanel
             app={installedApp}
-            onClose={() => setShowPermissions(false)}
+            onClose={() => goatAppsStore.setPermissionsOpen(pageId, false)}
           />
         </div>
       ) : null}

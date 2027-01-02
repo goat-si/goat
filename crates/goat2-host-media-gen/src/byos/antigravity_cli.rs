@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::byos::{
     ByosCliRunner, CliCommandSpec, contains_http_status_code, find_and_read_generated_image,
-    is_safe_single_segment, signed_in_state, stage_reference_images, user_home_dir,
+    is_safe_single_segment, signed_in_state, stage_reference_images, to_check, user_home_dir,
 };
 use crate::error::MediaGenError;
 use crate::inputs::AdmittedMediaInput;
@@ -41,11 +41,29 @@ pub(crate) const AGY_STRIPPED_ENV_VARS: &[&str] = &[
     "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
     "AGY_ACP_FORCE_FILE_TOKEN_STORAGE",
     "AGY_ACP_FORCE_FILE_STORAGE",
+    "AGY_ACP_ENABLE_GATEWAY_AUTH",
+    "AGY_ADC_AUTH",
+    "AGY_ACCOUNT",
+    "AGY_ALLOWED_DOMAINS",
+    "AGY_CA_CERT",
+    "AGY_LLM_GATEWAY_API_KEY_HELPER",
+    "AGY_LLM_GATEWAY_API_KEY_HELPER_TTL_SECONDS",
     "GEMINI_HOME",
     "ANTIGRAVITY_APP_DATA_DIR",
 ];
 
-pub(crate) const AGY_STRIPPED_ENV_PREFIXES: &[&str] = &["ANTIGRAVITY_"];
+pub(crate) const AGY_STRIPPED_ENV_PREFIXES: &[&str] = &["ANTIGRAVITY_", "AGY_LLM_GATEWAY_"];
+
+fn agy_stripped_env_prefixes() -> Vec<String> {
+    let mut prefixes: Vec<String> = AGY_STRIPPED_ENV_PREFIXES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    if !goat2_engine_api::process::is_telemetry_export_env_enabled() {
+        prefixes.push("OTEL_".to_owned());
+    }
+    prefixes
+}
 
 /// Static capability record for the `agy` CLI BYOS image model.
 pub fn capability(configured: bool) -> MediaModelCapability {
@@ -82,8 +100,8 @@ pub fn capability(configured: bool) -> MediaModelCapability {
 
 /// Probe whether `agy` is installed and signed in (`agy login --status`, ACP env stripped).
 pub async fn probe(runner: &dyn ByosCliRunner) -> MediaCliAuthState {
-    if runner.which("agy").is_none() {
-        return MediaCliAuthState::NotInstalled;
+    if let Err(state) = to_check(runner, "agy") {
+        return state;
     }
     let spec = CliCommandSpec {
         program: "agy".to_owned(),
@@ -93,10 +111,7 @@ pub async fn probe(runner: &dyn ByosCliRunner) -> MediaCliAuthState {
             .iter()
             .map(|s| (*s).to_owned())
             .collect(),
-        env_remove_prefixes: AGY_STRIPPED_ENV_PREFIXES
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
+        env_remove_prefixes: agy_stripped_env_prefixes(),
         env_set: BTreeMap::new(),
         timeout: AGY_PROBE_TIMEOUT,
     };
@@ -180,10 +195,7 @@ pub async fn run_image(
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
-            env_remove_prefixes: AGY_STRIPPED_ENV_PREFIXES
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
+            env_remove_prefixes: agy_stripped_env_prefixes(),
             env_set: BTreeMap::new(),
             timeout: AGY_EXEC_TIMEOUT,
         };

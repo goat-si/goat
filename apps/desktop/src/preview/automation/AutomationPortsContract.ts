@@ -64,6 +64,8 @@ export interface AutomationTabSource {
   withRemotePointerInput?<T>(runtimeTabId: string, run: () => Promise<T>): Promise<T>;
   withAgentInputInjection?<T>(runtimeTabId: string, run: () => Promise<T>, options?: AgentInputInjectionOptions): Promise<T>;
   isIncidentalHumanInput?(runtimeTabId: string): boolean;
+  isHumanEpisodeScrollOnly?(runtimeTabId: string): boolean;
+  yieldTab?(runtimeTabId: string): void;
   isExplicitHumanTakeover?(runtimeTabId: string): boolean;
   dispatchDirectInput?(runtimeTabId: string, method: string, params: Record<string, unknown>, admit?: () => void): Promise<boolean>;
   answerJavaScriptDialog?(runtimeTabId: string, answer: { readonly accept: boolean; readonly promptText?: string }): boolean;

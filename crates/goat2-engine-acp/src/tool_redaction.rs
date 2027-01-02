@@ -155,7 +155,7 @@ mod tests {
             Value::Array(items) => items.iter_mut().for_each(store_reseal),
             Value::Object(map) => {
                 for (key, mut v) in std::mem::take(map) {
-                    if goat2_secret_redaction::is_secret_name(&key) && !v.is_null() {
+                    if goat2_secret_redaction::is_secret_json_value(&key, &v) {
                         v = Value::from(goat2_secret_redaction::replacement());
                     } else {
                         store_reseal(&mut v);

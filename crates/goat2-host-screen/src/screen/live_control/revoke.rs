@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRef};
+use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRef, ScreenTabRequest};
 use goat2_contracts::{LiveViewControlState, LiveViewController, PreviewFrameSurface, ThreadId};
+use tokio::time::Instant;
 
 use super::{ControlLease, LiveControlTable, PendingReleasesMap, TabControlKey};
 use crate::screen::live_frames::BrowserLiveFramesHub;
@@ -50,6 +52,7 @@ impl LiveControlTable {
         conn_id: u64,
         thread_id: &ThreadId,
         tab_id: Option<&str>,
+        preserve_explicit_locks: bool,
     ) -> LiveViewControlState {
         let mut release_keys: Vec<TabControlKey> = Vec::new();
         let (removed, other_viewer): (Vec<(String, ThreadId)>, bool) = {
@@ -70,12 +73,22 @@ impl LiveControlTable {
             keys.sort();
             let mut out = Vec::with_capacity(keys.len());
             for key in keys {
+                self.cancel_decay_task(&key, &hub);
                 if let Some(lease) = leases.remove(&key) {
                     hub.set_human_takeover(
                         &lease.thread_id,
                         Some(lease.tab_ref.tab_id.as_str()),
                         false,
                     );
+                    if preserve_explicit_locks {
+                        hub.cobrowsing().yield_tab_if_not_locked(
+                            &lease.thread_id,
+                            lease.tab_ref.tab_id.as_str(),
+                        );
+                    } else {
+                        hub.cobrowsing()
+                            .yield_tab(&lease.thread_id, lease.tab_ref.tab_id.as_str());
+                    }
                     if lease.ready {
                         queue_pending_release(&mut pending, &mut release_keys, key, &lease);
                     }
@@ -138,12 +151,15 @@ impl LiveControlTable {
                 .collect();
             let mut count = 0usize;
             for key in keys {
+                self.cancel_decay_task(&key, &hub);
                 if let Some(lease) = leases.remove(&key) {
                     hub.set_human_takeover(
                         &lease.thread_id,
                         Some(lease.tab_ref.tab_id.as_str()),
                         false,
                     );
+                    hub.cobrowsing()
+                        .yield_tab_if_not_locked(&lease.thread_id, lease.tab_ref.tab_id.as_str());
                     if lease.ready {
                         queue_pending_release(&mut pending, &mut release_keys, key, &lease);
                     }
@@ -189,6 +205,7 @@ impl LiveControlTable {
                 .collect();
             let mut out = Vec::with_capacity(keys.len());
             for key in keys {
+                self.cancel_decay_task(&key, &hub);
                 if let Some(lease) = leases.remove(&key) {
                     if send_browser_release && lease.ready {
                         queue_pending_release(&mut pending, &mut release_keys, key, &lease);
@@ -202,6 +219,159 @@ impl LiveControlTable {
         self.notify_revoked_leases(&hub, removed);
         self.spawn_pending_release_drain(hub, release_keys);
         self.prune_tab_op_locks();
+    }
+
+    /// Immediately yields every live-view takeover lease on `thread_id` (chat-send instant yield).
+    pub(crate) fn yield_thread_control(
+        &self,
+        hub: Arc<BrowserLiveFramesHub>,
+        thread_id: &ThreadId,
+        local_desktop_tabs: &[String],
+    ) {
+        let mut release_keys: Vec<TabControlKey> = Vec::new();
+        let removed: Vec<ControlLease> = {
+            let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pending = self
+                .pending_releases
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<TabControlKey> = leases
+                .keys()
+                .filter(|(tid, _)| tid == thread_id.as_str())
+                .cloned()
+                .collect();
+            let mut out = Vec::with_capacity(keys.len());
+            for key in keys {
+                self.cancel_decay_task(&key, &hub);
+                if let Some(lease) = leases.remove(&key) {
+                    if lease.ready {
+                        queue_pending_release(&mut pending, &mut release_keys, key, &lease);
+                    }
+                    out.push(lease);
+                }
+            }
+            self.publish_remote_locked(&leases);
+            out
+        };
+        let remote_tabs: Vec<String> = removed
+            .iter()
+            .map(|l| l.tab_ref.tab_id.as_str().to_owned())
+            .collect();
+        self.notify_revoked_leases(&hub, removed);
+        self.spawn_local_desktop_releases(&hub, thread_id, local_desktop_tabs, &remote_tabs);
+        self.spawn_pending_release_drain(hub, release_keys);
+        self.prune_tab_op_locks();
+    }
+
+    /// Immediately yields any live-view takeover lease on `(thread_id, tab_id)` (decay expiry or
+    /// login/2FA auto-return).
+    pub(crate) fn yield_tab_control(
+        &self,
+        hub: Arc<BrowserLiveFramesHub>,
+        thread_id: &ThreadId,
+        tab_id: &str,
+        was_local_desktop: bool,
+    ) {
+        let bare = crate::screen::supervisor::clean_tab_id(Some(tab_id))
+            .unwrap_or_else(|| tab_id.to_owned());
+        let mut release_keys: Vec<TabControlKey> = Vec::new();
+        let removed: Vec<ControlLease> = {
+            let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pending = self
+                .pending_releases
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<TabControlKey> = leases
+                .keys()
+                .filter(|(tid, tb)| {
+                    tid == thread_id.as_str()
+                        && (tb == tab_id
+                            || crate::screen::supervisor::clean_tab_id(Some(tb.as_str()))
+                                .as_deref()
+                                == Some(bare.as_str()))
+                })
+                .cloned()
+                .collect();
+            let mut out = Vec::with_capacity(keys.len());
+            for key in keys {
+                self.cancel_decay_task(&key, &hub);
+                if let Some(lease) = leases.remove(&key) {
+                    if lease.ready {
+                        queue_pending_release(&mut pending, &mut release_keys, key, &lease);
+                    }
+                    out.push(lease);
+                }
+            }
+            self.publish_remote_locked(&leases);
+            out
+        };
+        let remote_tabs: Vec<String> = removed
+            .iter()
+            .map(|l| l.tab_ref.tab_id.as_str().to_owned())
+            .collect();
+        self.notify_revoked_leases(&hub, removed);
+        if was_local_desktop {
+            self.spawn_local_desktop_releases(
+                &hub,
+                thread_id,
+                std::slice::from_ref(&bare),
+                &remote_tabs,
+            );
+        }
+        self.spawn_pending_release_drain(hub, release_keys);
+        self.prune_tab_op_locks();
+    }
+
+    fn spawn_local_desktop_releases(
+        &self,
+        hub: &Arc<BrowserLiveFramesHub>,
+        thread_id: &ThreadId,
+        local_tabs: &[String],
+        already_remote_tabs: &[String],
+    ) {
+        if local_tabs.is_empty() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        for local_tab in local_tabs {
+            if already_remote_tabs.iter().any(|r| {
+                r == local_tab
+                    || crate::screen::supervisor::clean_tab_id(Some(r.as_str())).as_deref()
+                        == Some(local_tab.as_str())
+            }) {
+                continue;
+            }
+            let Some(tab_ref) = hub
+                .port()
+                .resolve_live_tab(thread_id, Some(local_tab.as_str()))
+                .or_else(|| {
+                    hub.port()
+                        .resolve_closable_tab(thread_id, local_tab.as_str())
+                })
+            else {
+                continue;
+            };
+            let key = (
+                thread_id.as_str().to_owned(),
+                tab_ref.tab_id.as_str().to_owned(),
+            );
+            let op_lock = self.tab_op_lock_pub(&key);
+            let hub_rel = Arc::clone(hub);
+            let tid = thread_id.clone();
+            rt.spawn(async move {
+                let _guard = op_lock.lock().await;
+                let _ = hub_rel
+                    .port()
+                    .send_live_frame(
+                        &tid,
+                        ScreenTabRequest::HumanReleaseControl { tab_ref },
+                        Instant::now() + Duration::from_secs(2),
+                    )
+                    .await;
+            });
+        }
     }
 
     /// Revokes any active lease on `tab_ref` whose generation is older than the new tab generation
@@ -222,8 +392,13 @@ impl LiveControlTable {
                 })
                 .map(|(k, _)| k.clone())
                 .collect();
-            let removed: Vec<ControlLease> =
-                keys.into_iter().filter_map(|k| leases.remove(&k)).collect();
+            let removed: Vec<ControlLease> = keys
+                .into_iter()
+                .filter_map(|k| {
+                    self.cancel_decay_task(&k, hub);
+                    leases.remove(&k)
+                })
+                .collect();
             self.publish_remote_locked(&leases);
             removed
         };
@@ -243,6 +418,7 @@ impl LiveControlTable {
                 .unwrap_or_else(|e| e.into_inner());
             let mut out = Vec::with_capacity(leases.len());
             for (key, lease) in leases.drain() {
+                self.cancel_decay_task(&key, &hub);
                 if lease.ready {
                     queue_pending_release(&mut pending, &mut release_keys, key, &lease);
                 }

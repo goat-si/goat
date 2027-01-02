@@ -2,13 +2,13 @@
 
 > **Zero-Stub Rule (`DESIGN.md` §10.1 & `docs/DECISIONS.md` 2026-11-30 / 2026-12-06):** Never park a shipped Phase 1 Desktop surface behind a `Planned` placeholder. Every visible control either works end-to-end through `goat2-host` or clearly states why a host capability is not yet wired.
 
-The planned registry (`apps/web/src/planned/`: `registry.ts`, the `Planned` badge and `plannedProps`) was retired on 2026-12-10 when Part 3 closed: GOAT 2 draws no "not built yet" shell. A surface that is not built is absent, and a file without a viewer shows the "no preview" state with a Save button. `apps/web/src/ui-state/noPlannedShells.test.ts` fails if the folder or a planned shell comes back.
+The planned registry (`apps/web/src/planned/`: `registry.ts`, the `Planned` badge and `plannedProps`) was retired on 2026-12-10 when Part 3 closed: GOAT 2 draws no "not built yet" shell. A surface that is not built is absent, and a file without a viewer shows the "no preview" state with a Save button.
 
 States: `live` = shipped and backed by `goat2-host` · `gated` = live when host capability is active, fallback shell otherwise · `planned` = backend wire command or viewer dependency not yet wired · `retired` = intentionally removed in Phase 1 Desktop.
 
 ## Shipped Phase 1 Desktop Surfaces (No Stubs)
 
-All 9 far-left rail workspaces, the 4-group / 10-page Settings IA, and the right-panel tabs are live in Phase 1 Desktop:
+All 9 far-left rail workspaces, the Settings IA (`SETTINGS_GROUPS` in `apps/web/src/settings/SettingsNav.tsx`), and the right-panel tabs are live in Phase 1 Desktop:
 
 | Surface | State | Notes |
 |---|---|---|
@@ -20,13 +20,13 @@ All 9 far-left rail workspaces, the 4-group / 10-page Settings IA, and the right
 | `Memory` (`library-memory`) | `live` | Unified Settings `Memory & Storage` with folder-accordion tree + open TipTap 3 Live WYSIWYG canvas |
 | `Routines` | `live` | Dedicated rail workspace with `Defaults` sheet (duplicate Settings page retired) |
 | `Fleet` | `live` | Unified Control Center (`Table · Devices · Routing · Analysis` + `+ Add machine or phone`); Settings `System -> Fleet & Devices ↗` jumps here |
-| `Settings` (`settings-accounts`, `search`) | `live` | 4 groups · 10 pages + single `<SettingsNav>` / `V1CommandPalette` search + `720px` single-column stack + `>` drill-down |
+| `Settings` (`settings-accounts`, `search`) | `live` | `SETTINGS_GROUPS` pages + single `<SettingsNav>` / `V1CommandPalette` search + `720px` single-column stack + `>` drill-down |
 | Right panel (`panel-terminal`, `panel-browser`, `panel-files`, `panel-diff`, `panel-device`, `panel-side-chat`) | `live` | Terminal drawer/tab via `herdr-core`, built-in browser preview, files, git diff, computer-use device view, side chat |
 | Topbar `notifications` bell | `retired` | Intentionally removed in Phase 1 Desktop (`DESIGN.md` §4.1); notifications configured under `General #notifications` |
 
 ## Not Built Yet (No Shell)
 
-These were the last three registry entries. None of them has a placeholder in the UI now (retired 2026-12-10, [devlog](../design/devlog/2026-12-10-retire-planned-registry.md)).
+These were the last three registry entries. None of them has a placeholder in the UI now (retired 2026-12-10).
 
 | Former id | What a person sees now | Reason / Prerequisite |
 |---|---|---|
@@ -35,8 +35,3 @@ These were the last three registry entries. None of them has a placeholder in th
 | `files-archive` | `BinaryFilePreview.tsx` renders safe read-only ZIP archive inspection (`ArchiveFilePreview.tsx`, with zip-slip, symlink, collision, and zip-bomb guards); non-ZIP archives (`.tar`, `.gz`, `.7z`, etc.) and SQLite databases keep the "no preview" state | ZIP read-only inspection shipped (Part 3); non-ZIP archive extractors and `sql.js` SQLite viewer remain post-GA |
 
 Earlier retired ids: `machines`, `routines`, `settings-section`, `thread-details`, `panel-files`, `panel-diff`, `settings-accounts`, `runtime-picker-other`, `terminal-lens`, `thread-filters`, and (2026-12-09) `machines-run-agents`, `machines-connect`, `machines-phone-notifications`, `machines-pairing`, `machines-add`, `pull-requests`, `panel-pull-requests`. Settings › Machines now draws only what the host serves: the "Connections on this network" switch (`host_status.lanConnections`), Devices (`host_status.phones`; System › Devices says when it is unavailable) and Add a machine (`host_status.sshConnect`).
-
-## Phase 2 Deferral
-
-| Surface | State | Notes |
-|---|---|---|

@@ -91,16 +91,18 @@ pub fn scrub_windows_environment(
             continue;
         }
         let upper = key.to_ascii_uppercase();
-        let allowed = !policy.env.scrub_all
-            || policy
-                .env
-                .allow_keys
-                .iter()
-                .any(|k| k.eq_ignore_ascii_case(key));
+        let explicitly_allowed = policy
+            .env
+            .allow_keys
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(key));
+        let allowed = !policy.env.scrub_all || explicitly_allowed;
         if !allowed
             || crate::policy::is_dangerous_inherited_env_key(key)
             || WINDOWS_FORBIDDEN_ENV_KEYS.contains(&upper.as_str())
             || (policy.mask_credentials && is_sensitive_credential_env_key(key))
+            || (!explicitly_allowed
+                && crate::launch::is_default_stripped_inherited_agent_env_key(key, false))
         {
             stripped_keys.push(key.clone());
             continue;

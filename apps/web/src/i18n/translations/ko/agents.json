@@ -48,6 +48,7 @@
   "agents.graph.legend": "하위 에이전트(위임·네이티브)",
   "agents.graph.live": "실시간 그래프",
   "agents.graph.noSubs": "실행 중인 하위 에이전트가 없어요",
+  "agents.graph.parentUnavailable": "상위 에이전트 정보를 불러올 수 없어요",
   "agents.graph.root": "총괄 스레드",
   "agents.graph.stopDirect": "이 스레드의 하위 에이전트 중지",
   "agents.graph.subs": "하위 에이전트만",

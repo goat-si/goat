@@ -334,16 +334,12 @@ pub(super) fn request_action(
 
 #[cfg(any(unix, test))]
 pub(super) fn clip_text(text: &str) -> String {
-    let mut units = 0;
-    let mut end = 0;
-    for (i, ch) in text.char_indices() {
-        if units + ch.len_utf16() > MAX_CONSOLE_TEXT_UNITS {
-            return format!("{}…", &text[..end]);
-        }
-        units += ch.len_utf16();
-        end = i + ch.len_utf8();
+    let end = goat2_host_kit::primitives::utf16_prefix_byte_len(text, MAX_CONSOLE_TEXT_UNITS);
+    if end < text.len() {
+        format!("{}…", &text[..end])
+    } else {
+        text.to_owned()
     }
-    text.to_owned()
 }
 
 #[cfg(any(unix, test))]

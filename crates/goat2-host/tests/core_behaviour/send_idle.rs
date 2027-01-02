@@ -558,3 +558,61 @@ async fn under_critical_pressure_the_next_person_send_starts_once_the_first_turn
         );
     }
 }
+
+#[tokio::test]
+async fn turnless_cobrowsing_send_input_yields_and_handoff_takeover_arms_modes() {
+    use goat2_host::engine::EngineEvent::RequestOpened as EngineRequestOpened;
+    use goat2_host_screen::screen::cobrowsing::{HumanInputEvent, LoginPollOutcome};
+    use serde_json::{from_value, json};
+    let t = setup(manual()).await;
+    let id = t.start_running("cobrowse", "start-1", "start").await;
+    let other = start_user_thread(&t, "cobrowse-other", None).await;
+    let hub = t.host.tab_relay().cobrowsing();
+    let ev = EngineRequestOpened {
+        turn_id: t.fake.active_turn(&id).unwrap(),
+        key: "perm-1".into(),
+        item_id: None,
+        kind: RequestKind::Approval,
+        summary: "Run command?".into(),
+        item: None,
+    };
+    t.fake.emit(&id, ev);
+    eventually("approval opened", || !open_requests(&t, &id).is_empty()).await;
+    let appr = open_requests(&t, &id)[0].request_id.clone();
+    hub.record_human_input(&id, "tab-1", HumanInputEvent::Click);
+    hub.record_human_input(&other, "tab-2", HumanInputEvent::Click);
+    assert!(hub.snapshot(&id, "tab-1").in_use);
+    // Non-handoff approval resolution and StopThread must NOT yield browser inUse control.
+    let f = resolve_frame(id.clone(), "r-a", "k-a", appr, RequestOutcome::Accept);
+    t.command_ok(f).await;
+    assert!(hub.snapshot(&id, "tab-1").in_use);
+    stop(&t, &id, "stop-1").await;
+    assert!(hub.snapshot(&id, "tab-1").in_use);
+    // User SendInput immediately yields inUse on the owning thread without touching other threads.
+    send(&t, &id, "send-yield", "continue", InputMode::Steer).await;
+    assert!(!hub.snapshot(&id, "tab-1").in_use && hub.snapshot(&other, "tab-2").in_use);
+    // Handoff takeover arms sign-in auto-return for AuthWall/TwoFactor and checkout lock for Payment.
+    let cases = [
+        ("handoff:auth", "tab-auth", "auth_wall", true, false),
+        ("handoff:2fa", "tab-2fa", "two_factor", true, false),
+        ("handoff:pay", "tab-pay", "payment", false, true),
+    ];
+    let mut opens = Vec::new();
+    for (r, tb, need, _, _) in cases {
+        let j = json!({"requestId": r, "kind": "handoff", "summary": "Handoff", "origin": "agent", "handoff": {"target": {"kind": "browser", "tabId": tb}, "title": "Finish in browser", "location": "Browser tab", "need": need}});
+        opens.push(LogEvent::RequestOpened(from_value(j).unwrap()));
+    }
+    t.host.store().append(&id, opens).unwrap();
+    for (req, tab, key, signin, checkout) in cases {
+        let take = json!({"type": "handoff_take_over", "reqId": key, "clientRequestId": key, "threadId": id, "requestId": req});
+        t.command_ok(from_value(take).unwrap()).await;
+        let s = hub.snapshot(&id, tab);
+        assert_eq!(
+            (s.in_use, s.explicit_signin_handover, s.checkout_locked),
+            (true, signin, checkout)
+        );
+    }
+    let url = Some("https://example.com/done");
+    let polled = hub.poll_signin_return(&id, "tab-pay", url, &json!({"elements": []}));
+    assert!(polled == LoginPollOutcome::NotArmed && hub.snapshot(&id, "tab-pay").in_use);
+}

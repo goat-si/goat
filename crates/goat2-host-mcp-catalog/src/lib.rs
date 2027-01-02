@@ -102,9 +102,9 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
   owner?: string; capabilities: string[]; note?: string;
   observe(o?: { diff?: boolean; screenshot?: boolean | ShotOptions; interactiveOnly?: boolean; compact?: boolean; fullPage?: boolean; scope?: string; selector?: string; baseObservationId?: string }): Promise<Observation>; // diff: true after first; { diff: false } for full; fullPage/scope/selector/baseObservationId tabs only
   screenshot(o?: ShotOptions): Promise<ReadTime & Shot>; // tabs: numbers then need new observe()
-  click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // tabs: count 1-3, timeoutMs (5s), checked; apps: action, verify relists windows up to 3x (100ms). Never pass foreground/delivery_mode to click (use bringToFront()).
+  click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; holdMs?: number; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // tabs: count 1-3, timeoutMs (5s), checked, holdMs 1..10000; apps: action, verify relists windows up to 3x (100ms). Never pass foreground/delivery_mode to click (use bringToFront()).
   type(text: string, t?: Target, o?: { send?: boolean; replace?: boolean; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // text FIRST, target SECOND (opposite of phone.type(target, text)); replace: whole field, tabs need t; result { matches: false, fieldNote } = field holds other text
-  press(key: string, t?: Target, o?: { send?: boolean; verify?: boolean; holdMs?: number; delivery_mode?: "foreground" | "background"; deliveryMode?: "foreground" | "background"; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // "Enter", "cmd+a" (macOS)/"ctrl+a" (Win/Linux); tabs click t first, focus_mismatch if the focus lands elsewhere; apps: holdMs 0..30000, delivery_mode: "foreground" ONLY on app.press() (never with send: true)
+  press(key: string, t?: Target, o?: { send?: boolean; verify?: boolean; holdMs?: number; delivery_mode?: "foreground" | "background"; deliveryMode?: "foreground" | "background"; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // "Enter", "cmd+a" (macOS)/"ctrl+a" (Win/Linux); tabs click t first, focus_mismatch if the focus lands elsewhere; holdMs: tabs 1..10000, apps 0..30000; apps: delivery_mode: "foreground" ONLY on app.press() (never with send: true)
   scroll(t: Target | null, direction: "up" | "down" | "left" | "right", amount?: number): Promise<Done | RefusedResult>;
   setValue(t: Target, value: string, o?: { throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>;
   drag(from: Target | { x: number; y: number }, to: Target | { x: number; y: number }, o?: { send?: boolean; verify?: boolean; steps?: number; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>;
@@ -114,7 +114,7 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
 // After goto/back/forward/reload the tab acts on the new page. Never click a file input: upload(). Custom dropdown: click, observe(), click option. Verify typed CJK/autocomplete before Enter. Canvas/map: click [x, y] from screenshot (stale_reference after other input). Unmatched selector 2s after load throws target_missing unsent (use waitFor({ target })).
 interface Tab extends TargetBase {
   screenshot(o: { path: string; fullPage?: boolean; includeImage: false }): Promise<{ path: string; width: number; height: number; bytes: number }>;
-  screenshot(o?: ShotOptions & { fullPage?: boolean; path?: string; includeImage?: true }): Promise<Shot>;
+  screenshot(o?: ShotOptions & { target?: string | { role: string; name?: string }; fullPage?: boolean; path?: string; includeImage?: true }): Promise<Shot>;
   status(): Promise<object>; claim(): Promise<object>; keep(reason?: string): Promise<object>;
   hover(t: Target, o?: { timeoutMs?: number }): Promise<Done>;
   goto(url: string): Promise<Done>; back(): Promise<Done>; forward(): Promise<Done>; reload(): Promise<Done>; close(): Promise<Done>;
@@ -201,7 +201,7 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
   releaseHid(): Promise<object>;
   waitFor(text: string, o?: { timeoutMs?: number }): Promise<object>;
   waitGone(text: string, o?: { timeoutMs?: number }): Promise<object>;
-  waitStable(o?: { stableMs?: number; timeoutMs?: number }): Promise<object>;
+  waitStable(o?: { stableMs?: number; timeoutMs?: number; ignore?: { roles?: string[]; refs?: string[]; labels?: string[] } }): Promise<object>;
   waitAuth(reason: string, o?: { timeoutMs?: number }): Promise<object>;
   emergencyStop(o?: { all?: boolean }): Promise<object>;
 }
@@ -240,7 +240,7 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // Tab.evaluate(expr): read-only; JS errors are evaluation_failed (not unknown_outcome); document.cookie / cookieStore refused unrun (redaction_refused, nothingSent: true).
 // Tab.drag(from, to, { steps? }): elements or points ([x, y] screenshot or { x, y } CSS), or { from, to, path?, steps? }.
 // tab.screenshot({ fullPage?, path?, includeImage? }) saves a new masked workspace/scratch PNG with path. includeImage:false returns only {path,width,height,bytes}. Full pages require scroll origin and have no clickable pixels. Emulated previews default to 2048.
-// Tab.screenshot({ scale?, crop?: { x, y, width, height } (CSS), detail?: "high", format?, quality?, dedupe? }) or observe({ screenshot }): long edge 1280; [x, y] = delivered pixels (never convert). screen.contactSheet({ label: shot }).
+// Tab.screenshot({ target?: selector | { role, name } (one element), scale?, crop?: { x, y, width, height } (CSS), detail?: "high", format?, quality?, dedupe? }) or observe({ screenshot }): long edge 1280; [x, y] = delivered pixels (never convert). screen.contactSheet({ label: shot }).
 // Verify typed CJK/autocomplete with observe({ screenshot: true }) before Enter. Canvas/map: click [x, y] from screenshot (later input retires them: stale_reference).
 // Unmatched selector 2s after load throws target_missing unsent (use waitFor({ target })). click: count 1-3, timeoutMs (5s), checked toggles only when differing.
 // tab.extract({ rows, fields?: { k: css|{ selector?, get?: "text"|"href"|"label" } }, maxRows? (50/200), maxChars? }) -> { rows, total, truncated, withheld? }. tab.collect({ rows, fields?, key?, in?, maxRows? (200/1000), maxScrolls? (10/30), waitMs?, from? }) -> { rows, stopped, scrolls, incomplete? }. tab.crawl({ urls?, match?, links?, rows?, fields?, maxPages? (10/20), maxDepth? (2), maxChars?, from? }) -> { pages, stopped, queue, skipped }.
@@ -302,7 +302,7 @@ pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (screen-t
 // - phone.fillSecret(handle, mode?, target?): mode keypad, ax_press or text; target: the secure field or keypad.
 // - phone.waitFor(text, { timeoutMs? }): until shown.
 // - phone.waitGone(text, { timeoutMs? }): until gone.
-// - phone.waitStable({ stableMs?, timeoutMs? }): until the screen is still.
+// - phone.waitStable({ stableMs?, timeoutMs?, ignore? }): until the screen is still.
 // - phone.waitAuth(reason, { timeoutMs? }): hands a locked phone to the person.
 // - phone.claimControl(): needed before input; the lease outlives the cell.
 // - phone.releaseControl(): also works after a halt.

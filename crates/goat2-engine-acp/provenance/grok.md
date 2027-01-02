@@ -1,5 +1,7 @@
 # Grok ACP (v1 916b5ccc1b2)
 
+Status (2027-01-02): a record of the original port. Later work moved files and closed some of the gaps listed here; the code decides what is true now.
+
 Every GOAT 2 file of the Grok slice, with the v1 source it was lifted from. v1 paths are relative to
 `goat-si/goat` at `916b5ccc1b2`; `provider-grok` means `packages/provider-grok/src/server` and
 `provider-acp` means `packages/provider-acp/src/server`.

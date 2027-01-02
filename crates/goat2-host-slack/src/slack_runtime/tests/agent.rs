@@ -16,6 +16,7 @@ use crate::engine::EngineEvent;
 use crate::engine::fake::{FakeScript, assistant_item};
 
 const CHANNEL: &str = "C0123456789";
+const APPROVER_DM: &str = "D0ALICE_DM";
 
 fn held() -> FakeScript {
     FakeScript {
@@ -279,27 +280,42 @@ fn click(
     user: &str,
     action: &str,
     value: &str,
-    thread_ts: &str,
+    target: &str,
     message_ts: &str,
 ) -> SlackBridgeEvent {
+    let is_dm = target.starts_with('D');
+    let mut event = json!({
+        "type": "interaction",
+        "kind": "block_actions",
+        "connectionId": DEFAULT_CONNECTION_ID,
+        "leaseSeq": lease_seq,
+        "envelopeId": format!("env-{user}-{action}"),
+        "teamId": "T0123",
+        "userId": user,
+        "channelId": if is_dm { target } else { CHANNEL },
+        "messageTs": message_ts,
+        "actionId": action,
+        "value": value,
+        "triggerId": "trigger-1",
+    });
+    if !is_dm {
+        event["threadTs"] = json!(target);
+    }
     SlackBridgeEvent::Sidecar {
         connection_id: DEFAULT_CONNECTION_ID.into(),
-        event: json!({
-            "type": "interaction",
-            "kind": "block_actions",
-            "connectionId": DEFAULT_CONNECTION_ID,
-            "leaseSeq": lease_seq,
-            "envelopeId": format!("env-{user}-{action}"),
-            "teamId": "T0123",
-            "userId": user,
-            "channelId": CHANNEL,
-            "messageTs": message_ts,
-            "threadTs": thread_ts,
-            "actionId": action,
-            "value": value,
-            "triggerId": "trigger-1",
-        }),
+        event,
     }
+}
+
+async fn wait_dm_card(h: &Harness, needle: &str) -> Value {
+    wait_for(|| {
+        h.calls("slack/post").into_iter().find(|p| {
+            p.get("blocks").is_some()
+                && p["replyAddress"]["channelId"] == APPROVER_DM
+                && p["text"].as_str().is_some_and(|t| t.contains(needle))
+        })
+    })
+    .await
 }
 
 fn open_requests(h: &Harness, thread: &ThreadId) -> Vec<String> {
@@ -332,19 +348,19 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
             item: None,
         },
     ));
-    let card = wait_for(|| {
-        h.calls("slack/post")
-            .into_iter()
-            .find(|p| p.get("blocks").is_some())
+    let card = wait_dm_card(&h, "Run deploy.sh on staging").await;
+    assert!(card["replyAddress"]["threadTs"].is_null());
+    assert_eq!(h.calls("slack/open_dm")[0]["userId"], "U0ALICE");
+    let notice = wait_for(|| {
+        h.calls("slack/post").into_iter().find(|p| {
+            p["replyAddress"]["channelId"] == CHANNEL && p["replyAddress"]["threadTs"] == root
+        })
     })
     .await;
-    assert_eq!(card["replyAddress"]["threadTs"], root);
-    assert!(
-        card["blocks"][0]["text"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Run deploy.sh on staging")
-    );
+    let notice_s = notice.to_string();
+    assert!(notice_s.contains("Waiting for approver confirmation in DM"));
+    assert!(!notice_s.contains("deploy.sh") && !notice_s.contains("\"actions\""));
+
     let buttons = card["blocks"][1]["elements"].as_array().unwrap().clone();
     let ids: Vec<&str> = buttons
         .iter()
@@ -363,31 +379,16 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
     let card_ts = "1700000500.000100";
     wait_for(|| rt.agent.card(&request_id)).await;
 
-    // Refused without a trace: an unlinked person, a click from another thread, an older lease.
-    h.emit(click(
-        lease_seq,
-        "U0STRANGER",
-        "goat_request_approve",
-        &value,
-        root,
-        card_ts,
-    ));
-    h.emit(click(
-        lease_seq,
-        "U0ALICE",
-        "goat_request_approve",
-        &value,
-        "1700000999.000100",
-        card_ts,
-    ));
-    h.emit(click(
-        lease_seq + 5,
-        "U0ALICE",
-        "goat_request_approve",
-        &value,
-        root,
-        card_ts,
-    ));
+    // Refused: unlinked person in DM, spoofed shared-channel click, wrong DM, older lease.
+    for (lseq, user, target) in [
+        (lease_seq, "U0STRANGER", APPROVER_DM),
+        (lease_seq, "U0ALICE", root),
+        (lease_seq, "U0ALICE", "D0OTHER_DM"),
+        (lease_seq + 5, "U0ALICE", APPROVER_DM),
+    ] {
+        let ev = click(lseq, user, "goat_request_approve", &value, target, card_ts);
+        h.emit(ev);
+    }
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(h.calls("slack/update_message").is_empty());
     assert_eq!(
@@ -395,32 +396,31 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
         std::slice::from_ref(&request_id)
     );
 
-    h.emit(click(
+    let ok_click = click(
         lease_seq,
         "U0ALICE",
         "goat_request_approve",
         &value,
-        root,
+        APPROVER_DM,
         card_ts,
-    ));
-    let update = wait_for(|| h.calls("slack/update_message").into_iter().next()).await;
-    assert_eq!(update["channelId"], CHANNEL);
-    assert_eq!(update["ts"], card_ts);
+    );
+    h.emit(ok_click);
+    let updates = wait_for(|| {
+        let c = h.calls("slack/update_message");
+        (c.len() >= 2).then_some(c)
+    })
+    .await;
+    assert_eq!(updates[0]["channelId"], APPROVER_DM);
+    assert_eq!(updates[0]["ts"], card_ts);
     assert!(
-        update["text"]
+        updates[0]["text"]
             .as_str()
             .unwrap()
-            .contains("Approved by <@U0ALICE>"),
-        "{update}"
+            .contains("Approved by <@U0ALICE>")
     );
-    assert!(
-        update["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|b| b["type"] != "actions"),
-        "the buttons are gone"
-    );
+    assert!(!updates[0].to_string().contains("\"actions\""));
+    assert_eq!(updates[1]["channelId"], CHANNEL);
+    assert!(!updates[1].to_string().contains("deploy.sh"));
     wait_for(|| open_requests(&h, &thread).is_empty().then_some(())).await;
     let resolved = lines(&h, &thread)
         .into_iter()
@@ -429,20 +429,21 @@ async fn an_approval_card_is_answered_once_by_an_allowed_person_in_its_own_threa
             _ => None,
         })
         .unwrap();
-    assert_eq!(resolved.request_id.as_str(), request_id);
-    assert_eq!(resolved.outcome, RequestOutcome::Accept);
+    assert_eq!(
+        (resolved.request_id.as_str(), resolved.outcome),
+        (request_id.as_str(), RequestOutcome::Accept)
+    );
 
-    // A second click on the settled card does nothing.
     h.emit(click(
         lease_seq,
         "U0ALICE",
         "goat_request_deny",
         &value,
-        root,
+        APPROVER_DM,
         card_ts,
     ));
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(h.calls("slack/update_message").len(), 1);
+    assert_eq!(h.calls("slack/update_message").len(), 2);
     h.host.shutdown().await;
 }
 
@@ -486,12 +487,7 @@ async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
             item: Some(Box::new(item)),
         },
     ));
-    let card_opts = wait_for(|| {
-        h.calls("slack/post")
-            .into_iter()
-            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_opts)
-    })
-    .await;
+    let card_opts = wait_dm_card(&h, "Approve single MCP action").await;
     let buttons = card_opts["blocks"][1]["elements"].as_array().unwrap();
     let ids: Vec<&str> = buttons
         .iter()
@@ -512,7 +508,7 @@ async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
         "U0ALICE",
         "goat_request_approve_session",
         &value_opts,
-        root_opts,
+        APPROVER_DM,
         card_ts,
     ));
     tokio::time::sleep(Duration::from_millis(350)).await;
@@ -531,7 +527,7 @@ async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
         "U0ALICE",
         "goat_request_approve",
         &value_opts,
-        root_opts,
+        APPROVER_DM,
         card_ts,
     ));
     wait_for(|| open_requests(&h, &thread_opts).is_empty().then_some(())).await;
@@ -566,12 +562,7 @@ async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
         .unwrap();
     super::super::flow::scan_thread(&h.host, &rt, thread_cell.as_str()).await;
 
-    let card_cell = wait_for(|| {
-        h.calls("slack/post")
-            .into_iter()
-            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_cell)
-    })
-    .await;
+    let card_cell = wait_dm_card(&h, "Run single code cell action").await;
     let cell_buttons = card_cell["blocks"][1]["elements"].as_array().unwrap();
     let cell_ids: Vec<&str> = cell_buttons
         .iter()
@@ -587,7 +578,7 @@ async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
         "U0ALICE",
         "goat_request_approve_session",
         &value_cell,
-        root_cell,
+        APPROVER_DM,
         card_ts,
     ));
     tokio::time::sleep(Duration::from_millis(350)).await;
@@ -606,7 +597,7 @@ async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
         "U0ALICE",
         "goat_request_approve",
         &value_cell,
-        root_cell,
+        APPROVER_DM,
         card_ts,
     ));
     wait_for(|| open_requests(&h, &thread_cell).is_empty().then_some(())).await;
@@ -723,12 +714,7 @@ async fn approval_cards_fail_closed_without_explicit_session_option_and_allow_wh
             item: None,
         },
     ));
-    let card_none = wait_for(|| {
-        h.calls("slack/post")
-            .into_iter()
-            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_none)
-    })
-    .await;
+    let card_none = wait_dm_card(&h, "Confirm sensitive desktop action").await;
     let none_buttons = card_none["blocks"][1]["elements"].as_array().unwrap();
     let none_ids: Vec<&str> = none_buttons
         .iter()
@@ -746,7 +732,7 @@ async fn approval_cards_fail_closed_without_explicit_session_option_and_allow_wh
         "U0ALICE",
         "goat_request_approve_session",
         &none_value,
-        root_none,
+        APPROVER_DM,
         card_ts,
     ));
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -781,12 +767,7 @@ async fn approval_cards_fail_closed_without_explicit_session_option_and_allow_wh
             item: Some(Box::new(no_opts_item)),
         },
     ));
-    let card_no_opts = wait_for(|| {
-        h.calls("slack/post")
-            .into_iter()
-            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_no_opts)
-    })
-    .await;
+    let card_no_opts = wait_dm_card(&h, "Grant Accessibility permission").await;
     let no_opts_ids: Vec<&str> = card_no_opts["blocks"][1]["elements"]
         .as_array()
         .unwrap()
@@ -836,12 +817,7 @@ async fn approval_cards_fail_closed_without_explicit_session_option_and_allow_wh
             item: Some(Box::new(allow_item)),
         },
     ));
-    let card_allow = wait_for(|| {
-        h.calls("slack/post")
-            .into_iter()
-            .find(|p| p.get("blocks").is_some() && p["replyAddress"]["threadTs"] == root_allow)
-    })
-    .await;
+    let card_allow = wait_dm_card(&h, "Run cargo test").await;
     let allow_buttons = card_allow["blocks"][1]["elements"].as_array().unwrap();
     let allow_ids: Vec<&str> = allow_buttons
         .iter()
@@ -866,7 +842,7 @@ async fn approval_cards_fail_closed_without_explicit_session_option_and_allow_wh
         "U0ALICE",
         "goat_request_approve_session",
         &allow_value,
-        root_allow,
+        APPROVER_DM,
         card_ts,
     ));
     wait_for(|| open_requests(&h, &thread_allow).is_empty().then_some(())).await;
@@ -1282,7 +1258,7 @@ async fn a_card_that_never_reached_slack_is_posted_by_the_next_scan() {
     let cards = |h: &Harness| {
         h.calls("slack/post")
             .into_iter()
-            .filter(|p| p.get("blocks").is_some())
+            .filter(|p| p.get("blocks").is_some() && p["replyAddress"]["channelId"] == APPROVER_DM)
             .count()
     };
     wait_for(|| (cards(&h) >= 1).then_some(())).await;
@@ -1311,10 +1287,13 @@ async fn an_open_requests_card_is_not_posted_again_after_a_restart() {
     let posted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = posted.clone();
     answer_with(&h, move |method, params| {
-        (method == "slack/post" && params.get("blocks").is_some()).then(|| {
-            let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            Ok(json!({ "outcome": "delivered", "ts": format!("1700002000.00000{n}") }))
-        })
+        (method == "slack/post"
+            && params.get("blocks").is_some()
+            && params["replyAddress"]["channelId"] == APPROVER_DM)
+            .then(|| {
+                let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                Ok(json!({ "outcome": "delivered", "ts": format!("1700002000.00000{n}") }))
+            })
     });
     let thread = ask_bot(&h, &rt, lease_seq, "EvCardRestart", "1700002000.000100").await;
     let turn_id = turn_of(&h, &thread).await;
@@ -1372,8 +1351,8 @@ async fn a_bound_bots_card_falls_back_to_its_name_before_the_text_without_custom
     }))
     .unwrap();
     let address = goat2_contracts::ReplyAddress {
-        channel_id: CHANNEL.into(),
-        thread_ts: Some("1700001300.000100".into()),
+        channel_id: APPROVER_DM.into(),
+        thread_ts: None,
         team_id: Some("T0123".into()),
         reply_broadcast: false,
     };

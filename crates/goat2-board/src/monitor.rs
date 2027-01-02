@@ -24,6 +24,9 @@ pub const DEFAULT_STALL_ALERT_INTERVAL_MS: u64 = 120_000;
 pub const DEFAULT_STALL_MAX_ALERTS: u32 = 3;
 /// Default inactivity window after which the monitor becomes dormant until a new post (30 min).
 pub const DEFAULT_STALL_DORMANT_AFTER_MS: u64 = 30 * 60 * 1000;
+/// Sleep wakeup jump threshold (`> 60 s`) that resets awake stall timers while preserving true
+/// last-activity wall time.
+pub const STALL_SLEEP_WAKEUP_JUMP_MS: u64 = 60_000;
 
 /// Tunable parameters for [BoardStallTracker].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,6 +523,12 @@ struct BoardMonitorEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_alert_ms: Option<u64>,
     dormant: bool,
+    #[serde(skip)]
+    last_sample_wall_ms: Option<u64>,
+    #[serde(skip)]
+    last_sample_awake_ms: Option<u64>,
+    #[serde(skip)]
+    awake_anchor_ms: Option<u64>,
 }
 
 impl BoardMonitorEntry {
@@ -643,11 +652,7 @@ impl BoardStallTracker {
             .or_insert(BoardMonitorEntry {
                 last_seen_high_water: high_water,
                 last_activity_ms: now_ms,
-                active_signature: None,
-                first_detected_ms: None,
-                alerts_sent: 0,
-                last_alert_ms: None,
-                dormant: false,
+                ..BoardMonitorEntry::default()
             });
         if should_clear_persisted {
             self.persist_entry(board_id);
@@ -701,6 +706,79 @@ impl BoardStallTracker {
             .unwrap_or((0, false))
     }
 
+    /// Evaluates one board snapshot using separate wall-clock (`now_wall_ms`) and awake-time
+    /// (`now_awake_ms`) readings. If wall time jumped ahead of awake time by `> 60s` (system
+    /// sleep/wakeup), resets the stall/dormancy elapsed timers while keeping `last_activity_ms`
+    /// at the true wall-clock last-activity timestamp.
+    pub fn evaluate_awake(
+        &mut self,
+        snapshot: &StallSnapshot,
+        now_wall_ms: u64,
+        now_awake_ms: u64,
+    ) -> StallDecision {
+        self.load_entry(&snapshot.board_id);
+        let entry = self
+            .boards
+            .entry(snapshot.board_id.clone())
+            .or_insert(BoardMonitorEntry {
+                last_seen_high_water: snapshot.high_water,
+                last_activity_ms: now_wall_ms,
+                last_sample_wall_ms: Some(now_wall_ms),
+                last_sample_awake_ms: Some(now_awake_ms),
+                awake_anchor_ms: Some(now_awake_ms),
+                ..BoardMonitorEntry::default()
+            });
+        let sleep_gap = entry
+            .last_sample_wall_ms
+            .zip(entry.last_sample_awake_ms)
+            .map(|(pw, pa)| {
+                now_wall_ms
+                    .saturating_sub(pw)
+                    .saturating_sub(now_awake_ms.saturating_sub(pa))
+            })
+            .unwrap_or(0);
+        entry.last_sample_wall_ms = Some(now_wall_ms);
+        entry.last_sample_awake_ms = Some(now_awake_ms);
+        if sleep_gap > STALL_SLEEP_WAKEUP_JUMP_MS {
+            entry.awake_anchor_ms = Some(now_awake_ms);
+            entry.active_signature = None;
+            entry.first_detected_ms = None;
+            entry.last_alert_ms = None;
+        }
+        let anchor = *entry.awake_anchor_ms.get_or_insert_with(|| {
+            now_awake_ms.saturating_sub(now_wall_ms.saturating_sub(entry.last_activity_ms))
+        });
+        let awake_elapsed = now_awake_ms.saturating_sub(anchor);
+        let synthetic_now = entry.last_activity_ms.saturating_add(awake_elapsed);
+        let true_last_activity = entry.last_activity_ms;
+        let prev_high_water = entry.last_seen_high_water;
+        let new_post = snapshot.high_water > prev_high_water;
+        let any_working = snapshot.members.iter().any(|m| m.active && m.working);
+        let decision = self.evaluate(snapshot, synthetic_now);
+        let mut persist = false;
+        if let Some(updated) = self.boards.get_mut(&snapshot.board_id) {
+            let next_activity = if new_post || any_working {
+                updated.awake_anchor_ms = Some(now_awake_ms);
+                now_wall_ms
+            } else {
+                true_last_activity
+            };
+            if updated.last_activity_ms != next_activity {
+                updated.last_activity_ms = next_activity;
+                persist = updated.is_nontrivial();
+            }
+        }
+        if persist {
+            self.persist_entry(&snapshot.board_id);
+        }
+        decision
+    }
+
+    /// True last-activity wall timestamp tracked for `board_id`, if any.
+    pub fn last_activity_ms_for(&self, board_id: &BoardId) -> Option<u64> {
+        self.boards.get(board_id).map(|e| e.last_activity_ms)
+    }
+
     /// Evaluates one board snapshot at `now_ms`, advancing state and emitting at most one wake.
     pub fn evaluate(&mut self, snapshot: &StallSnapshot, now_ms: u64) -> StallDecision {
         self.load_entry(&snapshot.board_id);
@@ -728,11 +806,7 @@ impl BoardStallTracker {
             .or_insert(BoardMonitorEntry {
                 last_seen_high_water: snapshot.high_water,
                 last_activity_ms: now_ms,
-                active_signature: None,
-                first_detected_ms: None,
-                alerts_sent: 0,
-                last_alert_ms: None,
-                dormant: false,
+                ..BoardMonitorEntry::default()
             });
 
         // Any new board post resumes a dormant monitor and resets stall counters.

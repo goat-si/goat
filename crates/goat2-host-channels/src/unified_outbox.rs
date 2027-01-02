@@ -34,9 +34,9 @@ use crate::telegram::format::{
 
 use super::unified_discord_outbox::flush_managed_discord;
 use super::{
-    FlushCadence, OUTBOX_BATCH_LIMIT, RuntimeDeps, UnifiedChannelInboundSink, ensure_discord_lease,
-    ensure_slack_lease, ensure_telegram_lease, now_ms, redact_err, resolve_runtime_creds,
-    run_periodic_flusher,
+    FlushCadence, OUTBOX_BATCH_LIMIT, RuntimeDeps, UnifiedChannelInboundSink, check_channel_egress,
+    ensure_discord_lease, ensure_slack_lease, ensure_telegram_lease, filter_whole_replies, now_ms,
+    redact_err, resolve_runtime_creds, run_periodic_flusher,
 };
 
 const MAX_RETRY_BACKOFF_MS: u64 = 60_000;
@@ -189,10 +189,10 @@ pub(super) async fn dispatch_outbound_for_thread(
             .ok()
             .flatten()
             .map(|(c, _)| c);
-        if conn_cfg
+        let managed = conn_cfg
             .as_ref()
-            .is_some_and(|c| c.mode == ChannelConnectionMode::OAuthManaged)
-        {
+            .is_some_and(|c| c.mode == ChannelConnectionMode::OAuthManaged);
+        if managed {
             let has_guild = conv
                 .guild_id
                 .as_deref()
@@ -205,9 +205,30 @@ pub(super) async fn dispatch_outbound_for_thread(
                 tracing::warn!(connection_id = %conv.connection_id, thread_id = %tid_str, "discord managed outbound missing guildId");
                 return;
             }
-            let Some(lease_seq) = ensure_discord_lease(deps, &conv.connection_id) else {
-                return;
-            };
+        }
+        if let Some(lease_seq) = ensure_discord_lease(deps, &conv.connection_id) {
+            let on_discord_hold =
+                |seq: u64, text: String, hold: &goat2_host_secrets::OutboundEgressHold| {
+                    if let Replies::Local(sink) = source {
+                        sink.on_egress_secret_held(hold);
+                    }
+                    super::flusher::attach_discord_egress_replay(
+                        deps,
+                        &conv,
+                        tid_str,
+                        managed,
+                        seq,
+                        text,
+                        &hold.hold_id,
+                    );
+                };
+            let replies = filter_whole_replies(
+                "discord",
+                &conv.connection_id,
+                tid_str,
+                replies,
+                on_discord_hold,
+            );
             let chunks: Vec<(u64, usize, String)> = replies
                 .into_iter()
                 .flat_map(|(seq, text)| {
@@ -244,45 +265,11 @@ pub(super) async fn dispatch_outbound_for_thread(
                 let _ = deps.discord.store().advance_notified_seq(tid_str, last);
                 deps.live.outbox_read(tid, last);
             }
-            deps.managed_outbox_notify.notify_one();
-        } else if let Some(lease_seq) = ensure_discord_lease(deps, &conv.connection_id) {
-            let chunks: Vec<(u64, usize, String)> = replies
-                .into_iter()
-                .flat_map(|(seq, text)| {
-                    format_and_chunk_discord_message(&text, DISCORD_MAX_MESSAGE_CHARS)
-                        .into_iter()
-                        .enumerate()
-                        .map(move |(idx, chunk)| (seq, idx, chunk))
-                })
-                .collect();
-            let (now, total, mut all_ok) = (now_ms(), chunks.len(), true);
-            for (i, (seq, idx, chunk)) in chunks.into_iter().enumerate() {
-                let ts = now.saturating_sub((total - 1 - i) as u64);
-                let req = DiscordOutboxEnqueueRequest {
-                    connection_id: conv.connection_id.clone(),
-                    idempotency_key: format!("reply:{tid_str}:{seq}#{idx}"),
-                    lease_seq,
-                    channel_id: conv.channel_id.clone(),
-                    discord_thread_id: conv.discord_thread_id.clone(),
-                    reply_to_message_id: None,
-                    target_external_user_id: None,
-                    text: chunk,
-                    max_attempts: None,
-                };
-                if deps
-                    .discord
-                    .enqueue_outbox_reply(req, &deps.holder_id, ts)
-                    .is_err()
-                {
-                    all_ok = false;
-                    break;
-                }
+            if managed {
+                deps.managed_outbox_notify.notify_one();
+            } else {
+                deps.outbox_notify.notify_waiters();
             }
-            if all_ok {
-                let _ = deps.discord.store().advance_notified_seq(tid_str, last);
-                deps.live.outbox_read(tid, last);
-            }
-            deps.outbox_notify.notify_waiters();
         }
         return;
     }
@@ -310,10 +297,29 @@ pub(super) async fn dispatch_outbound_for_thread(
             .ok()
             .flatten()
             .is_some_and(|(c, _)| c.mode == ChannelConnectionMode::OAuthManaged);
-        if managed {
-            let Some(lease_seq) = ensure_telegram_lease(deps, &conv.connection_id) else {
-                return;
-            };
+        if let Some(lease_seq) = ensure_telegram_lease(deps, &conv.connection_id) {
+            let on_telegram_hold =
+                |seq: u64, text: String, hold: &goat2_host_secrets::OutboundEgressHold| {
+                    if let Replies::Local(sink) = source {
+                        sink.on_egress_secret_held(hold);
+                    }
+                    super::flusher::attach_telegram_egress_replay(
+                        deps,
+                        &conv,
+                        tid_str,
+                        managed,
+                        seq,
+                        text,
+                        &hold.hold_id,
+                    );
+                };
+            let replies = filter_whole_replies(
+                "telegram",
+                &conv.connection_id,
+                tid_str,
+                replies,
+                on_telegram_hold,
+            );
             let chunks: Vec<(u64, usize, String)> = replies
                 .into_iter()
                 .flat_map(|(seq, text)| {
@@ -338,45 +344,12 @@ pub(super) async fn dispatch_outbound_for_thread(
                     parse_mode: Some("HTML".into()),
                     max_attempts: None,
                 };
-                if deps.telegram.store().enqueue_outbox(req, ts).is_err() {
-                    all_ok = false;
-                    break;
-                }
-            }
-            if all_ok {
-                let _ = deps
-                    .telegram
-                    .store()
-                    .advance_conversation_notified_seq(tid_str, last);
-                deps.live.outbox_read(tid, last);
-            }
-            deps.managed_outbox_notify.notify_one();
-        } else if let Some(lease_seq) = ensure_telegram_lease(deps, &conv.connection_id) {
-            let chunks: Vec<(u64, usize, String)> = replies
-                .into_iter()
-                .flat_map(|(seq, text)| {
-                    chunk_telegram_html_safe(&text)
-                        .into_iter()
-                        .enumerate()
-                        .map(move |(idx, chunk)| (seq, idx, chunk))
-                })
-                .collect();
-            let (now, total, mut all_ok) = (now_ms(), chunks.len(), true);
-            for (i, (seq, idx, chunk)) in chunks.into_iter().enumerate() {
-                let ts = now.saturating_sub((total - 1 - i) as u64);
-                let req = TelegramOutboxEnqueueRequest {
-                    connection_id: conv.connection_id.clone(),
-                    idempotency_key: format!("reply:{tid_str}:{seq}#{idx}"),
-                    lease_seq,
-                    chat_id: conv.chat_id.clone(),
-                    message_thread_id: conv.message_thread_id,
-                    reply_to_message_id: None,
-                    target_external_user_id: None,
-                    text: chunk,
-                    parse_mode: Some("HTML".into()),
-                    max_attempts: None,
+                let queued = if managed {
+                    deps.telegram.store().enqueue_outbox(req, ts).is_ok()
+                } else {
+                    deps.telegram.enqueue_reply(req, ts).is_ok()
                 };
-                if deps.telegram.enqueue_reply(req, ts).is_err() {
+                if !queued {
                     all_ok = false;
                     break;
                 }
@@ -388,7 +361,11 @@ pub(super) async fn dispatch_outbound_for_thread(
                     .advance_conversation_notified_seq(tid_str, last);
                 deps.live.outbox_read(tid, last);
             }
-            deps.outbox_notify.notify_waiters();
+            if managed {
+                deps.managed_outbox_notify.notify_one();
+            } else {
+                deps.outbox_notify.notify_waiters();
+            }
         }
         return;
     }
@@ -502,6 +479,25 @@ async fn flush_managed_telegram(
             } else {
                 entry.text.clone()
             };
+            if let Err(hold) = check_channel_egress(
+                "telegram",
+                &c.connection_id,
+                &entry.idempotency_key,
+                &entry.text,
+            )
+            .and_then(|()| {
+                check_channel_egress("telegram", &c.connection_id, &entry.idempotency_key, &text)
+            }) {
+                sink.on_egress_secret_held(&hold);
+                let _ = deps.telegram.store().mark_outbox_permanent_failure(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &hold.confirmation_prompt,
+                    &[jwt],
+                    now_ms(),
+                );
+                continue;
+            }
             let mut payload = json!({ "chat_id": entry.chat_id, "text": text });
             if is_html {
                 payload["parse_mode"] = json!("HTML");
@@ -557,6 +553,12 @@ async fn flush_managed_telegram(
                     message,
                     retry_after_ms,
                 } => {
+                    super::rearm_approved_egress(
+                        "telegram",
+                        &c.connection_id,
+                        &entry.idempotency_key,
+                        &[&entry.text, &text],
+                    );
                     if let (Some(id), Some(ms)) = (chat, retry_after_ms) {
                         limiter.record_retry_after(Some(id), ms.div_ceil(1000), done_now);
                     }
@@ -686,6 +688,22 @@ pub(super) async fn flush_managed_slack(
                 );
                 continue;
             }
+            if let Err(hold) = check_channel_egress(
+                "slack",
+                &c.connection_id,
+                &entry.idempotency_key,
+                &entry.text,
+            ) {
+                sink.on_egress_secret_held(&hold);
+                let _ = deps.slack.outbox().mark_permanent_failure(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &hold.confirmation_prompt,
+                    &[&tok_for_redact],
+                    now_ms(),
+                );
+                continue;
+            }
             post_started.store(false, Ordering::SeqCst);
             let address = &entry.reply_address;
             let reply = OutboundMessage {
@@ -731,12 +749,21 @@ pub(super) async fn flush_managed_slack(
                 Err(err) => {
                     let started = post_started.load(Ordering::SeqCst);
                     let raw_msg = redact_err(&err.to_string(), &[&tok_for_redact]);
+                    let rearm = || {
+                        super::rearm_approved_egress(
+                            "slack",
+                            &c.connection_id,
+                            &entry.idempotency_key,
+                            &[&entry.text],
+                        );
+                    };
                     match &err {
                         SlackError::RateLimited {
                             retry_after_header,
                             retry_after_ms,
                             ..
                         } => {
+                            rearm();
                             let hdr_ms = retry_after_header
                                 .as_deref()
                                 .and_then(|h| h.trim().parse::<u64>().ok())
@@ -756,6 +783,7 @@ pub(super) async fn flush_managed_slack(
                             break;
                         }
                         SlackError::RetriesExhausted { retry_after_ms, .. } => {
+                            rearm();
                             let _ = deps.slack.outbox().mark_retryable_failure(
                                 &entry.outbox_id,
                                 lease_seq,
@@ -787,6 +815,7 @@ pub(super) async fn flush_managed_slack(
                             ..
                         } if slack_error == "network_error" => {
                             if never_sent(message) || !started {
+                                rearm();
                                 let delay =
                                     retry_backoff_ms(deps.outbox_flush_interval, entry.attempts);
                                 let _ = deps.slack.outbox().mark_retryable_failure(
@@ -817,6 +846,7 @@ pub(super) async fn flush_managed_slack(
                             );
                         }
                         _ if !started => {
+                            rearm();
                             let delay =
                                 retry_backoff_ms(deps.outbox_flush_interval, entry.attempts);
                             let _ = deps.slack.outbox().mark_retryable_failure(

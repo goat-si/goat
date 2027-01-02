@@ -1,6 +1,6 @@
 use super::super::chrome_authorizer::ChromeAuthContext;
 use goat2_contracts::{BrowserEngine, EngineChoice};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 /// Most tabs and threads remembered; the least recently used are forgotten first.
 const MAX_TRACKED: usize = 4096;
@@ -73,18 +73,19 @@ impl RouteState {
         }
     }
 
-    /// The thread's tabs in an external engine, by engine.
+    /// The thread's tabs in an external engine, keyed by internal dispatch engine, recording each
+    /// tab's user-facing (`shown`) engine from its `choice`.
     pub(super) fn external_tabs(
         &self,
         thread_key: &str,
-    ) -> BTreeMap<String, (BrowserEngine, BTreeSet<String>)> {
+    ) -> BTreeMap<String, (BrowserEngine, BTreeMap<String, BrowserEngine>)> {
         let mut held = BTreeMap::new();
         for ((thread, tab_id), route) in &self.tabs {
             if thread == thread_key && route.engine != BrowserEngine::Builtin {
                 held.entry(route.engine.as_str().to_owned())
-                    .or_insert_with(|| (route.engine.clone(), BTreeSet::new()))
+                    .or_insert_with(|| (route.engine.clone(), BTreeMap::new()))
                     .1
-                    .insert(tab_id.clone());
+                    .insert(tab_id.clone(), route.choice.engine.clone());
             }
         }
         held

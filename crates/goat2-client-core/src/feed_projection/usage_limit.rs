@@ -65,8 +65,7 @@ struct RunError {
 }
 
 fn text(entry: &Entry, key: &str) -> Option<String> {
-    let value = entry.get(key)?.as_str()?.trim();
-    (!value.is_empty()).then(|| value.to_owned())
+    super::trimmed_str(entry, key).map(str::to_owned)
 }
 
 /// Splits `usage_limit:<generation>:<runId>`; other ids (`usage_limit:session:...`) name no run.

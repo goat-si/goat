@@ -22,7 +22,7 @@ use goat2_engine_api::process::{
 use serde_json::{Map, Value};
 
 use crate::byos::grok_cli::{GROK_STRIPPED_ENV_PREFIXES, GROK_STRIPPED_ENV_VARS};
-use crate::byos::{ByosCliRunner, CliCommandSpec, contains_http_status_code};
+use crate::byos::{ByosCliRunner, CliCommandSpec, contains_http_status_code, to_check};
 use crate::error::MediaGenError;
 use crate::inputs::read_confined_file_under_root;
 use crate::providers::ProviderMediaOutput;
@@ -251,8 +251,8 @@ fn auth_file_present(home: &Path) -> bool {
 /// A negative probe may refresh an expired token. Recheck once within budget
 /// if credentials exist. Honor legacy xAI sign-in and use disk state on inconclusive probes.
 pub async fn probe(runner: &dyn ByosCliRunner, launch: &GrokCliLaunch) -> MediaCliAuthState {
-    if runner.which(&launch.program).is_none() {
-        return MediaCliAuthState::NotInstalled;
+    if let Err(state) = to_check(runner, &launch.program) {
+        return state;
     }
     let deadline = Instant::now() + GROK_PROBE_TIMEOUT;
     let signed_in = match models_login_state(runner, launch, GROK_PROBE_TIMEOUT).await {

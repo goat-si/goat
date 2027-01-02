@@ -93,6 +93,7 @@ export {
   SNAPSHOT_CACHE_IDLE_TIMEOUT_MS,
   addCardWatcher,
   buildSnapshotCachePayload,
+  buildSnapshotResumeQuery,
   createSnapshotCacheStore,
   markCardWatchers,
   shouldWakeAllCardWatchers,

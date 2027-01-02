@@ -93,6 +93,16 @@ pub(super) fn lossy_char_count(bytes: &[u8]) -> usize {
 pub(crate) async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
 ) -> std::io::Result<Option<String>> {
+    read_frame_bounded(reader, MAX_FRAME_CHARS, MAX_FRAME_BYTES).await
+}
+
+/// Bounded variant of [read_frame] with explicit `max_chars` and `max_bytes` caps so truncated or
+/// newline-less streams fail cleanly with `InvalidData` in O(n) time instead of exhausting RAM.
+pub(crate) async fn read_frame_bounded<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_chars: usize,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
     let too_big = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -100,29 +110,57 @@ pub(crate) async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(
         )
     };
     let mut line: Vec<u8> = Vec::new();
+    let mut checked_bytes: usize = 0;
+    let mut decoded_chars: usize = 0;
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
             if line.is_empty() {
                 return Ok(None);
             }
-            if lossy_char_count(&line) > MAX_FRAME_CHARS {
+            decoded_chars += lossy_char_count(&line[checked_bytes..]);
+            if decoded_chars > max_chars {
                 return Err(too_big());
             }
             return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
         }
         let newline = available.iter().position(|b| *b == b'\n');
         let take = newline.map_or(available.len(), |i| i + 1);
-        if line.len() + take > MAX_FRAME_BYTES + 1 {
+        let max_with_nl = max_bytes.saturating_add(usize::from(newline.is_some()));
+        if line.len().saturating_add(take) > max_with_nl {
             return Err(too_big());
         }
         line.extend_from_slice(&available[..take]);
         reader.consume(take);
         if newline.is_some() {
-            if lossy_char_count(&line[..line.len() - 1]) > MAX_FRAME_CHARS {
+            decoded_chars += lossy_char_count(&line[checked_bytes..line.len() - 1]);
+            if decoded_chars > max_chars {
                 return Err(too_big());
             }
             return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+        }
+        // Incrementally count complete UTF-8 sequences (holding back at most 3 trailing
+        // incomplete bytes across chunk boundaries) so cap enforcement is O(n) total.
+        let tail = &line[checked_bytes..];
+        let mut advance = 0usize;
+        for chunk in tail.utf8_chunks() {
+            decoded_chars += chunk.valid().chars().count();
+            advance += chunk.valid().len();
+            let invalid = chunk.invalid();
+            if invalid.is_empty() {
+                continue;
+            }
+            // If the invalid bytes sit at the very end of the buffer and could be the prefix of a
+            // split multi-byte UTF-8 sequence, leave them for the next chunk.
+            if advance + invalid.len() == tail.len() && invalid.len() < 4 {
+                break;
+            }
+            decoded_chars += 1;
+            advance += invalid.len();
+        }
+        checked_bytes += advance;
+        if decoded_chars > max_chars {
+            return Err(too_big());
         }
     }
 }
@@ -188,4 +226,32 @@ pub(super) fn with_optional_choices(
         }
     }
     form
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_frame_bounded;
+
+    #[tokio::test]
+    async fn bounded_frame_reader_rejects_newline_less_oversized_stream() {
+        let exact = format!("{}\n", "a".repeat(32));
+        let mut r = tokio::io::BufReader::with_capacity(8, exact.as_bytes());
+        assert_eq!(
+            read_frame_bounded(&mut r, 32, 128)
+                .await
+                .unwrap()
+                .unwrap()
+                .len(),
+            33
+        );
+        let overflow = "x".repeat(33);
+        let mut r = tokio::io::BufReader::with_capacity(8, overflow.as_bytes());
+        assert_eq!(
+            read_frame_bounded(&mut r, 32, 128)
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
 }

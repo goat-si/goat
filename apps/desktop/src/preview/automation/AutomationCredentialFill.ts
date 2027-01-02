@@ -4,11 +4,12 @@ import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { runCardFill } from "./AutomationCardGateways.ts";
 import type { DomFillOutcome, LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
-import { FILL_FIELDS_SCRIPT, isolatedWorld, readTopFrameId, resolveInWorld } from "./AutomationPortShared.ts";
+import { FILL_FIELDS_SCRIPT, FILLED_INPUT_WATCHER_SCRIPT, isolatedWorld, readTopFrameId, resolveInWorld } from "./AutomationPortShared.ts";
 
 export const FILL_WORLD_NAME = "goat2-fill-fields";
 const FRAME_PROOF_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/fill_frame_proof.js", import.meta.url), "utf8").trim();
-const PROVEN_FILL_SCRIPT = `function (args, target) { return ${FRAME_PROOF_SCRIPT}(args) || ${FILL_FIELDS_SCRIPT.trim()}(args, target); }`;
+const WATCHED_FILL_SCRIPT = `function (args, target) { try { ${FILLED_INPUT_WATCHER_SCRIPT.trim()}; } catch (_) {} return ${FILL_FIELDS_SCRIPT.trim()}(args, target); }`;
+const PROVEN_FILL_SCRIPT = `function (args, target) { return ${FRAME_PROOF_SCRIPT}(args) || (${WATCHED_FILL_SCRIPT})(args, target); }`;
 
 // target_gone means nothing was typed. With unknown_after_effect the page may have received the fill.
 export type FillRefusal = "field_mismatch" | "origin_mismatch" | "top_origin_mismatch" | "card_form_unclear" | "stopped" | "target_gone" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
@@ -105,7 +106,7 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
       started = true;
       const reply = (await send("Runtime.callFunctionOn", {
         executionContextId,
-        functionDeclaration: ancestors ? PROVEN_FILL_SCRIPT : FILL_FIELDS_SCRIPT,
+        functionDeclaration: ancestors ? PROVEN_FILL_SCRIPT : WATCHED_FILL_SCRIPT,
         arguments: [{ value: { ...input.args, ...(ancestors ? { ancestors } : {}) } }, ...(objectId === null ? [] : [{ objectId }])],
         returnByValue: true,
       })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;

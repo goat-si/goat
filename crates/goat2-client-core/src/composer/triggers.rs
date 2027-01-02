@@ -416,12 +416,6 @@ fn utf16_to_utf8_clamped(text: &str, target_utf16: usize) -> usize {
     text.len()
 }
 
-fn clamp_to_char_boundary(text: &str, mut idx: usize) -> usize {
-    if idx >= text.len() {
-        return text.len();
-    }
-    while idx > 0 && !text.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
+fn clamp_to_char_boundary(text: &str, idx: usize) -> usize {
+    text.floor_char_boundary(idx.min(text.len()))
 }

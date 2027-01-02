@@ -265,12 +265,12 @@ fn startup_disk_cache_avoids_repeated_readlinks_and_preserves_symlink_security()
         calls.borrow_mut().push(at.to_path_buf());
         real_read_link(at)
     };
+    // A cache of its own: a test that mounts something meanwhile starts the one of the whole program over.
+    let cache = RwLock::default();
+    let look = |path: &Path| volume_of_with_snapshot(path, &snapshot, &cache, counted_probe);
 
     // First lookup populates both the full-path cache and confirmed non-symlink prefixes.
-    assert_eq!(
-        volume_of_with_snapshot(&startup, &snapshot, counted_probe),
-        None
-    );
+    assert_eq!(look(&startup), None);
     assert!(
         !calls.borrow().is_empty(),
         "cold startup lookup should inspect components once"
@@ -278,10 +278,7 @@ fn startup_disk_cache_avoids_repeated_readlinks_and_preserves_symlink_security()
     calls.borrow_mut().clear();
 
     // Repeated lookup of the same startup-disk path hits the path cache with zero readlink syscalls.
-    assert_eq!(
-        volume_of_with_snapshot(&startup, &snapshot, counted_probe),
-        None
-    );
+    assert_eq!(look(&startup), None);
     assert!(
         calls.borrow().is_empty(),
         "warm startup lookup must not invoke readlink again: {:?}",
@@ -289,10 +286,7 @@ fn startup_disk_cache_avoids_repeated_readlinks_and_preserves_symlink_security()
     );
 
     // Sibling path reuses cached confirmed non-symlink ancestors and probes only its own leaf.
-    assert_eq!(
-        volume_of_with_snapshot(&sibling, &snapshot, counted_probe),
-        None
-    );
+    assert_eq!(look(&sibling), None);
     assert_eq!(
         calls.borrow().as_slice(),
         std::slice::from_ref(&sibling),
@@ -304,13 +298,10 @@ fn startup_disk_cache_avoids_repeated_readlinks_and_preserves_symlink_security()
     // external volume afterwards is caught immediately (fail-closed, never probing inside the volume).
     let delayed_link = base.join("startup/project/worktree_link");
     let inside_delayed = delayed_link.join("nested/repo");
-    assert_eq!(
-        volume_of_with_snapshot(&inside_delayed, &snapshot, counted_probe),
-        None
-    );
+    assert_eq!(look(&inside_delayed), None);
     std::os::unix::fs::symlink(&disk, &delayed_link).unwrap();
     calls.borrow_mut().clear();
-    let found = volume_of_with_snapshot(&inside_delayed, &snapshot, counted_probe);
+    let found = look(&inside_delayed);
     assert!(
         found.is_some(),
         "newly created symlink to external volume must be detected immediately"
@@ -334,7 +325,9 @@ fn startup_disk_cache_avoids_repeated_readlinks_and_preserves_symlink_security()
 
 #[test]
 fn mount_cache_reuses_within_ttl_and_bumps_generation_on_change() {
-    let mut cache = MountCache::new();
+    // A counter of its own: a test that mounts something meanwhile raises the one of the whole program.
+    static GENERATION: AtomicU64 = AtomicU64::new(1);
+    let mut cache = MountCache::new(&GENERATION);
     let fetches = RefCell::new(0usize);
     let v1 = volume("/Volumes/SSD", 1);
     let v2 = volume("/Volumes/NAS", 2);

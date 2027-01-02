@@ -770,6 +770,30 @@ impl TelegramChannelManager {
                 reply_to_message_id: entry.reply_to_message_id,
                 reply_markup: None,
             };
+            if let Err(hold) = crate::unified_runtime::check_channel_egress(
+                "telegram",
+                connection_id,
+                &entry.idempotency_key,
+                &entry.text,
+            )
+            .and_then(|()| {
+                crate::unified_runtime::check_channel_egress(
+                    "telegram",
+                    connection_id,
+                    &entry.idempotency_key,
+                    &send_req.text,
+                )
+            }) {
+                self.store.mark_outbox_permanent_failure(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &hold.confirmation_prompt,
+                    &[&token],
+                    clock(),
+                )?;
+                report.dead_lettered += 1;
+                continue;
+            }
             let outcome = self.api.send_message(&token, &send_req).await;
             let outcome_now = clock();
             match outcome {
@@ -792,6 +816,21 @@ impl TelegramChannelManager {
                     retry_after_secs,
                     message,
                 } => {
+                    if goat2_host_secrets::has_outbound_secret(entry.text.as_bytes())
+                        || goat2_host_secrets::has_outbound_secret(send_req.text.as_bytes())
+                    {
+                        let target = format!("{connection_id}/{}", entry.idempotency_key);
+                        goat2_host_secrets::grant_approved_egress_once(
+                            "telegram",
+                            &target,
+                            entry.text.as_bytes(),
+                        );
+                        goat2_host_secrets::grant_approved_egress_once(
+                            "telegram",
+                            &target,
+                            send_req.text.as_bytes(),
+                        );
+                    }
                     let blocked_until = self.rate_limiter.record_retry_after(
                         Some(chat_id),
                         retry_after_secs,

@@ -258,6 +258,19 @@ pub(super) async fn handle_workflow_run(
         }
     };
 
+    if args.allow_workspace_write.unwrap_or(false) || !filesystem.is_empty() {
+        crate::core::mcp_ops::pre_program_checkpoint::snapshot_before_tool(
+            host,
+            caller,
+            "workflow.run",
+            std::slice::from_ref(&workspace_root),
+        )
+        .await;
+        if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+            return refusal;
+        }
+    }
+
     let req = WorkflowRunRequest {
         interpreter,
         interpreter_args: Vec::new(),

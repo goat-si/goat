@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod materialize;
 pub mod pack_handoff;
+pub mod teleport;
 
 use std::path::Path;
 

@@ -176,6 +176,9 @@ impl StderrTail {
     fn keep(&mut self, cut: bool) {
         let raw = String::from_utf8_lossy(&self.current).into_owned();
         self.current.clear();
+        if !cut && crate::engine::quota::is_benign_summary_log_line(&raw) {
+            return;
+        }
         let (clean, redact_next) = self.clean(&raw, cut);
         self.redact_next = redact_next;
         append_tail(&mut self.kept, &clean);

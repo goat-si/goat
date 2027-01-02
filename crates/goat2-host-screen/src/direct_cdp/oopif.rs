@@ -50,6 +50,9 @@ pub(crate) use gateways::{CardGateway, card_gateways};
 #[path = "oopif_logs.rs"]
 mod logs;
 pub(crate) use logs::{ChildContexts, LogSource, log_source, sweep_after_child_log, sweep_secrets};
+#[path = "oopif_wait.rs"]
+mod wait;
+pub(crate) use wait::{AdmittedWaitFrame, admitted_wait_frames};
 
 /// Whether a child frame at `url` stays closed to agents.
 pub(crate) fn is_fenced_frame_url(url: &str, blocked_hosts: &[String]) -> bool {

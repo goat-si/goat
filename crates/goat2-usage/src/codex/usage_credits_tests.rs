@@ -71,8 +71,12 @@ fn depleted_or_capped_credits_cannot_be_spent() {
 }
 
 #[test]
-fn sparse_updates_keep_credits_and_null_clears_them() {
+fn sparse_updates_never_clear_previously_observed_state_on_null() {
     let first = update(json!({
+        "limitId": "codex",
+        "planType": "pro",
+        "primary": {"usedPercent": 80.0, "resetsAt": 1_900_003_600},
+        "secondary": {"usedPercent": 45.0, "resetsAt": 1_900_090_000},
         "credits": {"hasCredits": true, "unlimited": false, "balance": "5"},
         "spendControlReached": true,
         "rateLimitReachedType": "workspace_owner_credits_depleted",
@@ -83,19 +87,30 @@ fn sparse_updates_keep_credits_and_null_clears_them() {
     )
     .unwrap();
     assert_eq!(kept.credits, first.credits);
-    // A null spend control is "not known", never "free again".
-    let unknown = merge(
+    assert_eq!(kept.secondary, first.secondary);
+    // Sparse rolling updates carrying explicit `null` (including `spendControlReached: null`)
+    // indicate unavailable metadata and MUST NOT clear previously observed values.
+    let preserved = merge(
         Some(first.clone()),
-        update(json!({"spendControlReached": null})),
+        update(json!({
+            "planType": null,
+            "primary": null,
+            "secondary": null,
+            "credits": null,
+            "rateLimitReachedType": null,
+            "spendControlReached": null,
+        })),
     )
     .unwrap();
-    assert_eq!(unknown.spend_control_reached, Some(Some(true)));
-    let cleared = merge(
-        Some(first),
-        update(json!({"credits": null, "rateLimitReachedType": null})),
-    )
-    .unwrap();
-    assert_eq!(credits(&cleared), None);
+    assert_eq!(preserved.plan_type, first.plan_type);
+    assert_eq!(preserved.primary, first.primary);
+    assert_eq!(preserved.secondary, first.secondary);
+    assert_eq!(preserved.credits, first.credits);
+    assert_eq!(
+        preserved.rate_limit_reached_type,
+        first.rate_limit_reached_type
+    );
+    assert_eq!(preserved.spend_control_reached, Some(Some(true)));
 }
 
 #[test]

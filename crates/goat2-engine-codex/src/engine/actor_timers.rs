@@ -194,6 +194,18 @@ impl Actor {
     pub(super) async fn on_timer(&mut self) {
         let now = Instant::now();
         self.send_due_mcp_progress(now);
+        if let Some(generation) = self.catalog_refresh.take_due(now) {
+            let conn = self.conn.clone();
+            let redact = self.redact.clone();
+            let internal = self.internal.clone();
+            let deadline = now + self.options.guard_list_timeout;
+            tokio::spawn(async move {
+                let models = crate::probe::refresh_model_catalog(&conn, &redact, deadline)
+                    .await
+                    .ok();
+                let _ = internal.send(Internal::CatalogRefreshed { generation, models });
+            });
+        }
         if matches!(&self.dispatch, Some(Dispatch { phase: DispatchPhase::CompactWaiting { deadline, .. }, .. }) if now >= *deadline)
         {
             self.finish_dispatch(TurnStartResult::Unknown {
@@ -263,6 +275,26 @@ impl Actor {
                 // The resume answered busy and nothing has settled it yet: list turns instead of
                 // stopping; a running turn keeps the process, an idle thread re-arms the clock.
                 self.spawn_turns_list();
+                return;
+            }
+            // goat-si/goat#8154: what its commands left running on their own outlives this stop too, or there is none.
+            let pid = self.child.lock().await.as_ref().map(|child| child.pid());
+            if let Some(pid) = pid
+                && let Err(why) = goat2_engine_api::agent_memory_limit::keep_detached(pid).await
+            {
+                eprintln!(
+                    "goat2: warning: an idle Codex stays, or its stop would end what its commands left running: {why}"
+                );
+                return;
+            }
+            // The move took a moment. What Codex began by itself meanwhile, or the host asked for, keeps it.
+            while let Ok(inbound) = self.inbound.try_recv() {
+                self.on_inbound_event(Some(inbound)).await;
+                if self.exited {
+                    return;
+                }
+            }
+            if !self.commands.is_empty() || !self.is_quiet() {
                 return;
             }
             self.exit("idle", true).await;
@@ -410,5 +442,6 @@ pub(super) async fn end_child_now(child: &mut ChildProcess) -> crate::process::E
         .unwrap_or(crate::process::ExitSummary {
             status: None,
             signalled: true,
+            killed: true,
         })
 }

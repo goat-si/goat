@@ -622,6 +622,12 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             goat2_phone::recovery_next_step("scroll_keyboard_occludes_surface")
                 .unwrap_or("Dismiss the keyboard, call phone.observe(), and retry scrolling."),
         ),
+        "keyboard_occludes_target" => (
+            "keyboard_occludes_target",
+            "The target element remains occluded by the on-screen keyboard after scrolling stalled.",
+            goat2_phone::recovery_next_step("keyboard_occludes_target")
+                .unwrap_or("Dismiss the keyboard, call phone.observe(), and retry scrolling."),
+        ),
         "driver_not_sent" => (
             "driver_not_sent",
             "The phone driver refused the command before dispatching input; nothing was sent.",

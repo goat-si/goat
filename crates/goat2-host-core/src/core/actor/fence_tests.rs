@@ -135,3 +135,22 @@ async fn a_result_found_twice_is_recorded_and_wakes_once() {
     assert_eq!(count("input.accepted"), 1);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn cancel_watch_wakes_skips_log_scan_when_no_system_input_is_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _store) = host_on(dir.path()).await;
+    let thread = create(&host, "idle", "user", None);
+    let log = dir
+        .path()
+        .join("threads")
+        .join(thread.as_str())
+        .join("goat.jsonl");
+    std::fs::write(&log, "{not-valid-json\n").unwrap();
+    ask(&host, &thread, |tx| {
+        Msg::CancelWatchWakes(vec!["pr-watch:x".into()], tx)
+    })
+    .await
+    .expect("must short-circuit without scanning goat.jsonl");
+    host.shutdown().await;
+}

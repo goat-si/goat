@@ -10,6 +10,7 @@ const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
 const PROCESS_TERMINATE: u32 = 0x0001;
 const PROCESS_SET_QUOTA: u32 = 0x0100;
 const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -92,6 +93,13 @@ unsafe extern "system" {
         dw_options: u32,
     ) -> i32;
     fn CloseHandle(h_object: Handle) -> i32;
+}
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// Resumes every thread of a process in one kernel call, avoiding a full-system
+    /// `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)` walk (~30 ms CPU on busy Windows hosts).
+    fn NtResumeProcess(process: Handle) -> i32;
 }
 
 struct OwnedWinHandle(Handle);
@@ -194,6 +202,7 @@ impl WinChildLifecycle {
         let raw = unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION
+                    | PROCESS_SUSPEND_RESUME
                     | PROCESS_TERMINATE
                     | PROCESS_SET_QUOTA
                     | SYNCHRONIZE,
@@ -294,6 +303,12 @@ impl WinChildLifecycle {
         if unsafe { GetProcessId(self.process.0) } != pid {
             return Err(io::Error::other("not this driver's process id"));
         }
+        // Fast path: resume all threads of the suspended child in one syscall, avoiding the ~30 ms
+        // system-wide thread snapshot and thread-enumeration ordering hazards (injected threads).
+        // SAFETY: `self.process.0` is an open owned process handle with `PROCESS_SUSPEND_RESUME`.
+        if unsafe { NtResumeProcess(self.process.0) } >= 0 {
+            return Ok(());
+        }
         // SAFETY: a thread snapshot takes no input buffers; the handle is owned and closed below.
         let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
         if raw == INVALID_HANDLE_VALUE {
@@ -306,6 +321,8 @@ impl WinChildLifecycle {
         };
         // SAFETY: `entry` is a THREADENTRY32 with its size set, read from our own snapshot.
         let mut found = unsafe { Thread32First(snapshot.0, &mut entry) };
+        let mut matched_threads = 0u32;
+        let mut resumed_threads = 0u32;
         while found != 0 {
             if entry.th32OwnerProcessID == pid {
                 // SAFETY: opens one thread by id; the handle is owned and its process checked.
@@ -316,24 +333,37 @@ impl WinChildLifecycle {
                         entry.th32ThreadID,
                     )
                 };
-                if raw.is_null() {
-                    return Err(io::Error::last_os_error());
+                // A secondary thread may vanish between snapshot and OpenThread; keep scanning.
+                if !raw.is_null() {
+                    let thread = OwnedWinHandle(raw);
+                    // SAFETY: `thread.0` is an open thread handle with query access.
+                    if unsafe { GetProcessIdOfThread(thread.0) } == pid {
+                        matched_threads += 1;
+                        // Decrement suspend count at most once per thread so we never overwrite an
+                        // external suspender's count, and skip non-suspended injected threads.
+                        // SAFETY: `thread.0` is an open thread handle with suspend/resume access.
+                        match unsafe { ResumeThread(thread.0) } {
+                            0 => {}
+                            1 => {
+                                resumed_threads += 1;
+                            }
+                            u32::MAX => return Err(io::Error::last_os_error()),
+                            _ => {
+                                resumed_threads += 1;
+                            }
+                        }
+                    }
                 }
-                let thread = OwnedWinHandle(raw);
-                // SAFETY: `thread.0` is an open thread handle with query access.
-                if unsafe { GetProcessIdOfThread(thread.0) } != pid {
-                    return Err(io::Error::other("suspended driver thread identity changed"));
-                }
-                // SAFETY: `thread.0` is an open thread handle with suspend/resume access.
-                return match unsafe { ResumeThread(thread.0) } {
-                    1 => Ok(()),
-                    u32::MAX => Err(io::Error::last_os_error()),
-                    _ => Err(io::Error::other("the driver was not started suspended")),
-                };
             }
             entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
             // SAFETY: as for Thread32First.
             found = unsafe { Thread32Next(snapshot.0, &mut entry) };
+        }
+        if resumed_threads > 0 {
+            return Ok(());
+        }
+        if matched_threads > 0 {
+            return Err(io::Error::other("the driver was not started suspended"));
         }
         let error = io::Error::last_os_error();
         if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
@@ -382,5 +412,40 @@ impl WinChildLifecycle {
                     }
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+
+    #[tokio::test]
+    async fn attach_pid_and_resume_suspended_starts_suspended_child_and_rejects_wrong_pid() {
+        let mut cmd = tokio::process::Command::new("cmd.exe");
+        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window_with(
+            &mut cmd,
+            goat2_engine_api::spawn_guard::CREATE_SUSPENDED,
+        );
+        cmd.args(["/C", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().expect("spawn suspended child");
+        let pid = child.id().expect("child pid");
+        let lifecycle =
+            WinChildLifecycle::attach_pid(pid, Arc::new(Mutex::new(None)), None).expect("attach");
+        assert!(
+            lifecycle.resume_suspended(pid.wrapping_add(1)).is_err(),
+            "mismatched pid must be rejected"
+        );
+        lifecycle.resume_suspended(pid).expect("resume suspended");
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("child exits after resume")
+            .expect("wait status");
+        assert!(status.success());
     }
 }
