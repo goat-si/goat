@@ -547,7 +547,7 @@ impl McpServerStore {
 #[tokio::test]
 async fn project_disabled_tombstone_suppresses_inherited_and_placeholders_skip() {
     let dir = tempfile::tempdir().unwrap();
-    let settings = goat2_host_storage::SettingsStore::open(dir.path());
+    let settings = crate::settings::SettingsStore::open(dir.path());
     let store = McpServerStore::open(dir.path()).unwrap();
     let mk = |u: &str| McpServerConfig::Http {
         enabled: true,

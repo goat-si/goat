@@ -629,7 +629,9 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let (broker, _, _) = super::refresh::tests::seed_broker(dir.path(), &base, &["fake"]);
+        let (broker, _, store) =
+            crate::oauth::refresh::tests::seed_broker(dir.path(), &base, &["fake"]);
+        store.remove("fake").unwrap();
         let req = || McpOAuthLoginRequest {
             server: "fake".into(),
             account_id: None,
@@ -671,7 +673,7 @@ mod tests {
                     .pending
                     .lock()
                     .unwrap()
-                    .values()
+                    .iter()
                     .any(|p| p.client_kind == McpOAuthClientKind::Cimd)
             );
         }

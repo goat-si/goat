@@ -694,12 +694,12 @@ pub(in crate::oauth) mod tests {
 
     use axum::extract::State;
     use axum::http::{StatusCode, header};
-    use axum::response::{IntoResponse, Response};
+    use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use axum::{Form, Json, Router};
     use goat2_contracts::{McpOAuthErrorCode, McpOAuthState, McpServerConfig};
-    use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
-    use goat2_host_storage::SettingsStore;
+    use goat2_host_kit::settings::SettingsStore;
+    use goat2_host_secrets::mcp_oauth_store::{McpOAuthTokenStore, TokenEndpointAuth};
     use serde_json::json;
     use tokio::sync::{Notify, oneshot};
 
@@ -817,30 +817,39 @@ pub(in crate::oauth) mod tests {
                 server_url: url.clone(),
                 resource: url.clone(),
                 issuer: base.into(),
+                authorization_endpoint: format!("{base}/authorize"),
                 token_endpoint: format!("{base}/token"),
-                registration_endpoint: Some(format!("{base}/register")),
                 revocation_endpoint: Some(format!("{base}/revoke")),
                 client_id: "cid-1".into(),
                 client_secret: None,
-                token_endpoint_auth_method: "none".into(),
+                token_endpoint_auth: TokenEndpointAuth::None,
                 client_kind: goat2_contracts::McpOAuthClientKind::Dynamic,
+                redirect_uri: "http://127.0.0.1:8080/cb".into(),
                 access_token: format!("at-{srv}"),
                 refresh_token: Some(format!("rt-{srv}")),
                 expires_at_ms: Some(now + 3_600_000),
                 scopes: vec!["read".into()],
-                state: McpOAuthState::Connected,
-                last_error: None,
                 updated_at_ms: now,
-                google_scope_tier: None,
-                google_granted_scopes: Vec::new(),
+                needs_sign_in: false,
+                spent_refresh: false,
+                last_error: None,
+                allow_private_endpoints: false,
+                allow_loopback_endpoints: true,
             };
             store.save(&rec).unwrap();
+        }
+        struct AllowAll;
+        impl super::super::McpOAuthScope for AllowAll {
+            fn allows(&self, _: &str, _: &str) -> bool {
+                true
+            }
         }
         let broker = Arc::new(McpOAuthBroker::new(
             McpOAuthTokenStore::open(dir).unwrap(),
             settings.clone(),
             NetGuard::system(),
         ));
+        broker.set_scope(Arc::new(AllowAll));
         (broker, settings, store)
     }
 

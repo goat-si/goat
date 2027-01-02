@@ -884,5 +884,5 @@ fn rejects_unresolved_secret_placeholders_in_url_and_headers() {
         url: "https://mcp.example/mcp".into(),
         headers: BTreeMap::from([("Authorization".into(), hdr)]),
     };
-    assert!(validate_server_input(&bad).is_err());
+    assert!(validate_server_input("bad-hdr", &bad).is_err());
 }

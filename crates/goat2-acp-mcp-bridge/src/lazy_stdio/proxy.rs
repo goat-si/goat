@@ -607,7 +607,7 @@ impl Proxy {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{LazyStdioConfig, run_with_io};
+    use super::super::{LazyStdioConfig, run_lazy_stdio};
     use serde_json::{Value, json};
     use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt;
@@ -633,6 +633,7 @@ mod tests {
              case \"$line\" in\n\
              *'\"method\":\"initialize\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
              printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"fake\",\"version\":\"1\"}}}}}}\\n' \"$id\" ;;\n\
+             *'\"method\":\"notifications/initialized\"'*) printf '{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{\"level\":\"info\",\"data\":\"warm\"}}}}\\n' ;;\n\
              *'\"method\":\"tools/call\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
              printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ready-ok\"}}],\"isError\":false}}}}\\n' \"$id\" ;;\n\
              esac\ndone\n",
@@ -649,7 +650,12 @@ mod tests {
             json!({"version":2,"initializeParams":init_p,"initializeResult":init_r,"toolsList":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}).to_string(),
         ).unwrap();
 
-        let mut cfg = LazyStdioConfig::new(fake_npx.into_os_string(), vec![OsString::from("-y")]);
+        let mut cfg = LazyStdioConfig::new(
+            fake_npx.into_os_string(),
+            vec![OsString::from("-y")],
+            std::path::PathBuf::from("/bin/sh"),
+        );
+        cfg.reaper_args = vec!["-c".into(), "printf R; cat >/dev/null".into()];
         cfg.cache_path = Some(cache);
         cfg.start_timeout = Duration::from_secs(15);
         cfg.package_startup_grace = Duration::from_millis(150);
@@ -660,7 +666,7 @@ mod tests {
         let (pw, cr) = tokio::io::duplex(64 * 1024);
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            let _ = run_with_io(cfg, pr, pw, async {
+            let _ = run_lazy_stdio(cfg, pr, pw, async {
                 let _ = stop_rx.await;
             })
             .await;
@@ -694,6 +700,7 @@ mod tests {
         );
 
         std::fs::write(&gate_file, b"ok").unwrap();
+        assert_eq!(read_json(&mut lines).await["params"]["data"], "warm");
         let next = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{}}});
         cw.write_all(format!("{next}\n").as_bytes()).await.unwrap();
         let ready = read_json(&mut lines).await;
