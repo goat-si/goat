@@ -1,6 +1,9 @@
 //! Background ticker loop and non-blocking Host dispatch runner for scheduled tasks.
 
 mod dispatch;
+mod resilience;
+#[cfg(test)]
+mod resilience_tests;
 mod thread_defaults;
 mod watch;
 mod webhook;
@@ -12,8 +15,8 @@ pub(crate) use dispatch::WebhookFiring;
 pub(crate) use thread_defaults::resolve_gate_context;
 
 use std::ops::Deref;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;
@@ -32,8 +35,8 @@ use crate::core::commands::{DEFAULT_RUNTIME_MODE, NewThread, create_thread, engi
 use crate::quiet::{self, should_notify_for_run};
 use crate::time::format_rfc3339_ms;
 use crate::{
-    LastRunRecord, RunSettlement, ScheduleClock, ScheduleError, ScheduleStore, StoredSchedule,
-    TaskRecord, WebhookDeliveryRecord,
+    LastRunRecord, RunSettlement, ScheduleError, ScheduleStore, StoredSchedule, TaskRecord,
+    WebhookDeliveryRecord,
 };
 use goat2_host_ports::push::ring::{RoutineEnd, ring_for_routine};
 use goat2_host_ports::scheduled_tasks::guards::{
@@ -73,6 +76,11 @@ impl Runner {
             .expect("no other dispatch of this task");
         self.dispatch_task_with_guard(host, claimed, self.now_ms(), None, guard, true)
             .await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn notify_auto_disabled_for_test(&self, host: &Host) -> usize {
+        self.notify_auto_disabled_due(host)
     }
 
     #[cfg(test)]
@@ -170,9 +178,11 @@ impl Runner {
         let existing_firing_id = {
             let active = self.active_runs().lock().unwrap_or_else(|p| p.into_inner());
             fold.queued_inputs.iter().find_map(|queued| {
-                if queued.text != task.prompt
-                    || fold.active_run_input_ids.contains(&queued.input_id)
-                {
+                let prompt_matches = queued.text == task.prompt
+                    || queued.text.strip_prefix(&task.prompt).is_some_and(|rest| {
+                        rest.starts_with(resilience::PRIOR_FAILURE_NOTE_PREFIX)
+                    });
+                if !prompt_matches || fold.active_run_input_ids.contains(&queued.input_id) {
                     return None;
                 }
                 active.iter().find_map(|(firing_id, entry)| {
@@ -244,6 +254,9 @@ pub(crate) trait ServiceRunnerTestExt {
     }
     async fn fire_due_for_test(&self, host: &Host, now_ms: i64) -> usize {
         self.runner().fire_due_for_test(host, now_ms).await
+    }
+    fn notify_auto_disabled_for_test(&self, host: &Host) -> usize {
+        self.runner().notify_auto_disabled_for_test(host)
     }
     async fn dispatch_claimed_for_test(
         &self,
