@@ -176,11 +176,12 @@ impl ResolvedRuntime {
     }
 
     /// This runtime with the version of a person's own `agy`, asked and remembered when it is not
-    /// known yet. Blocks: call it off the runtime.
+    /// known yet. Nobody asked for it to start, so one that macOS would ask about stays unknown. Blocks: call it off the runtime.
     pub fn with_cli_version(mut self, env: &BTreeMap<String, String>) -> Self {
         if self.version.is_none()
             && !self.managed
             && is_cli(&self.executable)
+            && !goat2_engine_api::macos_asks::would_ask(&self.executable)
             && let CliVersion::Known(version) = cli_version(&self.executable, env)
         {
             self.version = Some(version);
@@ -190,7 +191,8 @@ impl ResolvedRuntime {
 
     /// Whether every `agy` that starting `program` can end up running is `release` or newer. A bare
     /// name is looked up on `env`'s PATH, and a start goes on to the next one there with the same
-    /// arguments, so an older or unknown one among them counts; one that cannot run does not.
+    /// arguments, so an older or unknown one among them counts; one that cannot run does not. Nobody
+    /// asked for a later one, so one that macOS would ask about is not started and stays unknown.
     pub fn every_cli_is_at_least(
         program: &Path,
         env: &BTreeMap<String, String>,
@@ -202,8 +204,10 @@ impl ResolvedRuntime {
             cli_candidates(program, env).collect()
         };
         let mut known = false;
-        for candidate in candidates {
-            if !is_cli(&candidate) {
+        for (at, candidate) in candidates.into_iter().enumerate() {
+            if !is_cli(&candidate)
+                || (at > 0 && goat2_engine_api::macos_asks::would_ask(&candidate))
+            {
                 return false;
             }
             match cli_version(&candidate, env) {

@@ -73,6 +73,13 @@ fn is_heavy_driver(driver: &str) -> bool {
     driver == crate::engine::acp::ANTIGRAVITY
 }
 
+/// What a look at a program's file tells, without starting it. A person who allowed the program changed the mark on it.
+fn look_at(binary_path: Option<&str>) -> Option<String> {
+    let found = binary_fingerprint_for_path(None, binary_path)?;
+    let mark = goat2_engine_api::macos_asks::mark(std::path::Path::new(binary_path?));
+    Some(found + &mark.unwrap_or_default())
+}
+
 fn is_provisional_ready(probe: &ProviderProbeResult) -> bool {
     probe.status == ServerProviderState::Ready
         && (probe.models.len() <= 1
@@ -86,8 +93,8 @@ impl AutoRefreshTracker {
         entry.last_probe_ms = now_ms;
         // Hash path + size + mtime without the version string so a fast `stat()` check matches
         // the exact same key on subsequent ticks without spawning `<cli> --version`.
-        entry.last_binary_stat_fp = binary_fingerprint_for_path(None, probe.binary_path.as_deref())
-            .or_else(|| binary_fingerprint(probe));
+        entry.last_binary_stat_fp =
+            look_at(probe.binary_path.as_deref()).or_else(|| binary_fingerprint(probe));
         if probe.status == ServerProviderState::Ready {
             entry.consecutive_failures = 0;
             if is_provisional_ready(probe) {
@@ -433,7 +440,7 @@ impl Providers {
         let fingerprints = tokio::task::spawn_blocking(move || {
             paths
                 .into_iter()
-                .map(|p| binary_fingerprint_for_path(None, p.as_deref()))
+                .map(|p| look_at(p.as_deref()))
                 .collect::<Vec<_>>()
         })
         .await

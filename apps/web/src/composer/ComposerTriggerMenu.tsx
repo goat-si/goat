@@ -25,7 +25,6 @@ import {
   LockIcon,
   MessagesSquareIcon,
   PackageIcon,
-  PinIcon,
   RotateCcwIcon,
   SettingsIcon,
   ShieldAlertIcon,
@@ -50,7 +49,8 @@ import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { useWebT } from "../i18n/index.ts";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";
 import type { ComposerTriggerKind } from "./composerTriggerEngine.ts";
-import { PINNED_SKILLS_MAX, togglePinnedSkill, useLastPinChange, usePinnedSkills } from "./pinnedSkills.ts";
+import { PINNED_SKILLS_MAX, useLastPinChange, usePinnedSkills } from "./pinnedSkills.ts";
+import { SkillTriggerRow, TriggerGroupHeader, triggerGroupClassName } from "./ComposerTriggerPinControls.tsx";
 import type {
   ComposerTriggerItem,
   ProviderSkillSourceKind,
@@ -434,6 +434,59 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
     ) :
     item.description;
   const showDescription = Boolean(secondaryText && secondaryText !== itemLabel);
+  const content = (
+    <>
+      <ItemIcon item={item} />
+      <span className={cn("min-w-0 truncate font-medium", item.kind === "skill" && showDescription ? "max-w-[45%] shrink-0" : "flex-1")}>
+        {isSlashSkill ? (
+          <><span className="text-muted-foreground">/skill:</span>{item.name}</>
+        ) : item.kind === "capability" ? (
+          t(item.capability === "browser" ? "settings.skillsMcp.builtin.browser.label" : item.capability === "phone" ? "composer.phone" : "composer.computer")
+        ) : item.kind === "cua-notice" ? t("composer.computerUnavailable") : itemLabel}
+      </span>
+      {showDescription ? (
+        <span className={cn("min-w-0 truncate text-xs text-muted-foreground", item.kind === "skill" ? "flex-1" : "max-w-[55%]")}>
+          {secondaryText}
+        </span>
+      ) : null}
+      {item.kind !== "skill" ? null : item.catalogSource ? (
+        <SkillOrigin source={item.catalogSource} harnessId={item.harnessId} pluginName={item.pluginName} alsoIn={item.alsoIn} />
+      ) : (
+        <SkillSourceBadge kind={item.sourceKind} showSkillSuffix={triggerKind === "skill"} />
+      )}
+      {item.kind === "bot" && item.main ? (
+        <span className="ms-auto shrink-0 text-xs text-muted-foreground" data-bot-role="main">{t("botSidebar.roleMain")}</span>
+      ) : null}
+      {item.kind === "app" && item.alwaysAllowed ? (
+        <Badge className="ms-auto shrink-0" size="sm" variant="secondary" data-app-always-allowed="true">{t("composer.alwaysAllowed")}</Badge>
+      ) : null}
+      {item.kind === "category" ? (
+        <span className="ms-auto shrink-0 font-mono text-xs text-muted-foreground">{item.prefix}</span>
+      ) : null}
+      {item.kind === "cua-notice" ? (
+        <Badge className="ms-auto shrink-0" size="sm" variant="secondary" data-cua-settings-link="true">
+          <SettingsIcon aria-hidden="true" className="text-current" />
+          {t("nav.settings")}
+        </Badge>
+      ) : null}
+    </>
+  );
+  if (item.kind === "skill" && pin !== null) {
+    return (
+      <SkillTriggerRow
+        item={item}
+        flatIndex={flatIndex}
+        optionId={optionId}
+        isHighlighted={isHighlighted}
+        setSize={setSize}
+        pin={pin}
+        onHighlightIndex={onHighlightIndex}
+        onSelect={onSelect}
+      >
+        {content}
+      </SkillTriggerRow>
+    );
+  }
   return (
     <button
       id={optionId}
@@ -444,8 +497,6 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
       aria-posinset={flatIndex + 1}
       data-composer-item-id={item.id}
       data-composer-item-kind={item.kind}
-      aria-keyshortcuts={pin === null ? undefined : "Alt+P"}
-      aria-description={pin === null ? undefined : t("composer.pinShortcut", { shortcut: "Alt+P" })}
       data-skill-zone={item.kind === "skill" ? item.zone : undefined}
       data-trigger-option-index={flatIndex}
       data-highlighted={isHighlighted ? "true" : undefined}
@@ -455,116 +506,14 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
         "group/row flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs outline-none",
         isNestedWindow && "ps-6",
         isOtherZoneSkill && "opacity-80",
-        isHighlighted
-          ? "bg-accent text-accent-foreground"
-          : "text-foreground hover:bg-accent/60",
+        isHighlighted ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-accent/60",
       )}
-      onPointerDown={(event) => {
-        // Keep focus inside the TipTap editor so insertion works smoothly.
-        event.preventDefault();
-      }}
-      onMouseDown={(event) => {
-        // Retain editor focus on click in WebKit/Safari as well.
-        event.preventDefault();
-      }}
-      onMouseMove={() => {
-        if (!isHighlighted) {
-          onHighlightIndex(flatIndex);
-        }
-      }}
+      onPointerDown={(event) => { event.preventDefault(); }}
+      onMouseDown={(event) => { event.preventDefault(); }}
+      onMouseMove={() => { if (!isHighlighted) onHighlightIndex(flatIndex); }}
       onClick={() => onSelect(item)}
     >
-      <ItemIcon item={item} />
-      <span
-        className={cn(
-          "min-w-0 truncate font-medium",
-          item.kind === "skill" && showDescription
-            ? "max-w-[45%] shrink-0"
-            : "flex-1",
-        )}
-      >
-        {isSlashSkill ? (
-          <>
-            <span className="text-muted-foreground">/skill:</span>
-            {item.name}
-          </>
-        ) : (
-          item.kind === "capability"
-            ? t(
-                item.capability === "browser"
-                  ? "settings.skillsMcp.builtin.browser.label"
-                  : item.capability === "phone"
-                    ? "composer.phone"
-                    : "composer.computer",
-              )
-            : item.kind === "cua-notice" ? t("composer.computerUnavailable") : itemLabel
-        )}
-      </span>
-      {showDescription ? (
-        <span
-          className={cn(
-            "min-w-0 truncate text-xs text-muted-foreground",
-            item.kind === "skill" ? "flex-1" : "max-w-[55%]",
-          )}
-        >
-          {secondaryText}
-        </span>
-      ) : null}
-      {item.kind !== "skill" ? null : item.catalogSource ? (
-        <SkillOrigin source={item.catalogSource} harnessId={item.harnessId} pluginName={item.pluginName} alsoIn={item.alsoIn} />
-      ) : (
-        <SkillSourceBadge kind={item.sourceKind} showSkillSuffix={triggerKind === "skill"} />
-      )}
-      {item.kind === "skill" && pin !== null ? (
-        // For the pointer only: a listbox holds options and nothing else, so the keyboard and screen readers have Alt+P.
-        <span
-          aria-hidden="true"
-          data-skill-pin={item.id}
-          data-pin-state={pin}
-          className={cn(
-            "-my-1 -me-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md",
-            pin === "pinned" ? "text-foreground" : "text-muted-foreground opacity-0 group-hover/row:opacity-100 group-data-highlighted/row:opacity-100 pointer-coarse:opacity-100",
-            pin === "full" ? "cursor-default" : "hover:bg-foreground/[0.08]",
-          )}
-          onClick={(event) => {
-            event.stopPropagation();
-            togglePinnedSkill(item);
-          }}
-        >
-          <PinIcon className={cn("size-3.5", pin === "pinned" && "[&_path]:fill-current")} />
-        </span>
-      ) : null}
-      {item.kind === "bot" && item.main ? (
-        <span className="ms-auto shrink-0 text-xs text-muted-foreground" data-bot-role="main">
-          {t("botSidebar.roleMain")}
-        </span>
-      ) : null}
-      {item.kind === "app" && item.alwaysAllowed ? (
-        <Badge
-          className="ms-auto shrink-0"
-          size="sm"
-          variant="secondary"
-          data-app-always-allowed="true"
-        >
-          {t("composer.alwaysAllowed")}
-        </Badge>
-      ) : null}
-      {item.kind === "category" ? (
-        <span className="ms-auto shrink-0 font-mono text-xs text-muted-foreground">
-          {item.prefix}
-        </span>
-      ) : null}
-      {item.kind === "cua-notice" ? (
-        <Badge
-          className="ms-auto shrink-0"
-          size="sm"
-          variant="secondary"
-          data-cua-settings-link="true"
-        >
-          <SettingsIcon aria-hidden="true" className="text-current" />
-          {t("nav.settings")}
-        </Badge>
-      ) : null}
+      {content}
     </button>
   );
 });
@@ -795,21 +744,8 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
             {groups.map((group, groupIndex) => {
               const groupLabel = localizedGroupLabel(group.category, t);
               return (
-              <div
-                key={group.category}
-                role="group"
-                aria-label={groupLabel}
-                className={cn(
-                  "mb-1 last:mb-0",
-                  group.category === "Other harnesses" && groupIndex > 0 && "mt-1 border-t border-border/60 pt-1",
-                )}
-              >
-                <div
-                  data-composer-trigger-group={group.category}
-                  className="px-2.5 pt-1.5 pb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase"
-                >
-                  {groupLabel}
-                </div>
+              <div key={group.category} role="group" aria-label={groupLabel} className={triggerGroupClassName(group.category, groupIndex, groups.length)}>
+                <TriggerGroupHeader category={group.category} label={groupLabel} />
                 {group.entries.map(({ item, flatIndex }) => (
                   <TriggerMenuRow
                     key={item.id}

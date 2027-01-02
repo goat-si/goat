@@ -174,7 +174,7 @@ pub fn classify(
             checked_at,
         )));
     }
-    if probe.status == ServerProviderState::Error {
+    if probe.status == ServerProviderState::Error || goat2_engine_api::macos_asks::is_held(probe) {
         return Err(Box::new(refusal(Why::Offline, selection, checked_at)));
     }
     if probe.models.is_empty() {

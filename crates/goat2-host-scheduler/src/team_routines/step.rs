@@ -1,5 +1,15 @@
 use super::*;
 
+impl TeamRoutineStep {
+    /// The bot that runs this step, by default the main one.
+    pub(crate) fn bot(&self, host: &Host) -> Option<goat2_contracts::bot::BotProfile> {
+        match &self.bot_id {
+            Some(raw) => host.bot(&BotId::new(raw.clone())),
+            None => (host.bots_snapshot().into_iter()).find(|b| b.role == BotRole::Main),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // reason: one step run needs the routine, firing and step context
 pub(super) async fn execute(
     runner: &Runner,
@@ -42,14 +52,7 @@ pub(super) async fn execute(
     }
 
     // Resolve target bot (archived/missing fail closed).
-    let target_bot = match &step.bot_id {
-        Some(raw) => host.bot(&BotId::new(raw.clone())),
-        None => host
-            .bots_snapshot()
-            .into_iter()
-            .find(|b| b.role == BotRole::Main),
-    };
-    let Some(bot) = target_bot else {
+    let Some(bot) = step.bot(host) else {
         return step.without_run(
             TeamStepStatus::Failed,
             Some("target bot not found".to_owned()),

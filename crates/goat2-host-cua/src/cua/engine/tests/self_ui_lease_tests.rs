@@ -18,7 +18,7 @@ fn self_ui_now() -> SelfUiNow {
 async fn leased_goat_window(engine: &mut CuaAppEngine) -> (Arc<FakeWindows>, Arc<Recorded>) {
     let events = Arc::new(Recorded::default());
     let windows = FakeWindows::isolated("offer-1");
-    engine.self_ui_leases = Arc::new(SelfUiLeaseBoundary::with_telemetry(events.clone()));
+    engine.set_self_ui_leases(Arc::new(SelfUiLeaseBoundary::with_telemetry(events.clone())));
     engine.inner.lock().await.bindings.insert(
         (ThreadId::new("thread-a"), 43, 7),
         ("si.goat.goat2".into(), Some("si.goat.goat2".into())),

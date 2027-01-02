@@ -82,7 +82,7 @@ pub(super) async fn discover(
     let mut command = launch.command(None, &args);
     goat2_engine_api::cli::scrub_probe_credentials(&mut command.env_set, &mut command.env_remove);
     let deadline = Instant::now() + LIST_TIMEOUT;
-    for program in command.cli_candidates() {
+    for program in goat2_engine_api::macos_asks::for_a_check(command.cli_candidates()) {
         command.program = program;
         let left = deadline.saturating_duration_since(Instant::now());
         match run(&command, left, MAX_OUTPUT).await {

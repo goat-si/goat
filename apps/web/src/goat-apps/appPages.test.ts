@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { APPS_PAGE, appPageId, askForAppPage, isAppPageOutdated, noteAppPageHost, noteAppPageSettles, noteUnsavedInput, reloadAppPage, startAppPages, storesBeforeChange, unsavedInputOfApp, useAppPages } from "./appPages.ts";
+import { HostClient } from "../host/client.ts";
+import { hostOwnerScopes, localUseScope } from "../host/hostIdentity.ts";
+import { memoryStorage } from "../host/outbox.ts";
+import { createOwnerHandover } from "../host/ownerHandover.ts";
+import { ownerStores } from "../host/secureSnapshot.ts";
 import { finishGoatAppRender, setAppsHttpTransportForTest } from "./appsApi.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { updateApp } from "./updateApp.ts";
@@ -121,4 +126,53 @@ it("asks before an update, and once more for a change that was not stored, also 
     expect(await done).toBeNull();
   }
   expect(asks.mock.calls.flat()).toEqual(["text that is not saved yet", "could not save its last change", "has to load again"].map((words) => expect.stringContaining(words)));
+});
+
+it("says on the Apps page what was lost with a host, and only to the person who wrote it", async () => {
+  const quiet = { onFrame: () => () => undefined, onState: () => () => undefined, send: () => undefined, state: "open", close: () => undefined };
+  const handover = createOwnerHandover(() => "outbox");
+  let client: HostClient | null = null;
+  let lists = [200];
+  setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: (async () => Response.json({ apps: [app] }, { status: lists.shift() ?? 200 })) as unknown as typeof fetch });
+  /** The host was started again and the window is drawn for it. Null: the host has not said yet who is signed in. */
+  const drawnFor = async (who: string | null) => {
+    const next = new HostClient(quiet as never, { outbox: memoryStorage(), cache: null, demo: null, storageScope: crypto.randomUUID() });
+    if (who !== null) { hostOwnerScopes.set(next, who); ownerStores.set(next, localStorage); }
+    if (client) handover.leave(client, true);
+    handover.settle(next, true);
+    client = next;
+    stop();
+    stop = startAppPages(next);
+    goatAppsStore.reset();
+    await goatAppsStore.refresh();
+    if (goatAppsStore.getSnapshot().error) await goatAppsStore.refresh();
+    const { openTabIds, activeTabId } = goatAppsStore.getSnapshot();
+    return [useAppPages.getState().ended[id]?.unsaved, openTabIds, activeTabId];
+  };
+  const types = () => { goatAppsStore.openTab("notes"); askForAppPage(APPS_PAGE, "notes"); noteUnsavedInput(id, load(), "yes"); };
+  const said = ["yes", ["notes"], "notes"], nothing = [undefined, [], null];
+  // Nobody is known at the start, and the first answer says who it is.
+  await drawnFor(null);
+  types();
+  expect(await drawnFor("ann")).toEqual(said);
+  // Who closes the tab has read it.
+  goatAppsStore.closeTab("notes");
+  expect([useAppPages.getState().ended[id], await drawnFor("ann")]).toEqual([undefined, nothing]);
+  // It waits until she is known again, and for a list that fails the first time.
+  types();
+  const unknown = await drawnFor(null);
+  lists = [503];
+  expect([unknown, await drawnFor("ann")]).toEqual([nothing, said]);
+  // What she wrote before the host said who she is stays hers. She was on another tab, and stays there.
+  goatAppsStore.closeTab("notes");
+  await drawnFor(null);
+  types();
+  goatAppsStore.showHub();
+  expect(await drawnFor("ann")).toEqual(["yes", ["notes"], null]);
+  // Somebody else gets none of it, whoever wrote it and whether that was known.
+  for (const [writer, reader] of [["ann", "bob"], [null, "ann"], [localUseScope(), "bob"], [null, localUseScope()]] as const) {
+    await drawnFor(writer);
+    types();
+    expect([writer, reader, ...await drawnFor(reader)]).toEqual([writer, reader, ...nothing]);
+  }
 });

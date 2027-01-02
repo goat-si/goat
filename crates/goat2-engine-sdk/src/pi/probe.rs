@@ -270,6 +270,16 @@ pub(super) async fn preflight(
     Ok(selected.version)
 }
 
+pub(super) fn first_program(
+    binary: &Path,
+    profile: PiProfile,
+    env: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    discovery_launch(binary, profile, env)
+        .cli_candidates()
+        .next()
+}
+
 /// The machine probe. Its lists come from `get_commands`; a failed command read lists only
 /// /compact (status.ts:211-213,296,312-313), a missing CLI reports none.
 pub(super) async fn probe(
@@ -279,7 +289,7 @@ pub(super) async fn probe(
 ) -> Result<(ProviderProbeResult, ProbeCatalogUpdate, PathBuf), EngineError> {
     let checked_at = super::events::now();
     let launch = discovery_launch(binary, profile, env);
-    let candidates = launch.cli_candidates();
+    let candidates = goat2_engine_api::macos_asks::for_a_check(launch.cli_candidates());
     let Some(Discovery {
         program,
         version,

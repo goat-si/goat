@@ -398,6 +398,8 @@ exit 1
         let broken = install(root, "broken", BROKEN);
         std::fs::create_dir(root.join("alias")).unwrap();
         std::os::unix::fs::symlink(broken, root.join("alias/opencode")).unwrap();
+        let asks = install(root, "asks", "#!/bin/sh\necho asked >> calls\nexit 1\n");
+        let _asks = goat2_engine_api::macos_asks::test_support::ask_about(&asks);
         install(
             root,
             "working",
@@ -410,16 +412,11 @@ serve) echo serve >> calls; exit 3 ;;
 esac
 "#,
         );
-        let probe = check(
-            root,
-            launch(root, &["missing", "broken", "alias", "working"]),
-        )
-        .await;
+        let copies = ["missing", "broken", "alias", "asks", "working"];
+        let probe = check(root, launch(root, &copies)).await;
         assert_eq!(probe.version.as_deref(), Some("1.2.3"));
-        assert_eq!(
-            std::fs::read_to_string(root.join("calls")).unwrap(),
-            "broken\nversion\nrefresh\nserve\n"
-        );
+        let calls = std::fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls, "broken\nversion\nrefresh\nserve\n");
     }
 
     #[tokio::test]
@@ -476,6 +473,9 @@ case "$*" in
 esac
 "#,
         );
+        // A person asks for a session, so macOS may ask about its program.
+        let asks = install(root, "asks", "#!/bin/sh\necho asked >> calls\nexit 1\n");
+        let _asks = goat2_engine_api::macos_asks::test_support::ask_about(&asks);
         install(
             root,
             "second",
@@ -487,16 +487,15 @@ esac
 "#,
         );
         let mut session = spec(&root.to_string_lossy());
-        session.instance = Some(target(None, None, Some(launch(root, &["first", "second"]))));
+        let launch = launch(root, &["first", "asks", "second"]);
+        session.instance = Some(target(None, None, Some(launch)));
         let error = OpencodeFactory::new()
             .start(session)
             .await
             .unwrap_err()
             .to_string();
-        assert_eq!(
-            std::fs::read_to_string(root.join("calls")).unwrap(),
-            "first\nchecked\nsecond\n"
-        );
+        let calls = std::fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls, "first\nasked\nchecked\nsecond\n");
         assert!(error.contains("Cannot find package"));
         assert!(!error.contains("private-input"));
     }

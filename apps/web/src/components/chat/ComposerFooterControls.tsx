@@ -12,7 +12,13 @@ import { runtimeModeConfig } from "./runtimeModeConfig";
 import { useComposerMenuState } from "./useComposerMenuState";
 import { createSkillChipAttrs } from "../../composer/composerChipNodes.tsx";
 import type { ComposerEditorHandle } from "../../composer/ComposerPromptEditor.tsx";
-import { draftHasSkill, type PinnedSkill } from "../../composer/pinnedSkills.ts";
+import {
+  editorHasSkillForHandle,
+  removeSkillChipForHandle,
+  useActivePinnedSkillMask,
+} from "../../composer/composerSkillChipBridge.ts";
+import { recordMentionPick } from "../../composer/mentionUsageStore.ts";
+import { useShowPinnedSkillChips, type PinnedSkill } from "../../composer/pinnedSkills.ts";
 import "../../i18n/groups/composerView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
@@ -154,34 +160,76 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   );
 });
 
-/** Narrow composers hide these chips but keep pinned skills at the top of the slash menu. */
-export function ComposerPinnedSkillChips({ skills, editorRef }: { readonly skills: ReadonlyArray<PinnedSkill>; readonly editorRef: { readonly current: ComposerEditorHandle | null } }) {
+/** Narrow composers progressively drop chips while keeping pinned skills at the top of the slash menu. */
+export function ComposerPinnedSkillChips({
+  skills,
+  editorRef,
+}: {
+  readonly skills: ReadonlyArray<PinnedSkill>;
+  readonly editorRef: { readonly current: ComposerEditorHandle | null };
+}) {
   const t = useWebT();
-  if (skills.length === 0) return null;
+  const showChips = useShowPinnedSkillChips();
+  const visible = showChips && skills.length > 0;
+  const chipAttrs = skills.map((skill) => createSkillChipAttrs(skill.name, skill.label));
+  const activeMask = useActivePinnedSkillMask(
+    editorRef,
+    chipAttrs.map((attrs) => attrs.source),
+    visible,
+  );
+  if (!visible) return null;
   return (
-    <div role="group" aria-label={t("composer.pinnedSkills")} data-pinned-skills="" className="flex min-w-0 items-center gap-0.5 overflow-hidden @max-[560px]/composer-surface:hidden">
-      {skills.map((skill) => (
-        <ComposerControl
-          key={skill.id}
-          size="sm"
-          type="button"
-          className="min-w-0 max-w-36 shrink"
-          aria-label={t("composer.insertPinnedSkill", { name: skill.label })}
-          data-pinned-skill={skill.name}
-          // The caret stays where the skill goes.
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            const editor = editorRef.current;
-            if (!editor) return;
-            const attrs = createSkillChipAttrs(skill.name, skill.label);
-            if (draftHasSkill(editor.getValue(), attrs.source)) editor.focus();
-            else editor.insertChips([{ type: "composer-skill", attrs }]);
-          }}
-        >
-          <ComposerControlIcon icon={PinIcon} size="sm" className="size-3.5" />
-          <span className="min-w-0 truncate">{skill.label}</span>
-        </ComposerControl>
-      ))}
+    <div
+      role="group"
+      aria-label={t("composer.pinnedSkills")}
+      data-pinned-skills=""
+      className="-order-2 ms-1 flex min-w-0 items-center gap-0.5 overflow-hidden @max-[560px]/composer-surface:hidden @max-[660px]/composer-surface:[&>[data-pinned-skill]:nth-child(n+3)]:hidden"
+    >
+      {skills.map((skill, index) => {
+        const attrs = chipAttrs[index];
+        if (!attrs) return null;
+        const active = activeMask.charAt(index) === "1";
+        const actionLabel = active
+          ? t("composer.removePinnedSkill", { name: skill.label })
+          : t("composer.insertPinnedSkill", { name: skill.label });
+        return (
+          <Tooltip key={skill.id}>
+            <TooltipTrigger
+              render={
+                <ComposerControl
+                  size="sm"
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={actionLabel}
+                  data-pinned-skill={skill.name}
+                  data-pinned-skill-active={active ? "true" : undefined}
+                  className="min-w-0 max-w-32 shrink aria-pressed:bg-(--raised-row-selected) aria-pressed:text-(--fg-primary) aria-pressed:hover:bg-(--raised-row-selected)"
+                  // Keep the caret where the skill goes.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    const editor = editorRef.current;
+                    if (!editor) return;
+                    if (editorHasSkillForHandle(editor, attrs.source)) {
+                      if (!removeSkillChipForHandle(editor, attrs.source)) editor.focus();
+                    } else {
+                      recordMentionPick(skill.id, "");
+                      editor.insertChips([{ type: "composer-skill", attrs }]);
+                    }
+                  }}
+                />
+              }
+            >
+              <ComposerControlIcon
+                icon={PinIcon}
+                size="sm"
+                className={cn("size-3.5", active && "text-(--fg-primary) [&_path]:fill-current")}
+              />
+              <span className="min-w-0 truncate">{skill.label}</span>
+            </TooltipTrigger>
+            <TooltipPopup side="top">{actionLabel}</TooltipPopup>
+          </Tooltip>
+        );
+      })}
     </div>
   );
 }
