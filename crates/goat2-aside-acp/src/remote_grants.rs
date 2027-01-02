@@ -120,11 +120,15 @@ impl RemoteControlClient {
         let Some(hosts) = body.get("hosts").and_then(Value::as_array) else {
             return;
         };
-        let top_agent = body
-            .get("activeAgentId")
-            .or_else(|| body.get("agentId"))
-            .and_then(Value::as_str)
-            .and_then(|raw| validate_agent_id(raw).ok());
+        // Only apply a top-level activeAgentId/agentId when exactly one host is present.
+        let top_agent = if hosts.len() == 1 {
+            body.get("activeAgentId")
+                .or_else(|| body.get("agentId"))
+                .and_then(Value::as_str)
+                .and_then(|raw| validate_agent_id(raw).ok())
+        } else {
+            None
+        };
         let mut cache = self
             .host_agent_ids
             .lock()
@@ -289,7 +293,14 @@ fn clean_opt_str(val: Option<&Value>, max_len: usize) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn extract_entry_agent_id(entry: &Value) -> Option<String> {
+fn no_active_agent_error() -> AsideError {
+    AsideError::remote_unavailable(
+        "NO_ACTIVE_AGENT",
+        "Aside Remote Control did not report an active agent id.",
+    )
+}
+
+fn extract_entry_agent_id(entry: &Value) -> Result<String, AsideError> {
     entry
         .as_object()
         .and_then(|obj| {
@@ -297,12 +308,13 @@ fn extract_entry_agent_id(entry: &Value) -> Option<String> {
                 .or_else(|| obj.get("agentId"))
                 .and_then(Value::as_str)
         })
-        .and_then(|raw| validate_agent_id(raw).ok())
+        .ok_or_else(no_active_agent_error)
+        .and_then(|raw| validate_agent_id(raw).map_err(|_| no_active_agent_error()))
 }
 
 fn parse_active_agent_id(raw: &Value) -> Result<String, AsideError> {
     if let Some(s) = raw.as_str() {
-        return validate_agent_id(s);
+        return validate_agent_id(s).map_err(|_| no_active_agent_error());
     }
     if let Some(obj) = raw.as_object() {
         for key in [
@@ -311,12 +323,11 @@ fn parse_active_agent_id(raw: &Value) -> Result<String, AsideError> {
             "defaultAgentId",
             "agentId",
         ] {
-            if let Some(id) = obj
-                .get(key)
-                .and_then(Value::as_str)
-                .and_then(|raw| validate_agent_id(raw).ok())
-            {
-                return Ok(id);
+            if let Some(val) = obj.get(key).filter(|v| !v.is_null()) {
+                return val
+                    .as_str()
+                    .ok_or_else(no_active_agent_error)
+                    .and_then(|s| validate_agent_id(s).map_err(|_| no_active_agent_error()));
             }
         }
     }
@@ -324,48 +335,44 @@ fn parse_active_agent_id(raw: &Value) -> Result<String, AsideError> {
         .as_array()
         .or_else(|| raw.get("agents").and_then(Value::as_array))
         .or_else(|| raw.get("items").and_then(Value::as_array));
-    if let Some(items) = items {
-        let is_flagged = |entry: &Value, keys: &[&str]| {
-            entry.as_object().is_some_and(|obj| {
-                keys.iter()
-                    .any(|key| obj.get(*key).and_then(Value::as_bool) == Some(true))
-            })
-        };
-        if let Some(id) = items
-            .iter()
-            .filter(|e| is_flagged(e, &["active", "isActive", "selected"]))
-            .find_map(extract_entry_agent_id)
-        {
-            return Ok(id);
+    let Some(items) = items else {
+        return Err(no_active_agent_error());
+    };
+    let flag_matches = |entry: &Value, keys: &[&str], expected: bool| {
+        entry.as_object().is_some_and(|obj| {
+            keys.iter()
+                .any(|key| obj.get(*key).and_then(Value::as_bool) == Some(expected))
+        })
+    };
+    let active_entries: Vec<&Value> = items
+        .iter()
+        .filter(|e| flag_matches(e, &["active", "isActive", "selected"], true))
+        .collect();
+    if !active_entries.is_empty() {
+        if active_entries.len() > 1 {
+            return Err(no_active_agent_error());
         }
-        if let Some(id) = items
-            .iter()
-            .filter(|e| is_flagged(e, &["isDefault", "default"]))
-            .find_map(extract_entry_agent_id)
-        {
-            return Ok(id);
-        }
-        if let Some(id) = items.iter().find_map(extract_entry_agent_id) {
-            return Ok(id);
-        }
+        return extract_entry_agent_id(active_entries[0]);
     }
-    Err(AsideError::remote_unavailable(
-        "NO_ACTIVE_AGENT",
-        "Aside Remote Control did not report an active agent id.",
-    ))
+    let default_entries: Vec<&Value> = items
+        .iter()
+        .filter(|e| flag_matches(e, &["isDefault", "default"], true))
+        .collect();
+    if !default_entries.is_empty() {
+        if default_entries.len() > 1 {
+            return Err(no_active_agent_error());
+        }
+        return extract_entry_agent_id(default_entries[0]);
+    }
+    // Fail closed if multiple agents exist without an active/default marker, or if the sole
+    // agent is explicitly marked inactive.
+    if items.len() == 1 && !flag_matches(&items[0], &["active", "isActive", "selected"], false) {
+        return extract_entry_agent_id(&items[0]);
+    }
+    Err(no_active_agent_error())
 }
 
 fn check_revoke_reply(reply: &Value, token: &str, kind: &str) -> Result<(), AsideError> {
-    if let Some(ok) = reply.as_bool() {
-        return if ok {
-            Ok(())
-        } else {
-            Err(AsideError::remote_unavailable(
-                "REVOKE_REFUSED",
-                format!("Aside Remote Control did not revoke the {kind}."),
-            ))
-        };
-    }
     let Some(obj) = reply.as_object() else {
         return Err(AsideError::remote_unavailable(
             "INVALID_REVOKE_RESPONSE",
@@ -385,7 +392,7 @@ fn check_revoke_reply(reply: &Value, token: &str, kind: &str) -> Result<(), Asid
         )));
     }
     let mut saw_true = false;
-    for flag in ["removed", "revoked", "ok", "success"] {
+    for flag in ["removed", "revoked"] {
         match obj.get(flag).and_then(Value::as_bool) {
             Some(false) => {
                 return Err(AsideError::remote_unavailable(
@@ -564,6 +571,17 @@ mod tests {
         assert!(check_revoke_reply(&json!({"revoked": true}), "tok", "folder grant").is_ok());
         assert!(check_revoke_reply(&json!({"removed": false}), "tok", "folder grant").is_err());
         assert!(check_revoke_reply(&json!({"revoked": false}), "tok", "folder grant").is_err());
+        assert!(
+            check_revoke_reply(
+                &json!({"removed": true, "revoked": false}),
+                "tok",
+                "folder grant"
+            )
+            .is_err()
+        );
+        assert!(check_revoke_reply(&json!({"ok": true}), "tok", "folder grant").is_err());
+        assert!(check_revoke_reply(&json!({"success": true}), "tok", "folder grant").is_err());
+        assert!(check_revoke_reply(&json!(true), "tok", "folder grant").is_err());
         assert!(check_revoke_reply(&json!({}), "tok", "folder grant").is_err());
         assert!(check_revoke_reply(&json!(null), "tok", "app grant").is_err());
     }
@@ -614,7 +632,41 @@ mod tests {
             .expect("default flag"),
             uuid_b
         );
+        assert_eq!(
+            parse_active_agent_id(&json!([{ "id": uuid_a }])).expect("sole unflagged"),
+            uuid_a
+        );
         assert!(parse_active_agent_id(&json!([])).is_err());
+        assert!(parse_active_agent_id(&json!([{ "id": uuid_a, "isActive": false }])).is_err());
+        assert!(parse_active_agent_id(&json!([{ "id": uuid_a }, { "id": uuid_b }])).is_err());
+        assert!(
+            parse_active_agent_id(&json!([
+                { "id": uuid_a, "isActive": false },
+                { "id": uuid_b, "isActive": false }
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_active_agent_id(&json!({
+                "activeAgentId": "../bad",
+                "agents": [{ "id": uuid_a, "isActive": true }]
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_active_agent_id(&json!([
+                { "id": "../bad", "isActive": true },
+                { "id": uuid_b }
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_active_agent_id(&json!([
+                { "id": uuid_a, "isActive": true },
+                { "id": uuid_b, "isActive": true }
+            ]))
+            .is_err()
+        );
         assert!(parse_active_agent_id(&json!({ "activeAgentId": "../bad" })).is_err());
     }
 

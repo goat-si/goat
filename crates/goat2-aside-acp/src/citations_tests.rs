@@ -266,10 +266,13 @@ fn normalizes_pua_citation_markers_across_splits_and_preserves_code_and_malforme
     assert_eq!(run_by_chars(input, None), expected);
     assert_eq!(run_by_single_bytes(input, None), expected);
 
-    // Newline inside PUA marker aborts losslessly; second PUA marker recovers.
-    let broken =
-        "A\u{E200}cite\u{E202}bad\nB\u{E200}cite\u{E202}bad2\u{E200}cite\u{E202}ok\u{E201}C";
-    let broken_expected = "A\u{E200}cite\u{E202}bad\nB\u{E200}cite\u{E202}bad2C";
+    // Newline or non-ref char inside unterminated PUA marker aborts losslessly without hiding
+    // subsequent tags/code or letting a stray PUA_END swallow prose.
+    let broken = concat!(
+        "A\u{E200}cite\u{E202}bad\nB\u{E200}cite\u{E202}bad2\u{E200}cite\u{E202}ok\u{E201}C ",
+        "D\u{E200}cite\u{E202}trunc <citation refs=\"a\">kept</citation> tail\u{E201}"
+    );
+    let broken_expected = "A\u{E200}cite\u{E202}bad\nB\u{E200}cite\u{E202}bad2C D\u{E200}cite\u{E202}trunc kept tail\u{E201}";
     assert_eq!(run_whole(broken), broken_expected);
     assert_eq!(run_by_chars(broken, None), broken_expected);
     assert_eq!(run_by_single_bytes(broken, None), broken_expected);

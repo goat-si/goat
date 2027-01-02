@@ -16,9 +16,12 @@ use crate::remote::{
     validate_folder_grant_path, validate_grant_id, validate_path_segment,
 };
 
-/// Single bounded deadline for the combined Remote Control host-list + folder-grants probe,
+/// Single bounded deadline for the combined Remote Control host-list + grants probe,
 /// strictly under the 20s Pen 2 peer proxy timeout so local/CLI results are never lost.
 const REMOTE_DIAGNOSTICS_BUDGET: Duration = Duration::from_secs(15);
+/// Per-procedure cap inside diagnostics so a slow/hanging app-grants call never discards
+/// already-resolved host info or folder grants.
+const REMOTE_GRANTS_CALL_TIMEOUT: Duration = Duration::from_secs(8);
 const REMOTE_REVOKE_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Non-secret effective Aside configuration diagnostics. Never includes `apiToken`.
@@ -89,6 +92,8 @@ pub struct AsideDiagnosticsReport {
     pub app_grants_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_agent_id: Option<String>,
     pub grants_available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants_error: Option<String>,
@@ -245,15 +250,26 @@ pub async fn revoke_folder_grant(
                 let (grants, _) = remote
                     .list_folder_grants_for_agent(&host_id, &agent_id)
                     .await?;
-                grants
+                let mut matching_ids: Vec<String> = grants
                     .into_iter()
-                    .find(|g| g.path == target_path)
-                    .and_then(|g| g.grant_id)
-                    .ok_or_else(|| {
-                        AsideError::invalid_selection(
+                    .filter(|g| g.path == target_path)
+                    .filter_map(|g| g.grant_id)
+                    .collect();
+                matching_ids.sort();
+                matching_ids.dedup();
+                match matching_ids.len() {
+                    1 => matching_ids.remove(0),
+                    0 => {
+                        return Err(AsideError::invalid_selection(
                             "Folder grant id is required to revoke this folder grant.",
-                        )
-                    })?
+                        ));
+                    }
+                    _ => {
+                        return Err(AsideError::invalid_selection(
+                            "Multiple folder grants match this path; specify grantId.",
+                        ));
+                    }
+                }
             }
         };
         remote
@@ -337,6 +353,7 @@ pub async fn revoke_app_grant(
 
 struct RemoteGrantsSnapshot {
     host_id: Option<String>,
+    agent_id: Option<String>,
     folder_grants: Vec<FolderGrant>,
     folder_grants_omitted: usize,
     grants_error: Option<String>,
@@ -350,6 +367,7 @@ impl RemoteGrantsSnapshot {
     fn empty() -> Self {
         Self {
             host_id: None,
+            agent_id: None,
             folder_grants: Vec::new(),
             folder_grants_omitted: 0,
             grants_error: None,
@@ -367,6 +385,7 @@ impl RemoteGrantsSnapshot {
     ) -> Self {
         Self {
             host_id,
+            agent_id: None,
             folder_grants: Vec::new(),
             folder_grants_omitted: 0,
             grants_error: Some(err.clone()),
@@ -420,19 +439,36 @@ pub async fn collect_diagnostics(cfg: &AsideAcpConfig) -> AsideDiagnosticsReport
                 }
             };
             let (folder_res, app_res) = tokio::join!(
-                client.list_folder_grants_for_agent(&host_id, &agent_id),
-                client.list_app_grants_for_agent(&host_id, &agent_id),
+                tokio::time::timeout(
+                    REMOTE_GRANTS_CALL_TIMEOUT,
+                    client.list_folder_grants_for_agent(&host_id, &agent_id),
+                ),
+                tokio::time::timeout(
+                    REMOTE_GRANTS_CALL_TIMEOUT,
+                    client.list_app_grants_for_agent(&host_id, &agent_id),
+                ),
             );
             let (folder_grants, folder_grants_omitted, grants_error) = match folder_res {
-                Ok((grants, omitted)) => (grants, omitted, None),
-                Err(err) => (Vec::new(), 0, Some(sanitize_for_cfg(cfg, &err.to_string()))),
+                Ok(Ok((grants, omitted))) => (grants, omitted, None),
+                Ok(Err(err)) => (Vec::new(), 0, Some(sanitize_for_cfg(cfg, &err.to_string()))),
+                Err(_) => (
+                    Vec::new(),
+                    0,
+                    Some("Aside Remote Control did not answer in time.".to_owned()),
+                ),
             };
             let (app_grants, app_grants_omitted, app_grants_error) = match app_res {
-                Ok((grants, omitted)) => (grants, omitted, None),
-                Err(err) => (Vec::new(), 0, Some(sanitize_for_cfg(cfg, &err.to_string()))),
+                Ok(Ok((grants, omitted))) => (grants, omitted, None),
+                Ok(Err(err)) => (Vec::new(), 0, Some(sanitize_for_cfg(cfg, &err.to_string()))),
+                Err(_) => (
+                    Vec::new(),
+                    0,
+                    Some("Aside Remote Control did not answer in time.".to_owned()),
+                ),
             };
             RemoteGrantsSnapshot {
                 host_id: Some(host_id),
+                agent_id: Some(agent_id),
                 folder_grants,
                 folder_grants_omitted,
                 grants_error,
@@ -515,8 +551,75 @@ pub async fn collect_diagnostics(cfg: &AsideAcpConfig) -> AsideDiagnosticsReport
         app_grants_omitted: remote_res.app_grants_omitted,
         app_grants_error: remote_res.app_grants_error,
         remote_host_id: remote_res.host_id,
+        remote_agent_id: remote_res.agent_id,
         grants_available,
         grants_error: remote_res.grants_error,
         discovery_errors,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::extract::Path as AxumPath;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn hanging_app_grants_call_does_not_discard_working_folder_grants() {
+        const AGENT_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
+        let app = Router::new()
+            .route(
+                "/remote/hosts",
+                get(|| async {
+                    Json(json!({
+                        "hosts": [{
+                            "id": "host-1",
+                            "deviceName": "Studio",
+                            "online": true,
+                            "remoteControlEnabled": true,
+                            "activeAgentId": AGENT_UUID
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/remote/hosts/{host_id}/trpc/{procedure}",
+                post(
+                    |AxumPath((_host, proc_name)): AxumPath<(String, String)>| async move {
+                        match proc_name.as_str() {
+                            "settings.listFolderGrants" => Json(json!({
+                                "result": [{ "id": "g1", "path": "/Users/dev/work" }]
+                            })),
+                            "settings.listAppGrants" => std::future::pending().await,
+                            _ => Json(json!({})),
+                        }
+                    },
+                ),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let cfg = AsideAcpConfig {
+            aside_bin: "nonexistent-aside".into(),
+            api_token: Some("test-tok".to_owned()),
+            api_url: format!("http://{addr}"),
+            ..AsideAcpConfig::for_test()
+        };
+
+        let report = collect_diagnostics(&cfg).await;
+        assert!(report.grants_available);
+        assert_eq!(report.remote_host_id.as_deref(), Some("host-1"));
+        assert_eq!(report.remote_agent_id.as_deref(), Some(AGENT_UUID));
+        assert_eq!(report.folder_grants.len(), 1);
+        assert_eq!(report.folder_grants[0].path, "/Users/dev/work");
+        assert!(report.app_grants.is_empty());
+        assert!(report.app_grants_error.is_some());
+        server.abort();
     }
 }

@@ -482,10 +482,10 @@ impl CitationStreamFilter {
             PuaPhase::Body => {
                 if ch == PUA_END {
                     self.reset_pua_state();
-                } else if ch == PUA_START {
-                    self.abort_pua_and_replay(ch, out);
-                } else {
+                } else if is_pua_body_char(ch) {
                     self.pua_buf.push(ch);
+                } else {
+                    self.abort_pua_and_replay(ch, out);
                 }
             }
         }
@@ -812,6 +812,13 @@ fn is_tag_name_char(ch: char) -> bool {
 
 fn is_zero_width(ch: char) -> bool {
     matches!(ch, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+}
+
+fn is_pua_body_char(ch: char) -> bool {
+    ch == PUA_SEP
+        || is_zero_width(ch)
+        || ch.is_ascii_alphanumeric()
+        || matches!(ch, '_' | '-' | ':' | '.' | ',' | ' ' | '\t')
 }
 
 fn strip_zero_width(s: &str) -> String {

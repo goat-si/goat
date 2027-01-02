@@ -297,6 +297,7 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
     assert_eq!(body["diagnostics"]["config"]["hasApiToken"], true);
     assert_eq!(body["diagnostics"]["config"]["account"], "u0");
     assert_eq!(body["diagnostics"]["grantsAvailable"], true);
+    assert_eq!(body["diagnostics"]["remoteAgentId"], AGENT_UUID);
     assert_eq!(
         body["diagnostics"]["folderGrants"][0]["path"],
         "/Users/dev/project"
