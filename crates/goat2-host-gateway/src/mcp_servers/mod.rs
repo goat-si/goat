@@ -871,3 +871,18 @@ mod google_name_tests;
 mod header_names_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn rejects_unresolved_secret_placeholders_in_url_and_headers() {
+    assert!(validate_mcp_server_url("https://mcp.example/${TOKEN}").is_err());
+    let hdr = McpSecretInput::Value {
+        value: "Bearer ${ENV_TOKEN}".into(),
+    };
+    let bad = McpServerInput::Http {
+        enabled: true,
+        url: "https://mcp.example/mcp".into(),
+        headers: BTreeMap::from([("Authorization".into(), hdr)]),
+    };
+    assert!(validate_server_input(&bad).is_err());
+}

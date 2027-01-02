@@ -546,7 +546,7 @@ impl McpServerStore {
 #[cfg(test)]
 mod project_override_tests {
     use super::*;
-    use goat2_contracts::{McpSecretInput, McpServerInput, ProjectMcpServerEntry};
+    use goat2_contracts::ProjectMcpServerEntry;
     use goat2_host_storage::SettingsStore;
     use std::collections::BTreeSet;
 
@@ -555,15 +555,6 @@ mod project_override_tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = SettingsStore::open(dir.path());
         let store = McpServerStore::open(dir.path()).unwrap();
-        let hdr = McpSecretInput::Value {
-            value: "Bearer ${ENV_TOKEN}".into(),
-        };
-        let bad = McpServerInput::Http {
-            enabled: true,
-            url: "http://127.0.0.1:9999/mcp".into(),
-            headers: BTreeMap::from([("Authorization".into(), hdr)]),
-        };
-        assert!(store.upsert(&settings, "bad-hdr", bad).is_err());
         let mk = |u: &str| McpServerConfig::Http {
             enabled: true,
             url: u.into(),
