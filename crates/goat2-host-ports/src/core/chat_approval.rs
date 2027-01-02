@@ -272,7 +272,9 @@ pub fn ineligible_reason(
         if names_explicit_card_path(&token) {
             return Some("this action always needs a tap");
         }
-        if goat2_host_cua::approvals::is_excluded(&token) {
+        if goat2_host_cua::approvals::is_excluded(&token)
+            || goat2_host_cua::manifest::is_sensitive_application(token.trim())
+        {
             return Some("an app computer use excludes needs a tap");
         }
         let lower = token.to_ascii_lowercase();
