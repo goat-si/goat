@@ -23,25 +23,39 @@ export const staysInPopups = (): void => left.clear();
 
 async function holdsBack({ webContents }: Popup): Promise<boolean> {
   let holds = false, timer: ReturnType<typeof setTimeout> | undefined;
-  const answers = webContents.mainFrame.framesInSubtree.map(async (frame) => {
+  // A page that crashed has no frames any more, and nothing to save.
+  const answers = async () => Promise.all(webContents.mainFrame.framesInSubtree.map(async (frame) => {
     if (await frame.executeJavaScript(HOLDS_BACK).catch(() => false) === true) holds = true;
-  });
-  await Promise.race([Promise.all(answers), new Promise((late) => { timer = setTimeout(late, ANSWER_MS); })]);
+  }));
+  await Promise.race([answers().catch(() => undefined), new Promise((late) => { timer = setTimeout(late, ANSWER_MS); })]);
   clearTimeout(timer);
   return holds;
 }
 
-/** False: GOAT stays, and every popup is as it was. Without `ask`, one with unsaved input is enough for that. */
-export async function leavePopups(popups: readonly Popup[], ask?: (contents: Electron.WebContents) => Promise<boolean>): Promise<boolean> {
+type Ask = (contents: Electron.WebContents) => Promise<boolean>;
+async function leave(popups: readonly Popup[], ask?: Ask): Promise<boolean> {
   const open = popups.filter(({ webContents, asksPerson }) => !webContents.isDestroyed() && !left.has(webContents.id) && asksPerson?.() !== false);
   const held = await Promise.all(open.map(holdsBack));
   for (const { webContents } of open.filter((_, n) => held[n])) {
     if (webContents.isDestroyed()) continue;
-    if (!await ask?.(webContents)) {
+    const { id } = webContents;
+    // It can close while its question is open.
+    if (!await ask?.(webContents) && !webContents.isDestroyed()) {
       staysInPopups();
       return false;
     }
-    left.add(webContents.id);
+    left.add(id);
   }
   return true;
+}
+
+let before: Promise<unknown> = Promise.resolve();
+/**
+ * False: GOAT stays, and every popup is as it was. Without `ask`, one with unsaved input is enough for that. A quit and an
+ * update ask one after the other.
+ */
+export function leavePopups(popups: () => readonly Popup[], ask?: Ask): Promise<boolean> {
+  const answer = before.then(() => leave(popups(), ask));
+  before = answer.catch(() => undefined);
+  return answer;
 }

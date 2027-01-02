@@ -23,11 +23,16 @@ export function leavesPage(webContentsId: number, win: BrowserWindow | undefined
   return (parent ? dialog.showMessageBoxSync(parent, question()) : dialog.showMessageBoxSync(question())) === 0;
 }
 
-/** In front of the popup that it is about, while everything else goes on. */
+/** On the popup that it is about, which can be covered or minimized, while everything else goes on. */
 async function asksToLeave(popup: WebContents): Promise<boolean> {
-  const parent = parentOf(BrowserWindow.fromWebContents(popup));
-  parent?.focus();
-  return (await (parent ? dialog.showMessageBox(parent, question()) : dialog.showMessageBox(question()))).response === 0;
+  const closed = new AbortController(), end = () => closed.abort();
+  const win = BrowserWindow.fromWebContents(popup), options = { ...question(), signal: closed.signal };
+  popup.once("destroyed", end);
+  if (win?.isMinimized()) win.restore();
+  win?.show();
+  const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+  if (!popup.isDestroyed()) popup.off("destroyed", end);
+  return response === 0;
 }
 
 /** Before GOAT goes. An automatic update must not ask. */

@@ -195,10 +195,11 @@ it("asks about the popups of websites before anything is hidden or stopped, and 
   const quit = createHarness({ dialogHandler: async () => ({ response: 1 }), executeJavaScript: async () => undefined, leavesPopups: () => leaves.promise });
   quit.emitBeforeQuit(makeQuitEvent());
   await flushMicrotasks();
-  assert.deepEqual([quit.counts().dialogCalls, quit.isShown(), quit.counts().hostStopCalls], [1, true, 0]);
+  // Running work is asked about after them, because it can start meanwhile.
+  assert.deepEqual([quit.counts().dialogCalls, quit.isShown(), quit.counts().hostStopCalls], [0, true, 0]);
   leaves.resolve(false);
   await flushMicrotasks();
-  assert.deepEqual([quit.isShown(), quit.counts().hostStopCalls, quit.counts().cancelHandOffCalls, quit.mainQuit.hasWaited()], [true, 0, 1, false]);
+  assert.deepEqual([quit.counts().dialogCalls, quit.isShown(), quit.counts().hostStopCalls, quit.counts().cancelHandOffCalls, quit.mainQuit.hasWaited()], [0, true, 0, 1, false]);
 });
 
 it("takes the windows away after the question, and stops the host once the apps in them are done", async () => {

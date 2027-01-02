@@ -7,6 +7,7 @@ import { createQuitTrace, type QuitTrace, type QuitTraceTrigger } from "./app/qu
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import type { MacTccQuitClassification } from "./macTccQuitFilter.ts";
+import { staysInPopups } from "./preview/leavePopups.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 
 const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
@@ -225,9 +226,12 @@ function showBoxOf(ctx: MainQuitContext, opts: Electron.MessageBoxOptions) {
 }
 
 type QuitAnswer = "stop" | "keep" | "cancel";
-/** GOAT closes the popups of websites last, when the host has stopped and Cancel would change nothing any more. */
-async function afterPopups(ctx: MainQuitContext, mayAsk: boolean, answer: QuitAnswer, isCurrent: () => boolean): Promise<QuitAnswer> {
-  return answer === "cancel" || !mayAsk || !isCurrent() || await ctx.leavesPopups() ? answer : "cancel";
+/**
+ * GOAT closes the popups of websites last, when the host has stopped and Cancel would change nothing any more. Running work
+ * is asked about after them, because it can start while somebody thinks about a popup.
+ */
+async function afterPopups(ctx: MainQuitContext, mayAsk: boolean, isCurrent: () => boolean, confirm: () => Promise<QuitAnswer>): Promise<QuitAnswer> {
+  return (!mayAsk || await ctx.leavesPopups()) && isCurrent() ? confirm() : "cancel";
 }
 
 export function createMainQuit(ctx: MainQuitContext): {
@@ -248,6 +252,7 @@ export function createMainQuit(ctx: MainQuitContext): {
   const bringBack = () => {
     showWindows();
     showWindows = () => {};
+    staysInPopups();
   };
   const inst = ctx.isInstalled, sup = ctx.supervisor;
   const cleanupCrashpad = () => cleanupCrashpadOf(ctx, platform);
@@ -377,7 +382,7 @@ export function createMainQuit(ctx: MainQuitContext): {
       fromSignal = false;
       void (async () => {
         if (ask) awaitingConfirm = true;
-        const answer = await afterPopups(ctx, ask, await confirmQuit(ask), () => myGen === gen);
+        const answer = await afterPopups(ctx, ask, () => myGen === gen, () => confirmQuit(ask));
         if (myGen !== gen) return;
         awaitingConfirm = false;
         trace.mark("confirm-quit", fromTcc ? "skipped:tcc" : answer);
