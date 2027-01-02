@@ -1,7 +1,7 @@
 /** What these keys do in the menu of the app on macOS, by the names that the system has for it. */
 const ACTIONS: Readonly<Record<string, string>> = { q: "terminate:", h: "hide:", m: "performMiniaturize:" };
 
-function actionOf(input: Electron.Input): string | undefined {
+export function appActionOf(input: Electron.Input): string | undefined {
   if (input.type !== "keyDown" || !input.meta || input.control || input.shift) return undefined;
   // Option changes the letter (Option-H is ˙).
   if (input.alt) return input.code === "KeyH" ? "hideOtherApplications:" : undefined;
@@ -22,7 +22,7 @@ type KeyListener = (event: Electron.Event, input: Electron.Input) => void;
  */
 export const withAppShortcuts = (d: AppShortcutDeps, isForApp: (input: Electron.Input) => boolean, next: KeyListener): KeyListener =>
   (event, input) => {
-    const action = d.platform === "darwin" ? actionOf(input) : undefined;
+    const action = d.platform === "darwin" ? appActionOf(input) : undefined;
     if (!action || !d.sendAppAction || !isForApp(input)) return next(event, input);
     event.preventDefault();
     if (!input.isAutoRepeat) d.sendAppAction(action);
