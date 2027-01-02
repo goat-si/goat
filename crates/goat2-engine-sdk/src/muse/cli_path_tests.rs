@@ -60,9 +60,10 @@ async fn muse_pin_auth_protocol_and_post_init_failures_are_terminal() {
         "malformed",
         r#"{"jsonrpc":"2.0","id":"g1","result":{"schema":{"version":1,"fingerprint":"test"}}}"#,
     ] {
+        // The third answer can be read before the exit is noticed. Then the probe asks for the skills as well.
         let script = format!(
             r#"#!/bin/sh
-if [ "$1" = --version ]; then exit 0; fi
+case "$1" in --version) exit 0 ;; skills) exit 1 ;; esac
 read -r line
 echo response >> "$MARKER"
 echo '{response}'
