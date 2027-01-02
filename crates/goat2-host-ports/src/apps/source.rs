@@ -91,6 +91,16 @@ fn release_not_found() -> Box<SurfaceError> {
     refusal(ErrorCode::NotFound, "release_not_found", message)
 }
 
+fn rate_limited(message: &str) -> Box<SurfaceError> {
+    refusal(ErrorCode::Unavailable, "github_rate_limited", message)
+}
+
+fn account_limited() -> Box<SurfaceError> {
+    rate_limited(
+        "GitHub answers no more requests of this machine's account for now. Try again later.",
+    )
+}
+
 /// The body of `response`. What it says about its own size is not believed.
 async fn body(
     mut response: Response,
@@ -234,11 +244,10 @@ impl AppSource for GitHub {
             None => self.0.github_release_latest(&repository).await,
         };
         let listed = listed.map_err(|error| match error {
-            ForgeError::Unauthenticated if is_limited => refusal(
-                ErrorCode::Unavailable,
-                "github_rate_limited",
+            ForgeError::Unauthenticated if is_limited => rate_limited(
                 "GitHub answers no more requests without an account for now. Try again later, or sign in to GitHub on this machine.",
             ),
+            ForgeError::RateLimited { .. } => account_limited(),
             ForgeError::Unauthenticated | ForgeError::Forbidden | ForgeError::NotFound => {
                 release_not_found()
             }
@@ -265,6 +274,7 @@ impl AppSource for GitHub {
         let read = (self.0).github_release_asset(&repository, asset.id, max_bytes);
         read.await.map_err(|error| match error {
             ForgeError::PayloadTooLarge => too_large(&asset.name, max_bytes),
+            ForgeError::RateLimited { .. } => account_limited(),
             ForgeError::Unauthenticated | ForgeError::Forbidden | ForgeError::NotFound => {
                 release_not_found()
             }

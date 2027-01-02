@@ -25,8 +25,8 @@ Baseline `4dff6d40091` (2027-01-02). GOAT 1 has no apps, so there is no v1 behav
 | The digest comes from `SHA256SUMS`, or from GitHub's own digest. When the sums are there they must name the file exactly once, and both must agree | A sums file that leaves the app out is a mistake of the release, and hiding it would weaken the check |
 | `target` and `commitSha` are what the release names as its target | Nothing proves that a file was built from a commit, so neither is used in a check |
 | No `assetName`: the one file `<id>-<tag>.zip`, and its manifest must have that id | Guessing between two apps could install the wrong one |
-| A version that is not SemVer counts as not older | It cannot be compared, so the person says `allowDowngrade` |
-| Public releases are read without an account, from the address a browser uses. Only a hidden one uses the account of this machine | No token leaves for a public file, and a download costs no request of the API |
+| An update between versions of which one is not SemVer counts as a downgrade | They cannot be compared, so the person says `allowDowngrade` |
+| Public releases are read without an account, from the address a browser uses. The account of this machine is asked when GitHub shows nobody such a release, or takes no more requests without an account | A token is sent to the API only when it is needed, never to where the files are. A public download costs no request of the API |
 | `AppSource` has default methods that refuse releases | Sources without releases, as in tests, stay as they are |
 
 ## Interfaces for the window
@@ -36,7 +36,7 @@ Baseline `4dff6d40091` (2027-01-02). GOAT 1 has no apps, so there is no v1 behav
 - `preview_release {repoUrl, tag?, assetName?}` gives `{preview}` with `source`, `manifest`, `bundleId`, `bundleBytes`,
   `files`, `skippedFiles`, `releaseTag`, `assetName`, `assetSha256` and, if known, `commitSha`. When the app is installed from
   the same repository there is also `updateDiff` with `fromVersion`, `toVersion`, `fromBundleId`, `isDowngrade`,
-  `remixActive`, and the added, changed and removed files and tools and `addedPermissions`.
+  `hasOwnChanges`, and the added, changed and removed files and tools and `addedPermissions`.
 - `install_release {repoUrl, tag, assetName, assetSha256, bundleId}`, every field required.
 - `update_release {appId, tag, assetName, assetSha256, bundleId, allowDowngrade?}`.
 

@@ -73,7 +73,7 @@ fn digest_of(asset: &GitHubReleaseAsset) -> Result<Option<String>, Box<SurfaceEr
     digest.map(validate_sha256_hex).transpose().map_err(invalid)
 }
 
-/// An installed version that is no SemVer cannot be shown to be older, so it counts as newer.
+/// Whether `new` is older than `old`, or cannot be compared with it because one of them is no SemVer.
 fn is_downgrade(old: &GoatAppManifest, new: &GoatAppManifest) -> bool {
     let version = |app: &GoatAppManifest| {
         let version = app.version.strip_prefix('v').unwrap_or(&app.version);
@@ -124,7 +124,7 @@ fn update_diff(old: &AppRecord, new: &Fetched) -> Value {
         "toVersion": manifest.version,
         "fromBundleId": old.bundle_id,
         "isDowngrade": is_downgrade(&old.manifest, manifest),
-        "remixActive": !old.modified.is_empty(),
+        "hasOwnChanges": !old.modified.is_empty(),
         "addedFiles": files.keys().filter(is_new).collect::<Vec<_>>(),
         "changedFiles": files.keys().filter(is_other).collect::<Vec<_>>(),
         "removedFiles": old.files.keys().filter(is_gone).collect::<Vec<_>>(),
@@ -147,9 +147,7 @@ impl AppsHub {
     ) -> Result<AppRelease, Box<SurfaceError>> {
         let release = self.parts.source.release(owner, repo, tag).await?;
         let found = &release.listed.tag_name;
-        if !goat_app_release_tag_ok(found)
-            || Version::parse(found.strip_prefix('v').unwrap_or(found)).is_err()
-        {
+        if !goat_app_release_tag_ok(found) {
             return Err(invalid(format!(
                 "the tag {found:?} of the release is no version such as v1.2.3"
             )));

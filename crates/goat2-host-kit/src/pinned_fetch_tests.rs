@@ -129,6 +129,7 @@ fn a_public_fetch_takes_no_credential() {
         "Cookie",
         "proxy-authorization",
         "HOST",
+        "user-agent",
         "a b",
     ] {
         let refused = public_headers(&[(name, "x")]);

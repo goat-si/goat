@@ -11,12 +11,13 @@ use url::{Host, Url};
 
 /// How long one hop of [pinned_fetch] may take.
 const HOP_TIMEOUT: Duration = Duration::from_secs(30);
-/// What [pinned_fetch_https_allowed] never sends: a credential, or another name for the host that was checked.
-const REFUSED_HEADERS: [HeaderName; 4] = [
+/// What no caller of [pinned_fetch_https_allowed] sets: a credential, and the names of the host and of GOAT.
+const REFUSED_HEADERS: [HeaderName; 5] = [
     header::AUTHORIZATION,
     header::PROXY_AUTHORIZATION,
     header::COOKIE,
     header::HOST,
+    header::USER_AGENT,
 ];
 
 #[derive(Debug, thiserror::Error)]

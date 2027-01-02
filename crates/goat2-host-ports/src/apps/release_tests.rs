@@ -319,7 +319,7 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
         preview["updateDiff"],
         json!({
             "fromVersion": "1.0.0", "toVersion": "1.10.0", "fromBundleId": before["bundleId"],
-            "isDowngrade": false, "remixActive": false,
+            "isDowngrade": false, "hasOwnChanges": false,
             "addedFiles": [], "changedFiles": ["dist/index.html"], "removedFiles": [],
             "addedTools": ["wipe"], "changedTools": ["read_layers"], "removedTools": [],
             "addedPermissions": ["composerChip"],
@@ -357,6 +357,7 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
     for (tag, manifest, reason) in [
         ("v1.9.0", app("1.9.0"), "version_downgrade"),
         ("v1.10.0-rc.1", app("1.10.0-rc.1"), "version_downgrade"),
+        ("v1.11.0-01", app("1.11.0-01"), "version_downgrade"),
         ("v2.0.0", renamed, "invalid_request"),
         ("v2.1.0", another, "invalid_request"),
     ] {
@@ -400,15 +401,17 @@ async fn an_update_is_ready_before_it_takes_the_app() {
     github.downloads();
 
     let in_use = r.hub.lock("goat-canvas").read_owned().await;
-    let mut update = std::pin::pin!(r.rpc("update_release", update_to(&next)));
-    while github.downloads.lock().unwrap().is_empty() {
-        let pending = futures_util::poll!(&mut update);
-        assert!(pending.is_pending());
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(r.installed().await["manifest"]["version"], "1.1.0");
+    let mut other_code = update_to(&next);
+    other_code["bundleId"] = first["bundleId"].clone();
+    let refused = r.rpc("update_release", other_code);
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(20), refused).await;
+    assert_eq!(
+        refused.expect("no wait for the app"),
+        Err("bundle_changed".into())
+    );
+    assert_eq!(github.downloads(), ["goat-canvas-v1.2.0.zip"]);
     drop(in_use);
-    let updated = update.await.unwrap();
+    let updated = r.rpc("update_release", update_to(&next)).await.unwrap();
     assert_eq!(updated["app"]["manifest"]["version"], "1.2.0");
 }
 

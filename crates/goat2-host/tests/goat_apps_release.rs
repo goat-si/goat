@@ -117,7 +117,7 @@ fn exactly(preview: &Value, mut with: Value) -> Value {
 /// A release that changed after its preview installs nothing, and a refused update leaves the installed app as it was.
 #[tokio::test]
 async fn a_person_and_an_agent_install_a_release_exactly_as_previewed() {
-    let (host, codex, _data) = make_host_with_artifacts().await;
+    let (host, fake_engine, _data) = make_host_with_artifacts().await;
     let data_dir = host.options().data_dir.clone();
     let github = Arc::new(Releases::default());
     let parts = AppParts {
@@ -181,11 +181,15 @@ async fn a_person_and_an_agent_install_a_release_exactly_as_previewed() {
     let workspace = tempfile::tempdir().unwrap();
     let cwd = workspace.path().display().to_string();
     let mode = RuntimeMode::FullAccess;
-    start_thread_with_options(&host, &codex, "apps", &cwd, mode, None, None).await;
-    let token = codex.calls().into_iter().rev().find_map(|call| match call {
-        FakeCall::Start { mcp_token, .. } => Some(mcp_token),
-        _ => None,
-    });
+    start_thread_with_options(&host, &fake_engine, "apps", &cwd, mode, None, None).await;
+    let token = fake_engine
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|call| match call {
+            FakeCall::Start { mcp_token, .. } => Some(mcp_token),
+            _ => None,
+        });
     let grant = host.mcp().grant(&token.unwrap()).unwrap();
     let surface = goat2_host_mcp_dispatch::McpSurface(host.clone());
     let service = Service::for_test(Arc::new(surface));
