@@ -17,6 +17,7 @@ impl PenLinks {
         member_gen: u64,
     ) -> bool {
         !pool.stopped
+            && !self.session_proxies.is_host_blocked(device_id)
             && pool.active_members.get(pen_node_id).copied() == Some(member_gen)
             && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
             && self.machine_enabled(device_id) == Some(true)
@@ -215,6 +216,7 @@ impl PenLinks {
             self.lru_evictions
                 .fetch_add(evicted_count as u64, Ordering::Relaxed);
         }
+        self.register_active_session_proxy(format!("mux:{pen_node_id}"), device_id, member_gen);
         self.mux_dials.fetch_add(1, Ordering::Relaxed);
         Ok((conn, false))
     }
@@ -267,6 +269,7 @@ impl PenLinks {
                 conn.request_with(
                     PeerMuxRequest {
                         if_status_hash: held_hash.clone(),
+                        stopped_away_since: Some(self.stopped_away_cursor(device_id)),
                         ..PeerMuxRequest::new(String::new(), PeerMuxOp::HostStatus)
                     },
                     seq,
@@ -346,6 +349,9 @@ impl PenLinks {
                         RecordStatusOutcome::InvalidIncarnation
                     ) {
                         return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+                    }
+                    if let Some(delta) = resp.stopped_away_delta.as_ref() {
+                        self.ingest_stopped_away_delta(device_id, delta);
                     }
                     self.observe_live_heads(pen_node_id, device_id, member_gen, &status);
                     return Ok(status);

@@ -85,20 +85,34 @@ impl PenLinks {
             .migrate_on_repair(device_id, new_generation, revoked)
     }
 
-    /// Called by [`PenLinks::trust`] after rebinding a re-paired device to `pen_node`: bumps
-    /// pairing generation and migrates blocked active session proxies when not revoked/forgotten.
+    /// Called by [`PenLinks::trust`] BEFORE rebinding a re-paired device to `pen_node`: checks
+    /// both old (`former_node`) and new (`pen_node`) identities plus `device_id`, bumps pairing
+    /// generation, and migrates blocked active session proxies only if none are revoked/forgotten.
     pub(super) fn migrate_proxies_after_trust(
         &self,
         device_id: &str,
+        former_node: Option<&str>,
         pen_node: &str,
     ) -> Result<MigrationReport, MigrationError> {
-        let revoked = self.is_revoked_in_peer_access(device_id, Some(pen_node));
+        let revoked = self.is_revoked_in_peer_access(device_id, Some(pen_node))
+            || former_node.is_some_and(|old| self.is_revoked_in_peer_access(device_id, Some(old)));
         let next_gen = match self.session_proxies.host_status(device_id) {
             Some(HostTrustStatus::Paired { generation }) => generation.saturating_add(1),
             _ => 1,
         };
         self.session_proxies
             .migrate_on_repair(device_id, next_gen, revoked)
+    }
+
+    /// Last acknowledged returning-client stopped-while-away cursor for `device_id`.
+    pub fn stopped_away_cursor(&self, device_id: &str) -> u64 {
+        self.session_proxies.client_stopped_cursor(device_id)
+    }
+
+    /// Ingest a `StoppedAwayDelta` returned on mux reconnect from `device_id`.
+    pub fn ingest_stopped_away_delta(&self, device_id: &str, delta: &StoppedAwayDelta) -> usize {
+        self.session_proxies
+            .ingest_remote_stopped_delta(device_id, delta)
     }
 
     /// Record a remote session that stopped while clients were disconnected.
@@ -227,7 +241,20 @@ mod tests {
         assert_eq!(migrated.state, ProxyBlockState::Active);
         assert_eq!(migrated.pairing_generation, 2);
 
-        // Revoked and forgotten peers remain strictly blocked and refuse generation migration.
+        // Revoked and forgotten peers remain strictly blocked and refuse trust + generation migration.
+        alerts.raise(
+            NODE_NEW,
+            "dev-revoked",
+            Refusal::DeviceHeld {
+                holder: NODE_REVOKED.to_owned(),
+            },
+            None,
+        );
+        assert_eq!(pen.trust(NODE_NEW, "dev-revoked"), Trust::Changed);
+        assert_eq!(
+            pen.bindings.node_of("dev-revoked").as_deref(),
+            Some(NODE_REVOKED)
+        );
         assert_eq!(
             pen.session_proxy("px-revoked").unwrap().state,
             ProxyBlockState::BlockedRevoked
@@ -245,18 +272,33 @@ mod tests {
             Err(MigrationError::HostForgotten { .. })
         ));
 
-        // Returning client delta records stopped remote sessions and terminals.
+        // Returning client cursor + delta ingestion records stopped remote sessions and terminals.
         let cursor = pen.record_stopped_remote_session("dev-repair", "sess-old", None);
-        pen.record_stopped_remote_session(
-            "dev-repair",
-            "sess-away",
-            Some("host_repaired".to_owned()),
-        );
-        pen.record_stopped_remote_terminal(
-            "dev-repair",
-            "term-away",
-            Some("process_exited".to_owned()),
-        );
+        let incoming = StoppedAwayDelta {
+            since_seq: 0,
+            latest_seq: 2,
+            truncated: false,
+            stopped: vec![
+                goat2_host_peer::pairing_migration::StoppedRemoteResource {
+                    seq: 1,
+                    kind: StoppedResourceKind::Session,
+                    host_id: "dev-repair".to_owned(),
+                    resource_id: "sess-away".to_owned(),
+                    stopped_at_ms: 100,
+                    reason: Some("host_repaired".to_owned()),
+                },
+                goat2_host_peer::pairing_migration::StoppedRemoteResource {
+                    seq: 2,
+                    kind: StoppedResourceKind::Terminal,
+                    host_id: "dev-repair".to_owned(),
+                    resource_id: "term-away".to_owned(),
+                    stopped_at_ms: 200,
+                    reason: Some("process_exited".to_owned()),
+                },
+            ],
+        };
+        assert_eq!(pen.ingest_stopped_away_delta("dev-repair", &incoming), 2);
+        assert_eq!(pen.stopped_away_cursor("dev-repair"), 2);
         let delta = pen.stopped_away_delta_since(cursor, Some("dev-repair"));
         assert_eq!(delta.stopped.len(), 2);
         assert_eq!(delta.stopped[0].kind, StoppedResourceKind::Session);

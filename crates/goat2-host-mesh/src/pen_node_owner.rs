@@ -665,12 +665,15 @@ pub async fn reconcile_service(
     match result {
         Ok(done) => {
             if let Some(unit) = systemd_unit {
-                let _ = cleanup_linux_systemd_units(
+                let report = cleanup_linux_systemd_units(
                     cx.commands,
                     &[unit],
                     SystemdLifecyclePhase::Upgrade,
                 )
                 .await;
+                if !report.errors.is_empty() {
+                    tracing::warn!(target: "goat2_host::pen_supervisor", service = %label, errors = ?report.errors, "systemd upgrade cleanup reported errors");
+                }
             }
             tracing::info!(target: "goat2_host::pen_supervisor", service = %label, ?done, "the Pen service runs this host's goat2-pen-rust");
             Ok(ready.take_status().unwrap_or_default())
@@ -720,7 +723,11 @@ pub(super) async fn stop_service(
     };
     commands.run(program, args).await.map(|_| ())?;
     if let Some(unit) = systemd_unit {
-        let _ = cleanup_linux_systemd_units(commands, &[unit], SystemdLifecyclePhase::Shutdown).await;
+        let report =
+            cleanup_linux_systemd_units(commands, &[unit], SystemdLifecyclePhase::Shutdown).await;
+        if !report.errors.is_empty() {
+            tracing::warn!(target: "goat2_host::pen_supervisor", unit = %unit, errors = ?report.errors, "systemd shutdown cleanup reported errors");
+        }
     }
     Ok(())
 }

@@ -914,6 +914,7 @@ impl PenLinks {
             pool.legacy_no_mux.remove(pen_node_id);
             pool.conns.remove(pen_node_id)
         };
+        self.remove_active_session_proxy(&format!("mux:{pen_node_id}"));
         removed.is_some()
     }
 

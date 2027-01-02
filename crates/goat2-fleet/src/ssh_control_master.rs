@@ -39,6 +39,8 @@ pub enum SshControlError {
     InvalidControlPath,
     ControlPathTooLong,
     SymlinkRefused,
+    EndpointMismatch(String),
+    MasterNotReady,
     OpenFailed(String),
     Io(io::Error),
 }
@@ -52,6 +54,10 @@ impl std::fmt::Display for SshControlError {
                 f.write_str("ssh control path exceeds unix domain socket budget")
             }
             Self::SymlinkRefused => f.write_str("refusing symlink for ssh control socket or lock"),
+            Self::EndpointMismatch(msg) => write!(f, "ssh control endpoint mismatch: {msg}"),
+            Self::MasterNotReady => {
+                f.write_str("ssh control master exited without serving control socket")
+            }
             Self::OpenFailed(msg) => write!(f, "ssh control master open failed: {msg}"),
             Self::Io(err) => err.fmt(f),
         }
@@ -119,17 +125,83 @@ fn parse_timeout_value(raw: &str) -> Option<u64> {
     (parsed > 0).then(|| clamp_connect_timeout(parsed))
 }
 
-/// Parse `connecttimeout <secs>` from `ssh -G <target>` stdout (`None` when absent or `none`).
-pub fn parse_ssh_g_connect_timeout(stdout: &str) -> Option<u64> {
+/// Resolved endpoint binding fields from `ssh -G <target>` used to verify ControlPath reuse.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolvedSshTarget {
+    pub hostname: Option<String>,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub control_path: Option<String>,
+    pub connect_timeout: Option<u64>,
+}
+
+/// Parse `hostname`, `user`, `port`, `controlpath`, and `connecttimeout` from `ssh -G` stdout.
+pub fn parse_ssh_g_config(stdout: &str) -> ResolvedSshTarget {
+    let mut cfg = ResolvedSshTarget::default();
     for line in stdout.lines() {
         let Some((key, value)) = line.split_once(' ') else {
             continue;
         };
-        if key.eq_ignore_ascii_case("connecttimeout") {
-            return parse_timeout_value(value);
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if key.eq_ignore_ascii_case("hostname") {
+            cfg.hostname = Some(value.to_owned());
+        } else if key.eq_ignore_ascii_case("user") {
+            cfg.user = Some(value.to_owned());
+        } else if key.eq_ignore_ascii_case("port") {
+            cfg.port = value.parse::<u16>().ok().filter(|p| *p > 0);
+        } else if key.eq_ignore_ascii_case("controlpath") {
+            if !value.eq_ignore_ascii_case("none") {
+                cfg.control_path = Some(value.to_owned());
+            }
+        } else if key.eq_ignore_ascii_case("connecttimeout") {
+            cfg.connect_timeout = parse_timeout_value(value);
         }
     }
-    None
+    cfg
+}
+
+/// Verify that a resolved SSH target matches the expected endpoint binding before reusing a master.
+pub fn validate_master_binding(
+    expected: &ResolvedSshTarget,
+    actual: &ResolvedSshTarget,
+) -> Result<(), SshControlError> {
+    if let (Some(want), Some(got)) = (&expected.hostname, &actual.hostname)
+        && !want.eq_ignore_ascii_case(got)
+    {
+        return Err(SshControlError::EndpointMismatch(format!(
+            "hostname {got} != {want}"
+        )));
+    }
+    if let (Some(want), Some(got)) = (&expected.user, &actual.user)
+        && want != got
+    {
+        return Err(SshControlError::EndpointMismatch(format!(
+            "user {got} != {want}"
+        )));
+    }
+    if let (Some(want), Some(got)) = (expected.port, actual.port)
+        && want != got
+    {
+        return Err(SshControlError::EndpointMismatch(format!(
+            "port {got} != {want}"
+        )));
+    }
+    if let (Some(want), Some(got)) = (&expected.control_path, &actual.control_path)
+        && want != got
+    {
+        return Err(SshControlError::EndpointMismatch(format!(
+            "controlpath {got} != {want}"
+        )));
+    }
+    Ok(())
+}
+
+/// Parse `connecttimeout <secs>` from `ssh -G <target>` stdout (`None` when absent or `none`).
+pub fn parse_ssh_g_connect_timeout(stdout: &str) -> Option<u64> {
+    parse_ssh_g_config(stdout).connect_timeout
 }
 
 /// Choose the effective `ConnectTimeout` honoring `ssh -G`, `~/.ssh/config`, then fallback.
@@ -511,13 +583,20 @@ fn acquire_advisory_file_lock(control_path: &Path) -> Result<Option<FileLockGuar
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
-        let Some(parent) = control_path.parent() else {
-            return Ok(None);
-        };
-        if !parent.is_dir() {
-            return Ok(None);
+        let parent = control_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or(SshControlError::InvalidControlPath)?;
+        if is_symlink(parent)? {
+            return Err(SshControlError::SymlinkRefused);
+        }
+        if !parent.exists() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
         }
         let mut lock_os = control_path.as_os_str().to_os_string();
         lock_os.push(".open.lock");
@@ -600,7 +679,68 @@ impl ControlMasterCoordinator {
             return Ok(MasterOpenOutcome::Reused);
         }
         open_master(control_path).map_err(SshControlError::OpenFailed)?;
+        if !is_alive(control_path) {
+            return Err(SshControlError::MasterNotReady);
+        }
         Ok(MasterOpenOutcome::Opened)
+    }
+
+    /// Resolve effective SSH config (`ssh -G` + `<home>/.ssh/config`), verify optional endpoint
+    /// binding, and serialize `ssh -O check` / `ssh -M -N -f` under the per-`ControlPath` lock
+    /// until the control socket answers ready.
+    pub fn open_or_reuse_master(
+        &self,
+        ssh_program: &Path,
+        home: &Path,
+        target: &str,
+        control_path: &Path,
+        control_persist: Option<&str>,
+        expected_binding: Option<&ResolvedSshTarget>,
+    ) -> Result<MasterOpenOutcome, SshControlError> {
+        if !is_safe_ssh_token(target) {
+            return Err(SshControlError::InvalidTarget);
+        }
+        let mut probe_cmd = Command::new(ssh_program);
+        probe_cmd
+            .args(["-G", "--", target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        NoConsoleWindow::no_console_window(&mut probe_cmd);
+        scrub_inherited_env_for_child_tool(&mut probe_cmd);
+        let resolved = spawn_locked(|| probe_cmd.output())
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| parse_ssh_g_config(&String::from_utf8_lossy(&out.stdout)))
+            .unwrap_or_default();
+        if let Some(expected) = expected_binding {
+            validate_master_binding(expected, &resolved)?;
+        }
+        let timeout = effective_connect_timeout(
+            resolved.connect_timeout,
+            parse_ssh_config_connect_timeout(home, target),
+            DEFAULT_CONNECT_TIMEOUT_SECS,
+        );
+        let check_args = control_master_check_args(control_path, target)?;
+        let open_args = control_master_open_args(control_path, target, timeout, control_persist)?;
+        self.ensure_master(
+            control_path,
+            |_| {
+                spawn_master_locked(ssh_program, &check_args)
+                    .and_then(|mut child| child.wait())
+                    .is_ok_and(|status| status.success())
+            },
+            |_| {
+                let status = spawn_master_locked(ssh_program, &open_args)
+                    .and_then(|mut child| child.wait())
+                    .map_err(|e| e.to_string())?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("ssh exited with {status}"))
+                }
+            },
+        )
     }
 
     /// Number of tracked path locks currently retained.
@@ -679,11 +819,13 @@ mod tests {
         let coord_a = Arc::clone(&coordinator);
         let b_a = Arc::clone(&both_inside);
         let h_a = std::thread::spawn(move || {
+            let ready = AtomicBool::new(false);
             coord_a.ensure_master(
                 &sock_a,
-                |_| false,
+                |_| ready.load(Ordering::SeqCst),
                 |_| {
                     b_a.wait();
+                    ready.store(true, Ordering::SeqCst);
                     Ok(())
                 },
             )
@@ -691,11 +833,13 @@ mod tests {
         let coord_b = Arc::clone(&coordinator);
         let b_b = Arc::clone(&both_inside);
         let h_b = std::thread::spawn(move || {
+            let ready = AtomicBool::new(false);
             coord_b.ensure_master(
                 &sock_b,
-                |_| false,
+                |_| ready.load(Ordering::SeqCst),
                 |_| {
                     b_b.wait();
+                    ready.store(true, Ordering::SeqCst);
                     Ok(())
                 },
             )
@@ -703,6 +847,19 @@ mod tests {
 
         assert_eq!(h_a.join().unwrap().unwrap(), MasterOpenOutcome::Opened);
         assert_eq!(h_b.join().unwrap().unwrap(), MasterOpenOutcome::Opened);
+        // Unverified master open (socket still not answering under lock) fails closed.
+        let sock_c = dir.path().join("nested").join("cm-c.sock");
+        assert!(matches!(
+            coordinator.ensure_master(&sock_c, |_| false, |_| Ok(())),
+            Err(SshControlError::MasterNotReady)
+        ));
+        let want = parse_ssh_g_config("hostname 10.0.0.5\nuser goat\nport 22\ncontrolpath /tmp/cm\n");
+        let bad = parse_ssh_g_config("hostname 10.0.0.6\nuser goat\nport 22\ncontrolpath /tmp/cm\n");
+        assert!(validate_master_binding(&want, &want).is_ok());
+        assert!(matches!(
+            validate_master_binding(&want, &bad),
+            Err(SshControlError::EndpointMismatch(_))
+        ));
     }
 
     #[test]

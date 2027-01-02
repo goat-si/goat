@@ -103,6 +103,7 @@ struct TrackerState {
     proxies: BTreeMap<String, ActiveSessionProxy>,
     stopped_seq: u64,
     stopped_log: VecDeque<StoppedRemoteResource>,
+    client_cursors: BTreeMap<String, u64>,
 }
 
 /// Tracks paired-host generations, active session proxies, revocation/forget blocks, and
@@ -121,11 +122,14 @@ impl SessionProxyTracker {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Record or advance a paired host's generation (fails closed if the host is already revoked).
+    /// Record or advance a paired host's generation (fails closed if revoked or forgotten).
     pub fn register_paired_host(&self, host_id: impl Into<String>, generation: u64) -> bool {
         let host_id = host_id.into();
         let mut st = self.lock();
-        if matches!(st.hosts.get(&host_id), Some(HostTrustStatus::Revoked { .. })) {
+        if matches!(
+            st.hosts.get(&host_id),
+            Some(HostTrustStatus::Revoked { .. } | HostTrustStatus::Forgotten { .. })
+        ) {
             return false;
         }
         let next_gen = match st.hosts.get(&host_id) {
@@ -135,6 +139,14 @@ impl SessionProxyTracker {
         st.hosts
             .insert(host_id, HostTrustStatus::Paired { generation: next_gen });
         true
+    }
+
+    /// True when `host_id` is revoked or forgotten and must fail closed on forwarding/muxing.
+    pub fn is_host_blocked(&self, host_id: &str) -> bool {
+        matches!(
+            self.lock().hosts.get(host_id),
+            Some(HostTrustStatus::Revoked { .. } | HostTrustStatus::Forgotten { .. })
+        )
     }
 
     /// Current trust status of `host_id`.
@@ -303,12 +315,20 @@ impl SessionProxyTracker {
         let mut still_blocked_proxy_ids = Vec::new();
         for proxy in st.proxies.values_mut().filter(|p| p.host_id == host_id) {
             match proxy.state {
-                ProxyBlockState::Active | ProxyBlockState::BlockedStaleGeneration { .. } => {
+                ProxyBlockState::Active => {
+                    proxy.pairing_generation = new_generation;
+                    migrated_proxy_ids.push(proxy.proxy_id.clone());
+                }
+                ProxyBlockState::BlockedStaleGeneration {
+                    expected_generation,
+                } if new_generation >= expected_generation => {
                     proxy.pairing_generation = new_generation;
                     proxy.state = ProxyBlockState::Active;
                     migrated_proxy_ids.push(proxy.proxy_id.clone());
                 }
-                ProxyBlockState::BlockedRevoked | ProxyBlockState::BlockedForgotten => {
+                ProxyBlockState::BlockedStaleGeneration { .. }
+                | ProxyBlockState::BlockedRevoked
+                | ProxyBlockState::BlockedForgotten => {
                     still_blocked_proxy_ids.push(proxy.proxy_id.clone());
                 }
             }
@@ -351,6 +371,43 @@ impl SessionProxyTracker {
     /// Current stopped-while-away sequence cursor.
     pub fn latest_stopped_seq(&self) -> u64 {
         self.lock().stopped_seq
+    }
+
+    /// Last acknowledged stopped-while-away cursor received from remote `host_id`.
+    pub fn client_stopped_cursor(&self, host_id: &str) -> u64 {
+        self.lock().client_cursors.get(host_id).copied().unwrap_or(0)
+    }
+
+    /// Ingest a returning-client `StoppedAwayDelta` received over mux from `host_id`, advancing
+    /// the host cursor monotonically and recording newly stopped remote sessions and terminals.
+    pub fn ingest_remote_stopped_delta(&self, host_id: &str, delta: &StoppedAwayDelta) -> usize {
+        let mut st = self.lock();
+        let prev = st.client_cursors.get(host_id).copied().unwrap_or(0);
+        let mut added = 0usize;
+        for entry in &delta.stopped {
+            if entry.seq <= prev {
+                continue;
+            }
+            st.stopped_seq = st.stopped_seq.saturating_add(1);
+            let seq = st.stopped_seq;
+            while st.stopped_log.len() >= MAX_STOPPED_AWAY_ENTRIES {
+                st.stopped_log.pop_front();
+            }
+            st.stopped_log.push_back(StoppedRemoteResource {
+                seq,
+                kind: entry.kind,
+                host_id: host_id.to_owned(),
+                resource_id: entry.resource_id.clone(),
+                stopped_at_ms: entry.stopped_at_ms,
+                reason: entry.reason.clone(),
+            });
+            added += 1;
+        }
+        let next_cursor = prev
+            .max(delta.latest_seq)
+            .max(delta.stopped.iter().map(|e| e.seq).max().unwrap_or(0));
+        st.client_cursors.insert(host_id.to_owned(), next_cursor);
+        added
     }
 
     /// Build the returning-client delta of remote sessions and terminals stopped after `since_seq`.

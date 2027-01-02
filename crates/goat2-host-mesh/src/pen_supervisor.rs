@@ -342,6 +342,17 @@ impl PenSupervisor {
             let _ = task.await;
         }
         self.task = None;
+        #[cfg(all(target_os = "linux", not(test)))]
+        {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                crate::pen_node::cleanup_linux_host_systemd_units(
+                    &[],
+                    crate::pen_node::SystemdLifecyclePhase::Shutdown,
+                ),
+            )
+            .await;
+        }
     }
 }
 

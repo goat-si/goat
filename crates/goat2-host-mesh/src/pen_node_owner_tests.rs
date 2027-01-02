@@ -612,16 +612,12 @@ async fn linux_systemd_reconciles_go_to_rust() {
         parse_exec_start(&unit_text, dir.path()).unwrap().0,
         rust_bin
     );
-    assert_eq!(
-        cmds.calls(),
-        [
-            "systemctl --user daemon-reload",
-            "systemctl --user reset-failed goat2-pen.service",
-            "systemctl --user restart goat2-pen.service",
-            "systemctl --user list-units --all --no-legend --no-pager --plain goat2-*",
-            "systemctl --user reset-failed goat2-pen.service",
-        ]
-    );
+    assert_eq!(cmds.calls(), [
+        "systemctl --user daemon-reload", "systemctl --user reset-failed goat2-pen.service",
+        "systemctl --user restart goat2-pen.service",
+        "systemctl --user list-units --all --no-legend --no-pager --plain goat2-*",
+        "systemctl --user reset-failed goat2-pen.service",
+    ]);
 }
 
 /// Windows Task Scheduler logon task: updates `<Command>` in UTF-16LE XML, runs `/End`, `/Create /F`, `/Run`.

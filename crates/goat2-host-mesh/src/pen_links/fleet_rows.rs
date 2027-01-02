@@ -244,8 +244,13 @@ impl PenLinks {
                 return Trust::Changed;
             }
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            if self
+                .migrate_proxies_after_trust(device, holder.as_deref(), pen_node)
+                .is_err()
+            {
+                return Trust::Changed;
+            }
             self.bindings.rebind(device, pen_node, &now);
-            let _ = self.migrate_proxies_after_trust(device, pen_node);
             self.alerts.clear(pen_node);
             self.links.remove(device);
             self.close_mux_peer(pen_node);

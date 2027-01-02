@@ -89,6 +89,39 @@ pub fn parse_list_units_plain(stdout: &str) -> Vec<SystemdUnitEntry> {
     entries
 }
 
+/// Live properties from `systemctl --user show --property=Transient,ActiveState,SubState`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SystemdUnitProperties {
+    pub transient: bool,
+    pub active_state: String,
+    pub sub_state: String,
+}
+
+/// Parse key=value lines from `systemctl --user show --property=Transient,ActiveState,SubState`.
+pub fn parse_unit_show_properties(stdout: &str) -> SystemdUnitProperties {
+    let mut props = SystemdUnitProperties::default();
+    for line in stdout.lines() {
+        let Some((key, val)) = line.trim().split_once('=') else {
+            continue;
+        };
+        match key {
+            "Transient" => props.transient = val.eq_ignore_ascii_case("yes"),
+            "ActiveState" => props.active_state = val.to_owned(),
+            "SubState" => props.sub_state = val.to_owned(),
+            _ => {}
+        }
+    }
+    props
+}
+
+/// True iff systemd confirms the unit is genuinely transient and currently idle/exited (not running).
+pub fn is_confirmed_idle_transient(props: &SystemdUnitProperties) -> bool {
+    props.transient
+        && ((props.active_state == "active" && props.sub_state == "exited")
+            || (matches!(props.active_state.as_str(), "inactive" | "deactivating")
+                && matches!(props.sub_state.as_str(), "dead" | "exited")))
+}
+
 /// Plan `systemd --user` cleanup actions strictly for failed GOAT units and idle/exited transient
 /// GOAT units. Never touches running/activating units or non-GOAT user units.
 pub fn plan_unit_cleanup(entries: &[SystemdUnitEntry]) -> SystemdCleanupPlan {
@@ -162,5 +195,14 @@ mod tests {
                 "goat2-transient-9.scope",
             ]
         );
+        let idle_transient =
+            parse_unit_show_properties("Transient=yes\nActiveState=active\nSubState=exited\n");
+        let running_transient =
+            parse_unit_show_properties("Transient=yes\nActiveState=active\nSubState=running\n");
+        let static_unit =
+            parse_unit_show_properties("Transient=no\nActiveState=active\nSubState=exited\n");
+        assert!(is_confirmed_idle_transient(&idle_transient));
+        assert!(!is_confirmed_idle_transient(&running_transient));
+        assert!(!is_confirmed_idle_transient(&static_unit));
     }
 }

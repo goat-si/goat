@@ -2,10 +2,11 @@
 //! and shutdowns.
 
 use goat2_fleet::linux_systemd::{
-    is_valid_goat_unit_name, parse_list_units_plain, plan_unit_cleanup,
+    is_confirmed_idle_transient, is_valid_goat_unit_name, parse_list_units_plain,
+    parse_unit_show_properties, plan_unit_cleanup,
 };
 
-use super::{ServiceCommands, os, systemd_bus_unavailable};
+use super::{ServiceCommands, SystemCommands, os, systemd_bus_unavailable};
 
 /// Lifecycle hook triggering Linux `systemd --user` unit cleanup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +67,35 @@ pub async fn cleanup_linux_systemd_units(
         }
     }
 
+    let mut skipped_non_idle: Vec<String> = Vec::new();
     for unit in plan.stop_units {
+        let show_args = os(
+            &[
+                "--user",
+                "show",
+                "--property=Transient,ActiveState,SubState",
+                &unit,
+            ],
+            None,
+        );
+        match commands.run("systemctl", show_args).await {
+            Ok(stdout) => {
+                let props = parse_unit_show_properties(&stdout);
+                if !is_confirmed_idle_transient(&props) {
+                    skipped_non_idle.push(unit);
+                    continue;
+                }
+            }
+            Err(err) if systemd_bus_unavailable(&err) => {
+                report.bus_unavailable = true;
+                return report;
+            }
+            Err(err) => {
+                report.errors.push(err);
+                skipped_non_idle.push(unit);
+                continue;
+            }
+        }
         match commands
             .run("systemctl", os(&["--user", "stop", &unit], None))
             .await
@@ -81,6 +110,9 @@ pub async fn cleanup_linux_systemd_units(
     }
 
     for unit in plan.reset_failed_units {
+        if skipped_non_idle.iter().any(|u| u == &unit) {
+            continue;
+        }
         match commands
             .run("systemctl", os(&["--user", "reset-failed", &unit], None))
             .await
@@ -95,6 +127,32 @@ pub async fn cleanup_linux_systemd_units(
     }
 
     report
+}
+
+/// Host-lifecycle entry point for Linux upgrades and shutdowns: runs scoped `systemd --user`
+/// failed-unit reset and verified idle transient unit cleanup using the host's `systemctl`.
+pub async fn cleanup_linux_host_systemd_units(
+    primary_units: &[&str],
+    phase: SystemdLifecyclePhase,
+) -> SystemdCleanupReport {
+    #[cfg(target_os = "linux")]
+    {
+        let report = cleanup_linux_systemd_units(&SystemCommands, primary_units, phase).await;
+        if !report.errors.is_empty() {
+            tracing::warn!(
+                target: "goat2_host::pen_supervisor",
+                ?phase,
+                errors = ?report.errors,
+                "linux systemd --user cleanup reported errors"
+            );
+        }
+        report
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (primary_units, phase, SystemCommands);
+        SystemdCleanupReport::default()
+    }
 }
 
 #[cfg(test)]
@@ -145,9 +203,16 @@ mod tests {
                     "goat2-pen.service loaded failed failed GOAT 2 Pen\n",
                     "goat2-auto-update-99-1.service loaded active exited Old updater\n",
                     "goat2-auto-update-100-2.service loaded active running Live updater\n",
+                    "goat2-upgrade-static.service loaded active exited Non-transient unit\n",
                     "ssh-agent.service loaded failed failed Foreign unit\n",
                 )
                 .to_owned());
+            }
+            if args.iter().any(|a| a == "show") {
+                if args.iter().any(|a| a == "goat2-upgrade-static.service") {
+                    return Ok("Transient=no\nActiveState=active\nSubState=exited\n".to_owned());
+                }
+                return Ok("Transient=yes\nActiveState=active\nSubState=exited\n".to_owned());
             }
             Ok(String::new())
         });
@@ -173,7 +238,9 @@ mod tests {
             *cmds.calls.lock().unwrap(),
             vec![
                 "systemctl --user list-units --all --no-legend --no-pager --plain goat2-*",
+                "systemctl --user show --property=Transient,ActiveState,SubState goat2-auto-update-99-1.service",
                 "systemctl --user stop goat2-auto-update-99-1.service",
+                "systemctl --user show --property=Transient,ActiveState,SubState goat2-upgrade-static.service",
                 "systemctl --user reset-failed goat2-pen.service",
                 "systemctl --user reset-failed goat2-auto-update-99-1.service",
             ]
