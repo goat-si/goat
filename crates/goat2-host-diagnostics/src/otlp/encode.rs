@@ -1,5 +1,6 @@
 //! OTLP 1.x request bodies in its JSON encoding: ids in hex, 64-bit numbers as strings, enums as numbers.
 
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use goat2_host_kit::primitives::hex_encode;
@@ -32,13 +33,27 @@ fn attribute((key, value): &(&'static str, Value)) -> Json {
 }
 
 /// Which program sent this: name, version, OS and a random id of this run. No host name, account or folder.
+#[cfg(test)]
 pub(super) fn resource(version: &str, instance: &str) -> Json {
-    json!({"attributes": [
+    resource_with_attributes(version, instance, &BTreeMap::new())
+}
+
+/// Build the OTLP resource object with optional validated custom resource attributes.
+pub(super) fn resource_with_attributes(
+    version: &str,
+    instance: &str,
+    extra: &BTreeMap<String, String>,
+) -> Json {
+    let mut attributes = vec![
         text("service.name", "goat2-host"),
         text("service.version", version),
         text("service.instance.id", instance),
         text("os.type", std::env::consts::OS),
-    ]})
+    ];
+    for (key, value) in extra {
+        attributes.push(text(key, value));
+    }
+    json!({"attributes": attributes})
 }
 
 fn event(event: &SpanEvent) -> Json {

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
+import { putWindowsAway } from "./finishWindows.ts";
+import { hasLeft, leavePopups } from "./preview/leavePopups.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { classifyMacTccQuitEvent, type MacQuitSenderIdentity } from "./macTccQuitFilter.ts";
 import { createMainQuit, findMatchingCrashpadPids, findStaleCrashpadPids, sweepStaleMacCrashpadHandlers, type MainQuitContext } from "./mainQuit.ts";
@@ -36,7 +38,15 @@ function createHarness(overrides: {
   readonly attached?: { readonly stop: "stopped" | "busy" | "refused" | "none" };
   readonly installOnQuitVersion?: string;
   readonly executeJavaScript?: () => Promise<unknown>;
+  readonly detaches?: () => Promise<boolean>;
+  readonly leavesPopups?: () => Promise<boolean>;
 } = {}) {
+  let isShown = true;
+  const window = {
+    isDestroyed: () => false, isVisible: () => isShown, isFullScreen: () => false, once() {},
+    hide() { isShown = false; }, show() { isShown = true; }, focus() {},
+    webContents: { isDestroyed: () => false, once() {}, setBackgroundThrottling() {}, executeJavaScript: overrides.executeJavaScript },
+  } as unknown as Electron.BrowserWindow;
   const listeners = new Map<string, Array<(event: Electron.Event) => void>>();
   const logs: string[] = [];
   let dialogCalls = 0;
@@ -88,7 +98,7 @@ function createHarness(overrides: {
       return { kind };
     },
     workStatus: async () => ({ busyThreads: overrides.busyThreads ?? 2 }),
-    detachAndRelease: async () => true,
+    detachAndRelease: overrides.detaches ?? (async () => true),
     stop: async () => {
       hostStopCalls += 1;
     },
@@ -115,7 +125,9 @@ function createHarness(overrides: {
     isInstalled: () => true,
     abandonSubsystems: () => {},
     supervisor: supervisor as unknown as HostSupervisor,
-    appWindows: () => (overrides.executeJavaScript ? [{ webContents: { isDestroyed: () => false, executeJavaScript: overrides.executeJavaScript } } as unknown as Electron.BrowserWindow] : []),
+    appWindows: () => (overrides.executeJavaScript ? [window] : []),
+    putWindowsAway,
+    leavesPopups: overrides.leavesPopups ?? (async () => true),
     powerGuard,
     backgroundThrottling: { releaseAll() {} },
     updater: () => ({
@@ -158,6 +170,7 @@ function createHarness(overrides: {
   return {
     mainQuit,
     emitBeforeQuit,
+    isShown: () => isShown,
     logs,
     hostUpdateStops,
     counts: () => ({
@@ -178,15 +191,45 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
-it("stops the host only once the apps in the windows stored their last change", async () => {
-  const stored = Promise.withResolvers<void>();
-  const quit = createHarness({ busyThreads: 0, executeJavaScript: () => stored.promise });
+it("asks about the popups of websites before anything is hidden or stopped, and stays as it was when somebody cancels", async () => {
+  const leaves = Promise.withResolvers<boolean>();
+  const quit = createHarness({ dialogHandler: async () => ({ response: 1 }), executeJavaScript: async () => undefined, leavesPopups: () => leaves.promise });
   quit.emitBeforeQuit(makeQuitEvent());
   await flushMicrotasks();
-  assert.equal(quit.counts().hostStopCalls, 0);
+  // Running work is asked about after them, because it can start meanwhile.
+  assert.deepEqual([quit.counts().dialogCalls, quit.isShown(), quit.counts().hostStopCalls], [0, true, 0]);
+  leaves.resolve(false);
+  await flushMicrotasks();
+  assert.deepEqual([quit.counts().dialogCalls, quit.isShown(), quit.counts().hostStopCalls, quit.counts().cancelHandOffCalls, quit.mainQuit.hasWaited()], [0, true, 0, 1, false]);
+  // When GOAT stays, whatever it was to go for, nobody has agreed to leave a popup any more.
+  const popup = { reveal() {}, webContents: { id: 7, isDestroyed: () => false, mainFrame: { framesInSubtree: [{ executeJavaScript: async () => true }] } } as unknown as Electron.WebContents };
+  for (const going of ["quit", "update"] as const) assert.equal(await leavePopups(going, () => [popup], async () => true), true);
+  quit.mainQuit.bringBack();
+  assert.equal(hasLeft(7), false);
+});
+
+it("takes the windows away after the question, and stops the host once the apps in them are done", async () => {
+  const stored = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<{ readonly response: number }>();
+  const quit = createHarness({ dialogHandler: () => answer.promise, executeJavaScript: () => stored.promise });
+  quit.emitBeforeQuit(makeQuitEvent());
+  await flushMicrotasks();
+  assert.equal(quit.isShown(), true);
+  answer.resolve({ response: 1 });
+  await flushMicrotasks();
+  assert.deepEqual([quit.isShown(), quit.counts().hostStopCalls, quit.mainQuit.hasWaited()], [false, 0, false]);
   stored.resolve();
   await flushMicrotasks();
-  assert.equal(quit.counts().hostStopCalls, 1);
+  assert.deepEqual([quit.counts().hostStopCalls, quit.mainQuit.hasWaited()], [1, true]);
+  quit.mainQuit.bringBack();
+  assert.equal(quit.isShown(), true);
+  // A host that cannot go on without GOAT keeps it, and the windows come back before the warning. An error keeps it too, and both can quit again.
+  for (const [detaches, dialogs] of [[async () => false, 4], [() => Promise.reject(new Error("no answer")), 2]] as const) {
+    const shown: boolean[] = [];
+    const stays = createHarness({ detaches, dialogHandler: async () => { shown.push(stays.isShown()); return { response: 0 }; }, executeJavaScript: async () => undefined });
+    for (let quits = 0; quits < 2; quits++) { stays.emitBeforeQuit(makeQuitEvent()); await flushMicrotasks(); }
+    assert.deepEqual([shown, stays.isShown(), stays.counts().hostStopCalls, stays.counts().cancelHandOffCalls], [Array(dialogs).fill(true), true, 0, 2]);
+  }
 });
 
 describe("macTccQuitFilter", () => {
@@ -464,8 +507,8 @@ describe("crashpad handler cleanup on quit/update exit (P1-2)", () => {
     assert.deepEqual(findStaleCrashpadPids(psOutput, [crashDir], current, 1000), [201, 207]);
     // Blank version fails closed (sweeps nothing).
     assert.deepEqual(findStaleCrashpadPids(psOutput, [crashDir], "   ", 1000), []);
-    // Non-darwin platforms no-op cleanly without spawning /bin/ps.
-    assert.equal(sweepStaleMacCrashpadHandlers(dataDir, current, () => {}, "linux"), 0);
+    // Non-POSIX platforms no-op cleanly without spawning /bin/ps.
+    assert.equal(sweepStaleMacCrashpadHandlers(dataDir, current, () => {}, "win32"), 0);
   });
 
   it("runs cleanupCrashpad after installOnQuit and before app.exit(0)", async () => {
@@ -495,6 +538,8 @@ describe("crashpad handler cleanup on quit/update exit (P1-2)", () => {
       supervisor: { state: { phase: "ready", mode: "owned", pid: 4242 }, workStatus: async () => ({ busyThreads: 0 }), detachAndRelease: async () => true, stop: async () => {} } as unknown as HostSupervisor,
       dataDir: "/tmp/goat-test-dir",
       appWindows: () => [],
+      putWindowsAway,
+      leavesPopups: async () => true,
       powerGuard: { releaseAll() {} } as unknown as DesktopPowerGuard,
       backgroundThrottling: { releaseAll() {} },
       updater: () => ({

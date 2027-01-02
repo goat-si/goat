@@ -141,8 +141,7 @@ impl Hub {
                 let mut mac =
                     hmac::Hmac::<sha1::Sha1>::new_from_slice(self.secret.as_bytes()).unwrap();
                 mac.update(&body);
-                let tag = mac.finalize().into_bytes();
-                let tag = tag.iter().map(|byte| format!("{byte:02x}")).collect();
+                let tag = goat2_host_kit::primitives::hex_encode(&mac.finalize().into_bytes());
                 vec![("x-vercel-signature", tag)]
             }
             _ => vec![],

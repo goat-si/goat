@@ -51,7 +51,8 @@ impl AssetService {
             (file, meta.len())
         };
 
-        let mime = verify_host_media_fd(&mut file, &canonical_path, file_len)?;
+        let verified = verify_host_media_fd(&mut file, &canonical_path, file_len)?;
+        let mime = verified.mime;
         let name = canonical_path
             .file_name()
             .and_then(|s| s.to_str())

@@ -393,6 +393,8 @@ impl SentCapture {
             body.pointer("/error/code").and_then(Value::as_str),
             Some(
                 "user_in_control"
+                    | "browser_control_paused"
+                    | "browser_page_used"
                     | "not_sent"
                     | "browser_unavailable"
                     | "helper_unavailable"

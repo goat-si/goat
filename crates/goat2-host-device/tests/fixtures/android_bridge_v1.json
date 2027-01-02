@@ -65,6 +65,30 @@
       "pauseEpoch": 3
     },
     {
+      "id": "5c",
+      "op": "pinch",
+      "params": {
+        "centerX": 540.0,
+        "centerY": 1200.0,
+        "scale": 1.5,
+        "spanPt": 200.0,
+        "durationMs": 250
+      },
+      "pauseEpoch": 3
+    },
+    {
+      "id": "5d",
+      "op": "rotate",
+      "params": {
+        "centerX": 540.0,
+        "centerY": 1200.0,
+        "angleRadians": 0.7853981633974483,
+        "radiusPt": 120.0,
+        "durationMs": 250
+      },
+      "pauseEpoch": 3
+    },
+    {
       "id": "6",
       "op": "type",
       "params": {

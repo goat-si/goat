@@ -9,18 +9,20 @@ export const REASONING_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
   "variant",
   "reasoning_effort",
   "thinking_level",
+  "thinkingLevel",
   "thought_level",
+  "thoughtLevel",
 ];
 
 const REASONING_SELECT_DESCRIPTOR_IDS: ReadonlySet<string> = new Set([
-  ...REASONING_EFFORT_OPTION_IDS,
+  ...REASONING_EFFORT_OPTION_IDS.map((id) => id.toLowerCase()),
   "thinking",
 ]);
 
 export function isReasoningControl(descriptor: ProviderOptionDescriptor): boolean {
   return (
     (descriptor.type === "select" && descriptor.role === "reasoning") ||
-    REASONING_SELECT_DESCRIPTOR_IDS.has(descriptor.id)
+    REASONING_SELECT_DESCRIPTOR_IDS.has(descriptor.id.toLowerCase())
   );
 }
 
@@ -47,7 +49,12 @@ export function selectableProviderOptionChoices(
   descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>,
 ) {
   return descriptor.options.filter(
-    (option) => !descriptor.promptInjectedValues?.includes(option.id),
+    (option) =>
+      !descriptor.promptInjectedValues?.includes(option.id) &&
+      !(
+        descriptor.id.toLowerCase() === "reasoningeffort" &&
+        option.id.toLowerCase() === "persistent"
+      ),
   );
 }
 
@@ -142,7 +149,8 @@ export function findReasoningDescriptor(
 ): SelectDescriptor | null {
   return (
     selectDescriptors.find(
-      (descriptor) => isReasoningSelect(descriptor) && descriptor.options.length > 1,
+      (descriptor) =>
+        isReasoningSelect(descriptor) && selectableProviderOptionChoices(descriptor).length > 1,
     ) ?? null
   );
 }

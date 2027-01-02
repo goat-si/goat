@@ -78,6 +78,7 @@ mod mailbox;
 mod memory;
 mod organize;
 mod peer_search;
+pub(crate) mod pre_program_checkpoint;
 mod projects;
 mod provider_list;
 mod provider_list_compact;
@@ -189,15 +190,20 @@ impl McpHost for McpSurface {
         mcp_terminal::read(self, c, a).await
     }
     async fn terminal_open(&self, c: &Caller, a: TerminalOpenArgs) -> SurfaceResult {
+        pre_program_checkpoint::snapshot_before_tool(self, c, "terminal.open", &[]).await;
         mcp_terminal::open(self, c, a).await
     }
     async fn terminal_write(&self, c: &Caller, a: TerminalWriteArgs) -> SurfaceResult {
+        if !a.data.is_empty() {
+            pre_program_checkpoint::snapshot_before_tool(self, c, "terminal.write", &[]).await;
+        }
         mcp_terminal::write(self, c, a).await
     }
     async fn terminal_clear(&self, c: &Caller, a: TerminalHandleKeyedArgs) -> SurfaceResult {
         mcp_terminal::clear(self, c, a).await
     }
     async fn terminal_restart(&self, c: &Caller, a: TerminalHandleKeyedArgs) -> SurfaceResult {
+        pre_program_checkpoint::snapshot_before_tool(self, c, "terminal.restart", &[]).await;
         mcp_terminal::restart(self, c, a).await
     }
     async fn terminal_close(&self, c: &Caller, a: TerminalHandleKeyedArgs) -> SurfaceResult {

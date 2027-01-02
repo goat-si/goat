@@ -1,6 +1,8 @@
 # GOAT Artifacts P1-A: private local text artifact store
 
-Status: design for lane ART-A (branch `goat2_artifacts_p1a_store`). Source: the Artifacts PRD
+Status: shipped 2026-12-07 (#4203), and on by default since P1-D (`GOAT2_ARTIFACTS_STORE=0` turns it off). The schema
+(now 5), the artifact and storage limits and the startup recovery below changed later; the current ones are in
+[artifacts-library.md](./artifacts-library.md), and the blob GC grace is in [P1-C](./artifacts-p1c.md) section 6. Source: the Artifacts PRD
 (`prd-src/artifacts/`, `000_prd.md` section 5 "P1-A" plus the round-2 patch of 2026-12-07, and
 `70_g7_storage_persistence_offline.md` section 4.1). This page is the contract P1-B..P1-D build on.
 

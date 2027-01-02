@@ -123,6 +123,16 @@ pub(super) async fn handle_process_run(host: &Host, caller: &Caller, args: Value
         Err(err) => return invalid_params(err.to_string()),
     };
     let cwd = resolve_process_cwd(host, caller, decoded.cwd.as_deref());
+    crate::core::mcp_ops::pre_program_checkpoint::snapshot_before_tool(
+        host,
+        caller,
+        "process.run",
+        std::slice::from_ref(&cwd),
+    )
+    .await;
+    if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refusal;
+    }
     let params = BgProcessStartParams {
         thread_id: caller.thread_id.clone(),
         data_dir: host.options().data_dir.clone(),

@@ -464,6 +464,7 @@ test.describe("an app's life", () => {
       if (!await page.locator('[data-sha-editor="goat-canvas"]').isVisible()) await page.locator('[data-open-update-sha="goat-canvas"]').click();
       await page.locator('[data-sha-editor="goat-canvas"] input').fill(sha);
       await page.locator('[data-sha-editor="goat-canvas"] button').click();
+      await question(page).filter({ hasText: /loads the app again|has to load again/ }).getByRole("button").last().click();
       if (sha === NO_SUCH_COMMIT) await expect(page.getByRole("alert").first()).toBeVisible();
       await expect(card(page, CANVAS)).toContainText(shown.slice(0, 10));
     }
@@ -544,7 +545,8 @@ test.describe("rights", () => {
     await expect(changedNote).toBeVisible();
     await shot(page, "changed-elsewhere");
     // What the person changes themselves without a question leaves it there too.
-    await page.locator(".goat-app-surface-actions button").first().click();
+    await page.locator("[data-goat-app-overflow-trigger]").first().click();
+    await page.locator('[data-goat-app-menu-action="permissions"]').click();
     await page.locator("[data-permission-toggle=owner]").waitFor();
     await drawn(page);
     await page.locator("[data-permission-toggle=owner]").click();
@@ -692,14 +694,18 @@ test("the desktop app installs, draws and keeps both apps, also over a restart o
     await shot(page, "desktop-novel");
     // Typed at the moment the host dies: the desktop gives the new host a new token and draws the window again.
     await Promise.all([writer(novel).fill("저장되기 전에 쓴 문장"), rig.killDesktopHost()]);
+    // Without a sign-in it is drawn once more when the new host has said so, 2 s later while Pen starts, and that closes the apps again.
+    await (await page.waitForResponse((answer) => answer.url().endsWith("/api/account/status") && answer.ok())).finished();
     await expect.poll(() => novel.isDetached()).toBe(true);
+    await drawn(page);
     novel = await openTab(page, NOVEL);
     await startWriting(novel);
     info.annotations.push({ type: "text typed while the host died", description: await writer(novel).inputValue() });
     await expect(writer(novel)).toHaveValue(/데스크톱에서 쓴 원고|저장되기 전에 쓴 문장/);
     const again = await openTab(page, CANVAS);
     await expect(again.locator("[data-layer-id]", { hasText: /^On the desktop$/ })).toBeVisible();
-    await page.locator('[data-open-dock="x"], [data-goat-app-slot="tab"] button[aria-label="Right dock"], [data-goat-app-slot="tab"] button[aria-label="오른쪽 독"]').first().click();
+    await page.locator("[data-goat-app-overflow-trigger]").first().click();
+    await page.locator('[data-goat-app-menu-action="open-in-dock"]').click();
     await ready(await frameOf(page, CANVAS), CANVAS);
     await shot(page, "desktop-dock");
     expect(errors).toEqual([]);

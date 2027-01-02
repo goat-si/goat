@@ -42,6 +42,18 @@ async fn a_burst_of_changes_settles_and_an_endless_one_is_noisy() {
             "const root = document.getElementById('host').attachShadow({mode: 'open'}); root.innerHTML = '<b>x</b>'; let n = 0; setInterval(() => { root.firstChild.textContent = 'n' + (++n); }, 15);",
         ),
         (
+            "iframe_noisy",
+            "const f = document.createElement('iframe'); f.srcdoc = '<p id=in>0</p><script>let n=0;setInterval(()=>{document.getElementById(\"in\").textContent=\"f\"+(++n);},15);<\\/script>'; document.body.appendChild(f);",
+        ),
+        (
+            "iframe_src_noisy",
+            "const f = document.createElement('iframe'); f.src = '/ticker'; document.body.appendChild(f);",
+        ),
+        (
+            "iframe_burst",
+            "const f = document.createElement('iframe'); f.srcdoc = '<p id=in>0</p><script>let n=0;const t=setInterval(()=>{document.getElementById(\"in\").textContent=\"b\"+(++n);if(n===12)clearInterval(t);},20);<\\/script>'; document.body.appendChild(f);",
+        ),
+        (
             "watched",
             "window.seen = 0; new MutationObserver((r) => { window.seen += r.length; }).observe(document, {subtree: true, childList: true, attributes: true, characterData: true});",
         ),
@@ -59,7 +71,7 @@ async fn a_burst_of_changes_settles_and_an_endless_one_is_noisy() {
     assert!(burst["mutations"].as_u64().unwrap() > 0, "{burst}");
     assert!(burst["elapsedMs"].as_u64().unwrap() >= 80, "{burst}");
 
-    for page in ["/ticker", "/shadow"] {
+    for page in ["/ticker", "/shadow", "/iframe_noisy", "/iframe_src_noisy"] {
         let tab = open(&port, &server.url(page)).await;
         let noisy = settled(
             send(
@@ -80,6 +92,16 @@ async fn a_burst_of_changes_settles_and_an_endless_one_is_noisy() {
             "{page} {noisy}"
         );
     }
+
+    // Same-origin iframe burst of mutations settles once the iframe becomes quiet.
+    let tab = open(&port, &server.url("/iframe_burst")).await;
+    let ask = json!({"op": "dom_settle", "tabRef": tab, "noisyCeilingMs": 5000, "timeoutMs": 8000});
+    let iframe_burst = settled(send(&port, ask).await);
+    assert_eq!(iframe_burst["status"], "settled", "{iframe_burst}");
+    assert!(
+        iframe_burst["mutations"].as_u64().unwrap() > 0,
+        "{iframe_burst}"
+    );
 
     // The check itself changes nothing the page can see.
     let tab = open(&port, &server.url("/watched")).await;

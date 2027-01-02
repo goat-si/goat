@@ -21,8 +21,10 @@ pub struct GatewayGrant {
     pub server: String,
     /// The server URL when the token was minted; a later URL edit makes the token useless.
     pub upstream_url: String,
-    /// The server's other configured headers (never `Authorization`).
+    /// The server's other configured headers (never `Authorization` or forbidden framing/protocol headers).
     pub headers: BTreeMap<String, String>,
+    /// True when any configured header supplied to this grant matched the canonical forbidden denylist.
+    pub(in crate::oauth) has_forbidden_header: bool,
     /// The server's configured `Authorization` header. Only [McpOAuthBroker::upstream_credential] reads it.
     pub(in crate::oauth) configured: Option<Arc<ConfiguredHeader>>,
     /// The server's requests in this session.
@@ -110,13 +112,19 @@ impl McpOAuthBroker {
         short_lists: bool,
     ) -> String {
         let token = format!("{GATEWAY_TOKEN_PREFIX}{}", random_token());
+        let has_forbidden_header = headers
+            .keys()
+            .any(|k| goat2_contracts::is_forbidden_mcp_http_header(k));
         let configured = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
             .map(|(_, v)| ConfiguredHeader::new(upstream_url, v));
         let headers = headers
             .iter()
-            .filter(|(k, _)| !k.eq_ignore_ascii_case("authorization"))
+            .filter(|(k, _)| {
+                !k.eq_ignore_ascii_case("authorization")
+                    && !goat2_contracts::is_forbidden_mcp_http_header(k)
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         self.grants
@@ -129,6 +137,7 @@ impl McpOAuthBroker {
                     server: server.to_owned(),
                     upstream_url: upstream_url.to_owned(),
                     headers,
+                    has_forbidden_header,
                     configured,
                     session: Arc::default(),
                     short_lists,

@@ -214,13 +214,19 @@ pub(super) async fn handoff_take_over(
             "only a handoff request can be taken over",
         ));
     }
-    let target = request.handoff.map(|h| h.target);
     // Cancel any in-flight screen cell and hide active browser/desktop cursor phases for the
     // thread so the person takes clean control without triggering a host-wide emergency stop.
     host.inner.screen.supervisor().cancel(thread_id.as_str());
     if let Some(engine) = host.inner.opts.app_engine.as_ref() {
         engine.clear_thread_cursors(thread_id.as_str());
     }
+    host.inner.screen.engine_router().on_handoff_takeover(
+        thread_id,
+        request_id,
+        &request,
+        host.inner.screen.browser_preview_frames(),
+    );
+    let target = request.handoff.map(|h| h.target);
     let phone = match &target {
         Some(HandoffTarget::Known(HandoffTargetKnown::Phone { .. })) => true,
         Some(HandoffTarget::Unknown(u)) => u.kind() == "device",

@@ -3,7 +3,8 @@
 The Pen relay as a Cloudflare Worker: one SQLite-backed Durable Object per node, using the WebSocket
 Hibernation API. It forwards sealed Noise records between a node's uplink and its clients under
 `packages/pen-protocol/CONTRACT.md`. It serves `/v1/node` and `/v1/client` only. `/v2/tunnel` answers 404,
-which makes nodes use `/v1`.
+which makes nodes use `/v1`. The relay with the multiplexed tunnel, entitlements, metering and webhooks is
+`goat2-pen relay serve` (`crates/goat2-pen-relay`).
 
 ## Install
 
@@ -36,7 +37,6 @@ archive and variable names of the release script this folder was first written f
 `Sec-WebSocket-Extensions` when the dialer offers none, 1 MiB each way between a fresh node and a client with
 SHA-256 comparison, and close latency. A standby Worker refuses it while its gate is closed.
 
-## What the relay sees
 ## Standby mode
 
 A standby Worker stays out of the way while the primary relay works. Every `/v1/*` and `/v2/*` request gets a

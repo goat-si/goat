@@ -447,17 +447,18 @@ fn screenshot_failure_after_observation_reports_both_calls() {
     p.cell("shot-fail", "const app = await screen.app(); try { await app.observe({screenshot:true}); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
     let reference = target_ref("app", "one");
     p.reply_to_bind("shot-fail", &reference);
-    let observe = p.next_work();
-    p.send(json!({"t":"reply","cellId":"shot-fail","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[]}}}));
-    let screenshot = p.next_work();
-    assert_eq!(screenshot["method"], "screenshot", "{screenshot}");
-    p.send(json!({"t":"reply","cellId":"shot-fail","callId":screenshot["callId"],"error":{"code":"refused","effectStarted":false}}));
+    let script = json!([
+        ["get_accessibility_tree", {"targetRef": reference}, {"v":{"targetRef":reference,"observationId":"obs","elements":[]}}],
+        ["screenshot", {}, {"code":"refused","effectStarted":false}]
+    ]);
+    play(&mut p, "shot-fail", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["value"]["code"], "unknown_outcome", "{result}");
     assert_eq!(result["value"]["nothingSent"], false, "{result}");
+    // The first call of the cell bound the app.
     assert_eq!(
         result["value"]["detail"]["dispatchedCallIds"],
-        json!([observe["callId"], screenshot["callId"]])
+        json!([2, 3])
     );
 }
 
@@ -694,7 +695,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type paste extract collect crawl press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type paste extract collect crawl press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction domSettle waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -1536,47 +1537,25 @@ fn single_cell_continues_after_tier2_refused_result_and_supports_throw_on_refusa
           return { r1, r2, threwOnOptIn, thrownCode, waitBadKey };
         })()"#,
     );
-    let bind = p.next_work();
     let reference = target_ref("app", "app-1");
-    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
-    let obs = p.next_work();
-    assert_eq!(obs["method"], "get_accessibility_tree");
-    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":obs["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-1","indexedText":"[1] AXButton \"Send\"","elements":[{"index":1,"role":"AXButton","name":"Send","ref":{"id":"e1","targetId":"app-1","observationId":"obs-1","surfaceGeneration":1}}]}}}));
-
-    let click1 = p.next_work();
-    assert_eq!(click1["method"], "click");
-    let tier2_reply = json!({
-        "v": null,
-        "c": "refused",
-        "e": ["driver:effect=refused", "driver:code=future_unknown_code_xyz"],
+    let tier2 = json!({
+        "v": null, "c": "refused", "e": ["driver:effect=refused", "driver:code=future_unknown_code_xyz"],
         "r": {
-            "recoverable": true,
-            "effectStarted": false,
-            "nothingSent": true,
-            "code": "driver_refused",
-            "refusalCode": "future_unknown_code_xyz",
-            "recoveryAction": "use_different_tool",
+            "recoverable": true, "effectStarted": false, "nothingSent": true, "code": "driver_refused",
+            "refusalCode": "future_unknown_code_xyz", "recoveryAction": "use_different_tool",
             "reason": "The driver refused this step before input was sent.",
-            "nextStep": "Re-observe and continue with an alternative route.",
-            "nextCall": "await app.observe()"
+            "nextStep": "Re-observe and continue with an alternative route.", "nextCall": "await app.observe()"
         }
     });
-    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":click1["callId"],"result":tier2_reply}));
-
-    // Single cell MUST continue immediately to invoke_menu without throwing!
-    let menu = p.next_work();
-    assert_eq!(menu["method"], "invoke_menu", "{menu}");
-    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":menu["callId"],"result":{"v":{"invoked":true},"c":"confirmed","w":["focus restored"],"e":["driver:effect=confirmed"]}}));
-
-    // Opt-in `{ throwOnRefusal: true }` throws ScreenError with rawCode.
-    let click2 = p.next_work();
-    assert_eq!(click2["method"], "click", "{click2}");
-    assert!(
-        click2["args"][0].get("throwOnRefusal").is_none(),
-        "throwOnRefusal is cell-local and must not be sent on wire: {click2}"
-    );
-    p.send(json!({"t":"reply","cellId":"tier2-continue","callId":click2["callId"],"result":tier2_reply}));
-
+    // The cell goes on to the menu without a throw. throwOnRefusal stays in the cell.
+    let script = json!([
+        ["bind_app", {}, {"v":{"targetRef":reference,"windowId":7}}],
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"obs-1","indexedText":"[1] AXButton \"Send\"","elements":[{"index":1,"role":"AXButton","name":"Send","ref":{"id":"e1","targetId":"app-1","observationId":"obs-1","surfaceGeneration":1}}]}}],
+        ["click", {}, tier2],
+        ["invoke_menu", {}, {"v":{"invoked":true},"c":"confirmed","w":["focus restored"],"e":["driver:effect=confirmed"]}],
+        ["click", {"throwOnRefusal":null}, tier2]
+    ]);
+    play(&mut p, "tier2-continue", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["t"], "result", "{result}");
     assert_eq!(result["status"], "completed", "{result}");
@@ -1611,18 +1590,14 @@ fn same_turn_rebind_reuses_shared_observation_when_target_id_and_generation_matc
         })()"#,
     );
     let reference = target_ref("app", "same-id");
-    let bind1 = p.next_work();
-    p.send(json!({"t":"reply","cellId":"rebind-cell-1","callId":bind1["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
-    let obs = p.next_work();
-    p.send(json!({"t":"reply","cellId":"rebind-cell-1","callId":obs["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-1","indexedText":"[1] AXButton \"OK\"","elements":[{"index":1,"role":"AXButton","name":"OK","ref":{"id":"e1","targetId":"same-id","observationId":"obs-1","surfaceGeneration":1}}]}}}));
-    let bind2 = p.next_work();
-    p.send(json!({"t":"reply","cellId":"rebind-cell-1","callId":bind2["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
-    let click = p.next_work();
-    assert_eq!(
-        click["method"], "click",
-        "rebound app with matching id+gen should reuse observation for click(1): {click}"
-    );
-    p.send(json!({"t":"reply","cellId":"rebind-cell-1","callId":click["callId"],"result":{"v":{},"c":"confirmed","e":["driver:effect=confirmed"]}}));
+    // The bound app is the same one, so click(1) needs no new observation.
+    let script = json!([
+        ["bind_app", {}, {"v":{"targetRef":reference,"windowId":7}}],
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"obs-1","indexedText":"[1] AXButton \"OK\"","elements":[{"index":1,"role":"AXButton","name":"OK","ref":{"id":"e1","targetId":"same-id","observationId":"obs-1","surfaceGeneration":1}}]}}],
+        ["bind_app", {}, {"v":{"targetRef":reference,"windowId":7}}],
+        ["click", {}, {"v":{},"c":"confirmed","e":["driver:effect=confirmed"]}]
+    ]);
+    play(&mut p, "rebind-cell-1", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["status"], "completed", "{result}");
     assert_eq!(result["value"]["verdict"], "confirmed");
@@ -1907,7 +1882,12 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           const bad = [];
           for (const target of ['li >> nth=x', 'text=/a/', 'li >> ', 'nth=0', 'a >>> b', 'ul >> role=button', 'role=button >> nth=1']) bad.push((await refusal(() => tab.click(target)))[0]);
           bad.push((await refusal(() => tab.locator('nth=0')))[0], (await refusal(() => tab.locator('.row').click({ timeoutMs: -1 })))[0]);
-          return { late, several, many, gone: gone[0], none: none[0], bad };
+          for (const options of [{ target: 3 }, { target: '.a', crop: {} }]) bad.push((await refusal(() => tab.screenshot(options)))[0]);
+          for (const options of [{ holdMs: 0 }, { holdMs: 900, count: 2 }]) bad.push((await refusal(() => tab.click('a', options)))[0]);
+          await tab.press('w', { holdMs: 900 });
+          await tab.locator('.row').click({ holdMs: 700 });
+          const shots = [await tab.screenshot({ target: { role: 'img' }, scale: 0.5 }), await tab.locator('.row').first().screenshot()];
+          return { said: several[2], all: [late, several[0], several[1], many[2], gone[0], none[0], bad, shots.map((shot) => shot.cutOff)] };
         })()"##,
     );
     let bound = json!({"v":{"targetRef":target_ref("tab", "tab-1"),"tab":{"tabId":"t1"}}});
@@ -1934,23 +1914,21 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           ["click", {"selector":"[href*=\"/cart\"]"}, {"code":"field_mismatch","effectStarted":false}],
           ["wait_for", {}, {"code":"params_not_allowed","effectStarted":false}],
           ["click", {}, {"code":"field_mismatch","effectStarted":false}],
-          ["click", {"selector":"[href*=\"/cart\"]"}, {"v":{},"c":"confirmed"}]
+          ["click", {"selector":"[href*=\"/cart\"]"}, {"v":{},"c":"confirmed"}],
+          ["press_key", {"key":"w","holdMs":900}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":".row","holdMs":700}, {"v":{},"c":"confirmed"}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","box":{"x":1,"y":2,"width":3,"height":4,"whole":false}}}}],
+          ["screenshot", {"crop":{"x":1,"y":2,"width":3,"height":4,"whole":null},"scale":0.5,"target":null}, {"v":{"imageRef":"a"}}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","box":{"x":0,"y":0,"width":9,"height":9,"whole":true}}}}],
+          ["screenshot", {"crop":{"width":9}}, {"v":{"imageRef":"b"}}]
         ]"##,
     );
     let value = p.next_work()["value"].take();
-    let said = value["several"][2].as_str().unwrap();
+    let said = value["said"].as_str().unwrap();
     assert!(said.starts_with("7 elements match locator"), "{said}");
     assert!(said.contains(r#": row "Row 1", element and 5 more; narrow with .first()"#));
     assert_eq!(
-        json!([
-            value["late"],
-            value["several"][0],
-            value["several"][1],
-            value["many"][2],
-            value["gone"],
-            value["none"],
-            value["bad"]
-        ]),
+        value["all"],
         json!([
             "Ready",
             "target_ambiguous",
@@ -1958,7 +1936,8 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
             "Several elements match locator [{\"kind\":\"css\",\"selector\":\".row\"}]; narrow with .first(), .nth(i), or .filter({ hasText }). Nothing was sent.",
             "target_missing",
             "field_mismatch",
-            vec!["invalid_argument"; 9]
+            vec!["invalid_argument"; 13],
+            [true, null]
         ]),
     );
 }
@@ -2039,17 +2018,13 @@ fn c2_windowless_app_handle_and_dx_error_hints() {
           return { windowId: app.windowId, hasWindow: app.hasWindow, textHint, fgHint };
         "#,
     );
-    let la = p.next_work();
-    assert_eq!(la["method"], "list_apps");
-    p.send(json!({"t":"reply","cellId":"windowless-bind","callId":la["callId"],"result":{"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}}));
-    let lw = p.next_work();
-    assert_eq!(lw["method"], "list_windows");
-    p.send(json!({"t":"reply","cellId":"windowless-bind","callId":lw["callId"],"result":{"v":{"windows":[]}}}));
-    let bind = p.next_work();
-    assert_eq!(bind["method"], "bind_app");
-    assert_eq!(bind["args"][0]["bundle_id"], "com.apple.TextEdit");
-    assert_eq!(bind["args"][0]["window_id"], 0);
-    p.send(json!({"t":"reply","cellId":"windowless-bind","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":0,"hasWindow":false}}}));
+    let apps = json!(["list_apps", {}, {"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}]);
+    let script = json!([
+        apps,
+        ["list_windows", {}, {"v":{"windows":[]}}],
+        ["bind_app", {"bundle_id":"com.apple.TextEdit","window_id":0}, {"v":{"targetRef":reference,"windowId":0,"hasWindow":false}}]
+    ]);
+    play(&mut p, "windowless-bind", &script.to_string());
     let res = p.next_work();
     assert_eq!(res["status"], "completed", "{res}");
     assert_eq!(res["value"]["windowId"], 0);
@@ -2077,12 +2052,11 @@ fn c2_windowless_app_handle_and_dx_error_hints() {
           catch (e) { return e.message; }
         "#,
     );
-    let la2 = p.next_work();
-    assert_eq!(la2["method"], "list_apps");
-    p.send(json!({"t":"reply","cellId":"ambiguous-window-id","callId":la2["callId"],"result":{"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}}));
-    let lw2 = p.next_work();
-    assert_eq!(lw2["method"], "list_windows");
-    p.send(json!({"t":"reply","cellId":"ambiguous-window-id","callId":lw2["callId"],"result":{"v":{"windows":[{"window_id":10,"pid":42,"title":"A"},{"window_id":11,"pid":42,"title":"B"}]}}}));
+    let script = json!([
+        apps,
+        ["list_windows", {}, {"v":{"windows":[{"window_id":10,"pid":42,"title":"A"},{"window_id":11,"pid":42,"title":"B"}]}}]
+    ]);
+    play(&mut p, "ambiguous-window-id", &script.to_string());
     let res2 = p.next_work();
     assert_eq!(res2["status"], "completed", "{res2}");
     let msg = res2["value"].as_str().unwrap_or("");
@@ -2125,72 +2099,33 @@ fn cua_n1_prelude_guards_mutations_forwards_candidates_and_updates_window_id() {
         })()"#,
     );
 
-    // Implicit bind_app (`screen.app({ bundleId })` without windowId)
-    let la = p.next_work();
-    assert_eq!(la["method"], "list_apps");
-    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":la["callId"],"result":{"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}}));
-    let lw = p.next_work();
-    assert_eq!(lw["method"], "list_windows");
-    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":lw["callId"],"result":{"v":{"windows":[{"window_id":7,"pid":42,"title":"Open","is_on_screen":true}]}}}));
-    let bind = p.next_work();
-    assert_eq!(bind["method"], "bind_app");
-    assert_eq!(bind["args"][0]["explicit_window_id"], json!(false));
-    let ref_gen1 = target_ref("app", "app-1");
-    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":bind["callId"],"result":{"v":{"targetRef":ref_gen1,"windowId":7}}}));
-
-    // 1. Implicit pre-observe for `app.click('Delete')` MUST pass `noWindowReplace: true`
-    // and fail closed with `candidateWindows` intact on `ScreenError` (never dispatching `click`).
-    let pre_obs = p.next_work();
-    assert_eq!(pre_obs["method"], "get_accessibility_tree");
-    assert_eq!(
-        pre_obs["args"][0]["noWindowReplace"],
-        json!(true),
-        "mutation pre-observe must forbid silent window rebind: {pre_obs}"
-    );
-    let err_payload = json!({
-        "code": "target_missing",
-        "message": "That window is closed; pick one from screen.discover().",
-        "effectStarted": false,
-        "detail": "window_gone",
-        "candidateWindows": [{"windowId": 99, "title": "Untitled"}]
-    });
-    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":pre_obs["callId"],"error":err_payload}));
-
-    // 2. Explicit read-only `app.observe()` does NOT set `noWindowReplace`, receives
-    // `windowReplaced: { fromWindowId: 7, toWindowId: 99 }`, and updates `app.windowId` & `hasWindow`.
-    let obs = p.next_work();
-    assert_eq!(obs["method"], "get_accessibility_tree");
-    assert!(obs["args"][0].get("noWindowReplace").is_none(), "{obs}");
-    let ref_gen2 = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":2});
-    p.send(json!({"t":"reply","cellId":"cua-n1-prelude","callId":obs["callId"],"result":{"v":{
-        "targetRef": ref_gen2,
-        "observationId": "obs-2",
-        "indexedText": "[1] AXTextArea \"Untitled\"",
-        "elements": [{"index":1,"role":"AXTextArea","name":"Untitled","ref":{"id":"e1","targetId":"app-1","observationId":"obs-2","surfaceGeneration":2}}],
-        "windowReplaced": {"fromWindowId": 7, "toWindowId": 99, "title": "Untitled"}
-    }}}));
-
-    // 3. Tier 2 mutation refusal forwards `candidateWindows` onto `RefusedResult`.
-    let menu = p.next_work();
-    assert_eq!(menu["method"], "invoke_menu");
-    assert_eq!(menu["args"][0]["targetRef"]["generation"], json!(2));
-    p.send(
-        json!({"t":"reply","cellId":"cua-n1-prelude","callId":menu["callId"],"result":{
-            "v": null,
-            "c": "refused",
-            "r": {
-                "recoverable": true,
-                "effectStarted": false,
-                "nothingSent": true,
-                "code": "window_not_key",
-                "refusalCode": "window_not_key",
-                "recoveryAction": "use_different_tool",
-                "reason": "Window is not key.",
-                "nextStep": "Observe the window.",
-                "candidateWindows": [{"windowId": 101, "title": "Notes"}]
-            }
-        }}),
-    );
+    let first = target_ref("app", "app-1");
+    let mut second = first.clone();
+    second["generation"] = json!(2);
+    let script = json!([
+        // The implicit bind of screen.app({ bundleId }) without windowId.
+        ["list_apps", {}, {"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}],
+        ["list_windows", {}, {"v":{"windows":[{"window_id":7,"pid":42,"title":"Open","is_on_screen":true}]}}],
+        ["bind_app", {"explicit_window_id":false}, {"v":{"targetRef":first,"windowId":7}}],
+        // 1. The read before app.click('Delete') forbids a silent change of the window, and its refusal keeps the candidates.
+        ["get_accessibility_tree", {"noWindowReplace":true}, {
+            "code": "target_missing", "message": "That window is closed; pick one from screen.discover().",
+            "effectStarted": false, "detail": "window_gone", "candidateWindows": [{"windowId": 99, "title": "Untitled"}]
+        }],
+        // 2. A read of its own may move to another window, and app.windowId follows.
+        ["get_accessibility_tree", {"noWindowReplace":null}, {"v":{
+            "targetRef": second, "observationId": "obs-2", "indexedText": "[1] AXTextArea \"Untitled\"",
+            "elements": [{"index":1,"role":"AXTextArea","name":"Untitled","ref":{"id":"e1","targetId":"app-1","observationId":"obs-2","surfaceGeneration":2}}],
+            "windowReplaced": {"fromWindowId": 7, "toWindowId": 99, "title": "Untitled"}
+        }}],
+        // 3. A refused step hands its candidates on.
+        ["invoke_menu", {"targetRef":{"generation":2}}, {"v": null, "c": "refused", "r": {
+            "recoverable": true, "effectStarted": false, "nothingSent": true, "code": "window_not_key",
+            "refusalCode": "window_not_key", "recoveryAction": "use_different_tool", "reason": "Window is not key.",
+            "nextStep": "Observe the window.", "candidateWindows": [{"windowId": 101, "title": "Notes"}]
+        }}]
+    ]);
+    play(&mut p, "cua-n1-prelude", &script.to_string());
 
     let res = p.next_work();
     assert_eq!(res["status"], "completed", "{res}");
@@ -2321,28 +2256,20 @@ fn observe_option_rules_and_query_reads_replace_the_cached_tree() {
           return { codes, before: before.verdict };
         })()"#,
     );
-    let bind = p.next_work();
     let reference = target_ref("app", "app-1");
-    p.send(json!({"t":"reply","cellId":"observe-rules","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
-    let full = p.next_work();
-    assert_eq!(full["method"], "get_accessibility_tree", "{full}");
-    assert_eq!(full["args"][0]["depth"], 3, "{full}");
-    p.send(json!({"t":"reply","cellId":"observe-rules","callId":full["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-full","indexedText":"- [1] AXTextField \"Name\"\n- [2] AXRow \"a.txt\"","elements":[
-        {"index":1,"role":"AXTextField","name":"Name","id":"NameField","ref":{"id":"e1","targetId":"app-1","observationId":"obs-full","surfaceGeneration":1}},
-        {"index":2,"role":"AXRow","name":"a.txt","ref":{"id":"e2","targetId":"app-1","observationId":"obs-full","surfaceGeneration":1}}
-    ]}}}));
     // selectText names the field by id from the full read; occurrence is zero-based and sent as is.
-    let select = p.next_work();
-    assert_eq!(select["method"], "select_text", "{select}");
-    assert_eq!(select["args"][0]["occurrence"], 1, "{select}");
-    assert_eq!(select["args"][0]["text"], "report", "{select}");
-    p.send(json!({"t":"reply","cellId":"observe-rules","callId":select["callId"],"result":{"v":{"selected":true},"c":"confirmed","e":["driver:effect=confirmed"]}}));
-    let query = p.next_work();
-    assert_eq!(query["method"], "get_accessibility_tree", "{query}");
-    assert_eq!(query["args"][0]["mode"], "query", "{query}");
-    p.send(json!({"t":"reply","cellId":"observe-rules","callId":query["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-query","indexedText":"- [2] AXRow \"a.txt\"","elements":[
-        {"index":2,"role":"AXRow","name":"a.txt","ref":{"id":"e9","targetId":"app-1","observationId":"obs-query","surfaceGeneration":1}}
-    ]}}}));
+    let script = json!([
+        ["bind_app", {}, {"v":{"targetRef":reference,"windowId":7}}],
+        ["get_accessibility_tree", {"depth":3}, {"v":{"targetRef":reference,"observationId":"obs-full","indexedText":"- [1] AXTextField \"Name\"\n- [2] AXRow \"a.txt\"","elements":[
+            {"index":1,"role":"AXTextField","name":"Name","id":"NameField","ref":{"id":"e1","targetId":"app-1","observationId":"obs-full","surfaceGeneration":1}},
+            {"index":2,"role":"AXRow","name":"a.txt","ref":{"id":"e2","targetId":"app-1","observationId":"obs-full","surfaceGeneration":1}}
+        ]}}],
+        ["select_text", {"occurrence":1,"text":"report"}, {"v":{"selected":true},"c":"confirmed","e":["driver:effect=confirmed"]}],
+        ["get_accessibility_tree", {"mode":"query"}, {"v":{"targetRef":reference,"observationId":"obs-query","indexedText":"- [2] AXRow \"a.txt\"","elements":[
+            {"index":2,"role":"AXRow","name":"a.txt","ref":{"id":"e9","targetId":"app-1","observationId":"obs-query","surfaceGeneration":1}}
+        ]}}]
+    ]);
+    play(&mut p, "observe-rules", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["t"], "result", "{result}");
     assert_eq!(result["status"], "completed", "{result}");
@@ -2387,12 +2314,8 @@ fn refused_result_carries_the_hosts_detail_and_throws_it() {
           return { r1, thrown, r3 };
         })()"#,
     );
-    let bind = p.next_work();
     let reference = target_ref("app", "app-1");
-    p.send(json!({"t":"reply","cellId":"save-panel-detail","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
-    let obs = p.next_work();
-    p.send(json!({"t":"reply","cellId":"save-panel-detail","callId":obs["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-1","indexedText":"- [1] AXTextField \"Save As:\"","elements":[{"index":1,"role":"AXTextField","name":"Save As:","ref":{"id":"e1","targetId":"app-1","observationId":"obs-1","surfaceGeneration":1}}]}}}));
-    let refused = |detail: Option<&str>| {
+    let refused = |detail: Value| {
         let mut r = json!({
             "recoverable": true, "effectStarted": false, "nothingSent": true,
             "code": "driver_refused", "refusalCode": "save_panel_restricted",
@@ -2400,20 +2323,19 @@ fn refused_result_carries_the_hosts_detail_and_throws_it() {
             "reason": "The Open/Save panel refused a name or path that starts with a dot or has a '..' segment; nothing was sent.",
             "nextStep": "Use a visible name."
         });
-        if let Some(detail) = detail {
-            r["detail"] = json!(detail);
+        if detail.is_string() {
+            r["detail"] = detail;
         }
         json!({"v": null, "c": "refused", "e": ["driver:code=save_panel_restricted"], "r": r})
     };
-    for detail in [
-        Some("dotfile_or_traversal"),
-        Some("dotfile_or_traversal"),
-        None,
-    ] {
-        let call = p.next_work();
-        assert_eq!(call["method"], "type_text", "{call}");
-        p.send(json!({"t":"reply","cellId":"save-panel-detail","callId":call["callId"],"result":refused(detail)}));
-    }
+    let script = json!([
+        ["bind_app", {}, {"v":{"targetRef":reference,"windowId":7}}],
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"obs-1","indexedText":"- [1] AXTextField \"Save As:\"","elements":[{"index":1,"role":"AXTextField","name":"Save As:","ref":{"id":"e1","targetId":"app-1","observationId":"obs-1","surfaceGeneration":1}}]}}],
+        ["type_text", {}, refused(json!("dotfile_or_traversal"))],
+        ["type_text", {}, refused(json!("dotfile_or_traversal"))],
+        ["type_text", {}, refused(Value::Null)]
+    ]);
+    play(&mut p, "save-panel-detail", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["status"], "completed", "{result}");
     assert_eq!(result["value"]["r1"]["verdict"], "refused", "{result}");
@@ -2454,30 +2376,21 @@ fn select_option_sends_the_title_and_refuses_bad_options_unsent() {
           return { codes, verdict: done.verdict };
         })()"#,
     );
-    let bind = p.next_work();
     let reference = target_ref("app", "app-1");
-    p.send(json!({"t":"reply","cellId":"select-option","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
-    let read = p.next_work();
-    p.send(json!({"t":"reply","cellId":"select-option","callId":read["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXPopUpButton \"Color\"","elements":[
-        {"index":1,"role":"AXPopUpButton","name":"Color","ref":{"id":"e1","targetId":"app-1","observationId":"obs","surfaceGeneration":1}}
-    ]}}}));
-    let select = p.next_work();
-    assert_eq!(select["method"], "select_option", "{select}");
-    assert_eq!(select["args"][0]["title"], "Re", "{select}");
-    assert_eq!(select["args"][0]["match"], "prefix", "{select}");
-    assert_eq!(select["args"][0]["elementRef"]["id"], "e1", "{select}");
-    p.send(json!({"t":"reply","cellId":"select-option","callId":select["callId"],"result":{"v":{"status":"selected"},"c":"confirmed","e":["observed:dropdown_selected"]}}));
+    let script = json!([
+        ["bind_app", {}, {"v":{"targetRef":reference,"windowId":7}}],
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXPopUpButton \"Color\"","elements":[
+            {"index":1,"role":"AXPopUpButton","name":"Color","ref":{"id":"e1","targetId":"app-1","observationId":"obs","surfaceGeneration":1}}
+        ]}}],
+        ["select_option", {"title":"Re","match":"prefix","elementRef":{"id":"e1"}}, {"v":{"status":"selected"},"c":"confirmed","e":["observed:dropdown_selected"]}]
+    ]);
+    play(&mut p, "select-option", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["status"], "completed", "{result}");
     assert_eq!(result["value"]["verdict"], "confirmed", "{result}");
     assert_eq!(
         result["value"]["codes"],
-        json!([
-            "invalid_argument:true",
-            "invalid_argument:true",
-            "invalid_argument:true",
-            "invalid_argument:true"
-        ]),
+        json!(vec!["invalid_argument:true"; 4]),
         "{result}"
     );
 }
@@ -2901,35 +2814,22 @@ fn find_text_reads_once_first_and_returns_a_target_click_takes() {
     let bind = p.next_work();
     let reference = target_ref("app", "app-1");
     p.send(json!({"t":"reply","cellId":"find-text","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
-    let read = p.next_work();
-    assert_eq!(read["method"], "get_accessibility_tree", "{read}");
-    p.send(json!({"t":"reply","cellId":"find-text","callId":read["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXGroup","elements":[
-        {"index":1,"role":"AXGroup","name":"","ref":{"id":"e1","targetId":"app-1","observationId":"obs","surfaceGeneration":1}}
-    ]}}}));
-    let find = p.next_work();
-    assert_eq!(find["method"], "find_text", "{find}");
-    assert_eq!(find["args"][0]["query"], "Save", "{find}");
-    assert_eq!(find["args"][0]["languages"], json!(["ko-KR"]), "{find}");
-    assert_eq!(find["args"][0]["timeoutMs"], 900, "{find}");
-    p.send(json!({"t":"reply","cellId":"find-text","callId":find["callId"],"result":{"v":{
-        "unique":true,"total":1,"truncated":false,"timedOut":false,"warming":false,
-        "matches":[{"text":"Save","line":"Save","confidence":0.5,"exact":true,"target":{"window":[220,106]}}]
-    }}}));
-    let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
-    assert_eq!(click["args"][0]["x"], 220, "{click}");
-    assert_eq!(click["args"][0]["y"], 106, "{click}");
-    assert_eq!(
-        click["args"][0]["coordinate_space"], "window_points",
-        "{click}"
-    );
-    p.send(json!({"t":"reply","cellId":"find-text","callId":click["callId"],"result":{"v":{},"c":"confirmed","e":[]}}));
-    let again = p.next_work();
-    assert_eq!(again["method"], "find_text", "one read is enough: {again}");
-    p.send(json!({"t":"reply","cellId":"find-text","callId":again["callId"],"result":{"v":null,"c":"refused","e":[],"r":{
-        "recoverable":true,"effectStarted":false,"nothingSent":true,"code":"unsupported",
-        "refusalCode":"find_text_unsupported","recoveryAction":"use_different_tool","reason":"r","nextStep":"n"
-    }}}));
+    // One read is enough for both searches.
+    let script = json!([
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXGroup","elements":[
+            {"index":1,"role":"AXGroup","name":"","ref":{"id":"e1","targetId":"app-1","observationId":"obs","surfaceGeneration":1}}
+        ]}}],
+        ["find_text", {"query":"Save","languages":["ko-KR"],"timeoutMs":900}, {"v":{
+            "unique":true,"total":1,"truncated":false,"timedOut":false,"warming":false,
+            "matches":[{"text":"Save","line":"Save","confidence":0.5,"exact":true,"target":{"window":[220,106]}}]
+        }}],
+        ["click", {"x":220,"y":106,"coordinate_space":"window_points"}, {"v":{},"c":"confirmed","e":[]}],
+        ["find_text", {}, {"v":null,"c":"refused","e":[],"r":{
+            "recoverable":true,"effectStarted":false,"nothingSent":true,"code":"unsupported",
+            "refusalCode":"find_text_unsupported","recoveryAction":"use_different_tool","reason":"r","nextStep":"n"
+        }}]
+    ]);
+    play(&mut p, "find-text", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["status"], "completed", "{result}");
     let value = &result["value"];

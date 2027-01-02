@@ -13,13 +13,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use tokio::sync::OwnedMutexGuard;
 
 use super::git::{Git, GitCommandError, GitFailureReason, GitOptions, GitOutput};
 
-static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
 /// The repository's key: its common git dir, resolved, case-folded where the file system
@@ -66,12 +66,19 @@ pub async fn lock_resolved(common_dir: &Path) -> OwnedMutexGuard<()> {
 }
 
 async fn lock_key(key: PathBuf) -> OwnedMutexGuard<()> {
-    let mutex = LOCKS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(key)
-        .or_default()
-        .clone();
+    let mutex = {
+        let mut locks = LOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
+            existing
+        } else {
+            let lock = Arc::new(tokio::sync::Mutex::new(()));
+            locks.insert(key, Arc::downgrade(&lock));
+            lock
+        }
+    };
     mutex.lock_owned().await
 }
 
@@ -85,10 +92,10 @@ pub fn is_transient(text: &str) -> bool {
     admin_read || lock_file
 }
 
-/// Runs one `git worktree` admin command under the repository's lock, once more after a
-/// transient failure when `may_retry` says the first try left nothing behind. The lock is shared
-/// with the git run ([`GitOptions::hold_until_exit`]): a cancelled caller lets go of it only once
-/// the git it started has exited.
+/// Runs one `git worktree` admin command under the repository's lock, retrying with bounded
+/// backoff after transient failures when `may_retry` says the try left nothing behind. The lock is
+/// shared with the git run ([`GitOptions::hold_until_exit`]): a cancelled caller lets go of it
+/// only once the git it started has exited.
 pub async fn run<'a, S: AsRef<str>, F: std::future::Future<Output = bool>>(
     git: &Git,
     operation: &'static str,
@@ -102,16 +109,26 @@ pub async fn run<'a, S: AsRef<str>, F: std::future::Future<Output = bool>>(
         hold_until_exit: Some(held.clone()),
         ..opts()
     };
-    let first = git.run(operation, cwd, args, with_hold()).await;
-    let transient = match &first {
-        Err(e) => is_transient(&e.detail),
-        Ok(out) => !out.success() && is_transient(&out.stderr),
-    };
-    if transient && may_retry().await {
-        tracing::info!(operation, cwd = %cwd.display(), "git worktree admin raced another git; retrying once");
-        return git.run(operation, cwd, args, with_hold()).await;
+    const RETRY_DELAYS_MS: [u64; 3] = [50, 150, 300];
+    let mut attempt = git.run(operation, cwd, args, with_hold()).await;
+    for delay_ms in RETRY_DELAYS_MS {
+        let transient = match &attempt {
+            Err(e) => is_transient(&e.detail),
+            Ok(out) => !out.success() && is_transient(&out.stderr),
+        };
+        if !transient || !may_retry().await {
+            break;
+        }
+        tracing::info!(
+            operation,
+            cwd = %cwd.display(),
+            delay_ms,
+            "git worktree admin raced another git; retrying after backoff"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        attempt = git.run(operation, cwd, args, with_hold()).await;
     }
-    first
+    attempt
 }
 
 #[cfg(test)]
@@ -164,7 +181,13 @@ mod tests {
             () = started => {}
         }
         // The run is cancelled now. Its lock must not be free while its git may still run.
-        let mutex = super::LOCKS.lock().unwrap().get(&key).unwrap().clone();
+        let mutex = super::LOCKS
+            .lock()
+            .unwrap()
+            .get(&key)
+            .unwrap()
+            .upgrade()
+            .expect("cancelled git run must still hold live admin lock");
         assert!(
             mutex.try_lock().is_err(),
             "the lock was free the moment the run was cancelled"
@@ -198,5 +221,33 @@ mod tests {
         ));
         assert!(!is_transient("fatal: a branch named 't/c' already exists"));
         assert!(!is_transient("fatal: '/w/t-a' already exists"));
+    }
+
+    #[tokio::test]
+    async fn admin_locks_map_evicts_released_repo_entries() {
+        let ephemeral: Vec<std::path::PathBuf> = (0..24)
+            .map(|i| std::path::PathBuf::from(format!("/tmp/goat2-ephemeral-admin-lock-{i}")))
+            .collect();
+        for path in &ephemeral {
+            let guard = super::lock_resolved(path).await;
+            drop(guard);
+        }
+        let live = std::path::PathBuf::from("/tmp/goat2-live-admin-lock");
+        let _keep = super::lock_resolved(&live).await;
+        let locks = super::LOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for path in &ephemeral {
+            assert!(
+                !locks.contains_key(path),
+                "released ephemeral admin lock {} must be pruned",
+                path.display()
+            );
+        }
+        assert!(
+            locks.contains_key(&live),
+            "held admin lock {} must remain in map",
+            live.display()
+        );
     }
 }

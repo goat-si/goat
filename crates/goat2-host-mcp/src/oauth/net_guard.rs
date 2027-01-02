@@ -326,7 +326,7 @@ impl NetGuard {
         checked: &CheckedUrl,
         total: Option<Duration>,
     ) -> Result<reqwest::Client, GuardRefusal> {
-        let mut builder = reqwest::Client::builder()
+        let mut builder = goat2_host_kit::outbound::hardened_client_builder_for(&checked.url, None)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .connect_timeout(self.timeout)
@@ -504,5 +504,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(checked.pinned.unwrap().ip().to_string(), "93.184.216.34");
+    }
+
+    #[tokio::test]
+    async fn client_for_enforces_tls_1_2_floor_and_refuses_tls_1_1() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            // Minimal TLS 1.1 (0x03, 0x02) ServerHello record.
+            let mut body = vec![0x03, 0x02];
+            body.extend_from_slice(&[0x55; 32]);
+            body.extend_from_slice(&[0x00, 0x00, 0x2f, 0x00]);
+            let len = body.len();
+            let mut hs = vec![0x02, 0x00, ((len >> 8) & 0xff) as u8, (len & 0xff) as u8];
+            hs.extend_from_slice(&body);
+            let rlen = hs.len() as u16;
+            let mut rec = vec![0x16, 0x03, 0x02, (rlen >> 8) as u8, (rlen & 0xff) as u8];
+            rec.extend_from_slice(&hs);
+            let _ = sock.write_all(&rec).await;
+            let _ = sock.shutdown().await;
+        });
+
+        let g = NetGuard::system();
+        let policy = EndpointPolicy::for_server_class(IpClass::Loopback);
+        let checked = g
+            .check(&format!("https://127.0.0.1:{}/token", addr.port()), policy)
+            .await
+            .unwrap();
+        let client = g.client_for(&checked).unwrap();
+        let err = client.get(checked.url).send().await.unwrap_err();
+        assert_eq!(
+            goat2_host_kit::outbound::classify_reqwest_tls_error(&err),
+            Some(goat2_host_kit::outbound::TlsHandshakeFailureKind::ProtocolVersion)
+        );
+        server.await.unwrap();
     }
 }

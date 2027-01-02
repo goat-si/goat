@@ -677,3 +677,26 @@ async fn a_tool_call_without_an_id_is_refused_before_anything_is_sent() {
     }
     assert!(server.seen().is_empty());
 }
+
+#[tokio::test]
+async fn outbound_connector_holds_live_vault_and_pattern_secrets_before_transmission() {
+    let server = TestServer::start(vec![]).await;
+    let conn = connector(sample(&server.base));
+    let canary = "vault-conn-canary-4455ccdd";
+    let _g = goat2_host_secrets::register_vault_secret_fingerprint(canary).unwrap();
+    let gh = format!("ghp_{}", "A1b2C3d4E5".repeat(4));
+    let body_req = call("create_ticket", json!({ "title": format!("tok={canary}") }));
+    let query_req = call("list_tickets", json!({ "state": gh }));
+    for (req, s) in [(body_req, canary), (query_req, gh.as_str())] {
+        let (res, failed) = answer(&conn, &secret("api-key-legit"), req).await;
+        let msg = text(&res);
+        let code = goat2_host_secrets::ERR_OUTBOUND_SECRET_EGRESS_HELD;
+        assert!(
+            failed
+                && msg.contains(code)
+                && msg.contains("confirm or discard in GOAT")
+                && !msg.contains(s)
+        );
+    }
+    assert!(server.seen().is_empty());
+}

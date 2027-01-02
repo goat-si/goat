@@ -161,6 +161,36 @@ impl ToolIndex {
         })
     }
 
+    /// Repairs stringified LLM `tools/call` arguments while preserving schema-declared keys
+    /// (used when the gateway owns full schema checking and internal-key stripping).
+    pub fn sanitize_stringified_tool_calls(
+        &self,
+        message: &mut Value,
+    ) -> Result<Vec<ToolCallSanitizeReport>, RepairError> {
+        if let Value::Array(items) = message {
+            let mut reports = Vec::new();
+            for item in items {
+                reports.extend(self.sanitize_stringified_tool_calls(item)?);
+            }
+            return Ok(reports);
+        }
+        if !message
+            .pointer("/params/arguments")
+            .is_some_and(Value::is_string)
+        {
+            return Ok(Vec::new());
+        }
+        let declared = called(message)
+            .and_then(|(tool, _)| self.contract(tool))
+            .map(|c| &c.declared_paths);
+        let report = sanitize_tools_call_message(message, declared)?;
+        Ok(if report.modified {
+            vec![report]
+        } else {
+            Vec::new()
+        })
+    }
+
     /// Takes [INTERNAL_ARGUMENTS] the tool does not declare out of the tools/call messages in message. Whether it
     /// changed.
     pub fn strip_internal(&self, message: &mut Value) -> bool {

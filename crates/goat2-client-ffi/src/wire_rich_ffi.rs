@@ -103,10 +103,6 @@ fn default_schema_version() -> i32 {
     WIRE_RICH_SCHEMA_VERSION
 }
 
-fn default_true() -> bool {
-    true
-}
-
 fn default_live_html_mode() -> LiveHtmlRenderMode {
     LiveHtmlRenderMode::LiveHtml
 }

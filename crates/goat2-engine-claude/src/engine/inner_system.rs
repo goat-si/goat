@@ -75,8 +75,14 @@ impl Inner {
                 };
                 self.report_turn_started(state);
                 let (mut failure, retry) = api_retry(message);
-                let is_usage_limit =
-                    failure.class == goat2_contracts::ProviderFailureClass::UsageLimit;
+                let is_billing = failure.code.as_deref() == Some("billing_error")
+                    && failure.retryable == Some(false);
+                if is_billing && let Some(turn) = state.turn.as_mut() {
+                    turn.billing_failure = true;
+                    turn.billing_spend_limit |= results::has_enforced_spend_limit(message);
+                }
+                let is_usage_limit = !is_billing
+                    && failure.class == goat2_contracts::ProviderFailureClass::UsageLimit;
                 let stated_reset = failure.reset_at.clone().flatten();
                 let already_reported = state.turn.as_ref().is_some_and(|t| t.usage_limit_emitted);
                 let reset_at = if is_usage_limit {
@@ -578,6 +584,7 @@ impl Inner {
     }
 
     pub(super) fn on_stream_event(&self, state: &mut State, message: &Value) {
+        let resumption_enabled = self.same_turn_resumption_enabled(&state.launch_settings);
         let Some(turn) = state.turn.as_mut() else {
             return;
         };
@@ -599,6 +606,7 @@ impl Inner {
                     .map(|t| t.reason_type);
                 turn.stream_message = message_id.clone();
                 turn.refused = false;
+                turn.resumption.on_message_start();
                 // v1: message_start begins a new measurement.
                 turn.last_usage = None;
                 let usage = message_body
@@ -641,8 +649,19 @@ impl Inner {
                 ) else {
                     return;
                 };
+                if !text.is_empty() {
+                    turn.clear_recovered_errors();
+                }
                 turn.thinking.guard.output_text(text);
-                self.emit_delta(turn, &message_id, index, kind, text);
+                let started = turn.prompt_started;
+                let item_id = turn.resumption.on_stream_text_delta(
+                    &message_id,
+                    index,
+                    text,
+                    started,
+                    resumption_enabled,
+                );
+                self.emit_delta_item(turn, item_id, kind, text);
             }
             // A thinking block can start with text already (v1 :6799-6808).
             Some("content_block_start") => {
@@ -650,6 +669,9 @@ impl Inner {
                 let kind = block.and_then(|b| b.get("type")).and_then(Value::as_str);
                 let index = event.get("index").and_then(Value::as_u64);
                 turn.thinking.block_started(index, kind.unwrap_or_default());
+                if matches!(kind, Some("tool_use" | "server_tool_use" | "mcp_tool_use")) {
+                    turn.clear_recovered_errors();
+                }
                 if kind != Some("thinking") {
                     return;
                 }
@@ -659,6 +681,7 @@ impl Inner {
                 let index = event.get("index").and_then(Value::as_u64);
                 turn.thinking.block_stopped(index);
             }
+            Some("error") => self.on_stream_error(state, event),
             _ => {}
         }
     }
@@ -692,6 +715,71 @@ impl Inner {
         );
     }
 
+    /// Handles mid-stream Anthropic SSE error frames (`stream_event` `event.type == "error"`):
+    /// classifies billing/enforced spend limits as non-retryable billing and usage/rate limits
+    /// (including HTTP 400 with a reset timestamp) for clean pool failover.
+    fn on_stream_error(&self, state: &mut State, event: &Value) {
+        let Some(err_obj) = event.get("error") else {
+            return;
+        };
+        let err_type = err_obj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let err_msg = err_obj
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let status = event
+            .get("status")
+            .or_else(|| err_obj.get("status"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok());
+        let is_spend = goat2_engine_api::is_enforced_spend_limit(err_type)
+            || goat2_engine_api::is_enforced_spend_limit(err_msg);
+        let is_billing =
+            err_type == "billing_error" || is_spend || results::is_credit_balance_error(err_msg);
+        if is_billing {
+            if let Some(turn) = state.turn.as_mut() {
+                turn.billing_failure = true;
+                turn.billing_spend_limit |= is_spend;
+            }
+            return;
+        }
+        let signal = goat2_engine_api::AccountSignal::from_error(
+            status,
+            &[err_type, err_msg],
+            Some(err_obj),
+            util::now_ms(),
+        );
+        let Some(signal) = signal.filter(results::is_limit_signal) else {
+            return;
+        };
+        let reset_at = signal
+            .reset_at_ms
+            .map(util::rfc3339_ms)
+            .or_else(|| self.cached_usage_limit_reset_at());
+        let Some(turn) = state.turn.as_mut() else {
+            return;
+        };
+        turn.usage_limit = true;
+        if reset_at.is_some() {
+            turn.usage_limit_reset_at.clone_from(&reset_at);
+        }
+        if !turn.usage_limit_emitted {
+            turn.usage_limit_emitted = true;
+            let turn_id = turn.id.clone();
+            self.emit(EngineEvent::UsageLimited {
+                turn_id: Some(turn_id),
+                message: "Claude API rate limit reached. Try again later.".to_owned(),
+                reset_at,
+            });
+            self.emit(EngineEvent::AccountSignal {
+                signal: self.with_account_window(signal),
+            });
+        }
+    }
+
     /// A live delta on the block's item id (`<message id>:<block index>`, the id its completed
     /// item gets from the snapshot). Assistant text keeps the `TextDelta` shorthand.
     pub(super) fn emit_delta(
@@ -702,11 +790,15 @@ impl Inner {
         kind: ContentStreamKind,
         text: &str,
     ) {
+        self.emit_delta_item(turn, format!("{message_id}:{index}"), kind, text);
+    }
+
+    fn emit_delta_item(&self, turn: &Turn, item_id: String, kind: ContentStreamKind, text: &str) {
         if text.is_empty() {
             return;
         }
         let turn_id = turn.id.clone();
-        let item_id = ItemId::from(format!("{message_id}:{index}"));
+        let item_id = ItemId::from(item_id);
         let text = text.to_string();
         self.emit(match kind {
             ContentStreamKind::AssistantText => EngineEvent::TextDelta {
@@ -721,5 +813,51 @@ impl Inner {
                 text,
             },
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mid_stream_usage_limit_after_recovered_retry_emits_fresh_failover_signals() {
+        let future_ms = util::now_ms() + 1_800_000;
+        let future_rfc = util::rfc3339_ms(future_ms);
+        let (inner, mut rx) = tool_redaction_tests::test_inner_with_events("fixture", &[]);
+        let mut state = inner.state.lock().unwrap();
+        state.turn = Some(Turn::new("turn-mid".into(), None, None, None));
+        for frame in [
+            json!({"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 429, "error": "rate_limit_error"}),
+            json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_mid"}}}),
+            json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "partial"}}}),
+            json!({"type": "stream_event", "event": {"type": "error", "status": 400, "error": {"type": "invalid_request_error", "message": format!("Usage limit resets at {future_rfc}")}}}),
+            json!({"type": "result", "subtype": "success", "is_error": true, "api_error_status": 429, "result": "API Error: 429 rate_limit_error"}),
+        ] {
+            inner.on_message(&mut state, &frame);
+        }
+        let events = tool_redaction_tests::drain_events(&mut rx);
+        let limits: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::UsageLimited { reset_at, .. } => Some(reset_at.clone()),
+                _ => None,
+            })
+            .collect();
+        let signals: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::AccountSignal { signal } => Some(signal.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(limits.len(), 2, "{events:#?}");
+        assert_eq!(limits[1].as_deref(), Some(future_rfc.as_str()));
+        assert_eq!(signals.len(), 2, "{signals:?}");
+        assert_eq!(
+            signals[1].code,
+            Some(goat2_engine_api::AccountErrorCode::RateLimit)
+        );
+        assert_eq!(signals[1].reset_at_ms, Some(future_ms));
     }
 }

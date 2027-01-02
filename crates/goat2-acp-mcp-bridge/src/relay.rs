@@ -12,10 +12,15 @@ use super::{
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
+    collections::{HashSet, VecDeque},
     future::{Future, Ready, ready},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
+
+/// Maximum cancelled JSON-RPC request IDs retained to prevent replaying cancelled in-flight
+/// tool calls after bridge session reconnect.
+const MAX_CANCELLED_IDS: usize = 4_096;
 
 #[derive(Default)]
 struct State {
@@ -25,6 +30,9 @@ struct State {
     init: Option<Value>,
     /// The client ends the session, so none is opened in its place.
     closed: bool,
+    /// Canonical JSON-encoded IDs of requests cancelled via `notifications/cancelled`.
+    cancelled_set: HashSet<String>,
+    cancelled_order: VecDeque<String>,
 }
 /// Authenticated session relay. v1 AcpMcpStdioBridge.ts:126-207.
 #[derive(Clone)]
@@ -47,6 +55,72 @@ impl HttpRelay {
     }
     fn tools(&self) -> MutexGuard<'_, ToolIndex> {
         self.tools.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// Record a `notifications/cancelled` request ID (preserving numeric vs string JSON typing)
+    /// so cancelled in-flight tool calls are NEVER replayed after bridge reconnect.
+    pub fn record_cancelled_request_id(&self, id: &Value) {
+        if id.is_null() {
+            return;
+        }
+        let key = id.to_string();
+        let mut state = self.state();
+        if state.cancelled_set.insert(key.clone()) {
+            state.cancelled_order.push_back(key);
+            while state.cancelled_order.len() > MAX_CANCELLED_IDS {
+                if let Some(oldest) = state.cancelled_order.pop_front() {
+                    state.cancelled_set.remove(&oldest);
+                }
+            }
+        }
+    }
+    /// True when `id` was previously recorded from `notifications/cancelled`.
+    pub fn is_request_cancelled(&self, id: &Value) -> bool {
+        !id.is_null() && self.state().cancelled_set.contains(&id.to_string())
+    }
+    fn record_cancelled_in_message(&self, message: &Value) {
+        for item in items(message) {
+            if item.get("id").is_none()
+                && item.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
+                && let Some(req_id) = item.pointer("/params/requestId")
+            {
+                self.record_cancelled_request_id(req_id);
+            }
+        }
+    }
+    /// Filter out any cancelled request IDs before replaying on a newly recovered session.
+    /// Returns `None` when every repeatable request in `message` was cancelled.
+    fn filter_replay_line(&self, message: &Value, line: &str) -> Option<String> {
+        let state = self.state();
+        if state.cancelled_set.is_empty() {
+            return Some(line.to_owned());
+        }
+        match message {
+            Value::Array(entries) => {
+                let kept: Vec<Value> = entries
+                    .iter()
+                    .filter(|entry| {
+                        entry
+                            .get("id")
+                            .filter(|id| !id.is_null())
+                            .is_none_or(|id| !state.cancelled_set.contains(&id.to_string()))
+                    })
+                    .cloned()
+                    .collect();
+                let filtered = Value::Array(kept);
+                session_recovery::may_repeat(&filtered).then(|| filtered.to_string())
+            }
+            single => {
+                if single
+                    .get("id")
+                    .filter(|id| !id.is_null())
+                    .is_some_and(|id| state.cancelled_set.contains(&id.to_string()))
+                {
+                    None
+                } else {
+                    Some(line.to_owned())
+                }
+            }
+        }
     }
     pub fn new(endpoint: impl Into<String>, authorization: impl Into<String>) -> Self {
         let timeouts = HttpTimeouts::from_env();
@@ -141,12 +215,14 @@ impl HttpRelay {
         Ok((response, session))
     }
     /// Opens a new session for the one the server ended, unless another call did, and sends line once more. None when
-    /// there is no new session: the first answer stands.
+    /// there is no new session or every request in `message` was cancelled: the first answer stands or cancellation wins.
     async fn repeat_in_new_session(
         &self,
+        message: &Value,
         line: &str,
         ended: &str,
     ) -> Option<Result<(reqwest::Response, Option<String>), reqwest::Error>> {
+        self.filter_replay_line(message, line)?;
         {
             let mut breaker = self.recovery.lock().await;
             if self.state().session.as_deref() == Some(ended) {
@@ -166,7 +242,10 @@ impl HttpRelay {
         if self.state().closed {
             return None;
         }
-        let again = self.post(line).await;
+        // Re-check after session recovery in case `notifications/cancelled` arrived while
+        // the recovery handshake was in flight.
+        let replay_line = self.filter_replay_line(message, line)?;
+        let again = self.post(&replay_line).await;
         if let Ok((response, _)) = &again {
             let mut breaker = self.recovery.lock().await;
             if response.status().as_u16() == 404 {
@@ -300,6 +379,7 @@ impl HttpRelay {
             }
             return Ok(());
         }
+        self.record_cancelled_in_message(&message);
         let has_tool_call = items(&message)
             .iter()
             .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
@@ -311,47 +391,9 @@ impl HttpRelay {
                 let stripped = tools.strip_internal(&mut message);
                 res.map(|reports| (reports, stripped))
             } else {
-                // Gateway owns schema checks; still repair/fail-closed stringified LLM arguments
-                // while preserving any schema-declared keys from listed tools.
-                let mut reports = Vec::new();
-                let mut failed = None;
-                let sanitize_one = |item: &mut Value| {
-                    if !item
-                        .pointer("/params/arguments")
-                        .is_some_and(Value::is_string)
-                    {
-                        return Ok(None);
-                    }
-                    let declared = item
-                        .pointer("/params/name")
-                        .and_then(Value::as_str)
-                        .and_then(|name| tools.declared_paths(name));
-                    crate::tool_arg_repair::sanitize_tools_call_message(item, declared)
-                        .map(|r| r.modified.then_some(r))
-                };
-                match &mut message {
-                    Value::Array(items) => {
-                        for item in items {
-                            match sanitize_one(item) {
-                                Ok(Some(r)) => reports.push(r),
-                                Ok(None) => {}
-                                Err(err) => {
-                                    failed = Some(err);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    other => match sanitize_one(other) {
-                        Ok(Some(r)) => reports.push(r),
-                        Ok(None) => {}
-                        Err(err) => failed = Some(err),
-                    },
-                }
-                match failed {
-                    Some(err) => Err(err),
-                    None => Ok((reports, false)),
-                }
+                tools
+                    .sanitize_stringified_tool_calls(&mut message)
+                    .map(|reports| (reports, false))
             }
         };
         match sanitize_result {
@@ -401,9 +443,23 @@ impl HttpRelay {
             // Everything was answered before the stream broke.
             Err(End::Source(_)) if expects_answers && open.is_empty() => return Ok(()),
             Err(End::Source(e)) => e,
+            // StreamableHTTP POST text/event-stream terminated without a resumption token ID
+            // before answering the request: fail immediately without retrying or resuming.
+            Ok(outcome) if !open.is_empty() && outcome.sse && !outcome.saw_sse_event_id => {
+                if changes {
+                    unknown_outcome(
+                        "StreamableHTTP text/event-stream terminated without a resumption token ID before answering the request",
+                    )
+                } else {
+                    BridgeError::new(
+                        ErrorKind::Transport,
+                        "StreamableHTTP text/event-stream terminated without a resumption token ID before answering the request.",
+                    )
+                }
+            }
             // The bridge does not take up an ended stream, so any request left open gets an error
             // instead of hanging the caller (unknown_outcome when the call may have changed state).
-            Ok(()) if !open.is_empty() => {
+            Ok(_) if !open.is_empty() => {
                 if changes {
                     unknown_outcome("The answer ended before the result")
                 } else {
@@ -413,7 +469,7 @@ impl HttpRelay {
                     )
                 }
             }
-            Ok(()) => return Ok(()),
+            Ok(_) => return Ok(()),
         };
         if !message.is_array() {
             return Err(failure);
@@ -444,7 +500,7 @@ impl HttpRelay {
         changes: bool,
         open: &mut Vec<Value>,
         emit: &mut F,
-    ) -> Result<(), End>
+    ) -> Result<ReadOutcome, End>
     where
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
@@ -454,9 +510,18 @@ impl HttpRelay {
         if response.status().as_u16() == 404
             && let Some(ended) = &session
             && session_recovery::may_repeat(message)
-            && let Some(again) = self.repeat_in_new_session(line, ended).await
         {
-            (response, session) = again.map_err(failed)?;
+            if let Some(again) = self.repeat_in_new_session(message, line, ended).await {
+                // Drop any batch entries that were cancelled and filtered out of the replay so
+                // they are not falsely reported as `unknown_outcome`.
+                open.retain(|id| !self.is_request_cancelled(id));
+                (response, session) = again.map_err(failed)?;
+            } else if open.iter().all(|id| self.is_request_cancelled(id)) && !open.is_empty() {
+                return Err(End::Source(BridgeError::new(
+                    ErrorKind::Protocol,
+                    "GOAT MCP request was cancelled and not replayed after session reconnect.",
+                )));
+            }
         }
         let method = message.get("method").and_then(Value::as_str);
         {
@@ -470,6 +535,8 @@ impl HttpRelay {
             if method == Some("initialize") && response.status().is_success() {
                 state.init = message.get("params").cloned();
                 state.closed = false;
+                state.cancelled_set.clear();
+                state.cancelled_order.clear();
             }
         }
         let status = response.status();
@@ -482,7 +549,7 @@ impl HttpRelay {
             return Err(End::Source(e));
         }
         if status.as_u16() == 202 || status.as_u16() == 204 {
-            return Ok(());
+            return Ok(ReadOutcome::default());
         }
         let first_page = message.pointer("/params/cursor").is_none_or(Value::is_null);
         let lists_tools = method == Some("tools/list");
@@ -518,7 +585,7 @@ impl HttpRelay {
         mut response: reqwest::Response,
         changes: bool,
         mut emit: F,
-    ) -> Result<(), End>
+    ) -> Result<ReadOutcome, End>
     where
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
@@ -533,6 +600,7 @@ impl HttpRelay {
             .unwrap_or("")
             .trim()
             .eq_ignore_ascii_case("text/event-stream");
+        let mut saw_sse_event_id = false;
         let mut bytes = Vec::new();
         let mut data = Vec::<String>::new();
         let mut event_size = 0usize;
@@ -577,6 +645,11 @@ impl HttpRelay {
                         }
                     } else if let Some(value) = line.strip_prefix("data:") {
                         data.push(value.trim_start().to_owned());
+                    } else if let Some(raw_id) = line.strip_prefix("id:") {
+                        let token = raw_id.strip_prefix(' ').unwrap_or(raw_id);
+                        if !token.is_empty() && !token.contains('\0') {
+                            saw_sse_event_id = true;
+                        }
                     }
                 } else {
                     bytes.push(byte);
@@ -595,6 +668,11 @@ impl HttpRelay {
                 let line = String::from_utf8_lossy(&bytes);
                 if let Some(value) = line.strip_prefix("data:") {
                     data.push(value.trim_start().to_owned());
+                } else if let Some(raw_id) = line.strip_prefix("id:") {
+                    let token = raw_id.strip_prefix(' ').unwrap_or(raw_id);
+                    if !token.is_empty() && !token.contains('\0') {
+                        saw_sse_event_id = true;
+                    }
                 }
             }
             if !data.is_empty() {
@@ -611,7 +689,10 @@ impl HttpRelay {
                 .map_err(|e| End::Source(BridgeError::new(ErrorKind::Transport, e.to_string())))?;
             emit(value).await.map_err(End::Consumer)?;
         }
-        Ok(())
+        Ok(ReadOutcome {
+            sse,
+            saw_sse_event_id,
+        })
     }
     fn observe(&self, value: &Value) {
         for entry in value
@@ -677,6 +758,13 @@ const GATEWAY_PATH: &str = "/mcp/gateway/";
 fn session_header(response: &reqwest::Response) -> Option<String> {
     let id = response.headers().get("mcp-session-id")?;
     id.to_str().ok().map(str::to_owned)
+}
+
+/// Framing summary returned by [`HttpRelay::read`].
+#[derive(Debug, Default, Clone, Copy)]
+struct ReadOutcome {
+    sse: bool,
+    saw_sse_event_id: bool,
 }
 
 /// Why an exchange ended early.
@@ -761,4 +849,127 @@ impl Drop for Closing<'_> {
 /// One line on stderr, which the engine keeps with the session's log.
 fn note_recovery(state: &str) {
     eprintln!("acp-mcp-bridge: {}", json!({"event": state, "status": 404}));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    use super::*;
+
+    fn http_reply(stream: &mut TcpStream, status: &str, headers: &str, body: &str) {
+        let len = body.len();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        );
+        let _ = stream.flush();
+    }
+
+    fn test_relay(endpoint: String) -> HttpRelay {
+        let timeouts = HttpTimeouts {
+            connect: Duration::from_secs(2),
+            request: Duration::from_secs(5),
+        };
+        HttpRelay::with_timeouts(endpoint, "Bearer token", timeouts)
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_id_is_never_replayed_after_404_session_reconnect() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_seen = Arc::clone(&calls);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut seq = 0usize;
+            for _ in 0..6 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let Ok(n) = s.read(&mut buf) else { break };
+                if n == 0 {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                let msg: Value = serde_json::from_str(body.trim()).unwrap_or(Value::Null);
+                let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                match msg.get("method").and_then(Value::as_str).unwrap_or("") {
+                    "initialize" => {
+                        seq += 1;
+                        let r = json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18"}}).to_string();
+                        http_reply(
+                            &mut s,
+                            "200 OK",
+                            &format!(
+                                "Content-Type: application/json\r\nMcp-Session-Id: s{seq}\r\n"
+                            ),
+                            &r,
+                        );
+                    }
+                    "tools/call" => {
+                        calls_seen.fetch_add(1, Ordering::SeqCst);
+                        if raw.to_ascii_lowercase().contains("mcp-session-id: s1") {
+                            http_reply(&mut s, "404 Not Found", "", "");
+                        } else {
+                            let r =
+                                json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}}).to_string();
+                            http_reply(&mut s, "200 OK", "Content-Type: application/json\r\n", &r);
+                            break;
+                        }
+                    }
+                    _ => http_reply(&mut s, "202 Accepted", "", ""),
+                }
+            }
+        });
+        let relay = test_relay(endpoint);
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
+        relay.send_raw(init, |_| {}).await.expect("init");
+        relay.record_cancelled_request_id(&json!(7));
+        assert!(relay.is_request_cancelled(&json!(7)) && !relay.is_request_cancelled(&json!("7")));
+        let c1 = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"write_file"}}"#;
+        let err = relay.send_raw(c1, |_| {}).await.expect_err("cancelled");
+        assert_eq!(
+            (err.kind, calls.load(Ordering::SeqCst)),
+            (ErrorKind::Protocol, 1)
+        );
+        let mut out = Vec::new();
+        let c2 =
+            r#"{"jsonrpc":"2.0","id":"7","method":"tools/call","params":{"name":"read_file"}}"#;
+        relay
+            .send_raw(c2, |v| out.push(v))
+            .await
+            .expect("string id replays");
+        assert_eq!(out[0]["id"], json!("7"));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn streamable_http_post_sse_terminating_without_resumption_token_fails_immediately() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let body = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n";
+            http_reply(
+                &mut s,
+                "200 OK",
+                "Content-Type: text/event-stream\r\n",
+                body,
+            );
+        });
+        let relay = test_relay(endpoint);
+        let req = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"deploy"}}"#;
+        let err = relay.send_raw(req, |_| {}).await.expect_err("sse fail");
+        server.join().unwrap();
+        assert_eq!(err.kind, ErrorKind::UnknownOutcome);
+        assert!(err.rpc_may_have_started && err.message.contains("resumption token"));
+    }
 }

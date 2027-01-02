@@ -114,6 +114,27 @@ async fn a_second_stopped_turn_does_not_restart_the_ten_second_wait() {
     assert!(actor.dispatch.is_none(), "declined once the time was up");
 }
 
+/// A message that came in while the idle stop was getting ready goes to the process that is still there.
+#[tokio::test]
+async fn a_waiting_command_keeps_an_idle_process() {
+    let (mut t, _ends) = quiet_actor();
+    let (reply, _answer) = oneshot::channel();
+    let message = Command::StartTurn {
+        inputs: Vec::new(),
+        settings: compaction(DispatchPhase::Sending).settings,
+        gate: None,
+        reply,
+    };
+    assert!(t.commands.send(message).is_ok());
+    t.actor.idle_deadline = Some(Instant::now());
+    t.actor.on_timer().await;
+    assert!(!t.actor.exited, "it would refuse the message");
+    assert!(t.actor.commands.try_recv().is_ok());
+    t.actor.idle_deadline = Some(Instant::now());
+    t.actor.on_timer().await;
+    assert!(t.actor.exited, "nothing needs it any more");
+}
+
 /// Once compaction is acknowledged, frames that arrive behind held ones wait behind them.
 #[tokio::test]
 async fn frames_behind_held_ones_keep_their_order_while_a_compaction_turn_is_awaited() {

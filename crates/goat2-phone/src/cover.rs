@@ -602,13 +602,104 @@ pub enum RefoundField {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct KeyboardView {
-    /// The driver reported an open keyboard, or listed a key.
+    /// The driver reported an on-screen keyboard (with bounds or keys), or listed a key.
     pub visible: bool,
     /// The driver said that it listed every key.
     complete: bool,
     /// The highest place known to belong to the keyboard. It may begin above that.
     top: Option<f64>,
     screen_height: Option<f64>,
+}
+
+fn union_boxes(a: Option<BoundingBox>, b: Option<BoundingBox>) -> Option<BoundingBox> {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let x0 = a.x.min(b.x);
+            let y0 = a.y.min(b.y);
+            let x1 = (a.x + a.width).max(b.x + b.width);
+            let y1 = (a.y + a.height).max(b.y + b.height);
+            Some(BoundingBox {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            })
+        }
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn parse_positive_box(value: &Value) -> Option<BoundingBox> {
+    let field = |key: &str| value.get(key).and_then(Value::as_f64);
+    let b = BoundingBox {
+        x: field("x")?,
+        y: field("y")?,
+        width: field("width")?,
+        height: field("height")?,
+    };
+    positive(&b).then_some(b)
+}
+
+fn parse_summary_frame_y(bounds: &Value) -> Option<f64> {
+    let y = bounds
+        .get("y")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())?;
+    let dim_ok = |key: &str| match bounds.get(key) {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_f64().is_some_and(|n| n.is_finite() && n > 0.0),
+    };
+    (dim_ok("width") && dim_ok("height")).then_some(y)
+}
+
+/// Extracts the on-screen keyboard bounding box from an observation or scroll receipt, ignoring
+/// ghost keyboard summaries (`visible: true`, `bounds: None`, zero on-screen keys).
+pub(crate) fn extract_keyboard_bounds(
+    detail: &Value,
+    viewport: Option<(f64, f64)>,
+) -> Option<BoundingBox> {
+    let summary = ["keyboardSummary", "keyboard_summary"]
+        .iter()
+        .find_map(|key| detail.get(*key));
+    let of_summary = |key: &str| summary.and_then(|s| s.get(key));
+    let reported = of_summary("visible").and_then(Value::as_bool) == Some(true);
+    let summary_box = if reported {
+        of_summary("bounds").and_then(|bounds| {
+            parse_positive_box(bounds).or_else(|| {
+                let y = parse_summary_frame_y(bounds)?;
+                let (vw, vh) = viewport?;
+                (vh > y).then_some(BoundingBox {
+                    x: 0.0,
+                    y,
+                    width: vw,
+                    height: vh - y,
+                })
+            })
+        })
+    } else {
+        None
+    };
+    let explicit_box = ["keyboardBounds", "keyboard_bounds"]
+        .iter()
+        .find_map(|key| detail.get(*key))
+        .and_then(parse_positive_box);
+    let keys_box = detail
+        .get("elements")
+        .and_then(Value::as_array)
+        .and_then(|elements| {
+            elements
+                .iter()
+                .filter(|el| {
+                    el.get("role")
+                        .and_then(Value::as_str)
+                        .is_some_and(|r| norm(r) == "keyboardkey")
+                })
+                .filter_map(|el| el.get("bounds").and_then(parse_positive_box))
+                .fold(None, |acc, b| union_boxes(acc, Some(b)))
+        });
+    union_boxes(union_boxes(summary_box, explicit_box), keys_box)
 }
 
 impl KeyboardView {
@@ -622,18 +713,30 @@ impl KeyboardView {
             .find_map(|key| detail.get(*key));
         let of_summary = |key: &str| summary.and_then(|summary| summary.get(key));
         let reported = of_summary("visible").and_then(Value::as_bool) == Some(true);
-        let keys = elements
+        let keys_top = elements
             .iter()
             .filter(|e| norm(&e.role) == "keyboardkey" && positive(&e.bounds))
-            .map(|e| e.bounds.y);
+            .map(|e| e.bounds.y)
+            .reduce(f64::min);
         let frame = of_summary("bounds")
-            .and_then(|bounds| bounds.get("y"))
-            .and_then(Value::as_f64)
-            .filter(|_| reported);
-        let top = keys.chain(frame).reduce(f64::min);
+            .filter(|_| reported)
+            .and_then(parse_summary_frame_y);
+        let omitted_key_count = of_summary("omittedKeyCount")
+            .or_else(|| of_summary("omitted_key_count"))
+            .and_then(Value::as_u64);
+        let has_omitted_keys = omitted_key_count.is_some_and(|n| n > 0);
+        let has_action_keys = of_summary("actionKeys")
+            .or_else(|| of_summary("action_keys"))
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        let top = keys_top.into_iter().chain(frame).reduce(f64::min);
+        // A summary with `visible: true`, `bounds: None`, and zero on-screen keys is an iOS ghost
+        // keyboard (e.g. hardware keyboard connected) and must not be treated as occluding.
+        let has_on_screen_presence = top.is_some() || has_omitted_keys || has_action_keys;
+        let visible = (reported && has_on_screen_presence) || top.is_some();
         Self {
-            visible: reported || top.is_some(),
-            complete: of_summary("omittedKeyCount").and_then(Value::as_u64) == Some(0),
+            visible,
+            complete: !has_omitted_keys && (omitted_key_count == Some(0) || !visible),
             top,
             screen_height: detail.get("viewportHeight").and_then(Value::as_f64),
         }

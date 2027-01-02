@@ -1,7 +1,9 @@
 //! Atomic filesystem I/O, SHA-256 revisions, timestamps, ULIDs, and frontmatter helpers.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,7 +13,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::MemoryError;
-use crate::paths::{is_windows_reserved_stem, resolve_no_symlinks};
+use crate::paths::{is_symlink_or_reparse_point, is_windows_reserved_stem, resolve_no_symlinks};
 
 #[cfg(test)]
 type BeforePublishHook = Box<dyn FnOnce(&Path)>;
@@ -190,7 +192,7 @@ pub fn ensure_dir_no_symlinks(
             cur.push(part);
             match fs::symlink_metadata(&cur) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() {
+                    if is_symlink_or_reparse_point(&meta) {
                         return Err(MemoryError::SymlinkRefused {
                             path: cur.display().to_string(),
                         });
@@ -210,6 +212,66 @@ pub fn ensure_dir_no_symlinks(
         }
     }
     Ok(target)
+}
+
+/// Atomically renames `src` over `dst`, retrying bounded transient Windows sharing violations
+/// (`ERROR_ACCESS_DENIED` / `ERROR_SHARING_VIOLATION`) caused by concurrent readers or AV scanners.
+pub fn rename_atomic(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const RETRY_DELAYS_MS: [u64; 4] = [10, 20, 40, 80];
+        for delay_ms in RETRY_DELAYS_MS {
+            match fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5 | 32)) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        fs::rename(src, dst)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
+}
+
+/// Atomically writes `bytes` to a pre-validated absolute path `abs`, refusing a symlink/reparse
+/// point at `abs` (callers must resolve parent components with [`resolve_no_symlinks`] first).
+pub fn atomic_write_abs_no_symlinks(abs: &Path, bytes: &[u8]) -> Result<(), MemoryError> {
+    if let Ok(meta) = fs::symlink_metadata(abs)
+        && is_symlink_or_reparse_point(&meta)
+    {
+        return Err(MemoryError::SymlinkRefused {
+            path: abs.display().to_string(),
+        });
+    }
+    let parent_dir = abs.parent().ok_or_else(|| MemoryError::InvalidPath {
+        path: abs.display().to_string(),
+        reason: "missing parent directory".to_owned(),
+    })?;
+    let tmp_path = parent_dir.join(format!(".tmp.{}", Uuid::new_v4().simple()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        rename_atomic(&tmp_path, abs)?;
+        sync_dir(parent_dir);
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(MemoryError::Io(err));
+    }
+    Ok(())
 }
 
 /// Atomically writes `bytes` to `root.join(rel_path)`:
@@ -270,7 +332,7 @@ fn atomic_write_inner(
             sync_dir(parent_dir);
             unlink_result?;
         } else {
-            fs::rename(&tmp_path, &abs_path)?;
+            rename_atomic(&tmp_path, &abs_path)?;
         }
         sync_dir(parent_dir);
         Ok(())
@@ -318,11 +380,15 @@ pub fn safe_read_bytes(root: &Path, rel_path: &Path) -> Result<Option<Vec<u8>>, 
     }
 }
 
+#[cfg(unix)]
 fn sync_dir(dir: &Path) {
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
     }
 }
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) {}
 
 /// Parsed simple YAML frontmatter (`---\nkey: value\n---\n`).
 #[derive(Debug, Clone, Default)]

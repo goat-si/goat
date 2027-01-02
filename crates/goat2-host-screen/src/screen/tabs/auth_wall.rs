@@ -131,6 +131,12 @@ pub(crate) fn dialog_page_refusal(url: &str) -> Option<&'static str> {
     classify(url).map(HumanOnlyPage::code)
 }
 
+/// Returns `true` when `url` is classified as a payment or checkout page by the host's immutable
+/// host rules.
+pub(in crate::screen) fn is_payment_page_url(url: &str) -> bool {
+    classify(url) == Some(HumanOnlyPage::Payment)
+}
+
 /// A private, link-local or unique-local address: a server on the person's own network.
 fn is_own_network(url: &Url) -> bool {
     match url.host() {

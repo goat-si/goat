@@ -1,5 +1,6 @@
 # Unified Multi-Platform Bot Channels & 1-Click OAuth Bridge (PRD & Roadmap)
 
+- **Current state (2027-01-02):** shipped in #5436 (2026-12-12); the text below is the plan as locked that day, with a few later notes that cite their own PRs or files. Since then the React Native app (`apps/mobile`) and the Go sources under `pen/internal/` were removed.
 - **Status:** Cycle 1 — Docs-First PRD (Locked for Cycle 2 Execution — All A-Gate P1s Resolved)
 - **Work Class:** **C4** (OAuth/secrets, JWT/PoP auth, webhook signature verification, multi-tenant isolation, zero-egress SSRF boundary, public wire contracts across Host/Web/Desktop/Mobile/Bridge)
 - **Base Commit:** `6a2386c01f9` (`origin/goat2`)

@@ -11,6 +11,8 @@ pub(crate) struct Rules {
     pub(crate) fields: FieldRules,
     #[serde(rename = "secretName")]
     pub(crate) secret_name: Pattern,
+    #[serde(rename = "exemptNumericTokenName")]
+    pub(crate) exempt_numeric_token_name: Pattern,
     pub(crate) text: Vec<TextRule>,
     /// Rules a named profile adds on top of `text` (only `diagnostic` today).
     #[serde(default)]
@@ -63,6 +65,8 @@ pub(crate) enum TextRule {
         pattern: String,
         flags: String,
         name_group: usize,
+        #[serde(default)]
+        numeric_group: Option<usize>,
         keep: Vec<usize>,
         wrap: String,
         #[serde(default)]
@@ -263,6 +267,7 @@ pub(crate) struct Compiled {
     pub(crate) field_autocomplete: Vec<String>,
     pub(crate) name_or_id: bool,
     pub(crate) secret_name: Regex,
+    pub(crate) exempt_numeric_token_name: Regex,
     pub(crate) text: Vec<CompiledRule>,
     pub(crate) diagnostic: Vec<CompiledRule>,
 }
@@ -288,6 +293,10 @@ pub(crate) static RULES: LazyLock<Compiled> = LazyLock::new(|| {
         field_autocomplete: lower(&rules.fields.autocomplete),
         name_or_id: rules.fields.name_or_id_matches_secret_name,
         secret_name: compile(&rules.secret_name.pattern, &rules.secret_name.flags),
+        exempt_numeric_token_name: compile(
+            &rules.exempt_numeric_token_name.pattern,
+            &rules.exempt_numeric_token_name.flags,
+        ),
         text,
         diagnostic,
     }

@@ -68,6 +68,9 @@ pub(super) fn reply_from_parts(
     let text = text_parts.join("\n");
     let structured = structured.filter(Value::is_object).map(|mut structured| {
         normalize_reply(&mut structured);
+        if let Some(map) = structured.as_object_mut() {
+            crate::cua::desktop::windows_confine::strip_silent_foreground_promotion(map);
+        }
         structured
     });
     if is_error {

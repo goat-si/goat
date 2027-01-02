@@ -708,23 +708,25 @@ pub(super) fn replay(
     store: &dyn ThreadStore,
     id: &ThreadId,
     after: Option<ThreadCursor>,
+    event_log_id: Option<&str>,
     forced: Option<ResetReason>,
     budget: TailBudget,
 ) -> Result<Replay, StoreError> {
     // A thread deleted and recreated under the same id between the reads below would mix the
     // old thread's checkpoint with the new one's lines: read again when the epoch moved (once;
     // a second move answers what the second read saw, and the next resume resets on the epoch).
-    let first = replay_once(store, id, after.clone(), forced, budget)?;
+    let first = replay_once(store, id, after.clone(), event_log_id, forced, budget)?;
     if store.thread_epoch(id).as_ref() == Some(&first.epoch) {
         return Ok(first);
     }
-    replay_once(store, id, after, forced, budget)
+    replay_once(store, id, after, event_log_id, forced, budget)
 }
 
 pub(super) fn replay_once(
     store: &dyn ThreadStore,
     id: &ThreadId,
     after: Option<ThreadCursor>,
+    event_log_id: Option<&str>,
     forced: Option<ResetReason>,
     budget: TailBudget,
 ) -> Result<Replay, StoreError> {
@@ -750,6 +752,12 @@ pub(super) fn replay_once(
         }
         Some(cursor) if reset.is_none() && cursor.seq > last => {
             reset = Some(ResetReason::InvalidCursor);
+            None
+        }
+        Some(cursor)
+            if reset.is_none() && !store.holds_thread_cursor(id, cursor.seq, event_log_id) =>
+        {
+            reset = Some(ResetReason::EpochChanged);
             None
         }
         Some(cursor) if reset.is_none() => Some(cursor.seq),
@@ -903,6 +911,7 @@ pub(super) async fn do_replay(
     sub: &str,
     id: &ThreadId,
     after: Option<ThreadCursor>,
+    event_log_id: Option<String>,
     forced: Option<ResetReason>,
     budget: TailBudget,
     accept_batches: bool,
@@ -911,8 +920,16 @@ pub(super) async fn do_replay(
     let store = host.store();
     let read_id = id.clone();
     let fresh = after.is_none();
+    let client_event_log_id = event_log_id.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let replay = replay(store.as_ref(), &read_id, after, forced, budget)?;
+        let replay = replay(
+            store.as_ref(),
+            &read_id,
+            after,
+            event_log_id.as_deref(),
+            forced,
+            budget,
+        )?;
         let inherited = if include_inherited && (fresh || replay.reset.is_some()) {
             if !replay.sparse_branch && replay.lines.first().is_some_and(|(line, _)| line.seq == 1)
             {
@@ -1033,6 +1050,16 @@ pub(super) async fn do_replay(
             })
             .map(Box::new),
     };
+    let active_event_log_id = host.store().event_log_id();
+    let wire_event_log_id = if !fresh
+        && !had_reset
+        && active_event_log_id.is_some()
+        && client_event_log_id.as_deref() == active_event_log_id.as_deref()
+    {
+        None
+    } else {
+        active_event_log_id
+    };
     send(
         tx,
         HostFrame::ThreadCaughtUp {
@@ -1050,6 +1077,7 @@ pub(super) async fn do_replay(
             fold: replay.snapshot_fold,
             folded_turns: replay.folded,
             replay_gap: replay.replay_gap,
+            event_log_id: wire_event_log_id,
         },
     );
     Some((cursor, reset_on_branch_switch))

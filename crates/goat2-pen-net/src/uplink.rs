@@ -495,7 +495,7 @@ impl Uplink {
         let deadline = self.env.clock.now() + AUTH_TIMEOUT;
         let left = |now: Instant| deadline.saturating_duration_since(now);
         let dialed = tokio::select! {
-            r = timeout(&*self.env.clock, AUTH_TIMEOUT, dial_ws(&self.env, &ws_url, &headers, None, crate::limits::RELAY_READ_LIMIT)) => r,
+            r = timeout(&*self.env.clock, AUTH_TIMEOUT, dial_ws(&self.env, &ws_url, &headers, None, true, crate::limits::RELAY_READ_LIMIT)) => r,
             () = cancel.cancelled() => return UplinkError::Cancelled,
         };
         let ws = match dialed {

@@ -105,6 +105,7 @@ fn default_answer(method: &str, _params: &Value) -> Result<Value, SlackTransport
     Ok(match method {
         "slack/auth_test" => json!({ "teamId": "T0123", "botUserId": "U0BOT", "teamName": "Acme" }),
         "slack/start" => json!({ "state": "connected" }),
+        "slack/open_dm" => json!({ "channelId": "D0ALICE_DM" }),
         "slack/post" => json!({ "outcome": "delivered", "ts": "1700000500.000100" }),
         _ => json!({}),
     })
@@ -120,10 +121,8 @@ struct Harness {
 
 impl Harness {
     fn calls(&self, method: &str) -> Vec<Value> {
-        self.helper
-            .calls
-            .lock()
-            .unwrap()
+        let calls = self.helper.calls.lock().unwrap();
+        calls
             .iter()
             .filter(|(m, _)| m == method)
             .map(|(_, p)| p.clone())

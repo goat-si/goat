@@ -5,9 +5,10 @@ use super::super::scripts;
 use super::super::tab::TabHandle;
 use super::checked;
 use super::dispatch::{
-    Keyboard, MAX_KEY_CHARS, MAX_TEXT_UNITS, active_text_translation, check_focus, click_at,
+    Keyboard, MAX_KEY_CHARS, MAX_TEXT_UNITS, Press, active_text_translation, check_focus, click_at,
     expired, input_kind, mouse, parse_modifiers, press_combo, viewport_center,
 };
+use super::hold;
 use super::landing::{Element, Landing, resolve_point, resolve_typed};
 use super::target::{Target, parse_target, resolve_element};
 use super::{Click, Effect};
@@ -66,10 +67,25 @@ pub(super) async fn run_click(
         Some(modifiers),
         Some(want_checked),
         Some(timeout_ms),
-    ) = (target, button, count, modifiers, want_checked, timeout_ms)
+        Some(hold),
+    ) = (
+        target,
+        button,
+        count,
+        modifiers,
+        want_checked,
+        timeout_ms,
+        hold::parse(request.get("holdMs")),
+    )
     else {
         return refused("params_not_allowed");
     };
+    if hold.is_some() && (count > 1 || want_checked.is_some()) {
+        return refused("params_not_allowed");
+    }
+    if hold::too_long(handle, hold) {
+        return refused("expired");
+    }
     let wait_until = deadline_with_timeout(handle, timeout_ms);
     let mut retry = super::super::ops::ActionabilityRetry::default();
     // Once a timed click found its node, a replacement matching the selector must not take its click.
@@ -104,6 +120,7 @@ pub(super) async fn run_click(
         count,
         modifiers: &modifiers,
         opens_chooser: false,
+        hold,
     };
     let landing = loop {
         if handle.with_tab(|tab| tab.doc_generation) != document {
@@ -197,10 +214,14 @@ pub(super) async fn focus_by_click(
         return Err(effect.fail("expired"));
     }
     effect.started = true;
-    if click_at(&landing.on, landing.x, landing.y, "left", 1, &[])
-        .await
-        .is_err()
-    {
+    let press = Press {
+        at: (landing.x, landing.y),
+        button: "left",
+        count: 1,
+        modifiers: &[],
+        hold: None,
+    };
+    if click_at(&landing.on, press).await.is_err() {
         return Err(lost_channel());
     }
     // A native field may take the focus on a later frame. A wrapper must also prove which control took it.
@@ -248,6 +269,9 @@ pub(super) async fn run_type_text(
     let Some(text) = text_param(request) else {
         return refused("params_not_allowed");
     };
+    if let Err(err) = goat2_host_secrets::refuse_vault_fill_marker(&text) {
+        return refused(err.code);
+    }
     let raw = request.get("target");
     let target = raw.and_then(|raw| parse_target(Some(raw)));
     let replace = request.get("replace").map_or(Some(false), Value::as_bool);
@@ -300,9 +324,13 @@ pub(super) async fn run_press_key(
 ) -> Value {
     let key = request.get("key").and_then(Value::as_str);
     let modifiers = parse_modifiers(request.get("modifiers"));
-    let (Some(key), Some(modifiers)) = (key, modifiers) else {
+    let hold = hold::parse(request.get("holdMs"));
+    let (Some(key), Some(modifiers), Some(hold)) = (key, modifiers, hold) else {
         return refused("params_not_allowed");
     };
+    if hold::too_long(handle, hold) {
+        return refused("expired");
+    }
     if key.is_empty() || key.chars().count() > MAX_KEY_CHARS || key_def(key).is_none() {
         return refused("params_not_allowed");
     }
@@ -326,7 +354,7 @@ pub(super) async fn run_press_key(
     };
     super::super::witness::measure(handle, "press_key", async {
         // The page went on while it was looked at.
-        if expired(handle) {
+        if expired(handle) || hold::too_long(handle, hold) {
             return effect.fail("expired");
         }
         if handle.with_tab(|tab| tab.dialog.is_some()) == Some(true) {
@@ -339,7 +367,7 @@ pub(super) async fn run_press_key(
         if check_focus(&on, element).await.is_err() {
             return refused("focus_mismatch");
         }
-        match press_combo(&on, key, &modifiers, element).await {
+        match press_combo(&on, key, &modifiers, element, hold).await {
             Ok(()) => dispatched_ok(&handle.request_id, None),
             Err(_) => lost_channel(),
         }

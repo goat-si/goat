@@ -111,7 +111,16 @@ pub fn apply_failure_backoff(
     {
         return;
     }
-    let failures = consecutive_failures(&task.recent_runs);
+    let persisted = store
+        .resilience_state(&task.id)
+        .ok()
+        .flatten()
+        .map_or(0, |r| r.consecutive_failures);
+    let failures = if persisted > 0 {
+        persisted
+    } else {
+        consecutive_failures(&task.recent_runs)
+    };
     if failures == 0 {
         return;
     }

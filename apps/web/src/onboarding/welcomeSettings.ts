@@ -1,6 +1,6 @@
 import type { HostClient } from "../host/client.ts";
 import type { Selection } from "../providers/defaultSelection.ts";
-import { modelSelectionsEqual } from "../providers/modelTraits.ts";
+import { modelSelectionsEqual } from "@goat2/client";
 import { observeFreshIdentity } from "./freshIdentitySignal.ts";
 import { webT } from "../i18n/index.ts";
 

@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use crate::text_util::non_empty_json_str as non_empty_str;
+
 use super::human_approval::{sanitize_display_fields, sanitize_unverified_reason};
 use super::types::{
     AgentApprovalsError, AgentApprovalsInput, AgentApprovalsProjection, ApprovalReceiptStatus,
@@ -223,11 +225,4 @@ fn project_standing_permissions(
     }
 
     rows
-}
-
-fn non_empty_str(value: Option<&Value>) -> Option<&str> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }

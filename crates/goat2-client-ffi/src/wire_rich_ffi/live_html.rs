@@ -8,8 +8,8 @@ use goat2_client_rich::live_html::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    decode_object_json, default_live_html_mode, default_schema_version, default_true, encode_error,
-    encode_ok, validate_schema_version,
+    decode_object_json, default_live_html_mode, default_schema_version, encode_error, encode_ok,
+    validate_schema_version,
 };
 
 #[derive(Debug, Deserialize)]
@@ -32,7 +32,7 @@ struct LiveHtmlOptionsInput {
     fullscreen: bool,
     #[serde(default)]
     compact: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "goat2_client_core::text_util::default_true")]
     is_final: bool,
 }
 

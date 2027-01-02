@@ -36,7 +36,11 @@ pub(super) fn write(tx: &Transaction<'_>, writes: &RollupWrites) -> Result<()> {
         "INSERT INTO thread_marks (id, epoch, read_seq, news_seq, through_seq)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(id) DO UPDATE SET epoch = excluded.epoch, read_seq = excluded.read_seq,
-           news_seq = excluded.news_seq, through_seq = excluded.through_seq",
+           news_seq = excluded.news_seq, through_seq = excluded.through_seq
+         WHERE thread_marks.epoch IS NOT excluded.epoch
+            OR thread_marks.read_seq IS NOT excluded.read_seq
+            OR thread_marks.news_seq IS NOT excluded.news_seq
+            OR thread_marks.through_seq IS NOT excluded.through_seq",
     )?;
     for (id, (epoch, state)) in &writes.marks {
         mark.execute(params![
@@ -54,7 +58,14 @@ pub(super) fn write(tx: &Transaction<'_>, writes: &RollupWrites) -> Result<()> {
          ON CONFLICT(group_key) DO UPDATE SET total = excluded.total, running = excluded.running,
            needs_you = excluded.needs_you, failed_unread = excluded.failed_unread,
            unread = excluded.unread, latest_activity_at = excluded.latest_activity_at,
-           latest_seq = excluded.latest_seq",
+           latest_seq = excluded.latest_seq
+         WHERE group_rollups.total IS NOT excluded.total
+            OR group_rollups.running IS NOT excluded.running
+            OR group_rollups.needs_you IS NOT excluded.needs_you
+            OR group_rollups.failed_unread IS NOT excluded.failed_unread
+            OR group_rollups.unread IS NOT excluded.unread
+            OR group_rollups.latest_activity_at IS NOT excluded.latest_activity_at
+            OR group_rollups.latest_seq IS NOT excluded.latest_seq",
     )?;
     let mut drop = tx.prepare_cached("DELETE FROM group_rollups WHERE group_key = ?1")?;
     for (key, row) in &writes.groups {

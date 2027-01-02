@@ -401,6 +401,7 @@ fn command(options: &OwnedLaunch, spec: &goat2_engine_api::LaunchSpec) -> Launch
     for (key, value) in &options.env_set {
         launch.env_set.push((key.into(), value.into()));
     }
+    super::suppress_linux_dbus_autolaunch(&mut launch);
     launch
 }
 

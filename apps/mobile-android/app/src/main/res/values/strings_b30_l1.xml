@@ -3,6 +3,18 @@
     <!-- Model picker, resend request and 1Password accounts page. -->
     <string name="b30_account_change">Change account</string>
     <string name="b30_picker_favorites">Favorites</string>
+    <string name="b30_cap_image">Img</string>
+    <string name="b30_cap_video">Vid</string>
+    <string name="b30_cap_audio">Aud</string>
+    <string name="b30_cap_pdf">PDF</string>
+    <string name="b30_cap_reasoning">Reason</string>
+    <string name="b30_cap_fast">Fast</string>
+    <string name="b30_cap_web">Web</string>
+    <string name="b30_cap_multi">Multi</string>
+    <string name="b30_cap_max_output">%1$s out</string>
+    <string name="b30_cap_retiring">Retiring</string>
+    <string name="b30_cap_retiring_upgrade">Retiring · %1$s</string>
+    <string name="b30_cap_upgrade">Upgrade · %1$s</string>
     <string name="b30_picker_default">Default</string>
     <string name="b30_picker_legacy">Legacy</string>
     <string name="b30_picker_hidden">Hidden</string>

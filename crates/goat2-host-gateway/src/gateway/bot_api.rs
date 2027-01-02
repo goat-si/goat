@@ -19,10 +19,9 @@ use goat2_contracts::bot_api::{
     BotApiAttemptView, BotApiKeyStatus, BotApiOp, BotApiOriginMode, BotApiOriginStamp,
     BotApiPostRequest, BotApiResult, bot_api_path,
 };
+use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{BotId, ThreadCard, ThreadId};
-use goat2_host_kit::primitives::{
-    hex_decode_lower_fixed, now_ms, sha256_bytes, truncate_utf8_bytes,
-};
+use goat2_host_kit::primitives::{hex_decode_lower_fixed, now_ms, sha256_bytes, sha256_hex};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -291,21 +290,8 @@ pub fn redact(text: &str) -> String {
     goat2_secret_redaction::redact_text(&out)
 }
 
-fn sha256_hex(text: &str) -> String {
-    goat2_host_kit::primitives::sha256_hex(text.as_bytes())
-}
-
-fn clamp_chars(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => text[..at].to_owned(),
-        None => text.to_owned(),
-    }
-}
-
 /// Cuts `text` to at most `max` UTF-8 bytes on a character boundary.
-pub fn clamp_bytes(text: &str, max: usize) -> &str {
-    truncate_utf8_bytes(text, max)
-}
+pub use goat2_host_kit::primitives::truncate_utf8_bytes as clamp_bytes;
 
 /// The reply an API caller gets: redacted, then at most [BOT_API_MAX_REPLY_BYTES].
 pub fn public_reply(text: &str) -> String {
@@ -441,7 +427,7 @@ impl BotApiKeyStore {
             let stored = StoredBotApiKey {
                 bot_id: bot.clone(),
                 key_id: uuid::Uuid::new_v4().to_string(),
-                key_hash: sha256_hex(&key),
+                key_hash: sha256_hex(key.as_bytes()),
                 key_hint: key[..BOT_API_KEY_PREFIX.len() + 4].to_owned(),
                 acts_as_owner: false,
                 owner_account_id: owner_account_id.to_owned(),

@@ -10,8 +10,10 @@ pub mod catalog;
 pub mod command_path;
 pub mod contracts;
 pub mod coordinator;
+pub mod custom_agents;
 pub mod download_resume;
 pub mod environment;
+pub mod heuristic_subagent;
 pub mod index;
 pub mod install;
 pub mod local_presets;
@@ -29,6 +31,14 @@ mod catalog_tests;
 mod download_resume_tests;
 
 pub use catalog::{AcpRegistryCatalog, CatalogOptions, HostContext, RegistryLaunch};
+pub use custom_agents::{
+    CustomAgentEntry, CustomAgentKind, CustomAgentRegistry, CustomAgentRegistryError,
+    CustomAgentReply, RegistryCallerSurface,
+};
+pub use heuristic_subagent::{
+    HeuristicSource, HeuristicStopRefused, HeuristicSubagent, HeuristicSubagentSnapshot,
+    HeuristicSubagentStatus, HeuristicSubagentTracker,
+};
 pub use install::{ArchiveDownload, HttpsDownload, RegistryError};
 pub use settings::RegistrySettings;
 
@@ -77,6 +87,7 @@ pub struct RegistryAgentFlavor {
     computer_use: ComputerUseArbitration,
     copilot: CopilotRouting,
     kimi: KimiOutcomeWatch,
+    heuristic_subagents: HeuristicSubagentTracker,
 }
 
 impl RegistryAgentFlavor {
@@ -92,7 +103,36 @@ impl RegistryAgentFlavor {
             computer_use: ComputerUseArbitration::default(),
             copilot: CopilotRouting::default(),
             kimi: KimiOutcomeWatch::default(),
+            heuristic_subagents: HeuristicSubagentTracker::default(),
         }
+    }
+
+    /// Access the generic heuristic subagent tracker (with `stoppable: false` across reattach).
+    pub fn heuristic_subagents(&self) -> &HeuristicSubagentTracker {
+        &self.heuristic_subagents
+    }
+
+    /// Attach a restored heuristic subagent tracker snapshot across session reattach.
+    pub fn with_reattached_heuristic_subagents(
+        mut self,
+        snapshot: HeuristicSubagentSnapshot,
+    ) -> Self {
+        self.heuristic_subagents = HeuristicSubagentTracker::reattach(snapshot);
+        self
+    }
+
+    /// Session-scoped check of whether `session_id` allows cancelling child sessions: returns
+    /// `false` for Copilot, ACP v1, or a session with active heuristic-only subagents.
+    pub fn cancels_child_sessions_for(
+        &self,
+        session_id: &str,
+        init: &crate::wire::InitializeInfo,
+    ) -> bool {
+        init.protocol_version == 2
+            && !self.is_copilot()
+            && !self
+                .heuristic_subagents
+                .has_active_heuristic_only_in_session(session_id)
     }
 
     /// v1 settings `authMethodId`; blank means the first agent-managed method.
@@ -223,7 +263,8 @@ impl AcpFlavor for RegistryAgentFlavor {
         match self.kind() {
             AgentKind::Devin => agents::normalize_devin_session_update(params),
             AgentKind::Copilot => self.copilot.normalize_session_update(params),
-            _ => params,
+            AgentKind::Claude => params,
+            _ => heuristic_subagent::stamp_envelope_session(params, &self.heuristic_subagents),
         }
     }
     fn answerable_permission_options(&self, options: Vec<Value>) -> Vec<Value> {
@@ -331,6 +372,9 @@ impl AcpFlavor for RegistryAgentFlavor {
         self.computer_use
     }
     /// Copilot's child sessions are names GOAT gives its agents, so it could not act on one.
+    /// Per-session heuristic cancellation refusal lives in [Self::cancels_child_sessions_for]
+    /// and in heuristic updates carrying `child_session_id: None`, so one session never vetoes
+    /// a sibling session on the same cached factory.
     fn cancels_child_sessions(&self, init: &crate::wire::InitializeInfo) -> bool {
         init.protocol_version == 2 && !self.is_copilot()
     }
@@ -339,17 +383,34 @@ impl AcpFlavor for RegistryAgentFlavor {
             AgentKind::Devin => agents::devin::extract_devin_subagent(tool),
             AgentKind::Copilot => agents::copilot::extract_copilot_subagent(tool),
             AgentKind::Claude => agents::claude::extract_claude_subagent(tool),
-            _ => None,
+            _ => self.heuristic_subagents.observe_tool_call(tool),
         }
     }
     fn follows_agent_work_state(&self) -> bool {
         self.kind() == AgentKind::Claude
     }
     fn is_provisional_subagent_tool(&self, tool: &ToolState) -> bool {
-        self.kind() == AgentKind::Claude
-            && agents::claude::is_claude_provisional_subagent_tool(tool)
+        match self.kind() {
+            AgentKind::Claude => agents::claude::is_claude_provisional_subagent_tool(tool),
+            AgentKind::Devin | AgentKind::Copilot => false,
+            _ => {
+                let session = heuristic_subagent::tool_session_key(tool).unwrap_or_default();
+                !self
+                    .heuristic_subagents
+                    .protocol_subagent_update_seen_for_session(session)
+                    && heuristic_subagent::is_provisional_heuristic_tool(tool)
+            }
+        }
     }
     fn extract_subagent_session_event(&self, params: &Value) -> Option<SubagentSessionEvent> {
+        if heuristic_subagent::is_protocol_subagent_update(params) {
+            let session = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            self.heuristic_subagents
+                .mark_protocol_subagent_update_seen_for_session(session);
+        }
         agents::claude::extract_claude_subagent_session_event(params)
     }
     fn child_sessions_are_subagents(&self) -> bool {
@@ -397,6 +458,7 @@ impl AcpFlavor for RegistryAgentFlavor {
         if self.is_copilot() {
             self.copilot.release(session_id);
         }
+        self.heuristic_subagents.clear_session(session_id);
     }
 }
 
@@ -559,5 +621,86 @@ mod tests {
                 .supports_steering_by_interrupt_restart
         );
         assert_eq!(f.driver(), "acpRegistry");
+    }
+
+    #[test]
+    fn generic_registry_flavor_tracks_heuristic_subagents_as_non_stoppable() {
+        let mk = || {
+            RegistryAgentFlavor::new(
+                "custom-cli",
+                LaunchCommand::new("custom-cli", ["acp"]),
+                true,
+            )
+        };
+        let init_v2 = crate::wire::InitializeInfo {
+            protocol_version: 2,
+            ..Default::default()
+        };
+        let flavor = mk();
+        let launch = flavor.normalize_update(serde_json::json!({
+            "sessionId": "s1",
+            "update": {"sessionUpdate": "tool_call", "toolCallId": "h1", "name": "delegate", "status": "in_progress", "_meta": {"subagent": {"id": "child-7", "title": "Diff audit", "prompt": "Audit"}}}
+        }));
+        let mut tool = ToolState {
+            tool_call_id: "h1".into(),
+            ..Default::default()
+        };
+        tool.merge(&launch["update"]);
+        let update = flavor.extract_subagent(&tool).expect("heuristic subagent");
+        assert_eq!(update.native_task_id, "child-7");
+        assert_eq!(update.title.as_deref(), Some("Diff audit"));
+        // Explicit `_meta: null` update still resolves h1 -> child-7 in session "s1".
+        let cleared = flavor.normalize_update(serde_json::json!({
+            "sessionId": "s1",
+            "update": {"sessionUpdate": "tool_call_update", "toolCallId": "h1", "status": "in_progress", "_meta": null}
+        }));
+        tool.merge(&cleared["update"]);
+        assert_eq!(
+            flavor
+                .extract_subagent(&tool)
+                .expect("kept child-7")
+                .native_task_id,
+            "child-7"
+        );
+        assert!(!flavor.cancels_child_sessions_for("s1", &init_v2));
+        assert!(flavor.cancels_child_sessions_for("s2", &init_v2));
+
+        // Reattach restores into named session "s1" with call->task mapping and stoppable: false.
+        let reattached = mk().with_reattached_heuristic_subagents(
+            flavor.heuristic_subagents().snapshot_session("s1"),
+        );
+        assert!(!reattached.cancels_child_sessions_for("s1", &init_v2));
+        assert!(reattached.cancels_child_sessions_for("s2", &init_v2));
+        assert!(
+            !reattached
+                .heuristic_subagents()
+                .get_in_session("s1", "child-7")
+                .expect("reattached in s1")
+                .stoppable
+        );
+
+        // Fresh post-reattach ToolState with omitted _meta still resolves h1 -> child-7 -> stopped.
+        let cancel = reattached.normalize_update(serde_json::json!({
+            "sessionId": "s1",
+            "update": {"sessionUpdate": "tool_call_update", "toolCallId": "h1", "status": "Cancelled"}
+        }));
+        let mut fresh_tool = ToolState {
+            tool_call_id: "h1".into(),
+            ..Default::default()
+        };
+        fresh_tool.merge(&cancel["update"]);
+        let stopped = reattached
+            .extract_subagent(&fresh_tool)
+            .expect("stopped update");
+        assert_eq!(stopped.native_task_id, "child-7");
+        assert_eq!(stopped.status, goat2_contracts::TurnItemStatus::Cancelled);
+        assert_eq!(
+            reattached
+                .heuristic_subagents()
+                .get_in_session("s1", "child-7")
+                .expect("stopped in s1")
+                .status,
+            HeuristicSubagentStatus::Stopped
+        );
     }
 }

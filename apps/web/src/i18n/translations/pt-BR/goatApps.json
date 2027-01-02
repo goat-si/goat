@@ -11,6 +11,7 @@
   "goatApps.actions.reload": "Recarregar",
   "goatApps.actions.saveSha": "Fixar SHA",
   "goatApps.actions.uninstall": "Desinstalar",
+  "goatApps.actions.update": "Atualizar",
   "goatApps.actions.updateSha": "Atualizar SHA",
   "goatApps.bridge.allowed": "Rede: lista de permissões ({count} domínios)",
   "goatApps.bridge.allowedOne": "Rede: lista de permissões (1 domínio)",
@@ -130,5 +131,8 @@
   "goatApps.sidebar.reload": "Recarregar",
   "goatApps.tabs.aria": "GOAT Apps abertos",
   "goatApps.uninstall.confirm": "Desinstalar {name}?\n\nTudo o que o app salvou no GOAT neste computador será excluído para sempre. Não é possível desfazer.",
-  "goatApps.update.reconsentNotice": "A atualização ampliou permissões ({permissions}) e elas foram desativadas até nova aprovação."
+  "goatApps.update.notStored": "{name} não conseguiu salvar a última alteração. A atualização recarrega o app e essa alteração é perdida. Continuar?",
+  "goatApps.update.reconsentNotice": "A atualização ampliou permissões ({permissions}) e elas foram desativadas até nova aprovação.",
+  "goatApps.update.unsaved": "{name} tem texto que ainda não foi salvo, por exemplo em um campo de texto que continua aberto. A atualização recarrega o app e esse texto é perdido. Continuar?",
+  "goatApps.update.updating": "Atualizando..."
 }

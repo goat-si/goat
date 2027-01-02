@@ -207,3 +207,123 @@ async fn literal_and_loopback_resolution() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn headless_direct_cdp_blocks_cloud_metadata_and_goat_control_origins() {
+    let yes = EgressOptions {
+        allow_loopback: true,
+    };
+    let policy = AgentPolicy {
+        agent_access: true,
+        blocked_hosts: vec![],
+        capture_redaction: None,
+    };
+
+    // Cloud metadata IPs & hostnames (link-local, CGNAT metadata, IMDSv2 IPv6, and blob wrappers) stay strictly blocked.
+    for meta in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://100.100.100.200/latest/meta-data/",
+        "http://metadata.google.internal/",
+        "http://metadata.azure.internal/",
+        "http://metadata/",
+        "http://[fe80::1]/",
+        "http://[fd00:ec2::254]/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://[64:ff9b::169.254.169.254]/",
+        "http://[2002:a9fe:a9fe::]/",
+    ] {
+        assert!(!is_allowed_navigation_url(meta, yes), "nav: {meta}");
+        assert!(
+            !is_allowed_subrequest(Some("http://localhost:3000"), meta, yes),
+            "sub: {meta}"
+        );
+    }
+    assert!(!is_allowed_subrequest(
+        Some("https://example.org"),
+        "blob:http://169.254.169.254/uuid",
+        yes
+    ));
+
+    // Headless DirectCDP also keeps RFC1918/private IPs fail-closed.
+    for rfc1918 in [
+        "http://10.0.0.1/",
+        "http://172.16.0.1/",
+        "http://192.168.1.1/",
+    ] {
+        assert!(
+            !is_allowed_navigation_url(rfc1918, yes),
+            "rfc1918: {rfc1918}"
+        );
+    }
+
+    // GOAT's own control UI origins and dedicated ports fail closed even when allow_loopback=true and Vault fence is off.
+    for self_url in [
+        "https://app.trygoat.ai/",
+        "https://nightly.app.trygoat.ai/threads",
+        "https://auth.trygoat.ai/oauth",
+        "https://relay.trygoat.ai/",
+        "https://app.goat.si/",
+        "https://pair.goat.si/",
+        "https://goat2.app/",
+        "http://127.0.0.1:3873/",
+        "http://localhost:3874/api",
+        "http://[::1]:3875/",
+        "http://localhost:5733/",
+        "http://127.0.0.1:17831/chrome-bridge",
+        "goat2://app/",
+        "goat2-dev://app/",
+        "goat2-nightly://app/",
+    ] {
+        assert!(is_goat_control_origin(self_url), "self_origin: {self_url}");
+        assert!(policy.refusal(self_url).is_some(), "policy: {self_url}");
+        assert!(!is_allowed_navigation_url(self_url, yes), "nav: {self_url}");
+        assert!(
+            !is_allowed_subrequest(Some("http://localhost:3000"), self_url, yes),
+            "sub: {self_url}"
+        );
+    }
+    assert!(!is_allowed_subrequest(
+        Some("https://example.org"),
+        "blob:https://app.trygoat.ai/uuid",
+        yes
+    ));
+    assert!(!is_allowed_subrequest(
+        Some("https://example.org"),
+        "blob:blob:blob:https://example.org/uuid",
+        yes
+    ));
+
+    // SOCKS resolution also refuses GOAT control hosts & ports before any DNS lookup.
+    let never: &Lookup = &|_, _| Box::pin(async { panic!("must not resolve blocked self-origin") });
+    assert!(
+        resolve_allowed_addresses("app.trygoat.ai", 443, yes, never)
+            .await
+            .is_none()
+    );
+    assert!(
+        resolve_allowed_addresses("127.0.0.1", 3873, yes, never)
+            .await
+            .is_none()
+    );
+    assert!(
+        resolve_allowed_addresses("localhost", 17831, yes, never)
+            .await
+            .is_none()
+    );
+    assert!(
+        resolve_allowed_addresses("localhost", 5733, yes, never)
+            .await
+            .is_none()
+    );
+    assert!(
+        resolve_allowed_addresses("169.254.169.254", 80, yes, never)
+            .await
+            .is_none()
+    );
+
+    // Legitimate docs.goat.si and ordinary dev localhost:3000 (when allow_loopback=true) stay allowed.
+    assert!(!is_goat_control_origin("https://docs.goat.si/"));
+    assert!(is_allowed_navigation_url("https://docs.goat.si/", yes));
+    assert!(is_allowed_navigation_url("http://localhost:3000/", yes));
+    assert!(policy.refusal("http://localhost:3000/").is_none());
+}

@@ -360,6 +360,11 @@ impl Exec<'_, '_> {
     }
 
     async fn post(&self, mut params: Value) -> Result<Value, SlackToolError> {
+        let channel = params["channelId"].as_str().unwrap_or_default();
+        if let Some(text) = params["text"].as_str() {
+            goat2_host_secrets::scan_outbound_egress("slack_tool", channel, text.as_bytes())
+                .map_err(|hold| SlackToolError::refused(hold.code, hold.confirmation_prompt))?;
+        }
         match self
             .ask("slack/tool_post", params.clone(), READ_TIMEOUT)
             .await
