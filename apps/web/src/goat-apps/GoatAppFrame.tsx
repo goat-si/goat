@@ -1,12 +1,11 @@
-// The bar of an app and the place its page is drawn in. The page itself runs in GoatAppPages.tsx and goes on without this.
+// The place an app's page is drawn in. The page itself runs in GoatAppPages.tsx and goes on without this.
 import { useState, type ReactNode } from "react";
 import { BrowserSurfaceSlot } from "../browser/BrowserSurfaceSlot.tsx";
 import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { appPageId, askForAppPage, forgetEndedAppPage, pageKey, reloadAppPage, useAppPages } from "./appPages.ts";
-import { goatAppsStore, useGoatAppSelectionChip } from "./GoatAppsStore.ts";
-import { AppKindIcon, DockPanelIcon, FullTabIcon, RefreshGlyph, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
+import { goatAppsStore } from "./GoatAppsStore.ts";
 import type { InstalledGoatApp } from "./types.ts";
 
 export interface GoatAppFrameProps {
@@ -18,12 +17,18 @@ export interface GoatAppFrameProps {
   readonly visible: boolean;
   /** What an app without a page shows here. */
   readonly noPage: ReactNode;
-  readonly onOpenPermissions?: (() => void) | undefined;
-  readonly onOpenInRightDock?: (() => void) | undefined;
-  readonly onOpenFullTab?: (() => void) | undefined;
 }
 
 const ENDED = { no: "goatApps.frame.ended", maybe: "goatApps.frame.ended", yes: "goatApps.frame.endedUnsaved", change: "goatApps.frame.endedNotStored" } as const;
+
+export function reloadGoatAppPage(place: string, app: InstalledGoatApp): void {
+  const appId = app.manifest.id;
+  const id = appPageId(place, appId);
+  // An older host gives no revisions, so what it knows now has to be asked.
+  if (app.revision === undefined) void goatAppsStore.refreshApp(appId);
+  if (useAppPages.getState().pages[id]) reloadAppPage(id);
+  else askForAppPage(place, appId);
+}
 
 /** Needs the place and the id of the app as its key. */
 export function GoatAppFrame(props: GoatAppFrameProps) {
@@ -42,22 +47,22 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
   });
   // The app as the host had it when it opened the page.
   const app = page?.app ?? props.app;
-  const activeSelection = useGoatAppSelectionChip(id);
   const { name } = app.manifest;
+  const endedIsDanger = ended?.unsaved === "yes" || ended?.unsaved === "change";
   const notice = ended ? (
-    <div className="goat-app-inline-error" role="status" data-goat-app-ended={ended.unsaved}>
-      <span>{t(ENDED[ended.unsaved], { name })}</span>{" "}
+    <div
+      className={endedIsDanger ? "goat-app-inline-error goat-app-surface-banner" : "goat-app-inline-notice goat-app-surface-banner"}
+      role={endedIsDanger ? "alert" : "status"}
+      data-goat-app-ended={ended.unsaved}
+      data-goat-app-notice-tone={endedIsDanger ? "danger" : "neutral"}
+    >
+      <span>{t(ENDED[ended.unsaved], { name })}</span>
       <button type="button" className="goat-app-btn-secondary" onClick={() => forgetEndedAppPage(id)}>{t("goatApps.actions.close")}</button>
     </div>
   ) : null;
   if (!app.manifest.ui) return <>{notice}{props.noPage}</>;
   const changed = page !== undefined && pageKey(page.app) !== pageKey(props.app);
-  const reload = () => {
-    // An older host gives no revisions, so what it knows now has to be asked.
-    if (props.app.revision === undefined) void goatAppsStore.refreshApp(appId);
-    if (page) reloadAppPage(id);
-    else askForAppPage(place, appId);
-  };
+  const reload = () => reloadGoatAppPage(place, props.app);
   return (
     <section
       className="goat-app-surface"
@@ -65,62 +70,15 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
       data-goat-app-slot={slot}
       aria-label={name}
     >
-      <header className="goat-app-surface-bar">
-        <div className="goat-app-surface-identity">
-          <span className="goat-app-icon-slot">
-            <AppKindIcon icon={app.manifest.ui.icon ?? "apps"} size={15} />
-          </span>
-          <span className="goat-app-surface-name">{name}</span>
-          <span className="goat-app-meta-quiet">
-            {app.manifest.level === 2 ? t("goatApps.level2Short") : t("goatApps.level1Short")}
-          </span>
-          {app.remix?.active ? (
-            <span className="goat-app-signal-tag" data-remix-badge="">
-              {t("goatApps.remix.badge")}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="goat-app-surface-signals">
-          {activeSelection ? (
-            <span className="goat-app-chip-badge" data-live-selection-chip="">
-              {t("goatApps.frame.chipAttached", { label: activeSelection.label })}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="goat-app-surface-actions">
-          {props.onOpenPermissions ? (
-            <button type="button" className="goat-app-icon-btn"
-              aria-label={t("goatApps.permissions.title")}
-              onClick={props.onOpenPermissions}>
-              <ShieldCheckIcon size={14} />
-            </button>
-          ) : null}
-          {slot === "tab" && props.onOpenInRightDock ? (
-            <button type="button" className="goat-app-icon-btn"
-              aria-label={t("goatApps.actions.openInDock")}
-              onClick={props.onOpenInRightDock}>
-              <DockPanelIcon size={14} />
-            </button>
-          ) : null}
-          {slot === "right_dock" && props.onOpenFullTab ? (
-            <button type="button" className="goat-app-icon-btn"
-              aria-label={t("goatApps.actions.openFullTab")}
-              onClick={props.onOpenFullTab}>
-              <FullTabIcon size={14} />
-            </button>
-          ) : null}
-          <button type="button" className="goat-app-icon-btn" aria-label={t("goatApps.actions.reload")} onClick={reload}>
-            <RefreshGlyph size={14} />
-          </button>
-        </div>
-      </header>
-
       {notice}
       {changed ? (
-        <div className="goat-app-inline-error" role="alert" data-goat-app-changed="">
-          <span>{t("goatApps.frame.changed", { name })}</span>{" "}
+        <div
+          className="goat-app-inline-error goat-app-surface-banner"
+          role="alert"
+          data-goat-app-changed=""
+          data-goat-app-notice-tone="danger"
+        >
+          <span>{t("goatApps.frame.changed", { name })}</span>
           <button type="button" className="goat-app-btn-secondary" onClick={reload}>{t("goatApps.actions.reload")}</button>
         </div>
       ) : null}
