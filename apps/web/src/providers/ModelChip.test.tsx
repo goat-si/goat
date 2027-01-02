@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio covers ModelCatalogBadges.tsx capability and retirement badges, which has another file stem
 import { act, createElement, useState, type ComponentProps } from "react";
 import { createTestDom } from "../test/virtualListLayout.ts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -762,5 +763,59 @@ describe("ModelChip keyboard open focus & Escape restoration", () => {
     expect((document.activeElement as HTMLElement).matches('button[data-model-row][aria-pressed="true"]')).toBe(true);
     dispatchKey(document, "Escape");
     expect(document.activeElement).toBe(trigger);
+  });
+});
+
+describe("ModelCapabilityPills capability and lifecycle parity", () => {
+  it("renders complete modalities, capabilities, max output, and retirement/upgrade hints without native title tooltips", () => {
+    const entries = demoProviderEntries("2026-11-30T11:55:00.000Z");
+    const { altered, model } = editableModel(entries);
+    model.capabilities = {
+      contextWindowTokens: 1_048_576,
+      maxOutputTokens: 65_536,
+      inputModalities: { image: true, video: true, audio: true, pdf: true },
+      supportsReasoning: true,
+      supportsFastMode: true,
+      supportsWebSearch: true,
+      supportsMultiAgent: true,
+      retirementAt: "2027-06-01T00:00:00Z",
+      upgradeTargetSlug: "gpt-6.2-sol",
+    };
+    renderPicker(altered);
+
+    const caps = document.querySelector<HTMLElement>('[data-selected="true"] [data-model-capabilities]');
+    expect(caps).not.toBeNull();
+    expect(caps?.querySelector('[data-model-cap="ctx"]')?.textContent).toBe("1M");
+    expect(caps?.querySelector('[data-model-cap="out"]')?.textContent).toBe("64K out");
+    expect(caps?.querySelector('[data-model-cap="img"]')?.textContent).toBe("Img");
+    expect(caps?.querySelector('[data-model-cap="vid"]')?.textContent).toBe("Vid");
+    expect(caps?.querySelector('[data-model-cap="aud"]')?.textContent).toBe("Aud");
+    expect(caps?.querySelector('[data-model-cap="pdf"]')?.textContent).toBe("PDF");
+    expect(caps?.querySelector('[data-model-cap="reasoning"]')?.textContent).toBe("Reason");
+    expect(caps?.querySelector('[data-model-cap="fast"]')?.textContent).toBe("Fast");
+    expect(caps?.querySelector('[data-model-cap="web"]')?.textContent).toBe("Web");
+    expect(caps?.querySelector('[data-model-cap="multi-agent"]')?.textContent).toBe("Multi");
+    const retiring = caps?.querySelector<HTMLElement>('[data-model-cap="retiring"]');
+    expect(retiring?.textContent).toBe("Retiring");
+    expect(retiring?.getAttribute("data-upgrade-target")).toBe("gpt-6.2-sol");
+    expect(retiring?.getAttribute("aria-description")).toContain("gpt-6.2-sol");
+    expect(caps?.querySelector("[title]")).toBeNull();
+  });
+
+  it("renders non-retiring upgrade hints when upgradeTargetSlug is set without retirementAt", () => {
+    const entries = demoProviderEntries("2026-11-30T11:55:00.000Z");
+    const { altered, model } = editableModel(entries);
+    model.capabilities = {
+      contextWindowTokens: 200_000,
+      upgradeTargetSlug: "gpt-6.2-sol",
+    };
+    renderPicker(altered);
+
+    const caps = document.querySelector<HTMLElement>('[data-selected="true"] [data-model-capabilities]');
+    expect(caps?.querySelector('[data-model-cap="retiring"]')).toBeNull();
+    const upgrade = caps?.querySelector<HTMLElement>('[data-model-cap="upgrade"]');
+    expect(upgrade?.textContent).toBe("Upgrade");
+    expect(upgrade?.getAttribute("data-upgrade-target")).toBe("gpt-6.2-sol");
+    expect(upgrade?.getAttribute("aria-description")).toContain("gpt-6.2-sol");
   });
 });

@@ -2,6 +2,7 @@
 //! values against the choices a descriptor offers.
 
 use goat2_contracts::PERSISTENCE_MODE_OPTION;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
@@ -13,10 +14,15 @@ pub(super) const ULTRACODE_OPTION_ID: &str = "ultracode";
 pub(super) const FAST_MODE_OPTION_ID: &str = "fastMode";
 pub(super) const SERVICE_TIER_OPTION_ID: &str = "serviceTier";
 const SPEED_OPTION_ID: &str = "speed";
+const ADDITIONAL_SPEED_TIERS_OPTION_ID: &str = "additionalSpeedTiers";
 const THINKING_OPTION_ID: &str = "thinking";
 pub(super) const REASONING_EFFORT_OPTION_ID: &str = "reasoningEffort";
 pub(super) const PERSISTENT_VALUE: &str = "persistent";
 const DESCRIPTORS_FIELD: &str = "option_descriptors_json";
+const MODEL_CAPABILITIES_FIELD: &str = "model_json";
+
+const FAST_SERVICE_TIER_IDS: &[&str] = &["fast", "ultrafast", "priority"];
+const FAST_SPEED_TIER_IDS: &[&str] = &["fast", "ultrafast"];
 
 /// Canonical reasoning/effort/thinking option IDs across Codex, Claude, Gemini, Cursor, Pi, ACP.
 const REASONING_OPTION_IDS: &[&str] = &[
@@ -36,6 +42,7 @@ const REASONING_OPTION_IDS: &[&str] = &[
 pub(super) enum ParsedDescriptorKind {
     Select {
         options: Vec<ParsedChoice>,
+        current_value: Option<String>,
         prompt_injected_values: Vec<String>,
         role_is_reasoning: bool,
         /// The descriptor lists no choices at all, so any value is passed on.
@@ -352,6 +359,7 @@ fn parse_descriptor(obj: &Map<String, Value>) -> Option<ParsedDescriptor> {
                 .flatten()
                 .filter_map(parse_choice)
                 .collect(),
+            current_value: str_field(obj, "currentValue").map(str::to_owned),
             prompt_injected_values: obj
                 .get("promptInjectedValues")
                 .and_then(Value::as_array)
@@ -437,4 +445,298 @@ pub(super) fn map_service_tier_to_fast_mode(raw_tier: &str) -> Option<bool> {
         return Some(false);
     }
     None
+}
+
+/// One selectable reasoning effort stop projected from a model's reasoning option descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelEffortOption {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+}
+
+/// Normalized capability summary projected from a catalog model or capabilities object.
+/// Matches `@goat2/client`'s `ModelCapabilitySummary` 1:1 across Web, iOS, and Android.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCapabilitySummary {
+    pub context_label: Option<String>,
+    pub max_output_label: Option<String>,
+    /// Ordered subset of `"image"`, `"video"`, `"audio"`, `"pdf"`.
+    pub modalities: Vec<String>,
+    pub has_image: bool,
+    pub has_video: bool,
+    pub has_audio: bool,
+    pub has_pdf: bool,
+    pub has_reasoning: bool,
+    pub has_fast: bool,
+    pub has_web_search: bool,
+    pub has_multi_agent: bool,
+    pub is_retiring: bool,
+    pub upgrade_target_slug: Option<String>,
+    pub effort_options: Vec<ModelEffortOption>,
+    pub default_effort_id: Option<String>,
+    pub has_explicit_option_descriptors: bool,
+}
+
+/// Format a token count (context window or max output) into a compact typographic badge
+/// (`"1M"`, `"512K"`, `"200K"`, `"1.5M"`). Matches `formatContextWindowTokens` in `@goat2/client`.
+pub fn format_context_window_tokens(tokens: Option<u64>) -> Option<String> {
+    let tokens = tokens.filter(|&n| n > 0)?;
+    if tokens >= 1_000_000 {
+        if tokens >= 1_048_576 && tokens % 1_048_576 == 0 {
+            return Some(format!("{}M", tokens / 1_048_576));
+        }
+        if tokens % 1_000_000 == 0 {
+            return Some(format!("{}M", tokens / 1_000_000));
+        }
+        let millions = tokens as f64 / 1_000_000.0;
+        let formatted = format!("{millions:.1}");
+        return Some(format!(
+            "{}M",
+            formatted.strip_suffix(".0").unwrap_or(&formatted)
+        ));
+    }
+    if tokens >= 1_000 {
+        let k = if tokens % 1_000 != 0 && tokens % 1_024 == 0 {
+            tokens / 1_024
+        } else {
+            ((tokens as f64) / 1_000.0).round() as u64
+        };
+        return Some(format!("{k}K"));
+    }
+    Some(tokens.to_string())
+}
+
+fn positive_u64_field(obj: &Map<String, Value>, key: &str) -> Option<u64> {
+    let val = obj.get(key)?;
+    if let Some(n) = val.as_u64() {
+        return (n > 0).then_some(n);
+    }
+    if let Some(f) = val.as_f64()
+        && f.is_finite()
+        && f > 0.0
+        && f <= (u64::MAX as f64)
+    {
+        let rounded = f.round() as u64;
+        return (rounded > 0).then_some(rounded);
+    }
+    None
+}
+
+fn has_fast_speed_tier_value(value: Option<&Value>) -> bool {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return false;
+    };
+    items.iter().any(|entry| {
+        entry.as_str().and_then(trim_non_empty).is_some_and(|tier| {
+            FAST_SPEED_TIER_IDS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(tier))
+        })
+    })
+}
+
+fn descriptor_offers_fast(descriptor: &ParsedDescriptor) -> bool {
+    if descriptor.is_boolean() && descriptor.id.eq_ignore_ascii_case(FAST_MODE_OPTION_ID) {
+        return true;
+    }
+    if let ParsedDescriptorKind::Select { options, .. } = &descriptor.kind {
+        if descriptor.is_speed_select() {
+            return options.iter().any(|opt| {
+                FAST_SERVICE_TIER_IDS
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(&opt.id))
+            });
+        }
+        if descriptor
+            .id
+            .eq_ignore_ascii_case(ADDITIONAL_SPEED_TIERS_OPTION_ID)
+        {
+            return options.iter().any(|opt| {
+                FAST_SPEED_TIER_IDS
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(&opt.id))
+            });
+        }
+    }
+    false
+}
+
+fn extract_effort_options(
+    descriptors: &[ParsedDescriptor],
+) -> (Vec<ModelEffortOption>, Option<String>) {
+    let Some(reasoning) = descriptors.iter().find(|d| d.is_reasoning_select()) else {
+        return (Vec::new(), None);
+    };
+    let ParsedDescriptorKind::Select {
+        options,
+        current_value,
+        prompt_injected_values,
+        ..
+    } = &reasoning.kind
+    else {
+        return (Vec::new(), None);
+    };
+    let effort_options: Vec<ModelEffortOption> = options
+        .iter()
+        .filter(|choice| {
+            let is_prompt_injected = prompt_injected_values.iter().any(|p| p == &choice.id);
+            let is_legacy_persistent = reasoning
+                .id
+                .eq_ignore_ascii_case(REASONING_EFFORT_OPTION_ID)
+                && choice.id.eq_ignore_ascii_case(PERSISTENT_VALUE);
+            !is_prompt_injected && !is_legacy_persistent
+        })
+        .map(|choice| ModelEffortOption {
+            id: choice.id.clone(),
+            label: choice.label.clone(),
+            is_default: choice.is_default,
+        })
+        .collect();
+    if effort_options.is_empty() {
+        return (Vec::new(), None);
+    }
+    let default_effort_id = current_value
+        .as_deref()
+        .and_then(|curr| {
+            effort_options
+                .iter()
+                .find(|opt| opt.id.eq_ignore_ascii_case(curr))
+                .map(|opt| opt.id.clone())
+        })
+        .or_else(|| {
+            effort_options
+                .iter()
+                .find(|opt| opt.is_default)
+                .map(|opt| opt.id.clone())
+        });
+    (effort_options, default_effort_id)
+}
+
+/// Project a normalized [`ModelCapabilitySummary`] from a JSON catalog model object
+/// (`ServerProviderModel`) or a bare `ModelCapabilities` JSON object.
+pub fn summarize_model_capabilities_json(
+    model_json: &str,
+) -> Result<ModelCapabilitySummary, ThreadControlError> {
+    check_json_size(model_json, MAX_MODEL_SWITCH_JSON_BYTES)?;
+    let Some(raw) = trim_non_empty(model_json) else {
+        return Ok(ModelCapabilitySummary::default());
+    };
+    if raw == "null" {
+        return Ok(ModelCapabilitySummary::default());
+    }
+    let parsed: Value = parse_json(raw, MODEL_CAPABILITIES_FIELD, MAX_MODEL_SWITCH_JSON_BYTES)?;
+    let Some(root) = parsed.as_object() else {
+        return Err(ThreadControlError::InvalidInput {
+            field: MODEL_CAPABILITIES_FIELD.to_owned(),
+            reason: "expected a catalog model or capabilities JSON object".to_owned(),
+        });
+    };
+    let caps = root
+        .get("capabilities")
+        .and_then(Value::as_object)
+        .unwrap_or(root);
+
+    let descriptors_val = [
+        caps.get("optionDescriptors"),
+        root.get("optionDescriptors"),
+        root.get("options"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| !value.is_null());
+    let has_explicit_option_descriptors = descriptors_val.is_some();
+    let descriptors = match descriptors_val {
+        Some(list) => parse_descriptor_list(list)?,
+        None => Vec::new(),
+    };
+
+    let input_modalities = caps.get("inputModalities").and_then(Value::as_object);
+    let has_image = input_modalities
+        .and_then(|m| m.get("image"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let has_video = input_modalities
+        .and_then(|m| m.get("video"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        || caps.get("videoInput").is_some_and(|v| !v.is_null());
+    let has_audio = input_modalities
+        .and_then(|m| m.get("audio"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        || caps.get("audioInput").is_some_and(|v| !v.is_null());
+    let has_pdf = input_modalities
+        .and_then(|m| m.get("pdf"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let mut modalities = Vec::new();
+    if has_image {
+        modalities.push("image".to_owned());
+    }
+    if has_video {
+        modalities.push("video".to_owned());
+    }
+    if has_audio {
+        modalities.push("audio".to_owned());
+    }
+    if has_pdf {
+        modalities.push("pdf".to_owned());
+    }
+
+    let (effort_options, default_effort_id) = extract_effort_options(&descriptors);
+    let supports_reasoning_flag = caps
+        .get("supportsReasoning")
+        .and_then(Value::as_bool)
+        .or_else(|| root.get("supportsReasoningEffort").and_then(Value::as_bool));
+    let has_reasoning = supports_reasoning_flag == Some(true)
+        || !effort_options.is_empty()
+        || descriptors
+            .iter()
+            .any(ParsedDescriptor::is_reasoning_select)
+        || descriptors
+            .iter()
+            .any(ParsedDescriptor::is_thinking_boolean);
+
+    let has_fast = caps.get("supportsFastMode").and_then(Value::as_bool) == Some(true)
+        || has_fast_speed_tier_value(root.get(ADDITIONAL_SPEED_TIERS_OPTION_ID))
+        || has_fast_speed_tier_value(caps.get(ADDITIONAL_SPEED_TIERS_OPTION_ID))
+        || descriptors.iter().any(descriptor_offers_fast);
+
+    let has_web_search = caps.get("supportsWebSearch").and_then(Value::as_bool) == Some(true);
+    let has_multi_agent = caps.get("supportsMultiAgent").and_then(Value::as_bool) == Some(true);
+    let is_retiring = caps.get("retirementAt").is_some_and(|value| match value {
+        Value::String(s) => trim_non_empty(s).is_some(),
+        Value::Number(n) => {
+            n.as_i64().is_some_and(|ts| ts > 0)
+                || n.as_u64().is_some_and(|ts| ts > 0)
+                || n.as_f64().is_some_and(|ts| ts.is_finite() && ts > 0.0)
+        }
+        _ => false,
+    });
+    let upgrade_target_slug = str_field(caps, "upgradeTargetSlug").map(str::to_owned);
+
+    Ok(ModelCapabilitySummary {
+        context_label: format_context_window_tokens(positive_u64_field(
+            caps,
+            "contextWindowTokens",
+        )),
+        max_output_label: format_context_window_tokens(positive_u64_field(caps, "maxOutputTokens")),
+        modalities,
+        has_image,
+        has_video,
+        has_audio,
+        has_pdf,
+        has_reasoning,
+        has_fast,
+        has_web_search,
+        has_multi_agent,
+        is_retiring,
+        upgrade_target_slug,
+        effort_options,
+        default_effort_id,
+        has_explicit_option_descriptors,
+    })
 }
