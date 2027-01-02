@@ -33,6 +33,8 @@ mod backends;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_fido2;
+#[cfg(target_os = "linux")]
+mod linux_portal;
 #[cfg(unix)]
 mod unix_bridge;
 mod validate;

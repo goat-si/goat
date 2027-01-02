@@ -8,8 +8,7 @@ use super::windows::{
 };
 use super::*;
 use std::ffi::c_void;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Console::GetConsoleWindow;
@@ -24,10 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::core::GUID;
 use zeroize::Zeroizing;
 
-const CANCEL_PENDING: u8 = 0;
-const CANCEL_IN_FLIGHT: u8 = 1;
-const CANCEL_ABORTED: u8 = 2;
-const CANCEL_DONE: u8 = 3;
+const CANCEL_RETRY_INTERVAL: Duration = Duration::from_millis(25);
+const CANCEL_COORDINATOR_MAX_WAIT: Duration = Duration::from_secs(5);
 
 const WEBAUTHN_RP_ENTITY_INFORMATION_CURRENT_VERSION: u32 = 1;
 const WEBAUTHN_USER_ENTITY_INFORMATION_CURRENT_VERSION: u32 = 1;
@@ -363,29 +360,85 @@ fn map_attestation(att: AttestationConveyance) -> u32 {
     }
 }
 
-/// Shared cancellation state coordinated across async drop and blocking Win32 invocation.
-/// Prevents both early cancellation (before the native call starts) and orphaned dialogs after timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WinCancelState {
+    Pending,
+    InFlight,
+    Aborted,
+    Done,
+}
+
+/// Coordinates `WebAuthNCancelCurrentOperation` across worker startup through native completion.
+/// Because Win32 ignores cancellation calls before the ceremony registers its cancellation GUID,
+/// an in-flight abort retries periodically until the blocking call completes and notifies `done_cv`.
+struct WinCancelSync {
+    state: Mutex<WinCancelState>,
+    done_cv: Condvar,
+}
+
+impl WinCancelSync {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(WinCancelState::Pending),
+            done_cv: Condvar::new(),
+        })
+    }
+
+    fn is_aborted(&self) -> bool {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) == WinCancelState::Aborted
+    }
+
+    fn enter_in_flight(self: &Arc<Self>) -> Option<WinInFlightGuard> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard != WinCancelState::Pending {
+            return None;
+        }
+        *guard = WinCancelState::InFlight;
+        Some(WinInFlightGuard {
+            sync: Arc::clone(self),
+        })
+    }
+
+    fn mark_done(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = WinCancelState::Done;
+        self.done_cv.notify_all();
+    }
+}
+
+struct WinInFlightGuard {
+    sync: Arc<WinCancelSync>,
+}
+
+impl Drop for WinInFlightGuard {
+    fn drop(&mut self) {
+        self.sync.mark_done();
+    }
+}
+
 struct CancellationGuard {
     api: &'static WebAuthnApi,
     guid: Option<GUID>,
-    state: Arc<AtomicU8>,
+    sync: Arc<WinCancelSync>,
+    deadline: Instant,
 }
 
 impl CancellationGuard {
-    fn arm(api: &'static WebAuthnApi) -> (Self, Arc<AtomicU8>) {
+    fn arm(api: &'static WebAuthnApi, deadline: Instant) -> (Self, Arc<WinCancelSync>) {
         let mut guid = GUID::from_u128(0);
         let armed = api.get_cancellation_id.is_some_and(|get_id| {
             // SAFETY: `guid` is a valid writable `GUID` struct.
             unsafe { get_id(&mut guid) == WIN_S_OK }
         });
-        let state = Arc::new(AtomicU8::new(CANCEL_PENDING));
+        let sync = WinCancelSync::new();
         (
             Self {
                 api,
                 guid: armed.then_some(guid),
-                state: Arc::clone(&state),
+                sync: Arc::clone(&sync),
+                deadline,
             },
-            state,
+            sync,
         )
     }
 
@@ -394,20 +447,68 @@ impl CancellationGuard {
     }
 
     fn disarm(&mut self) {
-        self.state.store(CANCEL_DONE, Ordering::Release);
+        self.sync.mark_done();
     }
 }
 
 impl Drop for CancellationGuard {
     fn drop(&mut self) {
-        let prev = self.state.swap(CANCEL_ABORTED, Ordering::AcqRel);
-        if prev == CANCEL_IN_FLIGHT
-            && let (Some(cancel), Some(guid)) =
-                (self.api.cancel_current_operation, self.guid.as_ref())
+        let was_in_flight = {
+            let mut guard = self.sync.state.lock().unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                WinCancelState::Pending => {
+                    *guard = WinCancelState::Aborted;
+                    self.sync.done_cv.notify_all();
+                    false
+                }
+                WinCancelState::InFlight => {
+                    *guard = WinCancelState::Aborted;
+                    true
+                }
+                WinCancelState::Aborted | WinCancelState::Done => false,
+            }
+        };
+        if was_in_flight
+            && let (Some(cancel), Some(guid)) = (self.api.cancel_current_operation, self.guid)
         {
-            // SAFETY: `guid` was initialized by `WebAuthNGetCancellationId` and ceremony is in-flight.
+            // SAFETY: `guid` was initialized by `WebAuthNGetCancellationId`.
             unsafe {
-                let _ = cancel(guid);
+                let _ = cancel(&guid);
+            }
+            let still_running =
+                *self.sync.state.lock().unwrap_or_else(|e| e.into_inner()) != WinCancelState::Done;
+            if still_running {
+                let sync = Arc::clone(&self.sync);
+                let stop_at = self
+                    .deadline
+                    .max(Instant::now() + CANCEL_COORDINATOR_MAX_WAIT);
+                let _ = std::thread::Builder::new()
+                    .name("goat-webauthn-cancel".to_owned())
+                    .spawn(move || {
+                        let mut guard = sync.state.lock().unwrap_or_else(|e| e.into_inner());
+                        while *guard != WinCancelState::Done {
+                            let now = Instant::now();
+                            if now >= stop_at {
+                                break;
+                            }
+                            let wait =
+                                CANCEL_RETRY_INTERVAL.min(stop_at.saturating_duration_since(now));
+                            let (next, _) = sync
+                                .done_cv
+                                .wait_timeout(guard, wait)
+                                .unwrap_or_else(|e| e.into_inner());
+                            guard = next;
+                            if *guard == WinCancelState::Done {
+                                break;
+                            }
+                            drop(guard);
+                            // SAFETY: `guid` remains valid and Win32 treats repeat cancels as idempotent.
+                            unsafe {
+                                let _ = cancel(&guid);
+                            }
+                            guard = sync.state.lock().unwrap_or_else(|e| e.into_inner());
+                        }
+                    });
             }
         }
     }
@@ -514,13 +615,14 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
         let api = self.api.map_err(|detail| PasskeyError::BridgeUnavailable {
             detail: detail.to_owned(),
         })?;
-        let (mut cancel_guard, cancel_state) = CancellationGuard::arm(api);
-        let cancel_guid = cancel_guard.guid();
         let deadline = Instant::now() + Duration::from_millis(u64::from(request.timeout_ms));
+        let (mut cancel_guard, cancel_sync) = CancellationGuard::arm(api, deadline);
+        let cancel_guid = cancel_guard.guid();
         let result: Result<PasskeyAssertionResponse, Box<PasskeyError>> =
             tokio::task::spawn_blocking(move || {
-                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
-                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
+                if cancel_sync.is_aborted() {
+                    return Err(Box::new(PasskeyError::TimedOut));
+                }
                 let hwnd = resolve_owner_hwnd()
                     .ok_or_else(|| Box::new(PasskeyError::HumanPresenceRequired))?;
                 let rp_id_wide = wide(&request.rp_id);
@@ -560,6 +662,8 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                     pwsz_hash_alg_id: sha256_wide.as_ptr(),
                 };
                 let mut guid_storage = cancel_guid.unwrap_or_else(|| GUID::from_u128(0));
+                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
+                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                 let options = WebAuthnGetAssertionOptions {
                     dw_version: WEBAUTHN_GET_ASSERT_OPTIONS_V3,
                     dw_timeout_milliseconds: timeout_ms,
@@ -587,17 +691,9 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                     },
                 };
 
-                if cancel_state
-                    .compare_exchange(
-                        CANCEL_PENDING,
-                        CANCEL_IN_FLIGHT,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_err()
-                {
-                    return Err(Box::new(PasskeyError::TimedOut));
-                }
+                let in_flight = cancel_sync
+                    .enter_in_flight()
+                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                 let mut assertion_ptr: *mut WebAuthnAssertion = std::ptr::null_mut();
                 // SAFETY: every pointer in `client_data`, `options`, and `rp_id_wide` remains live for the call.
                 let hr = unsafe {
@@ -609,7 +705,7 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                         &mut assertion_ptr,
                     )
                 };
-                cancel_state.store(CANCEL_DONE, Ordering::Release);
+                drop(in_flight);
                 let _guard = AssertionPtrGuard {
                     api,
                     ptr: assertion_ptr,
@@ -682,13 +778,14 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
         let api = self.api.map_err(|detail| PasskeyError::BridgeUnavailable {
             detail: detail.to_owned(),
         })?;
-        let (mut cancel_guard, cancel_state) = CancellationGuard::arm(api);
-        let cancel_guid = cancel_guard.guid();
         let deadline = Instant::now() + Duration::from_millis(u64::from(request.timeout_ms));
+        let (mut cancel_guard, cancel_sync) = CancellationGuard::arm(api, deadline);
+        let cancel_guid = cancel_guard.guid();
         let result: Result<PasskeyRegistrationResponse, Box<PasskeyError>> =
             tokio::task::spawn_blocking(move || {
-                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
-                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
+                if cancel_sync.is_aborted() {
+                    return Err(Box::new(PasskeyError::TimedOut));
+                }
                 let hwnd = resolve_owner_hwnd()
                     .ok_or_else(|| Box::new(PasskeyError::HumanPresenceRequired))?;
                 let rp_id_wide = wide(&request.rp_id);
@@ -761,6 +858,8 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                     (WEBAUTHN_MAKE_CRED_OPTIONS_V2, req, 0)
                 };
                 let mut guid_storage = cancel_guid.unwrap_or_else(|| GUID::from_u128(0));
+                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
+                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                 let options = WebAuthnMakeCredentialOptions {
                     dw_version,
                     dw_timeout_milliseconds: timeout_ms,
@@ -788,17 +887,9 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                     b_prefer_resident_key: b_prefer_rk,
                 };
 
-                if cancel_state
-                    .compare_exchange(
-                        CANCEL_PENDING,
-                        CANCEL_IN_FLIGHT,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_err()
-                {
-                    return Err(Box::new(PasskeyError::TimedOut));
-                }
+                let in_flight = cancel_sync
+                    .enter_in_flight()
+                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                 let mut att_ptr: *mut WebAuthnCredentialAttestation = std::ptr::null_mut();
                 // SAFETY: every pointer in `rp_info`, `user_info`, `pub_key_params`, `client_data`, and `options` remains live.
                 let hr = unsafe {
@@ -812,7 +903,7 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                         &mut att_ptr,
                     )
                 };
-                cancel_state.store(CANCEL_DONE, Ordering::Release);
+                drop(in_flight);
                 let _guard = AttestationPtrGuard { api, ptr: att_ptr };
                 if hr != WIN_S_OK {
                     return Err(Box::new(map_windows_hresult(hr)));
@@ -856,5 +947,24 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
             })?;
         cancel_guard.disarm();
         result.map_err(|err| *err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn win_cancel_sync_blocks_aborted_start_and_notifies_completion() {
+        let sync = WinCancelSync::new();
+        *sync.state.lock().unwrap() = WinCancelState::Aborted;
+        assert!(sync.is_aborted());
+        assert!(sync.enter_in_flight().is_none());
+
+        let sync2 = WinCancelSync::new();
+        let guard = sync2.enter_in_flight().unwrap();
+        assert_eq!(*sync2.state.lock().unwrap(), WinCancelState::InFlight);
+        drop(guard);
+        assert_eq!(*sync2.state.lock().unwrap(), WinCancelState::Done);
     }
 }

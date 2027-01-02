@@ -111,13 +111,102 @@ pub fn apply_attestation_conveyance(
     }
 }
 
-/// Parse a Linux Desktop Credentials Portal JSON assertion payload (`responseJson`) into a
-/// [`PasskeyAssertionResponse`].
+/// Build the WebAuthn `PublicKeyCredentialRequestOptions` JSON string passed in the
+/// Linux Desktop Credentials Portal `options.public_key` field.
+pub fn build_linux_portal_assertion_request_json(request: &PasskeyAssertionRequest) -> String {
+    let allow_creds: Vec<serde_json::Value> = request
+        .allow_credential_ids_b64url
+        .iter()
+        .map(|id| serde_json::json!({"type": "public-key", "id": id}))
+        .collect();
+    serde_json::json!({
+        "challenge": request.challenge_b64url,
+        "rpId": request.rp_id,
+        "timeout": request.timeout_ms,
+        "userVerification": request.user_verification,
+        "allowCredentials": allow_creds,
+    })
+    .to_string()
+}
+
+/// Build the WebAuthn `PublicKeyCredentialCreationOptions` JSON string passed in the
+/// Linux Desktop Credentials Portal `options.public_key` field.
+pub fn build_linux_portal_registration_request_json(
+    request: &PasskeyRegistrationRequest,
+) -> String {
+    serde_json::json!({
+        "challenge": request.challenge_b64url,
+        "rp": {"id": request.rp_id, "name": request.rp_name},
+        "user": {
+            "id": request.user_id_b64url,
+            "name": request.user_name,
+            "displayName": request.user_display_name,
+        },
+        "pubKeyCredParams": [
+            {"type": "public-key", "alg": -7},
+            {"type": "public-key", "alg": -257},
+        ],
+        "authenticatorSelection": {
+            "residentKey": request.resident_key,
+            "userVerification": request.user_verification,
+        },
+        "attestation": request.attestation,
+        "timeout": request.timeout_ms,
+    })
+    .to_string()
+}
+
+/// Map an XDG Desktop Portal / `credentialsd` `(response: u32, results.error)` status into a
+/// value-free [`PasskeyError`]. `0` = Success, `1` = Cancelled, `2` = Other error.
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub fn map_linux_portal_response_code(
+    response_code: u32,
+    error_name: Option<&str>,
+) -> Result<(), PasskeyError> {
+    match response_code {
+        0 => Ok(()),
+        1 => Err(PasskeyError::UserCancelled),
+        _ => {
+            let lowered = error_name.unwrap_or_default().to_ascii_lowercase();
+            if lowered.contains("abort")
+                || lowered.contains("cancel")
+                || lowered.contains("notallowed")
+            {
+                Err(PasskeyError::UserCancelled)
+            } else if lowered.contains("security") {
+                Err(PasskeyError::OriginRpIdMismatch)
+            } else if lowered.contains("typeerror") || lowered.contains("type") {
+                Err(PasskeyError::InvalidRequest {
+                    reason: "Linux Desktop Credentials Portal rejected request parameters",
+                })
+            } else if lowered.contains("constraint") {
+                Err(PasskeyError::HumanPresenceRequired)
+            } else if lowered.contains("invalidstate") {
+                Err(PasskeyError::Internal {
+                    code: "portal_credential_exists",
+                })
+            } else if lowered.contains("notsupported") {
+                Err(PasskeyError::BridgeUnavailable {
+                    detail: "Linux Desktop Credentials Portal does not support the requested algorithm or option"
+                        .to_owned(),
+                })
+            } else {
+                Err(PasskeyError::BridgeUnavailable {
+                    detail: "Linux Desktop Credentials Portal request failed".to_owned(),
+                })
+            }
+        }
+    }
+}
+
+/// Parse a Linux Desktop Credentials Portal JSON assertion payload (`authentication_response_json`)
+/// into a [`PasskeyAssertionResponse`]. Requires the portal to return `clientDataJSON` verbatim;
+/// omitted or empty values fail closed.
 // discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
 #[allow(clippy::result_large_err)]
 pub fn parse_linux_portal_assertion_json(
     raw_json: &str,
-    fallback_client_data_json: &[u8],
 ) -> Result<PasskeyAssertionResponse, PasskeyError> {
     let parsed: serde_json::Value =
         serde_json::from_str(raw_json).map_err(|_| PasskeyError::Internal {
@@ -129,6 +218,7 @@ pub fn parse_linux_portal_assertion_json(
         .or_else(|| parsed.get("id"))
         .or_else(|| resp.get("credentialId"))
         .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
         .ok_or(PasskeyError::Internal {
             code: "bridge_invalid_response",
         })?;
@@ -136,17 +226,22 @@ pub fn parse_linux_portal_assertion_json(
         .get("clientDataJSON")
         .or_else(|| resp.get("clientDataJson"))
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| URL_SAFE_NO_PAD.encode(fallback_client_data_json));
+        .filter(|s| !s.is_empty())
+        .ok_or(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?
+        .to_owned();
     let authenticator_data = resp
         .get("authenticatorData")
         .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
         .ok_or(PasskeyError::Internal {
             code: "bridge_invalid_response",
         })?;
     let signature = resp
         .get("signature")
         .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
         .ok_or(PasskeyError::Internal {
             code: "bridge_invalid_response",
         })?;
@@ -164,13 +259,13 @@ pub fn parse_linux_portal_assertion_json(
     })
 }
 
-/// Parse a Linux Desktop Credentials Portal JSON registration payload (`responseJson`) into a
-/// [`PasskeyRegistrationResponse`].
+/// Parse a Linux Desktop Credentials Portal JSON registration payload (`registration_response_json`)
+/// into a [`PasskeyRegistrationResponse`]. Requires the portal to return `clientDataJSON` verbatim;
+/// omitted or empty values fail closed.
 // discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
 #[allow(clippy::result_large_err)]
 pub fn parse_linux_portal_registration_json(
     raw_json: &str,
-    fallback_client_data_json: &[u8],
 ) -> Result<PasskeyRegistrationResponse, PasskeyError> {
     let parsed: serde_json::Value =
         serde_json::from_str(raw_json).map_err(|_| PasskeyError::Internal {
@@ -182,6 +277,7 @@ pub fn parse_linux_portal_registration_json(
         .or_else(|| parsed.get("id"))
         .or_else(|| resp.get("credentialId"))
         .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
         .ok_or(PasskeyError::Internal {
             code: "bridge_invalid_response",
         })?;
@@ -189,11 +285,15 @@ pub fn parse_linux_portal_registration_json(
         .get("clientDataJSON")
         .or_else(|| resp.get("clientDataJson"))
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| URL_SAFE_NO_PAD.encode(fallback_client_data_json));
+        .filter(|s| !s.is_empty())
+        .ok_or(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?
+        .to_owned();
     let attestation_object = resp
         .get("attestationObject")
         .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
         .ok_or(PasskeyError::Internal {
             code: "bridge_invalid_response",
         })?;

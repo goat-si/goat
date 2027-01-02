@@ -3,13 +3,17 @@
 
 use super::linux::{
     LinuxPasskeyDriver, LinuxPasskeyTransport, MIN_LIBFIDO2_VERSION, apply_attestation_conveyance,
-    map_fido2_error, parse_linux_portal_assertion_json, parse_linux_portal_registration_json,
+    map_fido2_error,
+};
+use super::linux_portal::{
+    PORTAL_CACHE_AVAILABLE, PORTAL_CACHE_UNKNOWN, assert_via_portal, has_graphical_desktop_session,
+    probe_credentialsd_portal, register_via_portal,
 };
 use super::*;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Instant;
 use zeroize::Zeroizing;
 
@@ -19,10 +23,8 @@ const FIDO_OPT_OMIT: c_int = 0;
 const FIDO_OPT_FALSE: c_int = 1;
 const FIDO_OPT_TRUE: c_int = 2;
 const MAX_FIDO2_DEVICES: usize = 8;
-
-const CREDENTIALSD_BUS_NAME: &str = "xyz.iinuwa.credentialsd";
-const CREDENTIALSD_OBJ_PATH: &str = "/xyz/iinuwa/credentialsd/Credentials";
-const CREDENTIALSD_IFACE: &str = "xyz.iinuwa.credentialsd.Credentials1";
+const CANCEL_RETRY_INTERVAL: Duration = Duration::from_millis(25);
+const CANCEL_COORDINATOR_MAX_WAIT: Duration = Duration::from_secs(5);
 
 #[repr(C)]
 struct FidoDevInfo {
@@ -134,7 +136,7 @@ struct LibFido2 {
 
 // SAFETY: `libfido2.so.1` symbols are immutable after load and kept alive for `'static`.
 unsafe impl Send for LibFido2 {}
-// SAFETY: device handles are created per ceremony on a dedicated blocking thread; cancel is mutex-guarded.
+// SAFETY: device handles are created per ceremony on a dedicated blocking thread; cancel is synced.
 unsafe impl Sync for LibFido2 {}
 
 static LIBFIDO2: OnceLock<Result<LibFido2, String>> = OnceLock::new();
@@ -269,50 +271,177 @@ fn first_fido2_device_path(api: &'static LibFido2) -> Option<CString> {
     }
 }
 
-enum FidoCancelState {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FidoCancelPhase {
     Pending,
     InFlight(usize),
+    AbortedInFlight(usize),
     Cancelled,
     Done,
 }
 
-/// Synchronizes `fido_dev_cancel` on async timeout drop against `fido_dev_close`/`fido_dev_free`.
+struct FidoCancelInner {
+    phase: FidoCancelPhase,
+    cancelling: bool,
+}
+
+/// Coordinates `fido_dev_cancel` retries across worker startup through native completion while
+/// guaranteeing `FidoDevGuard` never closes/frees `FidoDev` while a cancel call is active.
+struct FidoCancelSync {
+    inner: Mutex<FidoCancelInner>,
+    cv: Condvar,
+}
+
+impl FidoCancelSync {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(FidoCancelInner {
+                phase: FidoCancelPhase::Pending,
+                cancelling: false,
+            }),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn is_cancelled(&self) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(
+            guard.phase,
+            FidoCancelPhase::Cancelled | FidoCancelPhase::AbortedInFlight(_)
+        )
+    }
+
+    fn enter_in_flight(self: &Arc<Self>, dev_addr: usize) -> Option<FidoInFlightGuard> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.phase != FidoCancelPhase::Pending {
+            return None;
+        }
+        guard.phase = FidoCancelPhase::InFlight(dev_addr);
+        Some(FidoInFlightGuard {
+            sync: Arc::clone(self),
+        })
+    }
+
+    fn finish_and_wait_for_cancels(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.phase = FidoCancelPhase::Done;
+        self.cv.notify_all();
+        while guard.cancelling {
+            guard = self.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+struct FidoInFlightGuard {
+    sync: Arc<FidoCancelSync>,
+}
+
+impl Drop for FidoInFlightGuard {
+    fn drop(&mut self) {
+        let mut guard = self.sync.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.phase = FidoCancelPhase::Done;
+        self.sync.cv.notify_all();
+    }
+}
+
 struct FidoCancelGuard {
     api: &'static LibFido2,
-    state: Arc<Mutex<FidoCancelState>>,
+    sync: Arc<FidoCancelSync>,
+    deadline: Instant,
 }
 
 impl FidoCancelGuard {
-    fn arm(api: &'static LibFido2) -> (Self, Arc<Mutex<FidoCancelState>>) {
-        let state = Arc::new(Mutex::new(FidoCancelState::Pending));
+    fn arm(api: &'static LibFido2, deadline: Instant) -> (Self, Arc<FidoCancelSync>) {
+        let sync = FidoCancelSync::new();
         (
             Self {
                 api,
-                state: Arc::clone(&state),
+                sync: Arc::clone(&sync),
+                deadline,
             },
-            state,
+            sync,
         )
     }
 
     fn disarm(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = FidoCancelState::Done;
+        let mut guard = self.sync.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.phase = FidoCancelPhase::Done;
+        self.sync.cv.notify_all();
     }
 }
 
 impl Drop for FidoCancelGuard {
     fn drop(&mut self) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let FidoCancelState::InFlight(dev_addr) = *guard {
-            *guard = FidoCancelState::Cancelled;
-            if let Some(cancel) = self.api.dev_cancel {
-                // SAFETY: `FidoDevGuard` holds this same mutex before closing/freeing `dev_addr`.
-                unsafe {
-                    let _ = cancel(dev_addr as *mut FidoDev);
+        let dev_addr = {
+            let mut guard = self.sync.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.phase {
+                FidoCancelPhase::Pending => {
+                    guard.phase = FidoCancelPhase::Cancelled;
+                    self.sync.cv.notify_all();
+                    return;
                 }
+                FidoCancelPhase::InFlight(addr) => {
+                    guard.phase = FidoCancelPhase::AbortedInFlight(addr);
+                    if self.api.dev_cancel.is_none() {
+                        return;
+                    }
+                    guard.cancelling = true;
+                    addr
+                }
+                FidoCancelPhase::AbortedInFlight(_)
+                | FidoCancelPhase::Cancelled
+                | FidoCancelPhase::Done => return,
             }
-        } else if matches!(*guard, FidoCancelState::Pending) {
-            *guard = FidoCancelState::Cancelled;
+        };
+
+        let Some(cancel) = self.api.dev_cancel else {
+            return;
+        };
+        // SAFETY: `cancelling == true` prevents `FidoDevGuard::drop` from closing/freeing `dev_addr`.
+        unsafe {
+            let _ = cancel(dev_addr as *mut FidoDev);
+        }
+        let still_in_flight = {
+            let mut guard = self.sync.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.cancelling = false;
+            self.sync.cv.notify_all();
+            matches!(guard.phase, FidoCancelPhase::AbortedInFlight(_))
+        };
+        if still_in_flight {
+            let sync = Arc::clone(&self.sync);
+            let stop_at = self
+                .deadline
+                .max(Instant::now() + CANCEL_COORDINATOR_MAX_WAIT);
+            let _ = std::thread::Builder::new()
+                .name("goat-fido2-cancel".to_owned())
+                .spawn(move || {
+                    let mut guard = sync.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    while let FidoCancelPhase::AbortedInFlight(addr) = guard.phase {
+                        let now = Instant::now();
+                        if now >= stop_at {
+                            break;
+                        }
+                        let wait =
+                            CANCEL_RETRY_INTERVAL.min(stop_at.saturating_duration_since(now));
+                        let (next, _) = sync
+                            .cv
+                            .wait_timeout(guard, wait)
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard = next;
+                        let FidoCancelPhase::AbortedInFlight(live_addr) = guard.phase else {
+                            break;
+                        };
+                        guard.cancelling = true;
+                        drop(guard);
+                        // SAFETY: `cancelling == true` holds `FidoDevGuard::drop` until cleared.
+                        unsafe {
+                            let _ = cancel(live_addr as *mut FidoDev);
+                        }
+                        guard = sync.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.cancelling = false;
+                        sync.cv.notify_all();
+                    }
+                });
         }
     }
 }
@@ -321,17 +450,14 @@ struct FidoDevGuard {
     api: &'static LibFido2,
     dev: *mut FidoDev,
     opened: bool,
-    cancel_state: Arc<Mutex<FidoCancelState>>,
+    cancel_sync: Arc<FidoCancelSync>,
 }
 
 impl Drop for FidoDevGuard {
     fn drop(&mut self) {
-        {
-            let mut guard = self.cancel_state.lock().unwrap_or_else(|e| e.into_inner());
-            *guard = FidoCancelState::Done;
-        }
+        self.cancel_sync.finish_and_wait_for_cancels();
         if !self.dev.is_null() {
-            // SAFETY: mutex above guarantees no concurrent `fido_dev_cancel` can touch `self.dev`.
+            // SAFETY: `finish_and_wait_for_cancels` guarantees no `fido_dev_cancel` is active or can start.
             unsafe {
                 if self.opened {
                     let _ = (self.api.dev_close)(self.dev);
@@ -415,127 +541,19 @@ fn map_rk_opt(rk: ResidentKeyRequirement) -> c_int {
     }
 }
 
-fn has_graphical_desktop_session() -> bool {
-    let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-        || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
-    let has_dbus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty());
-    has_display && has_dbus
-}
-
-fn probe_credentialsd_portal_sync() -> bool {
-    if !has_graphical_desktop_session() {
-        return false;
-    }
-    let Ok(conn) = zbus::blocking::Connection::session() else {
-        return false;
-    };
-    let Ok(reply) = conn.call_method(
-        Some("org.freedesktop.DBus"),
-        "/org/freedesktop/DBus",
-        Some("org.freedesktop.DBus"),
-        "NameHasOwner",
-        &(CREDENTIALSD_BUS_NAME,),
-    ) else {
-        return false;
-    };
-    reply.body().deserialize::<bool>().unwrap_or(false)
-}
-
-async fn probe_credentialsd_portal() -> Option<zbus::Connection> {
-    if !has_graphical_desktop_session() {
-        return None;
-    }
-    let conn = tokio::time::timeout(Duration::from_millis(250), zbus::Connection::session())
-        .await
-        .ok()?
-        .ok()?;
-    let reply = tokio::time::timeout(
-        Duration::from_millis(250),
-        conn.call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "NameHasOwner",
-            &(CREDENTIALSD_BUS_NAME,),
-        ),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    let owned: bool = reply.body().deserialize().ok()?;
-    owned.then_some(conn)
-}
-
-fn map_dbus_portal_error(err: &zbus::Error) -> PasskeyError {
-    let lowered = err.to_string().to_ascii_lowercase();
-    if lowered.contains("cancel") || lowered.contains("abort") {
-        PasskeyError::UserCancelled
-    } else if lowered.contains("timeout") || lowered.contains("noreply") {
-        PasskeyError::TimedOut
-    } else if lowered.contains("notfound") || lowered.contains("no credential") {
-        PasskeyError::CredentialNotFound
-    } else if lowered.contains("accessdenied") || lowered.contains("permission") {
-        PasskeyError::HumanPresenceRequired
-    } else {
-        PasskeyError::BridgeUnavailable {
-            detail: "Linux Desktop Credentials Portal request failed".to_owned(),
-        }
-    }
-}
-
-async fn invoke_credentialsd_portal(
-    conn: &zbus::Connection,
-    method: &str,
-    request_json: String,
-    origin: &str,
-    rp_id: &str,
-    timeout_ms: u32,
-) -> Result<String, PasskeyError> {
-    let mut opts: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
-    opts.insert(
-        "requestJson",
-        zbus::zvariant::Value::from(request_json.as_str()),
-    );
-    opts.insert("origin", zbus::zvariant::Value::from(origin));
-    opts.insert("rpId", zbus::zvariant::Value::from(rp_id));
-    let timeout = Duration::from_millis(u64::from(timeout_ms));
-    let msg = tokio::time::timeout(
-        timeout,
-        conn.call_method(
-            Some(CREDENTIALSD_BUS_NAME),
-            CREDENTIALSD_OBJ_PATH,
-            Some(CREDENTIALSD_IFACE),
-            method,
-            &(("publicKey", opts),),
-        ),
-    )
-    .await
-    .map_err(|_| PasskeyError::TimedOut)?
-    .map_err(|err| map_dbus_portal_error(&err))?;
-
-    let result: HashMap<String, zbus::zvariant::OwnedValue> =
-        msg.body()
-            .deserialize()
-            .map_err(|_| PasskeyError::Internal {
-                code: "bridge_invalid_response",
-            })?;
-    let response_json = result
-        .get("responseJson")
-        .and_then(|v| <&str>::try_from(v).ok())
-        .ok_or(PasskeyError::Internal {
-            code: "bridge_invalid_response",
-        })?;
-    Ok(response_json.to_owned())
-}
-
 /// Live Linux passkey driver: prefers the Linux Desktop Credentials Portal over D-Bus
-/// (`xyz.iinuwa.credentialsd.Credentials1`), falling back to dynamically loaded `libfido2.so.1`
-/// (>= 1.14) CTAP2 hardware authenticators, and failing closed cleanly when neither is available.
-pub struct NativeLinuxPasskeyDriver;
+/// (`org.freedesktop.portal.experimental.Credential` / `xyz.iinuwa.credentialsd.Credentials`),
+/// falling back to dynamically loaded `libfido2.so.1` (>= 1.14) CTAP2 hardware authenticators,
+/// and failing closed cleanly when neither is available.
+pub struct NativeLinuxPasskeyDriver {
+    cached_portal: AtomicU8,
+}
 
 impl NativeLinuxPasskeyDriver {
     pub fn new() -> Self {
-        Self
+        Self {
+            cached_portal: AtomicU8::new(PORTAL_CACHE_UNKNOWN),
+        }
     }
 
     fn has_fido2_device(&self) -> bool {
@@ -549,7 +567,9 @@ impl NativeLinuxPasskeyDriver {
 #[async_trait]
 impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
     fn transport(&self) -> LinuxPasskeyTransport {
-        if probe_credentialsd_portal_sync() {
+        if has_graphical_desktop_session()
+            && self.cached_portal.load(Ordering::Acquire) == PORTAL_CACHE_AVAILABLE
+        {
             LinuxPasskeyTransport::DesktopPortal
         } else if self.has_fido2_device() {
             LinuxPasskeyTransport::Fido2Hid
@@ -574,7 +594,10 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
     }
 
     async fn is_ready_async(&self) -> bool {
-        if probe_credentialsd_portal().await.is_some() {
+        if probe_credentialsd_portal(&self.cached_portal)
+            .await
+            .is_some()
+        {
             return true;
         }
         tokio::task::spawn_blocking(|| {
@@ -592,41 +615,20 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
         request: PasskeyAssertionRequest,
         client_data_json: Vec<u8>,
     ) -> Result<PasskeyAssertionResponse, PasskeyError> {
-        if let Some(conn) = probe_credentialsd_portal().await {
-            let allow_creds: Vec<serde_json::Value> = request
-                .allow_credential_ids_b64url
-                .iter()
-                .map(|id| serde_json::json!({"type": "public-key", "id": id}))
-                .collect();
-            let req_json = serde_json::json!({
-                "challenge": request.challenge_b64url,
-                "rpId": request.rp_id,
-                "timeout": request.timeout_ms,
-                "userVerification": request.user_verification,
-                "allowCredentials": allow_creds,
-            })
-            .to_string();
-            let resp_json = invoke_credentialsd_portal(
-                &conn,
-                "GetCredential",
-                req_json,
-                &request.origin,
-                &request.rp_id,
-                request.timeout_ms,
-            )
-            .await?;
-            return parse_linux_portal_assertion_json(&resp_json, &client_data_json);
+        if let Some((conn, endpoint)) = probe_credentialsd_portal(&self.cached_portal).await {
+            return assert_via_portal(&conn, endpoint, &request).await;
         }
 
         let api = load_libfido2().map_err(|reason| PasskeyError::BridgeUnavailable {
             detail: format!("Linux Desktop Credentials Portal is unavailable and {reason}"),
         })?;
-        let (cancel_guard, cancel_state) = FidoCancelGuard::arm(api);
         let deadline = Instant::now() + Duration::from_millis(u64::from(request.timeout_ms));
+        let (cancel_guard, cancel_sync) = FidoCancelGuard::arm(api, deadline);
         let res: Result<PasskeyAssertionResponse, Box<PasskeyError>> =
             tokio::task::spawn_blocking(move || {
-                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
-                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
+                if cancel_sync.is_cancelled() {
+                    return Err(Box::new(PasskeyError::TimedOut));
+                }
                 let path = first_fido2_device_path(api).ok_or_else(|| {
                     Box::new(PasskeyError::BridgeUnavailable {
                         detail: "no FIDO2 security key was found".to_owned(),
@@ -651,17 +653,13 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
                         api,
                         dev,
                         opened: false,
-                        cancel_state: Arc::clone(&cancel_state),
+                        cancel_sync: Arc::clone(&cancel_sync),
                     };
                     let rc = (api.dev_open)(dev_guard.dev, path.as_ptr());
                     if rc != FIDO_OK {
                         return Err(Box::new(map_fido2_error(rc)));
                     }
                     dev_guard.opened = true;
-                    let rc = (api.dev_set_timeout)(dev_guard.dev, timeout_ms);
-                    if rc != FIDO_OK {
-                        return Err(Box::new(map_fido2_error(rc)));
-                    }
 
                     let assert_ptr = (api.assert_new)();
                     if assert_ptr.is_null() {
@@ -698,19 +696,18 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
                         }
                     }
 
-                    {
-                        let mut guard = cancel_state.lock().unwrap_or_else(|e| e.into_inner());
-                        if matches!(*guard, FidoCancelState::Cancelled) {
-                            return Err(Box::new(PasskeyError::TimedOut));
-                        }
-                        *guard = FidoCancelState::InFlight(dev_guard.dev as usize);
+                    let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
+                        .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
+                    let rc = (api.dev_set_timeout)(dev_guard.dev, timeout_ms);
+                    if rc != FIDO_OK {
+                        return Err(Box::new(map_fido2_error(rc)));
                     }
+                    let in_flight = cancel_sync
+                        .enter_in_flight(dev_guard.dev as usize)
+                        .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                     let rc =
                         (api.dev_get_assert)(dev_guard.dev, assert_guard.ptr, std::ptr::null());
-                    {
-                        let mut guard = cancel_state.lock().unwrap_or_else(|e| e.into_inner());
-                        *guard = FidoCancelState::Done;
-                    }
+                    drop(in_flight);
                     if rc != FIDO_OK {
                         return Err(Box::new(map_fido2_error(rc)));
                     }
@@ -763,48 +760,20 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
         request: PasskeyRegistrationRequest,
         client_data_json: Vec<u8>,
     ) -> Result<PasskeyRegistrationResponse, PasskeyError> {
-        if let Some(conn) = probe_credentialsd_portal().await {
-            let req_json = serde_json::json!({
-                "challenge": request.challenge_b64url,
-                "rp": {"id": request.rp_id, "name": request.rp_name},
-                "user": {
-                    "id": request.user_id_b64url,
-                    "name": request.user_name,
-                    "displayName": request.user_display_name,
-                },
-                "pubKeyCredParams": [
-                    {"type": "public-key", "alg": -7},
-                    {"type": "public-key", "alg": -257},
-                ],
-                "authenticatorSelection": {
-                    "residentKey": request.resident_key,
-                    "userVerification": request.user_verification,
-                },
-                "attestation": request.attestation,
-                "timeout": request.timeout_ms,
-            })
-            .to_string();
-            let resp_json = invoke_credentialsd_portal(
-                &conn,
-                "CreateCredential",
-                req_json,
-                &request.origin,
-                &request.rp_id,
-                request.timeout_ms,
-            )
-            .await?;
-            return parse_linux_portal_registration_json(&resp_json, &client_data_json);
+        if let Some((conn, endpoint)) = probe_credentialsd_portal(&self.cached_portal).await {
+            return register_via_portal(&conn, endpoint, &request).await;
         }
 
         let api = load_libfido2().map_err(|reason| PasskeyError::BridgeUnavailable {
             detail: format!("Linux Desktop Credentials Portal is unavailable and {reason}"),
         })?;
-        let (cancel_guard, cancel_state) = FidoCancelGuard::arm(api);
         let deadline = Instant::now() + Duration::from_millis(u64::from(request.timeout_ms));
+        let (cancel_guard, cancel_sync) = FidoCancelGuard::arm(api, deadline);
         let res: Result<PasskeyRegistrationResponse, Box<PasskeyError>> =
             tokio::task::spawn_blocking(move || {
-                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
-                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
+                if cancel_sync.is_cancelled() {
+                    return Err(Box::new(PasskeyError::TimedOut));
+                }
                 let path = first_fido2_device_path(api).ok_or_else(|| {
                     Box::new(PasskeyError::BridgeUnavailable {
                         detail: "no FIDO2 security key was found".to_owned(),
@@ -853,17 +822,13 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
                         api,
                         dev,
                         opened: false,
-                        cancel_state: Arc::clone(&cancel_state),
+                        cancel_sync: Arc::clone(&cancel_sync),
                     };
                     let rc = (api.dev_open)(dev_guard.dev, path.as_ptr());
                     if rc != FIDO_OK {
                         return Err(Box::new(map_fido2_error(rc)));
                     }
                     dev_guard.opened = true;
-                    let rc = (api.dev_set_timeout)(dev_guard.dev, timeout_ms);
-                    if rc != FIDO_OK {
-                        return Err(Box::new(map_fido2_error(rc)));
-                    }
 
                     let cred_ptr = (api.cred_new)();
                     if cred_ptr.is_null() {
@@ -892,18 +857,17 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
                         }
                     }
 
-                    {
-                        let mut guard = cancel_state.lock().unwrap_or_else(|e| e.into_inner());
-                        if matches!(*guard, FidoCancelState::Cancelled) {
-                            return Err(Box::new(PasskeyError::TimedOut));
-                        }
-                        *guard = FidoCancelState::InFlight(dev_guard.dev as usize);
+                    let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
+                        .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
+                    let rc = (api.dev_set_timeout)(dev_guard.dev, timeout_ms);
+                    if rc != FIDO_OK {
+                        return Err(Box::new(map_fido2_error(rc)));
                     }
+                    let in_flight = cancel_sync
+                        .enter_in_flight(dev_guard.dev as usize)
+                        .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                     let rc = (api.dev_make_cred)(dev_guard.dev, cred_guard.ptr, std::ptr::null());
-                    {
-                        let mut guard = cancel_state.lock().unwrap_or_else(|e| e.into_inner());
-                        *guard = FidoCancelState::Done;
-                    }
+                    drop(in_flight);
                     if rc != FIDO_OK {
                         return Err(Box::new(map_fido2_error(rc)));
                     }

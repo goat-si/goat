@@ -266,26 +266,90 @@ async fn linux_backend_timeout_conveyance_portal_json_and_fido2_errors() {
         &[0xAB; 16]
     );
 
-    // Linux Desktop Portal JSON assertion & registration parsing.
+    // Linux Desktop Portal request JSON, status mapping, and response parsing (requires clientDataJSON).
+    let req_a = assertion_req("example.com", "https://app.example.com");
+    let req_r = registration_req("example.com", "https://app.example.com");
+    let a_json: serde_json::Value =
+        serde_json::from_str(&build_linux_portal_assertion_request_json(&req_a)).unwrap();
+    assert_eq!(a_json["rpId"], "example.com");
+    assert_eq!(a_json["allowCredentials"][0]["type"], "public-key");
+    let r_json: serde_json::Value =
+        serde_json::from_str(&build_linux_portal_registration_request_json(&req_r)).unwrap();
+    assert_eq!(r_json["rp"]["id"], "example.com");
+    assert_eq!(r_json["attestation"], "none");
+    assert!(map_linux_portal_response_code(0, None).is_ok());
+    assert_eq!(
+        map_linux_portal_response_code(1, None).unwrap_err(),
+        PasskeyError::UserCancelled
+    );
+    assert_eq!(
+        map_linux_portal_response_code(2, Some("xyz.iinuwa.credentialsd.SecurityError"))
+            .unwrap_err(),
+        PasskeyError::OriginRpIdMismatch
+    );
+    assert_eq!(
+        map_linux_portal_response_code(2, Some("xyz.iinuwa.credentialsd.ConstraintError"))
+            .unwrap_err(),
+        PasskeyError::HumanPresenceRequired
+    );
+
+    let cd_get = URL_SAFE_NO_PAD.encode(
+        build_client_data_json("webauthn.get", &req_a.challenge_b64url, &req_a.origin).unwrap(),
+    );
+    let cd_create = URL_SAFE_NO_PAD.encode(
+        build_client_data_json("webauthn.create", &req_r.challenge_b64url, &req_r.origin).unwrap(),
+    );
     let portal_assert = serde_json::json!({
         "rawId": b64(0x11, 16),
         "response": {
+            "clientDataJSON": cd_get,
             "authenticatorData": URL_SAFE_NO_PAD.encode(auth_data_for("example.com", 0x05, false)),
             "signature": b64(0x30, 64),
             "userHandle": b64(0x41, 16)
         }
     })
     .to_string();
-    let parsed_assert = parse_linux_portal_assertion_json(&portal_assert, b"{}").unwrap();
+    let parsed_assert = parse_linux_portal_assertion_json(&portal_assert).unwrap();
     assert_eq!(parsed_assert.credential_id_b64url, b64(0x11, 16));
+    assert_eq!(parsed_assert.client_data_json_b64url, cd_get);
+    let missing_cd_assert = serde_json::json!({
+        "rawId": b64(0x11, 16),
+        "response": {
+            "authenticatorData": URL_SAFE_NO_PAD.encode(auth_data_for("example.com", 0x05, false)),
+            "signature": b64(0x30, 64)
+        }
+    })
+    .to_string();
+    assert_eq!(
+        parse_linux_portal_assertion_json(&missing_cd_assert).unwrap_err(),
+        PasskeyError::Internal {
+            code: "bridge_invalid_response"
+        }
+    );
+
     let portal_reg = serde_json::json!({
         "id": b64(0x51, 16),
         "response": {
+            "clientDataJSON": cd_create,
             "attestationObject": URL_SAFE_NO_PAD.encode(&none_cbor),
             "transports": ["internal", "hybrid"]
         }
     })
     .to_string();
-    let parsed_reg = parse_linux_portal_registration_json(&portal_reg, b"{}").unwrap();
+    let parsed_reg = parse_linux_portal_registration_json(&portal_reg).unwrap();
     assert_eq!(parsed_reg.transports, vec!["internal", "hybrid"]);
+    assert_eq!(parsed_reg.client_data_json_b64url, cd_create);
+    let missing_cd_reg = serde_json::json!({
+        "id": b64(0x51, 16),
+        "response": {
+            "attestationObject": URL_SAFE_NO_PAD.encode(&none_cbor)
+        }
+    })
+    .to_string();
+    assert_eq!(
+        parse_linux_portal_registration_json(&missing_cd_reg).unwrap_err(),
+        PasskeyError::Internal {
+            code: "bridge_invalid_response"
+        }
+    );
 }
