@@ -111,6 +111,10 @@ it("takes the page and the keyboard away while an update holds GOAT, and shows t
   expect(views.place.mock.calls.at(-1)?.[0]).toMatchObject({ free: true, keyboard: false });
   vi.advanceTimersByTime(300);
   expect(slot.style.backgroundImage).toBe("");
+  // The person went elsewhere. Once they are back an agent can have changed the page.
+  slot.setAttribute("inert", "");
+  hears({ page: PAGE.page, type: "picture", picture: "data:image/png;base64,AA" } as Event);
+  expect(slot.style.backgroundImage).toBe("");
 });
 
 it("says whether GOAT is light or dark, also while something lies over it", () => {
