@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { putWindowsAway } from "./finishWindows.ts";
+import { hasLeft, leavePopups } from "./preview/leavePopups.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { classifyMacTccQuitEvent, type MacQuitSenderIdentity } from "./macTccQuitFilter.ts";
 import { createMainQuit, findMatchingCrashpadPids, findStaleCrashpadPids, sweepStaleMacCrashpadHandlers, type MainQuitContext } from "./mainQuit.ts";
@@ -200,6 +201,11 @@ it("asks about the popups of websites before anything is hidden or stopped, and 
   leaves.resolve(false);
   await flushMicrotasks();
   assert.deepEqual([quit.counts().dialogCalls, quit.isShown(), quit.counts().hostStopCalls, quit.counts().cancelHandOffCalls, quit.mainQuit.hasWaited()], [0, true, 0, 1, false]);
+  // When GOAT stays, whatever it was to go for, nobody has agreed to leave a popup any more.
+  const popup = { reveal() {}, webContents: { id: 7, isDestroyed: () => false, mainFrame: { framesInSubtree: [{ executeJavaScript: async () => true }] } } as unknown as Electron.WebContents };
+  for (const going of ["quit", "update"] as const) assert.equal(await leavePopups(going, () => [popup], async () => true), true);
+  quit.mainQuit.bringBack();
+  assert.equal(hasLeft(7), false);
 });
 
 it("takes the windows away after the question, and stops the host once the apps in them are done", async () => {
