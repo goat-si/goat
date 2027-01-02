@@ -813,15 +813,15 @@ mod tests {
             decide_egress_hold(&h.hold_id, true),
             Some(EgressHoldStatus::ApprovedOnce)
         );
-        let mut n = 0usize;
-        let r1 = mgr.flush_outbox("s1", "h1", seq, now + 10, 10, |_| {
+        let (mut n, t1) = (0usize, crate::util::now_ms());
+        let r1 = mgr.flush_outbox("s1", "h1", seq, t1 + 10, 10, |_| {
             n += 1;
             RetryableError {
                 message: "429".into(),
                 retry_after_ms: Some(10),
             }
         });
-        let r2 = mgr.flush_outbox("s1", "h1", seq, now + 5_000, 10, |e| {
+        let r2 = mgr.flush_outbox("s1", "h1", seq, t1 + 5_000, 10, |e| {
             n += 1;
             assert_eq!(e.text, sec);
             Delivered {

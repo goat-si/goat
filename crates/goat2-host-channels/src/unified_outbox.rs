@@ -749,18 +749,21 @@ pub(super) async fn flush_managed_slack(
                 Err(err) => {
                     let started = post_started.load(Ordering::SeqCst);
                     let raw_msg = redact_err(&err.to_string(), &[&tok_for_redact]);
+                    let rearm = || {
+                        super::rearm_approved_egress(
+                            "slack",
+                            &c.connection_id,
+                            &entry.idempotency_key,
+                            &[&entry.text],
+                        );
+                    };
                     match &err {
                         SlackError::RateLimited {
                             retry_after_header,
                             retry_after_ms,
                             ..
                         } => {
-                            super::rearm_approved_egress(
-                                "slack",
-                                &c.connection_id,
-                                &entry.idempotency_key,
-                                &[&entry.text],
-                            );
+                            rearm();
                             let hdr_ms = retry_after_header
                                 .as_deref()
                                 .and_then(|h| h.trim().parse::<u64>().ok())
@@ -780,6 +783,7 @@ pub(super) async fn flush_managed_slack(
                             break;
                         }
                         SlackError::RetriesExhausted { retry_after_ms, .. } => {
+                            rearm();
                             let _ = deps.slack.outbox().mark_retryable_failure(
                                 &entry.outbox_id,
                                 lease_seq,
@@ -811,6 +815,7 @@ pub(super) async fn flush_managed_slack(
                             ..
                         } if slack_error == "network_error" => {
                             if never_sent(message) || !started {
+                                rearm();
                                 let delay =
                                     retry_backoff_ms(deps.outbox_flush_interval, entry.attempts);
                                 let _ = deps.slack.outbox().mark_retryable_failure(
@@ -841,6 +846,7 @@ pub(super) async fn flush_managed_slack(
                             );
                         }
                         _ if !started => {
+                            rearm();
                             let delay =
                                 retry_backoff_ms(deps.outbox_flush_interval, entry.attempts);
                             let _ = deps.slack.outbox().mark_retryable_failure(

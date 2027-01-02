@@ -78,19 +78,17 @@ async fn configured_headers_go_with_oauth_requests_to_the_servers_own_origin() {
             }
         }
     }
-    // Forbidden framing/protocol headers fail closed pre-dial with zero outbound traffic.
-    for (name, val) in [
-        ("Host", "evil.example"),
-        ("Content-Length", "3"),
-        ("Transfer-Encoding", "chunked"),
-        ("Connection", "x-tenant"),
-        ("TE", "trailers"),
-        ("Upgrade", "h2c"),
-    ] {
-        e.fake.oauth_requests.lock().unwrap().clear();
-        set_headers(&e, &[(name, val)]);
-        assert!(e.broker.refresh("fake", &current).await.is_err(), "{name}");
-        assert!(e.fake.oauth_requests.lock().unwrap().is_empty(), "{name}");
+    // Forbidden framing/protocol headers are rejected at config save time before any OAuth call.
+    let store = McpServerStore::open(e.dir.path()).unwrap();
+    let url = format!("{}/mcp", base(&e.fake));
+    for n in "Host Content-Length Transfer-Encoding Connection TE Upgrade".split(' ') {
+        let headers = BTreeMap::from([(n.into(), McpSecretInput::Value { value: "x".into() })]);
+        let input = McpServerInput::Http {
+            enabled: true,
+            url: url.clone(),
+            headers,
+        };
+        assert!(store.upsert(&e.settings, "fake", input).is_err(), "{n}");
     }
 }
 
