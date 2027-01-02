@@ -212,3 +212,37 @@ fn only_a_full_commit_sha_is_a_source() {
         assert!(!goat_app_path_ok(path), "{path}");
     }
 }
+
+#[test]
+fn mime_types_allow_fonts_and_images_strictly() {
+    for (path, expected) in [
+        ("index.html", Some("text/html; charset=utf-8")),
+        ("app.js", Some("text/javascript; charset=utf-8")),
+        ("style.css", Some("text/css; charset=utf-8")),
+        ("core.wasm", Some("application/wasm")),
+        ("icon.svg", Some("image/svg+xml")),
+        ("hero.png", Some("image/png")),
+        ("photo.jpg", Some("image/jpeg")),
+        ("banner.webp", Some("image/webp")),
+        ("fonts/inter.woff2", Some("font/woff2")),
+        ("fonts/mono.ttf", Some("font/ttf")),
+        ("fonts/serif.otf", Some("font/otf")),
+        ("photo.JPG", None),
+        ("fonts/inter.WOFF2", None),
+        ("archive.zip", None),
+        ("dir.png/noext", None),
+        ("noext", None),
+    ] {
+        assert_eq!(goat_app_mime(path), expected, "{path}");
+    }
+    let web = parse(&canvas()).unwrap();
+    for asset in [
+        "fonts/inter.woff2",
+        "fonts/mono.ttf",
+        "fonts/serif.otf",
+        "images/photo.jpg",
+        "images/banner.webp",
+    ] {
+        assert!(web.may_hold(asset), "{asset}");
+    }
+}

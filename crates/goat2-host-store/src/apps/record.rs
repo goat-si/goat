@@ -134,7 +134,7 @@ pub(super) fn check_kind(manifest: &GoatAppManifest, path: &str) -> Result<(), A
         return Ok(());
     }
     invalid(
-        "an app holds .html, .js, .css, .wasm, .svg and .png files at relative paths, and beside a program also .py, .mjs, .cjs, .json, .toml and .sh files",
+        "an app holds .html, .js, .css, .wasm, .svg, .png, .jpg, .webp, .woff2, .ttf and .otf files at relative paths, and beside a program also .py, .mjs, .cjs, .json, .toml and .sh files",
     )
 }
 
