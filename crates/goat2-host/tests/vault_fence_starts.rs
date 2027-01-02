@@ -322,7 +322,6 @@ const STARTS: &[(&str, usize, Why)] = &[
         1,
         Asks,
     ),
-    ("goat2-host-worktree/src/worktree/setup_script.rs", 1, Asks),
     (
         "goat2-host-worktree/src/worktree/setup_script/run.rs",
         1,
