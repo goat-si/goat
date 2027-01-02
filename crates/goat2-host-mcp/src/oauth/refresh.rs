@@ -693,7 +693,7 @@ pub(in crate::oauth) mod tests {
         extract::State,
         http::{StatusCode, header},
         response::IntoResponse,
-        routing::{get, post},
+        routing::post,
     };
     use goat2_contracts::{McpOAuthErrorCode, McpOAuthState, McpServerConfig};
     use goat2_host_kit::settings::SettingsStore;
@@ -722,20 +722,6 @@ pub(in crate::oauth) mod tests {
         let s = Arc::new(MockAuth::default());
         let app =
             Router::new()
-                .route(
-                    "/.well-known/oauth-authorization-server",
-                    get(|State(s): State<Arc<MockAuth>>| async move {
-                        let b = s.base.lock().unwrap().clone();
-                        Json(json!({
-                            "issuer": b,
-                            "authorization_endpoint": format!("{b}/authorize"),
-                            "token_endpoint": format!("{b}/token"),
-                            "registration_endpoint": format!("{b}/register"),
-                            "revocation_endpoint": format!("{b}/revoke"),
-                            "code_challenge_methods_supported": ["S256"]
-                        }))
-                    }),
-                )
                 .route(
                     "/token",
                     post(
