@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio One option of Manager.ts decides over four modules that freeze, slow down or close a page. Each way is tried with it and without it.
 // A guest that must keep running while hidden (an agent owns or drives its tab, or its page shows a dialog) is never
 // throttled, frozen or closed for idleness, and is woken before agent input or a capture reaches it.
 import assert from "node:assert/strict";

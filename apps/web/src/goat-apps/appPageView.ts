@@ -41,6 +41,16 @@ function frameOf(slot: HTMLElement) {
   return { frame: frame as unknown as HTMLIFrameElement, source };
 }
 
+/** Passes on that the page finishes. `again` is for the moment main knows the page: one that finishes already says so while it is attached. */
+function passFinish(views: AppPageViews, page: string, frame: EventTarget) {
+  let finishing = false;
+  frame.addEventListener(PAGE_FINISHES, (event) => {
+    finishing = (event as CustomEvent<boolean>).detail;
+    views.finish(page, finishing);
+  });
+  return { again: () => { if (finishing) views.finish(page, true); } };
+}
+
 /** Hands the port of the app, which main sends to this window, to the bridge as an iframe would. */
 function takePort(page: string, source: MessagePort, closed: () => void) {
   const onPort = (event: MessageEvent) => {
@@ -141,12 +151,7 @@ const show = (slot: HTMLElement, picture: string | null) => { slot.style.backgro
 export function attachAppPageView(views: AppPageViews, slot: HTMLElement, request: Request, { attachFrame, failed, leftNowhere }: Goat): () => void {
   const { page } = request;
   const { frame, source } = frameOf(slot);
-  let finishing = false;
-  // A page that finishes already says so while it is attached.
-  frame.addEventListener(PAGE_FINISHES, (event) => {
-    finishing = (event as CustomEvent<boolean>).detail;
-    views.finish(page, finishing);
-  });
+  const finishes = passFinish(views, page, frame);
   const detach = attachFrame(frame);
   let free = false;
   /** An update makes GOAT inert before it starts again, and what is typed after that is lost. No view hears of it by itself. */
@@ -281,8 +286,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   // Main hears nothing when the process of the app dies. Its bridge closes with it.
   const stopPort = takePort(page, source, () => { if (!ended) failed(); });
   const opened = views.open({ ...request, scheme });
-  // Main knew no such page before.
-  if (finishing) views.finish(page, true);
+  finishes.again();
   void opened.catch(() => false).then((isOpen) => {
     if (ended) return;
     if (isOpen) seen.observe(inside);

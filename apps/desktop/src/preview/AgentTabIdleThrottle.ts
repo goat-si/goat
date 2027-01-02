@@ -11,6 +11,9 @@ export interface AgentTabIdleThrottleDeps {
   readonly busy: (tabId: string) => boolean;
 }
 
+/** For a manager whose pages all stay awake, whatever happens in them. */
+export const alwaysOr = (always: boolean | undefined, isAwake: (tabId: string) => boolean): ((tabId: string) => boolean) => always === true ? () => true : isAwake;
+
 export function createAgentTabIdleThrottle(deps: AgentTabIdleThrottleDeps) {
   const guestOf = (tabId: string): Electron.WebContents | null => {
     const id = deps.store.get().get(tabId)?.webContentsId;
