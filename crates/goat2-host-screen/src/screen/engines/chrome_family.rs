@@ -128,11 +128,128 @@ pub(in crate::screen::engines) fn format_profile_labels<'a>(
 }
 
 pub(in crate::screen::engines) fn is_aside(profile: &ConnectedProfileInfo) -> bool {
-    profile.browser_family == ASIDE_FAMILY
+    profile.browser_family.eq_ignore_ascii_case(ASIDE_FAMILY)
+}
+
+/// Derives the user-facing browser engine for a connected extension profile from `browser_family`.
+pub(in crate::screen::engines) fn engine_for_profile(
+    profile: &ConnectedProfileInfo,
+) -> BrowserEngine {
+    if is_aside(profile) {
+        BrowserEngine::Aside
+    } else {
+        BrowserEngine::Chrome
+    }
+}
+
+/// Strips any leading `<family>:` from `profile_key` (e.g. `chrome:0a1b2c3d` -> `0a1b2c3d`) so
+/// tab IDs format cleanly as `<engine>:<8hex>:<external_tab_id>` without double prefixes.
+pub(in crate::screen::engines) fn short_profile_token(profile_key: &str) -> String {
+    let raw = profile_key
+        .split_once(':')
+        .map_or(profile_key, |(_, rest)| rest);
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(14)
+        .collect()
+}
+
+pub(in crate::screen::engines) fn format_tab_id_for_engine(
+    engine: &BrowserEngine,
+    profile_key: &str,
+    external_tab_id: i64,
+) -> String {
+    let prefix = match engine {
+        BrowserEngine::Aside => "aside",
+        _ => "chrome",
+    };
+    let short = short_profile_token(profile_key);
+    if short.is_empty() {
+        format!("{prefix}:{external_tab_id}")
+    } else {
+        format!("{prefix}:{short}:{external_tab_id}")
+    }
+}
+
+pub(in crate::screen::engines) fn format_tab_id_for_profile(
+    info: &ConnectedProfileInfo,
+    external_tab_id: i64,
+) -> String {
+    format_tab_id_for_engine(
+        &engine_for_profile(info),
+        &info.profile_key,
+        external_tab_id,
+    )
+}
+
+/// Legacy double-prefixed tab ID shape (`chrome:chrome<8hex>:<id>`) kept for backward-compatible matching.
+pub(in crate::screen::engines) fn format_legacy_tab_id(
+    profile_key: &str,
+    external_tab_id: i64,
+) -> String {
+    let short: String = profile_key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(14)
+        .collect();
+    if short.is_empty() {
+        format!("chrome:{external_tab_id}")
+    } else {
+        format!("chrome:{short}:{external_tab_id}")
+    }
+}
+
+pub(crate) fn parse_external_tab_id(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if let Ok(n) = trimmed.parse::<i64>()
+        && n > 0
+    {
+        return Some(n);
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("chrome:")
+        .or_else(|| trimmed.strip_prefix("aside:"))
+    {
+        let tail = rest.rsplit(':').next()?;
+        let n = tail.parse::<i64>().ok()?;
+        return (n > 0).then_some(n);
+    }
+    None
+}
+
+/// Infers the external engine from a tab ID when `engine` was omitted:
+/// `aside:...` -> `BrowserEngine::Aside`, `chrome:...` or positive integer -> `BrowserEngine::Chrome`.
+pub(crate) fn external_tab_id_engine(raw: &str) -> Option<BrowserEngine> {
+    parse_external_tab_id(raw)?;
+    let trimmed = raw.trim();
+    if trimmed.starts_with("aside:") {
+        Some(BrowserEngine::Aside)
+    } else {
+        Some(BrowserEngine::Chrome)
+    }
+}
+
+fn profile_matches_tab_id(profile: &ConnectedProfileInfo, raw: &str, number: i64) -> bool {
+    if format_tab_id_for_profile(profile, number) == raw {
+        return true;
+    }
+    if format_legacy_tab_id(&profile.profile_key, number) == raw {
+        return true;
+    }
+    if is_aside(profile) {
+        let short = short_profile_token(&profile.profile_key);
+        let legacy_chrome_key = format!("chrome:{short}");
+        if format_legacy_tab_id(&legacy_chrome_key, number) == raw
+            || format_tab_id_for_engine(&BrowserEngine::Chrome, &profile.profile_key, number) == raw
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The key of the one connected profile a call means. `aside` accepts only Aside, `wanted` is a profile key or label,
-/// and a `chrome:<profile>:<tab>` id accepts only the profile it was minted for. A Chrome call that names neither
+/// and a `<engine>:<profile>:<tab>` id accepts only the profile it was minted for. A Chrome call that names neither
 /// leaves Aside out, and a label both have means Chrome's. None when the call goes on without a pin: no Aside for
 /// `aside`, or nothing connected to open in.
 pub(in crate::screen::engines) fn pinned_profile(
@@ -174,7 +291,7 @@ pub(in crate::screen::engines) fn pinned_profile(
     if let Some(raw) = minted
         && let Some(number) = parse_external_tab_id(raw)
     {
-        fit.retain(|p| format_tab_id(&p.profile_key, number) == raw);
+        fit.retain(|p| profile_matches_tab_id(p, raw, number));
         if fit.is_empty() {
             return Err(ScreenTabRefusalReason::StaleTabMention);
         }
@@ -182,5 +299,58 @@ pub(in crate::screen::engines) fn pinned_profile(
     match fit.as_slice() {
         [one] => Ok(Some(one.profile_key.clone())),
         _ => Err(ScreenTabRefusalReason::ProfileSelectionRequired),
+    }
+}
+
+#[cfg(test)]
+mod family_tests {
+    use super::*;
+
+    fn profile(family: &str, key: &str, label: &str) -> ConnectedProfileInfo {
+        ConnectedProfileInfo {
+            profile_key: key.into(),
+            profile_label: label.into(),
+            instance_id: "1".repeat(32),
+            extension_id: "a".repeat(32),
+            extension_version: "1.0.0".into(),
+            browser_family: family.into(),
+            chrome_version: "130.0".into(),
+            negotiated_capabilities: Vec::new(),
+            file_scheme_access: None,
+            attached_tabs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn engine_identity_clean_tab_ids_and_legacy_matching() {
+        let chrome = profile("chrome", "chrome:11111111", "Work");
+        let aside = profile("aside", "aside:22222222", "Personal");
+        assert_eq!(engine_for_profile(&chrome), BrowserEngine::Chrome);
+        assert_eq!(engine_for_profile(&aside), BrowserEngine::Aside);
+        assert_eq!(format_tab_id_for_profile(&chrome, 10), "chrome:11111111:10");
+        assert_eq!(format_tab_id_for_profile(&aside, 20), "aside:22222222:20");
+        assert_eq!(parse_external_tab_id("aside:22222222:20"), Some(20));
+        assert_eq!(parse_external_tab_id("chrome:chrome11111111:10"), Some(10));
+        assert_eq!(
+            external_tab_id_engine("aside:22222222:20"),
+            Some(BrowserEngine::Aside)
+        );
+        assert_eq!(
+            external_tab_id_engine("chrome:11111111:10"),
+            Some(BrowserEngine::Chrome)
+        );
+        let connected = [chrome, aside];
+        assert_eq!(
+            pinned_profile(&connected, false, Some("chrome:chrome22222222:20"), None),
+            Ok(Some("aside:22222222".into()))
+        );
+        assert_eq!(
+            pinned_profile(&connected, true, Some("aside:22222222:20"), None),
+            Ok(Some("aside:22222222".into()))
+        );
+        assert_eq!(
+            pinned_profile(&connected, true, Some("chrome:11111111:10"), None),
+            Err(ScreenTabRefusalReason::StaleTabMention)
+        );
     }
 }

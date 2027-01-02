@@ -9,9 +9,12 @@
 
 #[path = "ops_dom_settle.rs"]
 mod dom_settle;
+#[path = "ops_wait_external.rs"]
+mod external;
 #[path = "ops_wait_function.rs"]
 mod function;
 
+use self::external::{ExternalReadiness, refresh_external_load_readiness};
 use super::dynamic_secrets::DynamicSecrets;
 use super::ops_input::{
     RoleNameMatcher, Target, compile_role_regex, matches_role_name, parse_role_selector_spec,
@@ -475,20 +478,45 @@ fn network_idle_met(handle: &TabHandle, condition: &Condition) -> bool {
 }
 
 async fn status_check(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
+    let dom_content_loaded = match refresh_external_load_readiness(handle, condition).await {
+        ExternalReadiness::Checked { dom_content_loaded } => dom_content_loaded,
+        ExternalReadiness::Closed => return None,
+    };
     let (url, title, phase) = status_of(handle).await?;
+    let eval_phase = if dom_content_loaded
+        && condition.load_state.as_deref() == Some("domContentLoaded")
+        && phase == "loading"
+    {
+        "loaded"
+    } else {
+        phase.as_str()
+    };
     let status_only = Condition {
         load_state: condition.load_state.clone(),
         url_includes: condition.url_includes.clone(),
         url_glob: condition.url_glob.clone(),
         ..Default::default()
     };
-    let mut checked = evaluate_condition((&url, &title, &phase), &status_only, None, None);
+    let mut checked = evaluate_condition((&url, &title, eval_phase), &status_only, None, None);
+    checked.nav_phase = phase;
     checked.met = checked.met && network_idle_met(handle, condition);
     Some(checked)
 }
 
 async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
+    let dom_content_loaded = match refresh_external_load_readiness(handle, condition).await {
+        ExternalReadiness::Checked { dom_content_loaded } => dom_content_loaded,
+        ExternalReadiness::Closed => return None,
+    };
     let (url, title, phase) = status_of(handle).await?;
+    let eval_phase = if dom_content_loaded
+        && condition.load_state.as_deref() == Some("domContentLoaded")
+        && phase == "loading"
+    {
+        "loaded"
+    } else {
+        phase.as_str()
+    };
     let needs_observe =
         condition.text.is_some() || condition.target.is_some() || condition.value.is_some();
     let mut observation = None;
@@ -540,11 +568,12 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
         resolved.text = None;
     }
     let mut checked = evaluate_condition(
-        (&url, &title, &phase),
+        (&url, &title, eval_phase),
         &resolved,
         observation.as_ref(),
         selector_node,
     );
+    checked.nav_phase = phase;
     checked.met = checked.met
         && text_met
         && network_idle_met(handle, condition)
@@ -844,13 +873,14 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
         if expired() {
             return refused("expired");
         }
+        let changed = handle.with_tab(|t| t.changed.clone());
+        let notified = changed.as_ref().map(|c| c.notified());
         let Some(checked) = check_full(handle, condition).await else {
             return refused("tab_closed");
         };
         if checked.met {
             return met_value(&checked, started.elapsed());
         }
-        polls += 1;
         if left().is_zero() || polls >= max_polls {
             let answer = match &args {
                 Some(args) => why_unmet(handle, condition, args).await,
@@ -859,7 +889,18 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             let spent = started.elapsed().min(budget);
             return timeout_value(&checked, spent, answer.as_ref());
         }
-        tokio::time::sleep(left().min(Duration::from_millis(100))).await;
+        let step = left().min(Duration::from_millis(100));
+        match notified {
+            Some(notified) => {
+                if tokio::time::timeout(step, notified).await.is_err() {
+                    polls += 1;
+                }
+            }
+            None => {
+                tokio::time::sleep(step).await;
+                polls += 1;
+            }
+        }
     }
 }
 

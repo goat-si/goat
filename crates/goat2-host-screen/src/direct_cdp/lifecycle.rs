@@ -19,12 +19,16 @@ mod chrome;
 pub use chrome::ChromeExtensionLifecycle;
 
 /// Summary of one browser tab managed or discoverable by a [`TabLifecycleAdapter`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalTabSummary {
     pub external_tab_id: i64,
     pub window_id: i64,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
     pub title: String,
     pub active: bool,
     pub pinned: bool,
@@ -144,6 +148,16 @@ pub trait TabLifecycleAdapter: Send + Sync {
     async fn list_tabs(&self, deadline: Instant)
     -> Result<Vec<ExternalTabSummary>, LifecycleError>;
 
+    /// Reads live metadata for one tracked tab (e.g. via `chrome.tabs.get`) without attaching the
+    /// debugger. Returns `Ok(None)` when the backend does not implement single-tab queries.
+    async fn get_tab(
+        &self,
+        _external_tab_id: i64,
+        _deadline: Instant,
+    ) -> Result<Option<ExternalTabSummary>, LifecycleError> {
+        Ok(None)
+    }
+
     /// Claims an existing user tab WITHOUT forcibly moving it into an agent tab group.
     /// Fails closed with [`LifecycleError::StaleTabMention`] if `expected_url` or `expected_title` drifted.
     async fn claim_user_tab(
@@ -242,6 +256,8 @@ impl TabLifecycleAdapter for HeadlessChromiumLifecycle {
             external_tab_id: synthetic_id,
             window_id: 0,
             url: url.to_owned(),
+            pending_url: None,
+            status: None,
             title: String::new(),
             active: true,
             pinned: false,
@@ -284,6 +300,8 @@ impl TabLifecycleAdapter for HeadlessChromiumLifecycle {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_owned(),
+                    pending_url: None,
+                    status: None,
                     title: info
                         .get("title")
                         .and_then(Value::as_str)

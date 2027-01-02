@@ -1,4 +1,4 @@
-use super::super::chrome::family::{is_aside, pinned_profile};
+use super::super::chrome::family::{engine_for_profile, is_aside, pinned_profile};
 use super::super::chrome_authorizer::ChromeAction;
 use super::super::routing::{self, EngineSelection};
 use super::RoutingTabPort;
@@ -14,7 +14,7 @@ use goat2_contracts::screen_relay::{
 };
 use goat2_contracts::{BrowserEngine, EngineAttempt, EngineChoice, EngineDiagnosisState, ThreadId};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use tokio::time::Instant;
 
@@ -54,7 +54,7 @@ impl RoutingTabPort {
         thread: &ThreadId,
         thread_key: &ScreenRelayThreadKey,
         engine: &BrowserEngine,
-        mut held: BTreeSet<String>,
+        mut held: BTreeMap<String, BrowserEngine>,
         deadline: Instant,
     ) -> Vec<Value> {
         let allowed = *engine != BrowserEngine::Chrome
@@ -64,8 +64,9 @@ impl RoutingTabPort {
         let mut entries = Vec::new();
         if allowed && let Some(external) = self.external(engine) {
             // Each connected profile lists only its own tabs.
-            let profiles: BTreeSet<_> = held.iter().map(|id| external.tab_profile(id)).collect();
+            let profiles: BTreeSet<_> = held.keys().map(|id| external.tab_profile(id)).collect();
             for profile in profiles {
+                let shown = self.shown_engine(engine, profile.as_deref());
                 let request = match profile.and_then(ScreenRelayShortText::new) {
                     Some(profile) => ScreenTabRequest::ListEngineTabs {
                         engine: engine.clone(),
@@ -74,15 +75,19 @@ impl RoutingTabPort {
                     None => ScreenTabRequest::ListTabs {},
                 };
                 let mut sent = external.send(thread_key, request, deadline).await;
-                tag_tabs(&mut sent, "engine", engine.as_str());
+                tag_tabs(&mut sent, "engine", shown.as_str());
                 let mut listed = listed_tabs(&sent);
-                listed.retain(|tab| tab["tabId"].as_str().is_some_and(|id| held.remove(id)));
+                listed.retain(|tab| {
+                    tab["tabId"]
+                        .as_str()
+                        .is_some_and(|id| held.remove(id).is_some())
+                });
                 entries.append(&mut listed);
             }
         }
         entries.extend(
             held.into_iter()
-                .map(|id| json!({ "tabId": id, "engine": engine.as_str() })),
+                .map(|(id, shown)| json!({ "tabId": id, "engine": shown.as_str() })),
         );
         entries
     }
@@ -369,17 +374,14 @@ impl RoutingTabPort {
 
     /// The browser people are told about: a connected Aside is served on the Chrome route.
     fn shown_engine(&self, engine: &BrowserEngine, profile: Option<&str>) -> BrowserEngine {
-        let in_aside = *engine == BrowserEngine::Chrome
-            && self
-                .connected_profiles()
-                .unwrap_or_default()
-                .iter()
-                .any(|p| profile == Some(p.profile_key.as_str()) && is_aside(p));
-        if in_aside {
-            BrowserEngine::Aside
-        } else {
-            engine.clone()
+        if *engine == BrowserEngine::Chrome
+            && let Some(profile_key) = profile
+            && let Some(connected) = self.connected_profiles()
+            && let Some(info) = connected.iter().find(|p| p.profile_key == profile_key)
+        {
+            return engine_for_profile(info);
         }
+        engine.clone()
     }
 
     /// Records the engine a call used: the one people see, and the one whose route the tab keeps.

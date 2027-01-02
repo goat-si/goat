@@ -59,7 +59,7 @@ async function openTurn(prefix = "chrome:work:") {
   };
 }
 
-it.each(["tab:chrome:work:", "chrome:work:"])("shows each tab the extension drives (%s) once, between clicks and across sites, until its cursor is hidden", async (prefix) => {
+it.each(["tab:chrome:work:", "chrome:work:", "tab:aside:22222222:", "aside:22222222:"])("shows each tab the extension drives (%s) once, between clicks and across sites, until its cursor is hidden", async (prefix) => {
   const { container, names, cursor, finish } = await openTurn(prefix);
   for (const phase of ["thinking", "acting", "resting"]) {
     await cursor(7, phase);
@@ -132,6 +132,13 @@ it("leaves the calls of other browser engines out of the extension tab's card", 
   }
   expect(names()).toContain("a.test: Working");
   expect(names()).toEqual(expect.arrayContaining(["builtin-docs.test: Stopped", "aside-docs.test: Stopped"]));
+
+  const aside = await openTurn("aside:22222222:");
+  await aside.cursor(8, "acting");
+  await aside.finish({ label: "aside-app.test", engine: "aside" });
+  await aside.finish({ label: "chrome-docs.test", engine: "chrome" });
+  expect(aside.names()).toContain("aside-app.test: Working");
+  expect(aside.names()).toContain("chrome-docs.test: Stopped");
 });
 
 it("keeps the screenshot of a call that named no tab on the extension tab's card", () => {
