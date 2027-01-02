@@ -273,6 +273,12 @@ impl Actor {
                         owned.pending_finish = Some(outcome);
                         self.owned = Some(owned);
                     } else {
+                        if let Some(reconciled) = self.rollout_usage.reconcile_turn_end() {
+                            self.emit(EngineEvent::TokenUsage {
+                                turn_id: Some(host_turn.clone()),
+                                usage: reconciled,
+                            });
+                        }
                         self.cancel_unread_steers(&host_turn, owned.accepted_steers);
                         self.decline_waiting_steers(&host_turn);
                         self.last_finished_host_turn = Some(host_turn.clone());
@@ -648,11 +654,32 @@ impl Actor {
                 if let Some(turn_id) = target_turn
                     && let Some(snapshot) = goat2_usage::codex::usage::parse_token_usage(&usage)
                 {
+                    self.rollout_usage.observe_streamed_usage(&snapshot);
                     self.emit(EngineEvent::TokenUsage {
                         turn_id: Some(turn_id),
                         usage: snapshot,
                     });
                 }
+            }
+            Notification::ModelListChanged(n) => {
+                self.audio.clear();
+                self.catalog_refresh.on_changed(
+                    n.model_provider,
+                    Instant::now(),
+                    self.options.catalog_refresh_debounce,
+                );
+            }
+            Notification::GatewayOAuthChanged(n) => {
+                if n.status != crate::protocol::client::GatewayOAuthStatus::Started {
+                    self.grants
+                        .finish_gateway_login(self.instance.as_str(), n.login_id.as_deref());
+                }
+                let msg = format!("provider={} status={:?}", n.provider_id, n.status);
+                self.note("gateway_oauth", &msg);
+            }
+            Notification::AuthRecoveryStarted(n) | Notification::AuthRecoveryCompleted(n) => {
+                let msg = self.redact.apply(&n.message);
+                self.note("auth_recovery", &format!("provider={}: {msg}", n.provider));
             }
             Notification::McpToolCallProgress(n) => self.on_mcp_progress(n),
             // Codex retries its provider for the run's turn (v1 CodexAdapterV2.ts:4121): the host

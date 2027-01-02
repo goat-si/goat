@@ -10,6 +10,7 @@ pub(in crate::engine) struct CompactionContext<'a> {
     pub(in crate::engine) env_opt_out: bool,
     pub(in crate::engine) instance_key: &'a str,
     pub(in crate::engine) latch: &'a crate::compaction::AsyncCompactionLatch,
+    pub(in crate::engine) codex_config: &'a Map<String, Value>,
 }
 
 fn emit_diagnostic(
@@ -220,6 +221,7 @@ pub(super) async fn open_initialized_thread(
             },
         ),
         model: Some(spec.engine.model_selection.model.clone()),
+        service_tier: runtime::service_tier(&spec.engine.model_selection),
         cwd: spec.engine.cwd.clone(),
         approval_policy: bot_api_confined.then(|| "untrusted".to_string()),
         sandbox: bot_api_confined.then(|| "read-only".to_string()),
@@ -241,7 +243,13 @@ pub(super) async fn open_initialized_thread(
         bot_api_confined,
         disabled_user_mcp_servers,
     };
-    let opened = match open_thread_rpc(conn, options, spec, &thread).await {
+    let empty_codex_config = Map::new();
+    let codex_config = if isolate {
+        &empty_codex_config
+    } else {
+        compaction.map_or(&empty_codex_config, |ctx| ctx.codex_config)
+    };
+    let opened = match open_thread_rpc(conn, options, spec, &thread, codex_config).await {
         Ok(opened) => opened,
         Err((_, OpenRpcError::Call(CallError::Rpc(rpc))))
         | Err((
@@ -257,7 +265,7 @@ pub(super) async fn open_initialized_thread(
                 ctx.latch.latch_off(ctx.instance_key);
             }
             thread.async_compaction_config.clear();
-            open_thread_rpc(conn, options, spec, &thread)
+            open_thread_rpc(conn, options, spec, &thread, codex_config)
                 .await
                 .map_err(|(stage, e)| format_open_error(stage, e))?
         }
@@ -300,54 +308,64 @@ async fn open_thread_rpc(
     options: &CodexEngineOptions,
     spec: &SessionSpec,
     thread: &ThreadOptions,
+    codex_config: &Map<String, Value>,
 ) -> Result<ThreadOpenResponse, (&'static str, OpenRpcError)> {
     match &spec.resume {
-        Some(engine_ref) => match conn
-            .request::<_, ThreadOpenResponse>(
-                methods::THREAD_RESUME,
-                &thread.resume_params(&engine_ref.id),
-            )
-            .await
-        {
-            Ok(resumed) => Ok(resumed),
-            Err(CallError::Rpc(rpc))
-                if crate::retry::is_model_provider_mismatch(&rpc)
-                    || crate::retry::is_active_writer_conflict(&rpc) =>
+        Some(engine_ref) => {
+            let mut resume = thread.resume_params(&engine_ref.id);
+            crate::config_merge::apply_codex_config_to_session(&mut resume.config, codex_config);
+            match conn
+                .request::<_, ThreadOpenResponse>(methods::THREAD_RESUME, &resume)
+                .await
             {
-                let active_writer_msg = crate::retry::active_writer_message(&rpc);
-                let text = if active_writer_msg.is_some() {
-                    "Codex thread/resume returned an active writer conflict (-32600); falling back to thread/fork to preserve conversation history in a separate writer"
-                } else {
-                    "Codex thread/resume returned modelProviderMismatch; falling back to thread/fork to preserve conversation history on the requested model/provider"
-                };
-                emit_diagnostic(options, spec, "resume_fallback", text.to_string());
-                let forked: ThreadOpenResponse = conn
-                    .request(methods::THREAD_FORK, &thread.fork_params(&engine_ref.id))
-                    .await
-                    .map_err(|e| match active_writer_msg {
-                        Some(message) => (
-                            "thread/fork",
-                            OpenRpcError::ActiveWriterForkFailed { message, cause: e },
-                        ),
-                        None => ("thread/fork", OpenRpcError::Call(e)),
-                    })?;
-                if forked.thread.id.trim().is_empty() {
-                    let msg = match active_writer_msg {
-                        Some(message) => format!(
-                            "{message} (automatic fork fallback failed: Codex answered thread/fork without a thread id)"
-                        ),
-                        None => "Codex answered thread/fork without a thread id".to_string(),
+                Ok(resumed) => Ok(resumed),
+                Err(CallError::Rpc(rpc))
+                    if crate::retry::is_model_provider_mismatch(&rpc)
+                        || crate::retry::is_active_writer_conflict(&rpc) =>
+                {
+                    let active_writer_msg = crate::retry::active_writer_message(&rpc);
+                    let text = if active_writer_msg.is_some() {
+                        "Codex thread/resume returned an active writer conflict (-32600); falling back to thread/fork to preserve conversation history in a separate writer"
+                    } else {
+                        "Codex thread/resume returned modelProviderMismatch; falling back to thread/fork to preserve conversation history on the requested model/provider"
                     };
-                    return Err(("thread/fork", OpenRpcError::Message(msg)));
+                    emit_diagnostic(options, spec, "resume_fallback", text.to_string());
+                    let mut fork = thread.fork_params(&engine_ref.id);
+                    crate::config_merge::apply_codex_config_to_session(
+                        &mut fork.config,
+                        codex_config,
+                    );
+                    let forked: ThreadOpenResponse = conn
+                        .request(methods::THREAD_FORK, &fork)
+                        .await
+                        .map_err(|e| match active_writer_msg {
+                            Some(message) => (
+                                "thread/fork",
+                                OpenRpcError::ActiveWriterForkFailed { message, cause: e },
+                            ),
+                            None => ("thread/fork", OpenRpcError::Call(e)),
+                        })?;
+                    if forked.thread.id.trim().is_empty() {
+                        let msg = match active_writer_msg {
+                            Some(message) => format!(
+                                "{message} (automatic fork fallback failed: Codex answered thread/fork without a thread id)"
+                            ),
+                            None => "Codex answered thread/fork without a thread id".to_string(),
+                        };
+                        return Err(("thread/fork", OpenRpcError::Message(msg)));
+                    }
+                    Ok(forked)
                 }
-                Ok(forked)
+                Err(e) => Err(("thread/resume", OpenRpcError::Call(e))),
             }
-            Err(e) => Err(("thread/resume", OpenRpcError::Call(e))),
-        },
-        None => conn
-            .request::<_, ThreadOpenResponse>(methods::THREAD_START, &thread.start_params())
-            .await
-            .map_err(|e| ("thread/start", OpenRpcError::Call(e))),
+        }
+        None => {
+            let mut start = thread.start_params();
+            crate::config_merge::apply_codex_config_to_session(&mut start.config, codex_config);
+            conn.request::<_, ThreadOpenResponse>(methods::THREAD_START, &start)
+                .await
+                .map_err(|e| ("thread/start", OpenRpcError::Call(e)))
+        }
     }
 }
 

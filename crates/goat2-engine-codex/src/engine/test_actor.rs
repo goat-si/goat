@@ -12,6 +12,7 @@ pub(super) struct TestActor {
     pub(super) output_redaction: crate::output::OutputRedaction,
     pub(super) hooks_gen: Arc<std::sync::atomic::AtomicU64>,
     pub(super) force_stop: tokio::sync::watch::Sender<Option<String>>,
+    pub(super) grants: crate::auth_hygiene::SharedGrantCoordinator,
 }
 
 pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbound>) -> TestActor {
@@ -28,6 +29,8 @@ pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbo
     let options = CodexEngineOptions::default();
     let redact = Redactor::default();
     let output_redaction = crate::output::OutputRedaction::new("", &[]);
+    let grants: crate::auth_hygiene::SharedGrantCoordinator = Default::default();
+    let grant_binding = grants.bind("codex");
     let actor = Actor {
         audio: Default::default(),
         busy: busy.clone(),
@@ -108,6 +111,12 @@ pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbo
         answered_secrets: Default::default(),
         ended: Default::default(),
         force_stop: force_stop_rx,
+        catalog_refresh: Default::default(),
+        model_catalog_cache: Default::default(),
+        catalog_reconnect_epoch: 0,
+        rollout_usage: Default::default(),
+        grants: Arc::clone(&grants),
+        grant_binding,
         exited: false,
     };
     TestActor {
@@ -120,5 +129,6 @@ pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbo
         output_redaction,
         hooks_gen,
         force_stop,
+        grants,
     }
 }

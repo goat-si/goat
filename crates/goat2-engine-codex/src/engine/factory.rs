@@ -20,6 +20,8 @@ pub struct CodexEngineFactory {
     async_compaction_latch: std::sync::Arc<crate::compaction::AsyncCompactionLatch>,
     /// One redemption of a limit reset per instance at a time (src/reset_credits.rs).
     reset_gates: std::sync::Arc<crate::reset_credits::RedemptionGates>,
+    /// Per-instance `model_catalog_json` / models cache invalidated on client reconnect.
+    model_catalog_cache: std::sync::Arc<crate::catalog_cache::ModelCatalogCache>,
 }
 
 impl CodexEngineFactory {
@@ -32,7 +34,18 @@ impl CodexEngineFactory {
             hooks_generations: Default::default(),
             async_compaction_latch: Default::default(),
             reset_gates: Default::default(),
+            model_catalog_cache: Default::default(),
         }
+    }
+
+    /// Shared per-instance `model_catalog_json` / models cache (invalidated on client reconnect).
+    pub fn model_catalog_cache(&self) -> &std::sync::Arc<crate::catalog_cache::ModelCatalogCache> {
+        &self.model_catalog_cache
+    }
+
+    /// Shared grant coordinator (pending gateway OAuth logins + logout revocation epochs).
+    pub fn grants(&self) -> &std::sync::Arc<crate::auth_hygiene::GrantCoordinator> {
+        self.auth.grants()
     }
 
     /// A successful Codex refresh can clear a refused ChatGPT sign-in. An API key refusal needs a
@@ -74,6 +87,8 @@ impl CodexEngineFactory {
             super::start::CodexOpenMode::Normal,
             Arc::clone(&self.hooks_generations),
             Arc::clone(&self.async_compaction_latch),
+            Arc::clone(&self.model_catalog_cache),
+            Arc::clone(&self.auth.grants),
             self.warm.clone(),
         )
         .await
@@ -102,6 +117,8 @@ impl EngineFactory for CodexEngineFactory {
             super::start::CodexOpenMode::Normal,
             Arc::clone(&self.hooks_generations),
             Arc::clone(&self.async_compaction_latch),
+            Arc::clone(&self.model_catalog_cache),
+            Arc::clone(&self.auth.grants),
             self.warm.clone(),
         )
         .await
@@ -137,6 +154,8 @@ impl EngineFactory for CodexEngineFactory {
             super::start::CodexOpenMode::StrictMcp(allowed_goat_mcp_tools),
             Arc::clone(&self.hooks_generations),
             Arc::clone(&self.async_compaction_latch),
+            Arc::clone(&self.model_catalog_cache),
+            Arc::clone(&self.auth.grants),
             None,
         )
         .await
@@ -165,6 +184,8 @@ impl EngineFactory for CodexEngineFactory {
             super::start::CodexOpenMode::BotApiConfined,
             Arc::clone(&self.hooks_generations),
             Arc::clone(&self.async_compaction_latch),
+            Arc::clone(&self.model_catalog_cache),
+            Arc::clone(&self.auth.grants),
             None,
         )
         .await
@@ -211,6 +232,8 @@ impl EngineFactory for CodexEngineFactory {
         if session.driver != EngineDriver::Codex {
             return Err(EngineError::Unsupported("terminal_resume".into()));
         }
+        runtime::validate_model_selection(&engine.model_selection)
+            .map_err(|e| EngineError::NotAllowed(e.to_string()))?;
         let layout = instance_layout(&self.options, Some(target));
         if let Some(layout) = &layout {
             materialize(layout).map_err(EngineError::StartFailed)?;
@@ -241,6 +264,12 @@ impl EngineFactory for CodexEngineFactory {
         args.extend(crate::runtime::terminal_overrides(
             engine.runtime_mode.clone(),
         ));
+        if goat2_engine_api::service_tier_policy::is_priority_tier_disallowed_model(
+            &engine.model_selection.model,
+        ) {
+            goat2_engine_api::service_tier_policy::strip_codex_fast_cli_os_args(&mut args);
+            args.extend(["-c".into(), "service_tier=\"default\"".into()]);
+        }
         for path in engine.additional_workspace_roots.iter().flatten() {
             args.extend(["--add-dir".into(), path.into()]);
         }
@@ -678,6 +707,11 @@ pub(super) fn launch_for(
         PathBuf::from(&spec.engine.cwd),
         layout.as_ref(),
     );
+    if goat2_engine_api::service_tier_policy::is_priority_tier_disallowed_model(
+        &spec.engine.model_selection.model,
+    ) {
+        goat2_engine_api::service_tier_policy::strip_codex_fast_cli_os_args(&mut launch.args);
+    }
     match &spec.vault_fence {
         Some(request) => launch.fence = ProgramFence::Session(request.clone()),
         None => fence::set(&mut launch, own, spec.instance.as_ref(), purpose)

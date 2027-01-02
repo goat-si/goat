@@ -517,6 +517,17 @@ pub(crate) use models::{
     CODEX_AUDIO_MIME_TYPES, CODEX_MAX_AUDIO_ATTACHMENT_BYTES, CODEX_MAX_INLINE_AUDIO_URL_BYTES,
     model_turn_capabilities, supports_audio_input,
 };
+
+/// Refresh the live model catalog via `model/list` starting at `cursor: null`.
+pub(crate) async fn refresh_model_catalog(
+    conn: &Connection,
+    redact: &Redactor,
+    deadline: Instant,
+) -> Result<Vec<ServerProviderModel>, String> {
+    models::read_catalog(conn, redact, Some(deadline), true)
+        .await
+        .map(|listed| listed.models)
+}
 use models::{
     apply_cached_model_limits, cache_model_limits, chatgpt_models, configured_cyber_access,
     configured_service_tier, deadline_models,

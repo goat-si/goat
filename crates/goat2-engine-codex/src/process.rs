@@ -42,6 +42,9 @@ pub struct Launch {
     /// The folders Codex keeps its databases and logs in: log files this process makes there are
     /// closed to other accounts.
     pub state_dirs: Vec<PathBuf>,
+    /// Redirect child `stderr` directly to `/dev/null` (`Stdio::null`) so failing auth scripts or
+    /// helpers never capture secrets into stderr tails or error diagnostics.
+    pub stderr_null: bool,
 }
 
 impl std::fmt::Debug for Launch {
@@ -86,6 +89,7 @@ impl Launch {
             memory_limit: Default::default(),
             fence: ProgramFence::default(),
             state_dirs: Vec::new(),
+            stderr_null: false,
         }
     }
 
@@ -232,6 +236,8 @@ pub struct ExitSummary {
     pub status: Option<ExitStatus>,
     /// True when the group had to be signalled.
     pub signalled: bool,
+    /// True when the group did not exit after SIGTERM and was escalated to SIGKILL.
+    pub killed: bool,
 }
 
 impl std::fmt::Display for ExitSummary {
@@ -247,6 +253,8 @@ impl std::fmt::Display for ExitSummary {
 const STDERR_TAIL_BYTES: usize = goat2_engine_api::DEFAULT_STDERR_TAIL_BYTES;
 /// The shortest time a group gets between TERM and KILL on an ordinary stop.
 const TERM_MIN: Duration = Duration::from_millis(100);
+/// Upper bound waiting to reap the child after escalating to SIGKILL.
+const SIGKILL_REAP_BOUND: Duration = Duration::from_secs(2);
 
 pub use goat2_engine_api::StderrTail;
 
@@ -316,7 +324,11 @@ impl ChildProcess {
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(if launch.stderr_null {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .kill_on_drop(true);
         if let Some(cwd) = &launch.cwd {
             command.current_dir(cwd);
@@ -472,13 +484,16 @@ impl ChildProcess {
         self.reaped
     }
 
-    /// Signal the group even if its leader exited. One kill_grace covers stdin closure through KILL,
-    /// with at least TERM_MIN after TERM.
+    /// Signal the group even if its leader exited. Bounds stdin EOF wait so an unresponsive
+    /// process still receives SIGTERM and escalates to bounded SIGKILL reaping within `kill_grace`.
     pub async fn shutdown(&mut self) -> ExitSummary {
-        let deadline = tokio::time::Instant::now() + self.kill_grace;
+        let now = tokio::time::Instant::now();
+        let deadline = now + self.kill_grace;
+        let stdin_grace = (self.kill_grace / 2).max(TERM_MIN).min(self.kill_grace);
+        let stdin_until = now + stdin_grace;
         self.stdin.take();
         if self.reaped.is_none()
-            && let Ok(Ok(status)) = tokio::time::timeout_at(deadline, self.child.wait()).await
+            && let Ok(Ok(status)) = tokio::time::timeout_at(stdin_until, self.child.wait()).await
         {
             self.reaped = Some(status);
         }
@@ -525,33 +540,55 @@ impl ChildProcess {
 
     async fn end_group(&mut self, deadline: tokio::time::Instant) -> ExitSummary {
         let mut signalled = false;
-        if self.group_alive() {
+        let mut killed = false;
+        if self.reaped.is_none()
+            && let Ok(Some(status)) = self.child.try_wait()
+        {
+            self.reaped = Some(status);
+        }
+        if self.group_alive() || self.reaped.is_none() {
             signalled = true;
             self.signal_group(GroupSignal::Term);
-            while self.group_alive() && tokio::time::Instant::now() < deadline {
+            while (self.group_alive() || self.reaped.is_none())
+                && tokio::time::Instant::now() < deadline
+            {
                 if self.reaped.is_none()
                     && let Ok(Some(status)) = self.child.try_wait()
                 {
                     self.reaped = Some(status);
                 }
+                if !self.group_alive() && self.reaped.is_some() {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            if self.group_alive() {
+            if self.group_alive() || self.reaped.is_none() {
+                killed = true;
                 self.signal_group(GroupSignal::Kill);
+                self.tree.kill(&mut self.child);
+                let _ = self.child.start_kill();
             }
         }
         if self.reaped.is_none() {
             self.tree.kill(&mut self.child);
             if let Ok(Ok(status)) =
-                tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await
+                tokio::time::timeout(SIGKILL_REAP_BOUND, self.child.wait()).await
             {
                 self.reaped = Some(status);
             }
         }
-        // KILLed members can linger for a moment before the system reaps them; callers (and the
-        // host's leftover-group check) rely on the group being gone once this returns.
-        let gone_by = tokio::time::Instant::now() + Duration::from_secs(1);
+        // KILLed members can linger for a moment before the system reaps them; keep polling
+        // try_wait() so a zombie leader is reaped immediately rather than holding the pgid open.
+        let gone_by = tokio::time::Instant::now() + SIGKILL_REAP_BOUND;
         while signalled && self.group_alive() && tokio::time::Instant::now() < gone_by {
+            if self.reaped.is_none()
+                && let Ok(Some(status)) = self.child.try_wait()
+            {
+                self.reaped = Some(status);
+            }
+            if !self.group_alive() {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // With the leader reaped, an empty group stays empty and its pgid is free for the system
@@ -569,6 +606,7 @@ impl ChildProcess {
         ExitSummary {
             status: self.reaped,
             signalled,
+            killed,
         }
     }
 

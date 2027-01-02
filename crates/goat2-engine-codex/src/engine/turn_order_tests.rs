@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio end-to-end actor wire tests for serviceTier pinning and debounced model/list refresh
 //! Deadlines and frame order of the actor while a start waits, driven on the actor itself.
 
 use super::test_actor::{TestActor, test_actor};
@@ -188,4 +189,300 @@ async fn an_archive_applies_at_once_when_no_frame_is_held() {
         .await;
     assert!(actor.early.is_empty());
     assert!(actor.subagents.is_archived("child"));
+}
+
+fn prompt_input(id: &str, text: &str) -> EngineInput {
+    EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
+        input_id: InputId::new(id),
+        text: text.to_owned(),
+        authored_text: Some(text.to_owned()),
+        authored_range: Some(0..text.len()),
+        source_range: Some(0..text.len()),
+        native_skills: None,
+        attachments: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn actor_pins_default_service_tier_on_turn_start_and_settings_update_and_rejects_priority() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (mut t, (server_from_client, mut server_to_client)) = quiet_actor();
+    let actor = &mut t.actor;
+
+    // 1. Fail-closed rejection on start_turn with priority / fastMode:true.
+    let (reply_tx, reply_rx) = oneshot::channel();
+    actor
+        .start_turn(
+            vec![prompt_input("in-1", "hello")],
+            TurnSettings::new(
+                ModelSelection {
+                    instance_id: ProviderInstanceId::from("codex"),
+                    model: "openai/GPT-6.3-Astra".into(),
+                    options: Some(vec![goat2_contracts::ProviderOptionSelection {
+                        id: "serviceTier".into(),
+                        value: goat2_contracts::ProviderOptionSelectionValue::Text(
+                            "priority".into(),
+                        ),
+                    }]),
+                },
+                RuntimeMode::FullAccess,
+            ),
+            None,
+            reply_tx,
+        )
+        .await;
+    assert!(
+        matches!(
+            reply_rx.await.unwrap(),
+            TurnStartResult::Declined { ref reason } if reason.contains("service_tier_policy_denied")
+        ),
+        "start_turn must decline priority on gpt-6.3-astra"
+    );
+
+    // 2. Fail-closed rejection on set_config with fastMode:true.
+    let (cfg_tx, cfg_rx) = oneshot::channel();
+    actor
+        .set_config(
+            TurnSettings::new(
+                ModelSelection {
+                    instance_id: ProviderInstanceId::from("codex"),
+                    model: "gpt-6.3-astra".into(),
+                    options: Some(vec![goat2_contracts::ProviderOptionSelection {
+                        id: "fastMode".into(),
+                        value: goat2_contracts::ProviderOptionSelectionValue::Flag(true),
+                    }]),
+                },
+                RuntimeMode::FullAccess,
+            ),
+            cfg_tx,
+        )
+        .await;
+    assert!(
+        matches!(cfg_rx.await.unwrap(), Err(EngineError::NotAllowed(_))),
+        "set_config must reject fastMode:true on gpt-6.3-astra"
+    );
+
+    // 3. Explicit wire pinning on thread/settings/update when idle for gpt-6.3-astra (no options).
+    let mut reader = BufReader::new(server_from_client);
+    let (ok_tx, ok_rx) = oneshot::channel();
+    actor
+        .set_config(
+            TurnSettings::new(
+                ModelSelection {
+                    instance_id: ProviderInstanceId::from("codex"),
+                    model: "gpt-6.3-astra".into(),
+                    options: None,
+                },
+                RuntimeMode::FullAccess,
+            ),
+            ok_tx,
+        )
+        .await;
+    assert!(ok_rx.await.unwrap().is_ok());
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+        .await
+        .expect("thread/settings/update read")
+        .unwrap();
+    let frame: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(frame["method"], methods::THREAD_SETTINGS_UPDATE);
+    assert_eq!(frame["params"]["serviceTier"], json!("default"));
+
+    // 4. Explicit wire pinning on turn/start when options are omitted.
+    let (turn_tx, _turn_rx) = oneshot::channel();
+    actor
+        .start_turn(
+            vec![prompt_input("in-2", "hi")],
+            TurnSettings::new(
+                ModelSelection {
+                    instance_id: ProviderInstanceId::from("codex"),
+                    model: "gpt-6.3-astra".into(),
+                    options: None,
+                },
+                RuntimeMode::FullAccess,
+            ),
+            None,
+            turn_tx,
+        )
+        .await;
+    // Respond to config/read so actor proceeds to turn/start.
+    line.clear();
+    tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+        .await
+        .expect("config/read")
+        .unwrap();
+    let cfg_req: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(cfg_req["method"], methods::CONFIG_READ);
+    let cfg_resp = json!({"id": cfg_req["id"], "result": {"config": {}}});
+    server_to_client
+        .write_all(format!("{cfg_resp}\n").as_bytes())
+        .await
+        .unwrap();
+    if let Some(internal) = tokio::time::timeout(Duration::from_secs(2), actor.internal_rx.recv())
+        .await
+        .expect("internal config read")
+    {
+        actor.on_internal(internal).await;
+    }
+    line.clear();
+    tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+        .await
+        .expect("turn/start")
+        .unwrap();
+    let turn_req: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(turn_req["method"], methods::TURN_START);
+    assert_eq!(turn_req["params"]["serviceTier"], json!("default"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn actor_debounces_model_list_changed_into_single_cursor_null_refresh() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (mut t, (server_from_client, mut server_to_client)) = quiet_actor();
+    let actor = &mut t.actor;
+    actor.options.catalog_refresh_debounce = Duration::from_millis(25);
+    let mut reader = BufReader::new(server_from_client);
+
+    // Burst of two model/list/changed notifications.
+    actor
+        .on_inbound(notification(
+            methods::MODEL_LIST_CHANGED,
+            json!({ "modelProvider": "openai" }),
+        ))
+        .await;
+    actor
+        .on_inbound(notification(
+            methods::MODEL_LIST_CHANGED,
+            json!({ "modelProvider": "openai" }),
+        ))
+        .await;
+    assert!(actor.catalog_refresh.deadline().is_some());
+
+    tokio::time::advance(Duration::from_millis(40)).await;
+    actor.on_timer().await;
+
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+        .await
+        .expect("model/list")
+        .unwrap();
+    let req: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(req["method"], methods::MODEL_LIST);
+    assert_eq!(req["params"], json!({ "cursor": null }));
+
+    let reply = json!({
+        "id": req["id"],
+        "result": {
+            "nextCursor": null,
+            "data": [{
+                "id": "gpt-6.3-astra",
+                "model": "gpt-6.3-astra",
+                "displayName": "GPT-6.3-Astra",
+                "description": "Updated",
+                "hidden": false,
+                "isDefault": true,
+                "defaultReasoningEffort": "high",
+                "supportedReasoningEfforts": [{"reasoningEffort": "high", "description": "High"}],
+                "defaultServiceTier": "priority",
+                "serviceTiers": [{"id": "priority", "name": "Priority", "description": "Fast"}]
+            }]
+        }
+    });
+    server_to_client
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
+        .unwrap();
+    let internal = tokio::time::timeout(Duration::from_secs(2), actor.internal_rx.recv())
+        .await
+        .expect("catalog refreshed internal")
+        .unwrap();
+    actor.on_internal(internal).await;
+    let cached = actor
+        .model_catalog_cache
+        .cached_models(&actor.instance)
+        .expect("cached refreshed models");
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].slug, "gpt-6.3-astra");
+    assert_eq!(
+        cached[0]
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.supports_fast_mode),
+        None
+    );
+}
+
+#[tokio::test]
+async fn live_actor_exits_on_logout_grant_revocation_and_survives_same_grant_refresh() {
+    let (t, _far_ends) = quiet_actor();
+    let grants = Arc::clone(&t.grants);
+    let mut events = t.events;
+    let handle = tokio::spawn(t.actor.run());
+
+    grants.on_token_refresh("codex", Some("acct-1"));
+    grants.on_token_refresh("codex", Some("acct-1"));
+    tokio::task::yield_now().await;
+    assert!(
+        !handle.is_finished(),
+        "same-grant refresh preserves session"
+    );
+
+    grants.on_logout("codex");
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("actor exits promptly after logout revocation")
+        .expect("actor task ok");
+    let mut saw_exit = false;
+    while let Ok(ev) = events.try_recv() {
+        if matches!(ev, EngineEvent::Exited { .. }) {
+            saw_exit = true;
+        }
+    }
+    assert!(saw_exit, "revoked session must emit EngineEvent::Exited");
+}
+
+#[test]
+fn native_fork_pins_default_service_tier_and_rejects_priority_for_guarded_model() {
+    use goat2_contracts::{
+        EngineConfig, ProviderOptionSelection, ProviderOptionSelectionValue, RuntimeMode,
+    };
+    let make_spec = |options| goat2_engine_api::NativeForkSpec {
+        request_id: "req-1".into(),
+        source: EngineRef {
+            driver: EngineDriver::Codex,
+            id: "thr-src".into(),
+        },
+        source_turn: None,
+        target_engine: EngineConfig {
+            provider_instance_id: ProviderInstanceId::new("codex"),
+            model_selection: ModelSelection {
+                instance_id: ProviderInstanceId::new("codex"),
+                model: "openai/gpt-6.3-astra".into(),
+                options,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: None,
+            cwd: "/tmp".into(),
+            additional_workspace_roots: None,
+        },
+        target_instance: goat2_engine_api::ProviderTarget {
+            instance_id: ProviderInstanceId::new("codex"),
+            launch: None,
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        },
+        target_thread_id: ThreadId::from("thr-dst"),
+    };
+    let params = super::fork::build_fork_params(&make_spec(None)).expect("default tier allowed");
+    assert_eq!(params.service_tier.as_deref(), Some("default"));
+    let bad = make_spec(Some(vec![ProviderOptionSelection {
+        id: "serviceTier".into(),
+        value: ProviderOptionSelectionValue::Text("priority".into()),
+    }]));
+    assert!(matches!(
+        super::fork::build_fork_params(&bad),
+        Err(EngineError::NotAllowed(_))
+    ));
 }

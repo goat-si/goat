@@ -91,6 +91,7 @@ const STARTS: &[(&str, usize, Why)] = &[
         THIS_PROGRAM,
     ),
     ("goat2-engine-claude/src/project_mcp.rs", 1, Asks),
+    ("goat2-engine-codex/src/auth_hygiene.rs", 1, Asks),
     ("goat2-engine-codex/src/process.rs", 1, Asks),
     ("goat2-engine-sdk/src/process.rs", 1, Asks),
     ("goat2-fleet/src/label.rs", 1, Asks),
