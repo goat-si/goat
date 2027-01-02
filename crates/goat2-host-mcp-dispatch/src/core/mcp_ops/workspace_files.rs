@@ -74,8 +74,7 @@ fn format_of_version(
     }
 }
 
-/// Baseline-relative encoding guard for agent file writes/edits: refuses destructive newly
-/// introduced single/double mojibake or `U+FFFD` replacement characters without touching disk.
+/// Baseline-relative encoding guard for agent file writes/edits.
 fn check_write_encoding(
     before: Option<&str>,
     contents: &str,
@@ -98,6 +97,14 @@ fn check_write_encoding(
                 .unwrap_or_else(|| "Write introduces destructive encoding corruption.".to_owned()),
         ))),
     }
+}
+
+fn write_ok_payload(path: &str, version: String, warning: Option<String>) -> SurfaceResult {
+    let mut payload = json!({"path": path, "version": version});
+    if let Some(warning) = warning {
+        payload["encodingWarning"] = json!(warning);
+    }
+    SurfaceResult::ok(payload)
 }
 
 fn changed_on_disk() -> SurfaceResult {
@@ -151,6 +158,15 @@ fn write_fenced(
         Some(_) => Access::Replace,
         None => Access::Create,
     };
+    // Refuse destructive encoding corruption on creates before `work.open` can create directories.
+    let mut encoding_warning = if args.expected_version.is_none() {
+        match check_write_encoding(None, &args.contents) {
+            Ok(warning) => warning,
+            Err(refusal) => return *refusal,
+        }
+    } else {
+        None
+    };
     let refused = |refused: FolderRefusal| match refused {
         FolderRefusal::Exists | FolderRefusal::Changed => changed_on_disk(),
         refused => fenced_paths::refusal(&refused),
@@ -159,8 +175,8 @@ fn write_fenced(
         Ok(file) => file,
         Err(refusal) => return refused(refusal),
     };
-    let (format, before_contents) = match args.expected_version.as_deref() {
-        None => (args.text_format.clone(), None),
+    let format = match args.expected_version.as_deref() {
+        None => args.text_format.clone(),
         Some(version) => {
             let Some(old) = file.existing() else {
                 return changed_on_disk();
@@ -171,15 +187,16 @@ fn write_fenced(
             };
             let read = file_io::read_opened(old, relative, Some(range), 256 * 1024 - 4096);
             let old_text = read.as_ref().ok().map(|f| f.contents.clone());
-            match format_of_version(read, version, args) {
-                Ok(format) => (format, old_text),
+            let format = match format_of_version(read, version, args) {
+                Ok(format) => format,
                 Err(refusal) => return *refusal,
-            }
+            };
+            encoding_warning = match check_write_encoding(old_text.as_deref(), &args.contents) {
+                Ok(warning) => warning,
+                Err(refusal) => return *refusal,
+            };
+            format
         }
-    };
-    let encoding_warning = match check_write_encoding(before_contents.as_deref(), &args.contents) {
-        Ok(warning) => warning,
-        Err(refusal) => return *refusal,
     };
     if let Err(refusal) = check_encoded_size(&args.contents, format.as_ref()) {
         return *refusal;
@@ -209,11 +226,7 @@ fn write_fenced(
     if let Some(cwd) = work.path().to_str() {
         crate::files::FilesService::shared().search_written(cwd);
     }
-    let mut payload = json!({"path": relative, "version": file_io::version_of(&bytes)});
-    if let Some(warning) = encoding_warning {
-        payload["encodingWarning"] = json!(warning);
-    }
-    SurfaceResult::ok(payload)
+    write_ok_payload(relative, file_io::version_of(&bytes), encoding_warning)
 }
 
 impl McpSurface {
@@ -514,12 +527,7 @@ impl McpSurface {
             match result {
                 Ok(written) => match written.version {
                     Some(version) => {
-                        let mut payload =
-                            json!({"path": written.relative_path, "version": version});
-                        if let Some(warning) = encoding_warning {
-                            payload["encodingWarning"] = json!(warning);
-                        }
-                        SurfaceResult::ok(payload)
+                        write_ok_payload(&written.relative_path, version, encoding_warning)
                     }
                     None => err(
                         ErrorCode::Internal,

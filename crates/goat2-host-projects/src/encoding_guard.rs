@@ -213,10 +213,17 @@ fn pair_to_u16(a: u8, b: u8, big_endian: bool) -> u16 {
     }
 }
 
+#[inline]
+fn is_ascii_text_byte(b: u8) -> bool {
+    matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7E)
+}
+
 /// Inspect buffered stream prefix and return `(encoding, bom_bytes_to_skip)` once certain.
 ///
-/// Pure-ASCII prefixes without NULs stay in `Detecting` until either a newline is followed by a
-/// non-NUL byte, a valid multi-byte UTF-8 sequence appears, or `DETECT_MAX_BYTES` is reached so
+/// Uses ASCII NUL-interleaving (`0x09|0x0A|0x0D|0x20..=0x7E` paired with `0x00`) so Hangul
+/// code points with a zero low byte such as `가` (`U+AC00` -> `00 AC` in UTF-16LE) are never
+/// misclassified as UTF-16BE on partial reads. Pure-ASCII prefixes without NULs stay in
+/// `Detecting` until a non-final EOL, valid multi-byte UTF-8, or `DETECT_MAX_BYTES` arrives so
 /// BOM-less UTF-16LE CJK like `你好\n` (`60 4f 7d 59 0a 00`) is chunk-boundary invariant.
 fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
     if buf.is_empty() {
@@ -241,22 +248,37 @@ fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
         return None;
     }
 
-    let (mut le_pairs, mut be_pairs) = (0usize, 0usize);
+    let (mut ascii_le, mut ascii_be) = (0usize, 0usize);
+    let (mut any_le, mut any_be) = (0usize, 0usize);
     for pair in buf.chunks_exact(2) {
         if pair[0] != 0 && pair[1] == 0 {
-            le_pairs += 1;
+            any_le += 1;
+            if is_ascii_text_byte(pair[0]) {
+                ascii_le += 1;
+            }
         } else if pair[0] == 0 && pair[1] != 0 {
-            be_pairs += 1;
+            any_be += 1;
+            if is_ascii_text_byte(pair[1]) {
+                ascii_be += 1;
+            }
         }
     }
-    if le_pairs > 0 && be_pairs == 0 {
+    if ascii_le > 0 && ascii_be == 0 {
         return Some((StreamEncoding::Utf16Le, 0));
     }
-    if be_pairs > 0 && le_pairs == 0 {
+    if ascii_be > 0 && ascii_le == 0 {
         return Some((StreamEncoding::Utf16Be, 0));
     }
-    if le_pairs != be_pairs && (eof || buf.len() >= 8) {
-        let enc = if le_pairs > be_pairs {
+    if ascii_le != ascii_be && (eof || buf.len() >= 8) {
+        let enc = if ascii_le > ascii_be {
+            StreamEncoding::Utf16Le
+        } else {
+            StreamEncoding::Utf16Be
+        };
+        return Some((enc, 0));
+    }
+    if (eof || buf.len() >= DETECT_MAX_BYTES) && any_le != any_be {
+        let enc = if any_le > any_be {
             StreamEncoding::Utf16Le
         } else {
             StreamEncoding::Utf16Be
@@ -600,8 +622,92 @@ fn count_corrupted_prior_chars(before: &str, after: &str, pass1_after: &Mojibake
     matched
 }
 
-/// Compute newly introduced corruption and corrupted prior non-ASCII chars across aligned hunks so
-/// repairing old damage in one line never masks newly introduced `U+FFFD` or mojibake in another.
+/// Split text into tokens (ASCII whitespace/punctuation singletons and contiguous content runs)
+/// so intra-line edits align on unchanged anchors and repairing old damage on the left side of a
+/// line or unequal-size hunk cannot cancel newly introduced corruption on the right side.
+fn tokenize_for_alignment(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        let is_delim = ch.is_ascii_whitespace()
+            || matches!(
+                ch,
+                ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '='
+            );
+        if is_delim {
+            if let Some(s) = start.take() {
+                tokens.push(&text[s..idx]);
+            }
+            tokens.push(&text[idx..idx + ch.len_utf8()]);
+        } else if start.is_none() {
+            start = Some(idx);
+        }
+    }
+    if let Some(s) = start {
+        tokens.push(&text[s..]);
+    }
+    tokens
+}
+
+/// Compare two changed text spans at token granularity so repairing old damage in one token span
+/// cannot mask newly introduced `U+FFFD` or mojibake in another token span of the same line/hunk.
+fn measure_token_span_deltas(before: &str, after: &str) -> (EncodingCorruptionCounts, usize) {
+    let b_toks = tokenize_for_alignment(before);
+    let a_toks = tokenize_for_alignment(after);
+
+    let mut after_index: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, &tok) in a_toks.iter().enumerate() {
+        after_index.entry(tok).or_default().push(idx);
+    }
+
+    let mut b_pos = 0usize;
+    let mut a_pos = 0usize;
+    let mut added = EncodingCorruptionCounts::default();
+    let mut corrupted_prior = 0usize;
+
+    while b_pos < b_toks.len() || a_pos < a_toks.len() {
+        if b_pos < b_toks.len() && a_pos < a_toks.len() && b_toks[b_pos] == a_toks[a_pos] {
+            b_pos += 1;
+            a_pos += 1;
+            continue;
+        }
+        let mut anchor = None;
+        let search_limit = (b_pos + 64).min(b_toks.len());
+        for (bi, &tok) in b_toks.iter().enumerate().take(search_limit).skip(b_pos) {
+            if let Some(positions) = after_index.get(tok)
+                && let Some(&ai) = positions
+                    .iter()
+                    .find(|&&ai| ai >= a_pos && ai <= a_pos + 64)
+            {
+                let cost = (bi - b_pos) + (ai - a_pos);
+                if anchor.is_none_or(|(_, _, best_cost)| cost < best_cost) {
+                    anchor = Some((bi, ai, cost));
+                }
+            }
+        }
+        let (b_end, a_end) = match anchor {
+            Some((bi, ai, _)) => (bi, ai),
+            None => (b_toks.len(), a_toks.len()),
+        };
+
+        let b_seg = b_toks[b_pos..b_end].concat();
+        let a_seg = a_toks[a_pos..a_end].concat();
+        let b_counts = measure_encoding_corruption(&b_seg);
+        let a_pass1 = scan_single_mojibake(&a_seg);
+        let a_counts = counts_from_scan(&a_seg, &a_pass1);
+        added.add_assign(a_counts.saturating_delta(b_counts));
+        corrupted_prior += count_corrupted_prior_chars(&b_seg, &a_seg, &a_pass1);
+
+        b_pos = b_end;
+        a_pos = a_end;
+    }
+
+    (added, corrupted_prior)
+}
+
+/// Compute newly introduced corruption and corrupted prior non-ASCII chars across aligned hunks
+/// and intra-hunk token spans so repairing old damage anywhere never masks newly introduced
+/// `U+FFFD` or mojibake elsewhere.
 fn measure_hunk_deltas(before: &str, after: &str) -> (EncodingCorruptionCounts, usize) {
     let b_lines: Vec<&str> = before.lines().collect();
     let a_lines: Vec<&str> = after.lines().collect();
@@ -622,7 +728,6 @@ fn measure_hunk_deltas(before: &str, after: &str) -> (EncodingCorruptionCounts, 
             a_pos += 1;
             continue;
         }
-        // Find the nearest common anchor line ahead of `(b_pos, a_pos)`.
         let mut anchor = None;
         let search_limit = (b_pos + 128).min(b_lines.len());
         for (bi, &line) in b_lines.iter().enumerate().take(search_limit).skip(b_pos) {
@@ -646,20 +751,16 @@ fn measure_hunk_deltas(before: &str, after: &str) -> (EncodingCorruptionCounts, 
         let a_hunk = &a_lines[a_pos..a_end];
         if b_hunk.len() == a_hunk.len() {
             for (&bl, &al) in b_hunk.iter().zip(a_hunk.iter()) {
-                let b_counts = measure_encoding_corruption(bl);
-                let a_pass1 = scan_single_mojibake(al);
-                let a_counts = counts_from_scan(al, &a_pass1);
-                added.add_assign(a_counts.saturating_delta(b_counts));
-                corrupted_prior += count_corrupted_prior_chars(bl, al, &a_pass1);
+                let (d_counts, d_prior) = measure_token_span_deltas(bl, al);
+                added.add_assign(d_counts);
+                corrupted_prior += d_prior;
             }
         } else {
             let b_joined = b_hunk.join("\n");
             let a_joined = a_hunk.join("\n");
-            let b_counts = measure_encoding_corruption(&b_joined);
-            let a_pass1 = scan_single_mojibake(&a_joined);
-            let a_counts = counts_from_scan(&a_joined, &a_pass1);
-            added.add_assign(a_counts.saturating_delta(b_counts));
-            corrupted_prior += count_corrupted_prior_chars(&b_joined, &a_joined, &a_pass1);
+            let (d_counts, d_prior) = measure_token_span_deltas(&b_joined, &a_joined);
+            added.add_assign(d_counts);
+            corrupted_prior += d_prior;
         }
         b_pos = b_end;
         a_pos = a_end;

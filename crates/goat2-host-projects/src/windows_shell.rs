@@ -458,14 +458,14 @@ pub async fn run_windows_shell_command(
     async fn drain_decoded_pipe<R: tokio::io::AsyncRead + Unpin>(
         mut pipe: R,
         slot: Arc<Mutex<(String, StreamEncoding)>>,
-    ) {
+    ) -> io::Result<()> {
         let mut decoder = StreamingOutputDecoder::new();
         let mut buf = [0u8; 8192];
         loop {
             match pipe.read(&mut buf).await {
                 Ok(0) => break,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(err) => return Err(err),
                 Ok(n) => {
                     let piece = decoder.push(&buf[..n]);
                     let enc = decoder.detected_encoding().unwrap_or(StreamEncoding::Utf8);
@@ -480,63 +480,67 @@ pub async fn run_windows_shell_command(
         let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
         guard.0.push_str(&tail);
         guard.1 = enc;
+        Ok(())
     }
 
-    let mut stdout_task = tokio::spawn(drain_decoded_pipe(stdout_pipe, Arc::clone(&out_buf)));
-    let mut stderr_task = tokio::spawn(drain_decoded_pipe(stderr_pipe, Arc::clone(&err_buf)));
+    let stdout_task = tokio::spawn(drain_decoded_pipe(stdout_pipe, Arc::clone(&out_buf)));
+    let stderr_task = tokio::spawn(drain_decoded_pipe(stderr_pipe, Arc::clone(&err_buf)));
+    let stdout_abort = stdout_task.abort_handle();
+    let stderr_abort = stderr_task.abort_handle();
+    let drain_fut = async move {
+        let (r1, r2) = tokio::join!(stdout_task, stderr_task);
+        r1.map_err(|e| io::Error::other(format!("stdout reader task failed: {e}")))??;
+        r2.map_err(|e| io::Error::other(format!("stderr reader task failed: {e}")))??;
+        Ok::<(), io::Error>(())
+    };
+    tokio::pin!(drain_fut);
 
-    let settle_all = async {
-        let status = child.wait().await?;
-        if tokio::time::timeout(exit_drain, async {
-            let _ = (&mut stdout_task).await;
-            let _ = (&mut stderr_task).await;
-        })
-        .await
-        .is_err()
-        {
-            // A lingering grandchild kept stdout/stderr open after the shell exited: terminate
-            // the job so inherited pipe handles close cleanly and both tasks reach real EOF.
-            tree.terminate();
-            let final_drain = exit_drain.max(std::time::Duration::from_secs(1));
-            if tokio::time::timeout(final_drain, async {
-                let _ = (&mut stdout_task).await;
-                let _ = (&mut stderr_task).await;
-            })
-            .await
-            .is_err()
-            {
-                stdout_task.abort();
-                stderr_task.abort();
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "stdout/stderr did not reach EOF after shell exit and tree termination",
-                ));
-            }
-        }
-        Ok(status)
+    let wait_outcome = match timeout {
+        Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
+            Ok(res) => Some(res?),
+            Err(_) => None,
+        },
+        None => Some(child.wait().await?),
     };
 
-    let settled = match timeout {
-        Some(limit) => match tokio::time::timeout(limit, settle_all).await {
-            Ok(res) => Some(res?),
-            Err(_) => {
-                tree.terminate();
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                if tokio::time::timeout(exit_drain, async {
-                    let _ = (&mut stdout_task).await;
-                    let _ = (&mut stderr_task).await;
-                })
+    let settled = match wait_outcome {
+        Some(status) => {
+            match tokio::time::timeout(exit_drain, &mut drain_fut).await {
+                Ok(res) => res?,
+                Err(_) => {
+                    // A lingering grandchild kept stdout/stderr open after the shell exited:
+                    // terminate the job so inherited handles close and drain_fut reaches real EOF.
+                    tree.terminate();
+                    let final_drain = exit_drain.max(std::time::Duration::from_secs(1));
+                    match tokio::time::timeout(final_drain, &mut drain_fut).await {
+                        Ok(res) => res?,
+                        Err(_) => {
+                            stdout_abort.abort();
+                            stderr_abort.abort();
+                            tree.close();
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "stdout/stderr did not reach EOF after shell exit and tree termination",
+                            ));
+                        }
+                    }
+                }
+            }
+            Some(status)
+        }
+        None => {
+            tree.terminate();
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if tokio::time::timeout(exit_drain, &mut drain_fut)
                 .await
                 .is_err()
-                {
-                    stdout_task.abort();
-                    stderr_task.abort();
-                }
-                None
+            {
+                stdout_abort.abort();
+                stderr_abort.abort();
             }
-        },
-        None => Some(settle_all.await?),
+            None
+        }
     };
 
     tree.close();

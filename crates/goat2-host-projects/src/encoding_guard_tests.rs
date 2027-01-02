@@ -93,16 +93,19 @@ fn streaming_decoder_detects_bomless_utf16_and_handles_odd_byte_newline_boundari
     assert_eq!(k_lines, vec!["한", "글"]);
 
     // BOM-less UTF-16LE CJK whose first 4 bytes are pure ASCII (`你好\n` = 60 4f 7d 59 0a 00)
-    // must decode identically across every chunk size.
-    let cjk_le = encode_utf16_le("你好\n", false);
-    for chunk_size in [1, 2, 3, 4, 5, 6] {
-        let (decoded, enc) = decode_with_chunk_size(&cjk_le, chunk_size);
-        assert_eq!(decoded, "你好\n", "chunk_size={chunk_size}");
-        assert_eq!(
-            enc,
-            Some(StreamEncoding::Utf16Le),
-            "chunk_size={chunk_size}"
-        );
+    // and Hangul starting with U+AC00 (`가나다\r\n` = 00 ac 98 b0 e4 b2 0d 00 0a 00) must decode
+    // identically across every chunk size.
+    for sample in ["你好\n", "가나다\r\n"] {
+        let raw = encode_utf16_le(sample, false);
+        for chunk_size in [1, 2, 3, 4, 5, 6, raw.len()] {
+            let (decoded, enc) = decode_with_chunk_size(&raw, chunk_size);
+            assert_eq!(decoded, sample, "sample={sample:?} chunk_size={chunk_size}");
+            assert_eq!(
+                enc,
+                Some(StreamEncoding::Utf16Le),
+                "sample={sample:?} chunk_size={chunk_size}"
+            );
+        }
     }
 }
 
@@ -189,13 +192,25 @@ fn mojibake_guard_is_baseline_relative_and_refuses_destructive_corruption() {
     assert_eq!(report.verdict, EncodingGuardVerdict::Refuse);
     assert_eq!(report.added.double_mojibake, 1);
 
-    // Repairing old damage on line 1 cannot cancel newly introduced U+FFFD on another line.
+    // Repairing old damage on one line or within the same line / unequal hunk cannot cancel new U+FFFD.
     let repair_and_corrupt = evaluate_file_edit_encoding(
         Some("old \u{FFFD}\nmiddle\n한국어\n"),
         "old ok\nmiddle\n\u{FFFD}\n",
     );
     assert_eq!(repair_and_corrupt.verdict, EncodingGuardVerdict::Refuse);
     assert_eq!(repair_and_corrupt.added.replacement_chars, 1);
+
+    let same_line =
+        evaluate_file_edit_encoding(Some("old: \u{FFFD}, new: 한"), "old: fixed, new: \u{FFFD}");
+    assert_eq!(same_line.verdict, EncodingGuardVerdict::Refuse);
+    assert_eq!(same_line.added.replacement_chars, 1);
+
+    let unequal_hunk = evaluate_file_edit_encoding(
+        Some("old: \u{FFFD}, keep\n"),
+        "old: fixed, keep\nnew: \u{FFFD}\n",
+    );
+    assert_eq!(unequal_hunk.verdict, EncodingGuardVerdict::Refuse);
+    assert_eq!(unequal_hunk.added.replacement_chars, 1);
 
     // Single isolated mojibake on a brand-new file produces Warn.
     let report = evaluate_file_edit_encoding(None, "note: cafÃ©");

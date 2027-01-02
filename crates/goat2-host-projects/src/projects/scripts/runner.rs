@@ -450,14 +450,17 @@ pub async fn run_shell_script_with_env(
                         return;
                     };
                     let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+                    if cut {
+                        // A live secret could straddle the 4096-byte cut boundary; hide the cut
+                        // fragment itself and everything following on this stream.
+                        st.hide_rest();
+                        return;
+                    }
                     let line = crate::worktree::redact::redact_log_line(raw, &mut st);
                     let line = goat2_secret_redaction::redact_live_values(
                         &line,
                         goat2_secret_redaction::replacement(),
                     );
-                    if cut {
-                        st.hide_rest();
-                    }
                     if !line.trim().is_empty() && forward.load(Ordering::SeqCst) {
                         cb(&line);
                     }
@@ -466,7 +469,7 @@ pub async fn run_shell_script_with_env(
                     match reader.read(&mut buf).await {
                         Ok(0) => break,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
+                        Err(e) => return Err(e),
                         Ok(n) => {
                             splitter.push(&buf[..n], &mut sink);
                             if splitter.partial_names_credential() {
@@ -476,23 +479,33 @@ pub async fn run_shell_script_with_env(
                     }
                 }
                 splitter.finish(&mut sink);
+                Ok::<(), std::io::Error>(())
             })
         };
 
-    let mut out_task = spawn_reader(
+    let out_task = spawn_reader(
         Box::new(stdout),
         on_line.clone(),
         forward.clone(),
         state.clone(),
         first_tx.clone(),
     );
-    let mut err_task = spawn_reader(
+    let err_task = spawn_reader(
         Box::new(stderr),
         on_line,
         forward.clone(),
         state.clone(),
         first_tx.clone(),
     );
+    let out_abort = out_task.abort_handle();
+    let err_abort = err_task.abort_handle();
+    let drain_fut = async move {
+        let (r1, r2) = tokio::join!(out_task, err_task);
+        r1.map_err(|e| std::io::Error::other(format!("stdout reader task failed: {e}")))??;
+        r2.map_err(|e| std::io::Error::other(format!("stderr reader task failed: {e}")))??;
+        Ok::<(), std::io::Error>(())
+    };
+    tokio::pin!(drain_fut);
 
     let wait_res = match timeout {
         Some(limit) if timeout_after_output => {
@@ -514,40 +527,31 @@ pub async fn run_shell_script_with_env(
         None => Ok(child.wait().await?),
     };
 
-    let drain_both = async {
-        let _ = (&mut out_task).await;
-        let _ = (&mut err_task).await;
-    };
-
     match wait_res {
         Ok(status) => {
-            let drained = if tokio::time::timeout(EXIT_DRAIN, drain_both).await.is_ok() {
-                true
-            } else {
-                tree.terminate();
-                let ok = tokio::time::timeout(EXIT_DRAIN, async {
-                    let _ = (&mut out_task).await;
-                    let _ = (&mut err_task).await;
-                })
-                .await
-                .is_ok();
-                if !ok {
-                    out_task.abort();
-                    err_task.abort();
+            let drain_res = match tokio::time::timeout(EXIT_DRAIN, &mut drain_fut).await {
+                Ok(res) => res,
+                Err(_) => {
+                    tree.terminate();
+                    match tokio::time::timeout(EXIT_DRAIN, &mut drain_fut).await {
+                        Ok(res) => res,
+                        Err(_) => {
+                            out_abort.abort();
+                            err_abort.abort();
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "script stdout/stderr did not reach EOF after shell exit",
+                            ))
+                        }
+                    }
                 }
-                ok
             };
             tree.close();
             {
                 let _st = state.lock().unwrap_or_else(|p| p.into_inner());
                 forward.store(false, Ordering::SeqCst);
             }
-            if !drained {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "script stdout/stderr did not reach EOF after shell exit",
-                ));
-            }
+            drain_res?;
             Ok(ScriptOutcome::Completed {
                 exit_code: status.code(),
                 duration: started.elapsed(),
@@ -557,9 +561,12 @@ pub async fn run_shell_script_with_env(
             tree.terminate();
             let _ = child.kill().await;
             let _ = child.wait().await;
-            if tokio::time::timeout(EXIT_DRAIN, drain_both).await.is_err() {
-                out_task.abort();
-                err_task.abort();
+            if tokio::time::timeout(EXIT_DRAIN, &mut drain_fut)
+                .await
+                .is_err()
+            {
+                out_abort.abort();
+                err_abort.abort();
             }
             tree.close();
             {
