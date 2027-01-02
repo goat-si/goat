@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use goat2_contracts::{SkillSource, is_valid_skill_folder_name};
 
 use super::aside::is_hidden;
+use super::code_scanner::{SkillScanReport, scan_skill_dir};
 use super::disk::{is_safe_skill_file, read_skill_meta_nofollow};
 use super::frontmatter::{SkillFrontmatter, parse_skill_frontmatter};
 use super::safe_fs::is_external_skill_name;
@@ -125,6 +126,7 @@ pub(super) struct ScannedSkill {
     pub(super) realpath: String,
     pub(super) content_hash: String,
     pub(super) frontmatter: SkillFrontmatter,
+    pub(super) scan_report: SkillScanReport,
 }
 
 impl ScannedSkill {
@@ -219,12 +221,31 @@ pub(super) fn read_skill(
     if !key.rules.allow_path(Path::new(&meta.realpath)) {
         return None;
     }
+    let scan_report = scan_skill_dir(&dir, confinement);
+    if scan_report.quarantined {
+        tracing::warn!(
+            scanner_version = scan_report.scanner_version,
+            skill = %folder,
+            findings = scan_report.findings.len(),
+            report = %scan_report.format_report(),
+            "quarantined skill detected during discovery"
+        );
+    } else if scan_report.incomplete {
+        tracing::warn!(
+            scanner_version = scan_report.scanner_version,
+            skill = %folder,
+            files_scanned = scan_report.files_scanned,
+            report = %scan_report.format_report(),
+            "skill scan hit coverage limits; proceeding without quarantine"
+        );
+    }
     let skill = ScannedSkill {
         realpath: meta.realpath,
         content_hash: meta.content_hash,
         frontmatter: parse_skill_frontmatter(&meta.head_text),
         folder,
         dir,
+        scan_report,
     };
     // A README or a note beside skills has no description.
     let is_file = skill.dir.extension().is_some_and(|e| e == "md") && !skill.dir.is_dir();

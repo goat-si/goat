@@ -14,7 +14,11 @@ use goat2_host_diagnostics::doctor::prompt_audit::{
     GoatPrompt, InstructionFile, PromptFootprint, Provider, Skill,
 };
 use goat2_host_diagnostics::doctor::{Check, Report};
-use goat2_host_skills::{GlobalSkills, SkillListOptions, plugins};
+use goat2_host_kit::hook_validation::{
+    HookScope, HookTool, HookValidationEnv, HookValidationWarning, read_hook_config_file,
+    validate_hook_config_with_callback,
+};
+use goat2_host_skills::{GlobalSkills, SkillListOptions, parse_toml_to_json, plugins};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,8 +28,6 @@ use crate::cli::args::DoctorAudit;
 
 /// GOAT's own prompt per kind of session. The tests of goat2-host-core hold it to the composed text.
 const GOAT_PROMPT: &str = include_str!("../../../../goat2-host-core/src/core/prompt_budget.json");
-/// A config file larger than this is not one a person wrote.
-const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 /// The interpreters whose start is timed. Any other program could be the hook itself.
 const INTERPRETERS: &[&str] = &[
     "node", "bun", "deno", "python3", "python", "ruby", "perl", "bash", "zsh", "sh", "pwsh",
@@ -256,32 +258,29 @@ fn machine_paths() -> Vec<(Tool, PathBuf)> {
     paths
 }
 
-/// A config file as read: absent, unreadable (why) or its value. TOML by its name, else JSON.
-fn config(path: &Path) -> Option<Result<Value, String>> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
-        return Some(Err("it is not a config file".to_owned()));
+fn to_hook_tool(tool: Tool) -> HookTool {
+    match tool {
+        Tool::Claude => HookTool::Claude,
+        Tool::Codex => HookTool::Codex,
     }
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) => return Some(Err(e.kind().to_string())),
-    };
-    // A parser's message can quote the file, so only the place is kept.
-    Some(if path.extension().is_some_and(|ext| ext == "toml") {
-        toml::from_str(&text).map_err(|_| "it is not valid TOML".to_owned())
-    } else {
-        serde_json::from_str(&text).map_err(|e| {
-            format!(
-                "it is not valid JSON (line {}, column {})",
-                e.line(),
-                e.column()
-            )
-        })
-    })
+}
+
+fn to_hook_scope(scope: Scope) -> HookScope {
+    match scope {
+        Scope::Managed => HookScope::Managed,
+        Scope::User => HookScope::User,
+        Scope::Workspace => HookScope::Workspace,
+        Scope::Plugin => HookScope::Plugin,
+    }
+}
+
+/// A config file as read via non-blocking regular-file verification: absent, unreadable or its value.
+fn config(path: &Path, scope: Scope) -> Option<Result<Value, String>> {
+    read_hook_config_file(path, to_hook_scope(scope), Some(&parse_toml_to_json))
 }
 
 fn hook(places: &Places, managed: &[(Tool, PathBuf)]) -> Audit {
-    let sources = hook_sources(places, managed);
+    let (sources, warnings) = hook_sources_with_warnings(places, managed);
     let started: Vec<_> = sources.iter().flat_map(hooks::start_hooks).collect();
     let mut names: Vec<&str> = started
         .iter()
@@ -306,6 +305,7 @@ fn hook(places: &Places, managed: &[(Tool, PathBuf)]) -> Audit {
         sources,
         interpreters,
         missing,
+        warnings,
     };
     Audit {
         report: report(places, footprint.checks()),
@@ -352,8 +352,16 @@ fn time_interpreter(name: &str, untrusted: Option<&Path>) -> Option<InterpreterS
 }
 
 /// The config files of both CLIs that are there, broadest first.
+#[cfg(test)]
 fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
-    let codex_config = config(&places.codex.join("config.toml"));
+    hook_sources_with_warnings(places, managed).0
+}
+
+fn hook_sources_with_warnings(
+    places: &Places,
+    managed: &[(Tool, PathBuf)],
+) -> (Vec<Source>, Vec<HookValidationWarning>) {
+    let codex_config = config(&places.codex.join("config.toml"), Scope::User);
     let codex_state = CodexState(match &codex_config {
         Some(Ok(value)) => value["hooks"]["state"].clone(),
         _ => Value::Null,
@@ -397,14 +405,36 @@ fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
 
     let mut switches = Switches::default();
     let mut sources = Vec::new();
+    let mut warnings = Vec::new();
+    let path_env = std::env::var_os("PATH");
     // A plugin installed for the person and for this project is one plugin.
     let mut seen = HashSet::new();
     files.retain(|(_, _, path)| seen.insert(path.clone()));
     for (tool, scope, path) in files {
-        let Some(read) = config(&path) else { continue };
+        let Some(read) = config(&path, scope) else {
+            continue;
+        };
+        let display_path = shown(&path);
         let (hooks, problem) = match read {
             Ok(value) => {
                 switches.note(tool, scope, &value);
+                let plugin_root = (scope == Scope::Plugin)
+                    .then(|| path.parent().and_then(Path::parent).map(Path::to_path_buf))
+                    .flatten();
+                let env = HookValidationEnv {
+                    home: Some(&places.home),
+                    path_env: path_env.as_deref(),
+                    cwd: Some(&places.cwd),
+                    plugin_root: plugin_root.as_deref(),
+                };
+                let _ = validate_hook_config_with_callback(
+                    to_hook_tool(tool),
+                    to_hook_scope(scope),
+                    &display_path,
+                    &value,
+                    &env,
+                    &mut |warning| warnings.push(warning.clone()),
+                );
                 let file = plugin_keys.get(&path).cloned();
                 let file = file.unwrap_or_else(|| path.to_string_lossy().into_owned());
                 let state = |event: &str, group, handler| match scope {
@@ -420,7 +450,7 @@ fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
             sources.push(Source {
                 tool,
                 scope,
-                path: shown(&path),
+                path: display_path,
                 hooks,
                 problem,
             });
@@ -431,7 +461,7 @@ fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
             source.hooks.iter_mut().for_each(|h| h.state = State::Off);
         }
     }
-    sources
+    (sources, warnings)
 }
 
 /// The settings that turn all hooks of a CLI off.
@@ -486,25 +516,31 @@ fn claude_plugins(
     places: &Places,
     managed: &[(Tool, PathBuf)],
 ) -> impl Iterator<Item = PathBuf> + use<> {
-    let read = |path: &Path| match config(path) {
+    let read = |path: &Path, scope: Scope| match config(path, scope) {
         Some(Ok(value)) => value,
         _ => Value::Null,
     };
-    let mut settings = vec![places.claude.join("settings.json")];
+    let mut settings = vec![(places.claude.join("settings.json"), Scope::User)];
     if let Some(workspace) = places.workspace() {
-        settings.push(workspace.join(".claude/settings.json"));
-        settings.push(workspace.join(".claude/settings.local.json"));
+        settings.push((workspace.join(".claude/settings.json"), Scope::Workspace));
+        settings.push((
+            workspace.join(".claude/settings.local.json"),
+            Scope::Workspace,
+        ));
     }
     let managed = managed.iter().filter(|(tool, _)| *tool == Tool::Claude);
-    settings.extend(managed.map(|(_, path)| path.clone()));
+    settings.extend(managed.map(|(_, path)| (path.clone(), Scope::Managed)));
     let mut enabled: Option<HashMap<String, bool>> = None;
-    for path in settings {
-        if let Some(plugins) = read(&path)["enabledPlugins"].as_object() {
+    for (path, scope) in settings {
+        if let Some(plugins) = read(&path, scope)["enabledPlugins"].as_object() {
             let switches = plugins.iter().map(|(key, on)| (key.clone(), *on == true));
             enabled.get_or_insert_default().extend(switches);
         }
     }
-    let installed = read(&places.claude.join("plugins/installed_plugins.json"));
+    let installed = read(
+        &places.claude.join("plugins/installed_plugins.json"),
+        Scope::User,
+    );
     // Version 1 of the file has the plugins at its top.
     let installed = installed["plugins"]
         .as_object()
