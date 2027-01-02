@@ -52,6 +52,7 @@ PRAGMA user_version = 1;
 /// Added without a new version, because an older GOAT works with the file as before. Its removal of an app takes the
 /// settings with it. A delivery stays until its time is over, so removing an app does not open the way for it again.
 /// A revision stays as well, so the number of a removed app is never the newest one of an app installed later.
+/// A removal stays until what the app stored is gone.
 const SETTINGS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_settings (
   app_id TEXT PRIMARY KEY NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS app_revisions (
   revision INTEGER PRIMARY KEY AUTOINCREMENT,
   app_id TEXT NOT NULL UNIQUE
 ) STRICT;
+CREATE TABLE IF NOT EXISTS app_removals (app_id TEXT PRIMARY KEY NOT NULL) STRICT;
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -132,13 +134,23 @@ impl AppStore {
         };
         let files = Files::open(&root)?;
         files.sweep(&named_files(&conn)?)?;
-        Ok(Self {
+        let store = Self {
             changing: Mutex::default(),
             db: Mutex::new(conn),
             files,
             kv: kv::ArtifactKv::new(root.join(kv::KV_DIR), limits, clock.clone()),
             clock,
-        })
+        };
+        let left: Vec<String> = {
+            let db = store.db();
+            let mut left = db.prepare("SELECT app_id FROM app_removals")?;
+            left.query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for app_id in &left {
+            store.forget_stored(app_id);
+        }
+        Ok(store)
     }
 
     /// The storage of every app, by [storage_id].
@@ -197,6 +209,7 @@ impl AppStore {
                 let place = load(tx, &app_id)?.source.name();
                 return Err(AppStoreError::AlreadyInstalled { app_id, place });
             }
+            self.finish_removal(tx, &manifest.id)?;
             let now = self.now();
             tx.execute(
                 "INSERT INTO apps VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?6)",
@@ -325,19 +338,48 @@ impl AppStore {
         })
     }
 
-    /// Takes the app away, with what it stored. The storage goes first: should the rest fail, the app is
-    /// still there to be removed again, and no app installed later finds it. Answers the revision of the removal.
-    pub fn uninstall(&self, app_id: &str) -> Result<u64, AppStoreError> {
+    /// Takes the app away, and then what it stored, so that no app is still installed without its data. What cannot be
+    /// deleted now goes at the next start, or before the app is installed again. Answers the revision of the removal, and
+    /// whether everything is gone.
+    pub fn uninstall(&self, app_id: &str) -> Result<(u64, bool), AppStoreError> {
         let revision = self.write(&[], |tx, _| {
             if tx.execute("DELETE FROM apps WHERE app_id = ?1", [app_id])? == 0 {
                 return Err(AppStoreError::NotFound);
             }
-            let removed = self.kv.remove_artifact(&storage_id(app_id));
-            removed.map_err(|_| AppStoreError::Database)?;
+            tx.execute("INSERT OR REPLACE INTO app_removals VALUES (?1)", [app_id])?;
             count_change(tx, app_id)
         })?;
-        self.files.remove_unpacked(app_id)?;
-        Ok(revision)
+        Ok((revision, self.forget_stored(app_id)))
+    }
+
+    fn forget_stored(&self, app_id: &str) -> bool {
+        let program = self.files.remove_unpacked(app_id);
+        if let Err(error) = &program {
+            tracing::warn!(app = %app_id, %error, "the program of a removed app is still there");
+        }
+        let stored = self.write(&[], |tx, _| self.finish_removal(tx, app_id));
+        if let Err(error) = &stored {
+            tracing::warn!(app = %app_id, %error, "what a removed app stored is still there");
+        }
+        program.is_ok() && stored.is_ok()
+    }
+
+    /// Deletes what the app stored, if it was removed and that is still to be done. An older GOAT can have installed it
+    /// again meanwhile. What is stored is that app's then.
+    fn finish_removal(&self, tx: &Transaction<'_>, app_id: &str) -> Result<(), AppStoreError> {
+        let left =
+            "SELECT app_id NOT IN (SELECT app_id FROM apps) FROM app_removals WHERE app_id = ?1";
+        let is_gone: Option<bool> = tx.query_row(left, [app_id], |row| row.get(0)).optional()?;
+        if is_gone == Some(true) {
+            let removed = self.kv.remove_artifact(&storage_id(app_id));
+            removed.map_err(|error| {
+                let code = error.code.as_str();
+                tracing::warn!(app = %app_id, code, "the storage of a removed app cannot be deleted");
+                AppStoreError::Database
+            })?;
+        }
+        tx.execute("DELETE FROM app_removals WHERE app_id = ?1", [app_id])?;
+        Ok(())
     }
 
     /// Writes the files of `app` into a fresh folder for its program. The one before it must have ended.

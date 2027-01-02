@@ -39,6 +39,19 @@ use it. The app keeps its data on this machine. Agents find its tools with `goat
 | 240 storage writes a minute for apps (artifacts: 30) | A canvas saves while a person draws |
 | Contract 2.3 `window.goat.tools` | Level 1 apps have no process, so an open frame answers their tools (coordinator, 2026-12-31) |
 
+### Removing an app (2027-01-02)
+
+The removal is committed first, with a row in `app_removals`. Then GOAT deletes what the app stored, and the row goes. What was
+cut off is finished when the store opens, or before the same app is installed again, so no app installed later finds old
+data (one exception is gap 12). Before, the data went before the commit, and a host that died in between left the app installed without it.
+
+- Storage that cannot be deleted no longer keeps the app. It goes, the answer says in `note` that something is left, and the
+  log names the reason. Until it is gone the app cannot be installed again.
+- The unpacked program goes too. A folder that is stuck is named in the same way and keeps nobody from installing the app.
+  The store clears the folders of all programs when it opens, since each program starts in a fresh one.
+- The table has no new schema version, because an older GOAT has to open the file. If an older GOAT installed the app again
+  meanwhile, its data stays.
+
 ### Navigation
 
 Tested in GOAT's browser with the frame policy as served, a page that allows `https:` frames around it, and
@@ -111,6 +124,15 @@ were fixed, except those under Open Gaps.
 NOT RUN: Linux and Windows, `cargo test --workspace`, the packaged app, the real window of Track A-Web, a phone.
 NOT RUN: a level 2 app from GitHub end to end. Its runner was tested with a shell program that keeps the MCP handshake.
 
+### Removing an app (2027-01-02)
+
+On plain goat2 `55f25f6426`, with a removal that cannot be committed, the store's test found the app without its data every
+time. On a real host, "a host killed while it uninstalls has the whole app afterwards or nothing of it" failed in 1 of 8 runs
+of twelve rounds each. With the change it passed 24 of 24, and the store's test passes. The results on the final head are in
+the pull request.
+
+NOT RUN: Linux and Windows, a real power loss, an older GOAT on the same folder.
+
 ## Open Gaps
 
 1. The pull request is over the 500-line limit. The coordinator has to split it or declare it.
@@ -124,3 +146,5 @@ NOT RUN: a level 2 app from GitHub end to end. Its runner was tested with a shel
 8. A tool call whose event is lost with its connection ends after 15 seconds as `app_tool_timeout`.
 9. An app tool named `wait` or ending in `_wait` is refused in Code Mode cells, like every blocking wait.
 10. Contracts of `goat_app.rs` are not exported to TypeScript, because `packages/` was outside this lane.
+11. The window does not show the `note` of a removal that left something. Only the agent's answer and the log have it.
+12. A removal that was cut off, then an older GOAT that installs the same app: it finds the old data.
