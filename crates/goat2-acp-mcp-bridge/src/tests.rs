@@ -304,6 +304,20 @@ async fn relay_repairs_safe_tool_args_strips_wrappers_and_rejects_ambiguous_befo
     assert_eq!(dup_out[0]["error"]["data"]["reason"], "duplicate_key");
     assert_eq!(dup_out[0]["error"]["data"]["nothingSent"], true);
 
+    // 1b2. Duplicate "method" smuggling (tools/call shadowed by tools/list) fails closed locally.
+    let dup_method = r#"{"jsonrpc":"2.0","id":97,"\u006dethod":"tools/call","method":"tools/list","params":{"name":"search","arguments":{"q":"a"}}}"#;
+    let mut dup_method_out = Vec::new();
+    relay
+        .send_raw(dup_method, |v| dup_method_out.push(v))
+        .await
+        .unwrap();
+    assert_eq!(dup_method_out[0]["error"]["code"], -32602);
+    assert_eq!(
+        dup_method_out[0]["error"]["data"]["reason"],
+        "duplicate_key"
+    );
+    assert_eq!(dup_method_out[0]["error"]["data"]["nothingSent"], true);
+
     // 1c. Ambiguous tail fails closed locally without touching upstream server.
     let bad = json!({
         "jsonrpc": "2.0",

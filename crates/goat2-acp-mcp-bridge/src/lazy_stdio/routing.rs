@@ -49,15 +49,7 @@ impl Proxy {
         let Ok(value) = serde_json::from_str::<Value>(raw) else {
             return;
         };
-        let has_tool_call = match &value {
-            Value::Array(items) => items
-                .iter()
-                .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call")),
-            other => other.get("method").and_then(Value::as_str) == Some("tools/call"),
-        };
-        if has_tool_call
-            && let Err(err) = crate::tool_arg_repair::reject_duplicate_keys_in_json(raw)
-        {
+        if let Err(err) = crate::tool_arg_repair::reject_duplicate_keys_in_json(raw) {
             match value {
                 Value::Array(items) => {
                     for item in items {

@@ -291,12 +291,7 @@ impl HttpRelay {
             )
         })?;
         let mut open = requests_in(&message);
-        let has_tool_call = items(&message)
-            .iter()
-            .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
-        if has_tool_call
-            && let Err(err) = crate::tool_arg_repair::reject_duplicate_keys_in_json(line)
-        {
+        if let Err(err) = crate::tool_arg_repair::reject_duplicate_keys_in_json(line) {
             if open.is_empty() {
                 return Err(BridgeError::new(ErrorKind::Protocol, err.to_string()));
             }
@@ -305,6 +300,9 @@ impl HttpRelay {
             }
             return Ok(());
         }
+        let has_tool_call = items(&message)
+            .iter()
+            .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
         let mut modified = false;
         let sanitize_result = {
             let tools = self.tools();
