@@ -157,8 +157,8 @@ fn multi_day_single_thread_log_preserves_history_before_and_after_cold_compactio
         ))
         .unwrap(),
     );
-    lines.push(mk_started(2, "2026-12-22T09:00:00Z", "r1"));
-    lines.push(mk_finished(3, "2026-12-22T09:00:10Z", "r1", 400));
+    lines.push(mk_started(2, "2026-12-22T14:00:00Z", "r1"));
+    lines.push(mk_finished(3, "2026-12-22T14:00:10Z", "r1", 400));
     lines.push(mk_started(4, "2026-12-29T14:00:00Z", "r2"));
     lines.push(mk_finished(5, "2026-12-29T14:00:10Z", "r2", 500));
     lines.push(mk_started(6, "2027-01-02T14:00:00Z", "r3"));
