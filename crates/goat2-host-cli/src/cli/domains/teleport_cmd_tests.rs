@@ -43,7 +43,6 @@ async fn mock_host(replies: Vec<ServerReply>) -> (HostClient, tokio::task::JoinH
                     ws.send(Message::text(resp.to_string()))
                         .await
                         .expect("send");
-                    // Consume the Unsubscribe frame that get_fleet sends right after reading.
                     let _ = ws.next().await;
                 }
                 ServerReply::DropConnection => {
@@ -68,13 +67,14 @@ fn empty_queue(thread_id: &str) -> ServerReply {
     }))
 }
 
-fn offload_reply(
+fn offload_reply_to(
     thread_id: &str,
+    target: &str,
     phase: &str,
     new_id: Option<&str>,
     msg: Option<&str>,
 ) -> ServerReply {
-    let mut obj = json!({ "threadId": thread_id, "targetNodeId": "node-b", "phase": phase });
+    let mut obj = json!({ "threadId": thread_id, "targetNodeId": target, "phase": phase });
     if let Some(id) = new_id {
         obj["newThreadId"] = json!(id);
     }
@@ -88,8 +88,17 @@ fn offload_reply(
     }))
 }
 
+fn offload_reply(
+    thread_id: &str,
+    phase: &str,
+    new_id: Option<&str>,
+    msg: Option<&str>,
+) -> ServerReply {
+    offload_reply_to(thread_id, "node-b", phase, new_id, msg)
+}
+
 #[test]
-fn parses_thread_teleport_and_thread_move_flags() {
+fn parses_thread_teleport_modes_and_thread_move_flags() {
     let parsed = args::parse([
         "thread",
         "teleport",
@@ -118,7 +127,24 @@ fn parses_thread_teleport_and_thread_move_flags() {
             },
         })
     );
-
+    assert!(matches!(
+        args::parse(["thread", "teleport", "thr-1", "--resume"])
+            .expect("resume")
+            .command,
+        CliCommand::ThreadTeleport(ThreadTeleportArgs {
+            action: ThreadTeleportAction::Resume { .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        args::parse(["thread", "teleport", "thr-1", "--reopen", "owner took back"])
+            .expect("reopen")
+            .command,
+        CliCommand::ThreadTeleport(ThreadTeleportArgs {
+            action: ThreadTeleportAction::Reopen { .. },
+            ..
+        })
+    ));
     let moved =
         args::parse(["thread", "move", "thr-1", "--project", "proj-2"]).expect("parse move");
     assert_eq!(
@@ -132,7 +158,7 @@ fn parses_thread_teleport_and_thread_move_flags() {
 }
 
 #[tokio::test]
-async fn cli_teleport_refuses_unconfirmed_and_queued_fail_closed() {
+async fn cli_teleport_refuses_unconfirmed_queued_and_target_mismatch_fail_closed() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let out = execute_teleport_output(
         tmp.path(),
@@ -153,6 +179,7 @@ async fn cli_teleport_refuses_unconfirmed_and_queued_fail_closed() {
     let parsed: Value = serde_json::from_str(&out.stdout).expect("json");
     assert_eq!(parsed["code"], "teleport_unconfirmed");
 
+    // Unpaused queued messages block teleport before offload.
     let (mut client, served) = mock_host(vec![ServerReply::Command(json!({
         "type": "command_result",
         "ok": true,
@@ -183,6 +210,28 @@ async fn cli_teleport_refuses_unconfirmed_and_queued_fail_closed() {
     .expect_err("queued must block");
     assert!(matches!(err, CliOutcome::Error { ref code, .. } if code == "queued_messages_pending"));
     assert_eq!(served.await.expect("server").len(), 1);
+
+    // Host joining an open move targeting another machine is refused with target_mismatch.
+    let (mut c_mis, _) = mock_host(vec![
+        empty_queue("thr-mis"),
+        offload_reply_to("thr-mis", "node-other", "checking", None, None),
+    ])
+    .await;
+    let err = execute_teleport_with_client(
+        tmp.path(),
+        &mut c_mis,
+        "thr-mis",
+        "node-b",
+        Some("node-a"),
+        None,
+        30,
+        true,
+        1_700_000_000_005,
+        Duration::ZERO,
+    )
+    .await
+    .expect_err("target mismatch must be refused");
+    assert!(matches!(err, CliOutcome::Error { ref code, .. } if code == "target_mismatch"));
 }
 
 #[tokio::test]
@@ -235,7 +284,6 @@ async fn cli_teleport_polls_checking_to_moved_resolves_local_node_and_delivers_c
 
     let frames = served.await.expect("server");
     assert_eq!(frames[1]["type"], "subscribe_fleet");
-    // All four offload polls reuse the exact same clientRequestId and resolved local sourceNodeId.
     let key = frames[2]["clientRequestId"].clone();
     for f in &frames[2..=5] {
         assert_eq!(f["type"], "offload_thread");
@@ -253,15 +301,15 @@ async fn cli_teleport_polls_checking_to_moved_resolves_local_node_and_delivers_c
 }
 
 #[tokio::test]
-async fn cli_teleport_unknown_outcome_blocks_source_and_reconcile_absent_abandons_host_first() {
+async fn cli_teleport_reconcile_absent_refuses_if_host_moved_and_resumes_or_abandons_safely() {
     let tmp = tempfile::tempdir().expect("tempdir");
+    // 1. Drop after dispatch -> UnknownOutcomeReconciliationRequired.
     let (mut client, served) = mock_host(vec![
         empty_queue("thr-drop"),
         offload_reply("thr-drop", "checking", None, None),
         ServerReply::DropConnection,
     ])
     .await;
-
     let result = execute_teleport_with_client(
         tmp.path(),
         &mut client,
@@ -283,56 +331,138 @@ async fn cli_teleport_unknown_outcome_blocks_source_and_reconcile_absent_abandon
                 && record.source_archived
                 && record.auto_resume_prohibited
     ));
-    let frames = served.await.expect("server");
-    assert!(frames[1].get("abandon").is_none());
-
-    // Guard blocks subsequent teleport attempts and --status exits 2.
-    assert!(matches!(
-        preflight_teleport_local(tmp.path(), "thr-drop", true, None),
-        Err(CliOutcome::Error { ref code, .. }) if code == "split_brain_guard_active"
-    ));
-    let status_out = execute_status(tmp.path(), "thr-drop", true);
-    assert_eq!(status_out.exit_code, EXIT_NEEDS_APPROVAL);
-
-    // Reconcile-absent refuses if host says move is still running.
-    let (mut c_busy, _) = mock_host(vec![ServerReply::Command(json!({
-        "type": "command_result",
-        "ok": false,
-        "error": { "code": "unavailable", "reason": "not_available", "message": "The move is still running.", "retryable": true }
-    }))])
-    .await;
-    assert!(
-        execute_reconcile_absent_with_client(
-            tmp.path(),
-            &mut c_busy,
-            "thr-drop",
-            "verified",
-            1_700_000_000_015
-        )
-        .await
-        .is_err()
+    assert!(served.await.expect("server")[1].get("abandon").is_none());
+    assert_eq!(
+        execute_status(tmp.path(), "thr-drop", true).exit_code,
+        EXIT_NEEDS_APPROVAL
     );
-    assert!(preflight_teleport_local(tmp.path(), "thr-drop", true, None).is_err());
 
-    // Reconcile-absent closes host move (abandon: true) BEFORE clearing the local guard.
-    let (mut c_ok, abandon_frames) =
-        mock_host(vec![offload_reply("thr-drop", "abandoned", None, None)]).await;
+    // 2. If host actually finished with Moved, --reconcile-absent MUST refuse and promote to Completed!
+    let (mut c_moved, _) = mock_host(vec![offload_reply(
+        "thr-drop",
+        "moved",
+        Some("thr-dst-live"),
+        None,
+    )])
+    .await;
+    let refused_absent = execute_reconcile_absent_with_client(
+        tmp.path(),
+        &mut c_moved,
+        "thr-drop",
+        "thought it was absent",
+        1_700_000_000_015,
+    )
+    .await
+    .expect_err("reconcile-absent must refuse when host reports Moved");
+    assert!(
+        matches!(refused_absent, CliOutcome::Error { ref code, .. } if code == "split_brain_guard_active")
+    );
+    let saved_moved = TeleportLedger::open(tmp.path())
+        .load("thr-drop")
+        .expect("load")
+        .expect("saved");
+    assert_eq!(saved_moved.phase, TeleportPhase::Completed);
+    assert_eq!(
+        saved_moved.destination_thread_id.as_deref(),
+        Some("thr-dst-live")
+    );
+    assert!(saved_moved.auto_resume_prohibited);
+
+    // 3. Another unknown move: host reports open Starting -> --reconcile-absent sends abandon=true first.
+    let (mut c_drop2, _) = mock_host(vec![
+        empty_queue("thr-drop-2"),
+        offload_reply(
+            "thr-drop-2",
+            "starting",
+            None,
+            Some("may already be running"),
+        ),
+    ])
+    .await;
+    let res2 = execute_teleport_with_client(
+        tmp.path(),
+        &mut c_drop2,
+        "thr-drop-2",
+        "node-b",
+        Some("node-a"),
+        Some("finish"),
+        30,
+        true,
+        1_700_000_000_020,
+        Duration::ZERO,
+    )
+    .await
+    .expect("starting with message -> unknown");
+    assert!(matches!(
+        res2,
+        TeleportCliResult::ReconciliationRequired { .. }
+    ));
+
+    let (mut c_ab, ab_frames) = mock_host(vec![
+        offload_reply("thr-drop-2", "starting", None, Some("still unknown")),
+        offload_reply("thr-drop-2", "abandoned", None, None),
+    ])
+    .await;
     let rec = execute_reconcile_absent_with_client(
         tmp.path(),
-        &mut c_ok,
-        "thr-drop",
+        &mut c_ab,
+        "thr-drop-2",
         "verified absent on node-b",
         1_700_000_000_030,
     )
     .await
     .expect("reconcile absent succeeds after host abandon");
     assert_eq!(rec["hostMoveAbandoned"], true);
-    let sent = abandon_frames.await.expect("abandon frames");
-    assert_eq!(sent[0]["type"], "offload_thread");
-    assert_eq!(sent[0]["abandon"], true);
-    assert!(preflight_teleport_local(tmp.path(), "thr-drop", true, None).is_ok());
+    let sent = ab_frames.await.expect("abandon frames");
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].get("abandon").is_none());
+    assert_eq!(sent[1]["abandon"], true);
+    assert!(preflight_teleport_local(tmp.path(), "thr-drop-2", true, None).is_ok());
 
-    // Cross-project thread move sends set_thread_project.
+    // 4. --resume polls with saved dispatchRequestId and delivers saved --continue-with on Moved.
+    let (mut c_drop3, _) =
+        mock_host(vec![empty_queue("thr-res"), ServerReply::DropConnection]).await;
+    execute_teleport_with_client(
+        tmp.path(),
+        &mut c_drop3,
+        "thr-res",
+        "node-b",
+        Some("node-a"),
+        Some("resume note"),
+        30,
+        true,
+        1_700_000_000_040,
+        Duration::ZERO,
+    )
+    .await
+    .expect("unknown");
+    let (mut c_res, res_frames) = mock_host(vec![
+        offload_reply("thr-res", "moved", Some("thr-dst-res"), None),
+        ServerReply::Command(
+            json!({ "type": "command_result", "ok": true, "value": { "threadId": "thr-dst-res" } }),
+        ),
+    ])
+    .await;
+    let resumed = execute_resume_with_client(
+        tmp.path(),
+        &mut c_res,
+        "thr-res",
+        30,
+        1_700_000_000_050,
+        Duration::ZERO,
+    )
+    .await
+    .expect("resume completes");
+    assert!(matches!(
+        resumed,
+        TeleportCliResult::Completed {
+            continue_with_delivered: true,
+            ..
+        }
+    ));
+    assert_eq!(res_frames.await.expect("res")[1]["type"], "send_input");
+
+    // 5. Cross-project thread move sends set_thread_project.
     let (mut mv_client, mv_served) = mock_host(vec![ServerReply::Command(json!({
         "type": "command_result", "ok": true, "value": { "threadId": "thr-move-9" }
     }))])
