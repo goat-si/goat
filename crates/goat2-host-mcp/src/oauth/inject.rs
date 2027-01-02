@@ -331,7 +331,6 @@ mod secret_ref_caller_tests {
 
     struct ScopeFixture {
         bot: Option<String>,
-        disabled: Option<String>,
     }
 
     impl McpOAuthScope for ScopeFixture {
@@ -345,11 +344,16 @@ mod secret_ref_caller_tests {
 
         fn project_mcp_overrides(
             &self,
-            _thread_id: &str,
+            thread_id: &str,
         ) -> BTreeMap<String, goat2_contracts::ProjectMcpServerEntry> {
-            self.disabled
-                .iter()
-                .map(|n| (n.clone(), goat2_contracts::ProjectMcpServerEntry::Disabled))
+            (thread_id == "thr_tombstone")
+                .then(|| {
+                    (
+                        "bound-tool".into(),
+                        goat2_contracts::ProjectMcpServerEntry::Disabled,
+                    )
+                })
+                .into_iter()
                 .collect()
         }
     }
@@ -417,10 +421,7 @@ mod secret_ref_caller_tests {
                 },
             )
             .unwrap();
-        broker.set_scope(Arc::new(ScopeFixture {
-            bot: None,
-            disabled: None,
-        }));
+        broker.set_scope(Arc::new(ScopeFixture { bot: None }));
         let non_bot = broker
             .resolve_session(
                 &store,
@@ -447,7 +448,6 @@ mod secret_ref_caller_tests {
         })));
         broker.set_scope(Arc::new(ScopeFixture {
             bot: Some("bot_alpha".into()),
-            disabled: None,
         }));
         let allowed_bot = broker
             .resolve_session(
@@ -476,7 +476,6 @@ mod secret_ref_caller_tests {
         // Wrong bot id fails closed.
         broker.set_scope(Arc::new(ScopeFixture {
             bot: Some("bot_beta".into()),
-            disabled: None,
         }));
         let denied_bot = broker
             .resolve_session(
@@ -497,24 +496,23 @@ mod secret_ref_caller_tests {
             SkipReason::SecretRefUnavailable
         );
 
-        // Project { disabled: true } tombstone suppresses the inherited server even for allowed bot.
         broker.set_scope(Arc::new(ScopeFixture {
             bot: Some("bot_alpha".into()),
-            disabled: Some("bound-tool".into()),
         }));
-        let suppressed = broker
+        let gs = GatewaySession {
+            thread_id: "thr_tombstone",
+            mcp_url: "http://127.0.0.1:41234/mcp",
+        };
+        let sup = broker
             .resolve_session(
                 &bot_store,
                 "claudeAgent",
                 &settings.get(),
                 None,
                 &approvals,
-                GatewaySession {
-                    thread_id: "thr_bot_alpha",
-                    mcp_url: "http://127.0.0.1:41234/mcp",
-                },
+                gs,
             )
             .await;
-        assert!(suppressed.servers.is_empty() && suppressed.skipped.is_empty());
+        assert!(sup.servers.is_empty() && sup.skipped.is_empty());
     }
 }
