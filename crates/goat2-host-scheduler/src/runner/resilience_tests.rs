@@ -20,10 +20,7 @@ const MIN_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MIN_MS;
 const BASE_MS: i64 = 1_796_153_400_000;
 
-fn persistent_service(
-    dir: &Path,
-    now: &Arc<AtomicI64>,
-) -> Arc<ScheduledTaskService> {
+fn persistent_service(dir: &Path, now: &Arc<AtomicI64>) -> Arc<ScheduledTaskService> {
     let read = Arc::clone(now);
     let clock: ScheduleClock = Arc::new(move || read.load(Ordering::SeqCst));
     ScheduledTaskService::open(dir, Some(clock)).unwrap()
@@ -48,27 +45,10 @@ async fn await_run_started(
     fake: &FakeEngine,
     tid: &ThreadId,
 ) {
-    if fake.active_turn(tid).is_some() {
-        return;
-    }
     tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
+        while fake.active_turn(tid).is_none() {
             match live_rx.recv().await {
-                Ok(ThreadLive::Line(line)) if matches!(line.event, LogEvent::RunStarted(_)) => {
-                    if fake.active_turn(tid).is_some() {
-                        return;
-                    }
-                }
-                Ok(_) => {
-                    if fake.active_turn(tid).is_some() {
-                        return;
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    if fake.active_turn(tid).is_some() {
-                        return;
-                    }
-                }
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(_) => return,
             }
         }
@@ -456,18 +436,11 @@ async fn overrun_policy_skip_next_run_and_coalesce_one_handle_overlaps_and_persi
     let restart_at = settle_at + 2000;
     now.store(restart_at, Ordering::SeqCst);
     let svc = persistent_service(db_dir.path(), &now);
-    assert_eq!(
-        svc.resilience_state(&skip_id).unwrap().unwrap().skipped_overrun_count,
-        2
-    );
-    assert_eq!(
-        svc.resilience_state(&coal_id).unwrap().unwrap().skipped_overrun_count,
-        1
-    );
-    assert_eq!(
-        svc.resilience_state(&coal_id).unwrap().unwrap().coalesced_pending_at_ms,
-        None
-    );
+    let skip_after = svc.resilience_state(&skip_id).unwrap().unwrap();
+    let coal_after = svc.resilience_state(&coal_id).unwrap().unwrap();
+    assert_eq!(skip_after.skipped_overrun_count, 2);
+    assert_eq!(coal_after.skipped_overrun_count, 1);
+    assert_eq!(coal_after.coalesced_pending_at_ms, None);
     assert_eq!(
         svc.get_task(&coal_id).unwrap().unwrap().next_run_at_ms,
         Some(restart_at)
