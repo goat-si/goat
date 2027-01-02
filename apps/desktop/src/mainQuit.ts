@@ -254,7 +254,7 @@ export function createMainQuit(ctx: MainQuitContext): {
   const bringBack = () => {
     showWindows();
     showWindows = () => {};
-    staysInPopups();
+    staysInPopups("quit");
   };
   const inst = ctx.isInstalled, sup = ctx.supervisor;
   const cleanupCrashpad = () => cleanupCrashpadOf(ctx, platform);

@@ -296,7 +296,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     windows.filter((win) => isAppUrl(win.webContents.getURL())).map((win) => win.webContents);
   const updater = {
     rendererRestart: {
-      prepare: async (automatic: boolean) => (await import("./updates/updateRendererDrafts.ts")).prepareRendererRestart(appUpdateTargets(), () => leavesPopups(() => previewManager.listPopups(), !automatic)),
+      prepare: async (automatic: boolean) => (await import("./updates/updateRendererDrafts.ts")).prepareRendererRestart(appUpdateTargets(), () => leavesPopups("update", () => previewManager.listPopups(), !automatic)),
       cancel: async () => (await import("./updates/updateRendererDrafts.ts")).cancelRendererRestart(appUpdateTargets()),
     },
     appVersion: app.getVersion(),

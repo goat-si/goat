@@ -21,7 +21,7 @@ async function run(contents: DraftWindow, script: string): Promise<boolean> {
 }
 
 export async function cancelRendererRestart(contents: readonly DraftWindow[]): Promise<void> {
-  staysInPopups();
+  staysInPopups("update");
   await Promise.all([...new Set([...held.keys(), ...contents])].map(async (target) => {
     const ticket = held.get(target);
     if (ticket === undefined) return;

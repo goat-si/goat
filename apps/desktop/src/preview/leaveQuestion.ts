@@ -40,4 +40,4 @@ async function asksToLeave({ webContents: popup, reveal }: Popup): Promise<boole
 }
 
 /** Before GOAT goes. An automatic update must not ask. */
-export const leavesPopups = (popups: () => readonly Popup[], mayAsk: boolean) => leavePopups(popups, mayAsk ? asksToLeave : undefined);
+export const leavesPopups = (going: Parameters<typeof leavePopups>[0], popups: () => readonly Popup[], mayAsk: boolean) => leavePopups(going, popups, mayAsk ? asksToLeave : undefined);
