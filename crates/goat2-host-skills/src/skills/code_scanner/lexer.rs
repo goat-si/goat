@@ -51,22 +51,22 @@ impl Tok {
         }
     }
 
-    fn render(&self) -> String {
+    fn simple_piece(&self) -> Option<&str> {
         match &self.kind {
-            TokKind::Ident(s) | TokKind::Other(s) => s.clone(),
-            TokKind::StringLit(_) => "\"...\"".to_owned(),
-            TokKind::Dot => ".".to_owned(),
-            TokKind::LParen => "(".to_owned(),
-            TokKind::RParen => ")".to_owned(),
-            TokKind::LBrace => "{".to_owned(),
-            TokKind::RBrace => "}".to_owned(),
-            TokKind::LBracket => "[".to_owned(),
-            TokKind::RBracket => "]".to_owned(),
-            TokKind::Eq => "=".to_owned(),
-            TokKind::Comma => ",".to_owned(),
-            TokKind::Colon => ":".to_owned(),
-            TokKind::Semi => ";".to_owned(),
-            TokKind::TemplateExpr(inner) => format!("${{{}}}", render_tokens(inner)),
+            TokKind::Ident(s) | TokKind::Other(s) => Some(s.as_str()),
+            TokKind::StringLit(_) => Some("\"...\""),
+            TokKind::Dot => Some("."),
+            TokKind::LParen => Some("("),
+            TokKind::RParen => Some(")"),
+            TokKind::LBrace => Some("{"),
+            TokKind::RBrace => Some("}"),
+            TokKind::LBracket => Some("["),
+            TokKind::RBracket => Some("]"),
+            TokKind::Eq => Some("="),
+            TokKind::Comma => Some(","),
+            TokKind::Colon => Some(":"),
+            TokKind::Semi => Some(";"),
+            TokKind::TemplateExpr(_) => None,
         }
     }
 }
@@ -440,6 +440,23 @@ fn is_ident_continue(b: u8) -> bool {
 pub(super) fn format_excerpt(tokens: &[Tok]) -> String {
     let mut out = String::new();
     let mut chars = 0usize;
+    let _ = append_excerpt_tokens(tokens, &mut out, &mut chars);
+    out
+}
+
+fn push_excerpt_str(piece: &str, out: &mut String, chars: &mut usize) -> bool {
+    for ch in piece.chars() {
+        if *chars >= MAX_EXCERPT_CHARS {
+            out.push_str("...");
+            return false;
+        }
+        out.push(if ch.is_control() { ' ' } else { ch });
+        *chars += 1;
+    }
+    true
+}
+
+fn append_excerpt_tokens(tokens: &[Tok], out: &mut String, chars: &mut usize) -> bool {
     for (idx, tok) in tokens.iter().enumerate() {
         let needs_space = idx > 0
             && !matches!(
@@ -457,27 +474,20 @@ pub(super) fn format_excerpt(tokens: &[Tok]) -> String {
                 tokens[idx - 1].kind,
                 TokKind::Dot | TokKind::LParen | TokKind::LBracket
             );
-        if needs_space {
-            if chars >= MAX_EXCERPT_CHARS {
-                out.push_str("...");
-                break;
-            }
-            out.push(' ');
-            chars += 1;
+        if needs_space && !push_excerpt_str(" ", out, chars) {
+            return false;
         }
-        let piece = tok.render();
-        for ch in piece.chars() {
-            if chars >= MAX_EXCERPT_CHARS {
-                out.push_str("...");
-                return out;
+        if let Some(piece) = tok.simple_piece() {
+            if !push_excerpt_str(piece, out, chars) {
+                return false;
             }
-            out.push(if ch.is_control() { ' ' } else { ch });
-            chars += 1;
+        } else if let TokKind::TemplateExpr(inner) = &tok.kind
+            && (!push_excerpt_str("${", out, chars)
+                || !append_excerpt_tokens(inner, out, chars)
+                || !push_excerpt_str("}", out, chars))
+        {
+            return false;
         }
     }
-    out
-}
-
-fn render_tokens(tokens: &[Tok]) -> String {
-    format_excerpt(tokens)
+    true
 }

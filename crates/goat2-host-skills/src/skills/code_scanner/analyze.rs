@@ -60,8 +60,9 @@ pub(super) fn analyze_tokens(
             let mut rhs_start = eq_idx + 1;
             let mut collapsed_simple_chain = false;
             if is_simple {
-                while let Some((more_bound, next_eq, next_simple)) =
-                    match_binding_lhs(tokens, &pairs, rhs_start, &mut budget)
+                while budget.charge()
+                    && let Some((more_bound, next_eq, next_simple)) =
+                        match_binding_lhs(tokens, &pairs, rhs_start, &mut budget)
                 {
                     if !next_simple {
                         break;
@@ -338,7 +339,7 @@ fn record_require_vm(
     {
         vm_aliases.insert(alias.to_owned());
     } else if lhs.first().is_some_and(|t| t.kind == TokKind::LBrace) {
-        for (orig, bound) in destructured_object_pairs(lhs) {
+        for (orig, bound) in destructured_object_pairs(lhs, budget) {
             if let Some(sink) = vm_sink_by_method(&orig) {
                 direct_vm_fns.insert(bound, sink);
             }
@@ -380,7 +381,7 @@ fn match_binding_lhs(
             let close = pairs.get(lhs_start).copied().flatten()?;
             let eq = skip_ts_type_annotation(tokens, pairs, close + 1, budget);
             if tokens.get(eq).is_some_and(|t| t.kind == TokKind::Eq) {
-                let bound = destructured_object_pairs(&tokens[lhs_start..=close])
+                let bound = destructured_object_pairs(&tokens[lhs_start..=close], budget)
                     .into_iter()
                     .map(|(_, local)| local)
                     .collect();
@@ -395,6 +396,9 @@ fn match_binding_lhs(
             if tokens.get(eq).is_some_and(|t| t.kind == TokKind::Eq) {
                 let mut bound = Vec::new();
                 for tok in &tokens[lhs_start + 1..close] {
+                    if !budget.charge() {
+                        break;
+                    }
                     if let Some(id) = tok.ident() {
                         bound.push(id.to_owned());
                     }
@@ -433,7 +437,7 @@ fn skip_ts_type_annotation(
     idx
 }
 
-fn destructured_object_pairs(slice: &[Tok]) -> Vec<(String, String)> {
+fn destructured_object_pairs(slice: &[Tok], budget: &mut ScanBudget) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     let inner = if slice.len() >= 2
         && slice.first().is_some_and(|t| t.kind == TokKind::LBrace)
@@ -445,7 +449,7 @@ fn destructured_object_pairs(slice: &[Tok]) -> Vec<(String, String)> {
     };
     let mut i = 0usize;
     let mut depth = 0usize;
-    while i < inner.len() {
+    while i < inner.len() && budget.charge() {
         match &inner[i].kind {
             TokKind::LBrace | TokKind::LParen | TokKind::LBracket => {
                 depth += 1;
@@ -468,7 +472,7 @@ fn destructured_object_pairs(slice: &[Tok]) -> Vec<(String, String)> {
                 if inner.get(i).is_some_and(|t| t.kind == TokKind::Eq) {
                     i += 1;
                     let mut d = 0usize;
-                    while i < inner.len() {
+                    while i < inner.len() && budget.charge() {
                         match inner[i].kind {
                             TokKind::LBrace | TokKind::LParen | TokKind::LBracket => d += 1,
                             TokKind::RBrace | TokKind::RParen | TokKind::RBracket => {

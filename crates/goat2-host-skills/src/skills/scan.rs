@@ -230,6 +230,14 @@ pub(super) fn read_skill(
             report = %scan_report.format_report(),
             "quarantined skill detected during discovery"
         );
+    } else if scan_report.incomplete {
+        tracing::warn!(
+            scanner_version = scan_report.scanner_version,
+            skill = %folder,
+            files_scanned = scan_report.files_scanned,
+            report = %scan_report.format_report(),
+            "skill scan hit coverage limits; proceeding without quarantine"
+        );
     }
     let skill = ScannedSkill {
         realpath: meta.realpath,

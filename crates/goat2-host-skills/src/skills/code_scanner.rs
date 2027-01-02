@@ -260,7 +260,8 @@ pub fn scan_skill_dir_with_approvals(
 
     let mut findings = Vec::new();
     let mut files_scanned = 0usize;
-    let mut incomplete = false;
+    let mut coverage_truncated = false;
+    let mut budget_exhausted = false;
     let mut hasher = Sha256::new();
 
     if real_dir.is_file() {
@@ -276,18 +277,18 @@ pub fn scan_skill_dir_with_approvals(
             read_regular_bounded(&real_dir, MAX_SCAN_FILE_BYTES, SymlinkPolicy::Refuse)
         {
             files_scanned += 1;
-            incomplete |= read.truncated;
+            coverage_truncated |= read.truncated;
             update_tree_hash(&mut hasher, label, &read.bytes);
             let text = String::from_utf8_lossy(&read.bytes);
-            let (found, partial) = scan_text_detailed(label, &text);
-            incomplete |= partial;
+            let (found, exhausted) = scan_text_detailed(label, &text);
+            budget_exhausted |= exhausted;
             findings.extend(found);
         }
     } else if real_dir.is_dir() {
         let mut queue = VecDeque::from([(real_dir.clone(), 0usize)]);
         while let Some((folder, depth)) = queue.pop_front() {
             let Ok(entries) = fs::read_dir(&folder) else {
-                incomplete = true;
+                coverage_truncated = true;
                 continue;
             };
             let mut names: Vec<String> = entries
@@ -296,7 +297,7 @@ pub fn scan_skill_dir_with_approvals(
             names.sort();
             for name in names {
                 if files_scanned >= MAX_SCAN_FILES {
-                    incomplete = true;
+                    coverage_truncated = true;
                     break;
                 }
                 if name == "node_modules" || name == ".git" {
@@ -315,7 +316,7 @@ pub fn scan_skill_dir_with_approvals(
                             queue.push_back((path, depth + 1));
                         }
                     } else {
-                        incomplete = true;
+                        coverage_truncated = true;
                     }
                     continue;
                 }
@@ -325,11 +326,11 @@ pub fn scan_skill_dir_with_approvals(
                 let Ok(read) =
                     read_regular_bounded(&path, MAX_SCAN_FILE_BYTES, SymlinkPolicy::Refuse)
                 else {
-                    incomplete = true;
+                    coverage_truncated = true;
                     continue;
                 };
                 files_scanned += 1;
-                incomplete |= read.truncated;
+                coverage_truncated |= read.truncated;
                 let rel = path
                     .strip_prefix(&real_dir)
                     .unwrap_or(&path)
@@ -337,8 +338,8 @@ pub fn scan_skill_dir_with_approvals(
                     .replace('\\', "/");
                 update_tree_hash(&mut hasher, &rel, &read.bytes);
                 let text = String::from_utf8_lossy(&read.bytes);
-                let (found, partial) = scan_text_detailed(&rel, &text);
-                incomplete |= partial;
+                let (found, exhausted) = scan_text_detailed(&rel, &text);
+                budget_exhausted |= exhausted;
                 findings.extend(found);
             }
         }
@@ -346,7 +347,8 @@ pub fn scan_skill_dir_with_approvals(
 
     let digest = format!("{:x}", hasher.finalize());
     let tree_hash = digest[..16].to_owned();
-    if incomplete && findings.is_empty() {
+    let mut incomplete = coverage_truncated || budget_exhausted;
+    if budget_exhausted && findings.is_empty() {
         findings.push(CodeScanFinding {
             rule_id: RULE_SCANNER_INCOMPLETE.to_owned(),
             severity: FindingSeverity::High,
@@ -365,7 +367,7 @@ pub fn scan_skill_dir_with_approvals(
         incomplete = true;
     }
     let approved = !tree_hash.is_empty() && approved_hashes.contains(&tree_hash);
-    let quarantined = (!findings.is_empty() || incomplete) && !approved;
+    let quarantined = (!findings.is_empty() || budget_exhausted) && !approved;
     SkillScanReport {
         scanner_version: SCANNER_VERSION,
         target,
@@ -556,9 +558,40 @@ mod tests {
         assert!(scan_text("scripts/re-bomb.js", &repeated_regex).is_empty());
         let chained_assign = "a=".repeat(20_000);
         assert!(scan_text("scripts/assign-bomb.js", &chained_assign).is_empty());
+        let nested_arr = format!("{}{}", "const [".repeat(1_200), "]=0".repeat(1_200));
+        assert!(scan_text_detailed("scripts/arr-bomb.js", &nested_arr).1);
+        let nested_obj = format!("{}{}", "const {".repeat(1_200), "}=0".repeat(1_200));
+        assert!(scan_text_detailed("scripts/obj-bomb.js", &nested_obj).1);
         let regex_then_eval =
             "const re = /`/;\nconst payload = JSON.parse(raw);\neval(payload.code);\n";
         assert_eq!(scan_text("scripts/re.js", regex_then_eval).len(), 1);
+    }
+
+    #[test]
+    fn coverage_limits_do_not_quarantine_benign_skills_while_budget_exhaustion_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep_skill = tmp.path().join("deep-benign");
+        fs::create_dir_all(deep_skill.join("a/b/c/d/e")).unwrap();
+        fs::write(
+            deep_skill.join("SKILL.md"),
+            "---\nname: deep-benign\n---\nSafe\n",
+        )
+        .unwrap();
+        fs::write(deep_skill.join("a/b/c/d/e/extra.js"), "console.log(1);\n").unwrap();
+        let benign = scan_skill_dir(&deep_skill, None);
+        assert!(benign.incomplete && !benign.quarantined && benign.findings.is_empty());
+
+        let bomb_skill = tmp.path().join("budget-bomb");
+        fs::create_dir_all(&bomb_skill).unwrap();
+        fs::write(bomb_skill.join("SKILL.md"), "---\nname: bomb\n---\n").unwrap();
+        fs::write(
+            bomb_skill.join("bomb.js"),
+            format!("{}{}", "const [".repeat(1_200), "]=0".repeat(1_200)),
+        )
+        .unwrap();
+        let blocked = scan_skill_dir(&bomb_skill, None);
+        assert!(blocked.incomplete && blocked.quarantined);
+        assert_eq!(blocked.findings[0].sink, SinkKind::ScannerLimit);
     }
 
     #[test]
