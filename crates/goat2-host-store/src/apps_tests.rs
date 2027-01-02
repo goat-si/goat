@@ -70,8 +70,18 @@ fn equal_files_are_stored_once_and_go_with_their_last_app() {
     let kept = |app: &str| store.kv().get(&storage_id(app), "doc").unwrap();
     store.kv().set(&storage_id("one"), "doc", "mine").unwrap();
     store.kv().set(&storage_id("two"), "doc", "too").unwrap();
+    let asset_one = store.assets().put("one", &b"asset-one"[..]).unwrap();
+    let asset_two = store.assets().put("two", &b"asset-two"[..]).unwrap();
     let removal = store.uninstall("one").unwrap();
     assert_eq!((kept("one"), kept("two")), (None, Some("too".into())));
+    assert!(matches!(
+        store.assets().get("one", &asset_one.sha256),
+        Err(AppAssetError::NotFound)
+    ));
+    assert_eq!(
+        store.assets().get("two", &asset_two.sha256).unwrap(),
+        b"asset-two"
+    );
     let two = store.get("two").unwrap();
     assert!(two.revision < removal);
     assert_eq!(store.list().unwrap(), (vec![two.clone()], removal));
