@@ -827,7 +827,7 @@
     },
     "summary": "Read fleet placement status: per host counts, limits, quota windows, refusals, cooldowns, and recent placement decisions.",
     "description": "Read fleet placement status: host thread counts and limits, provider quota summaries, reasons goal work would be refused, fallback cooldowns, and recent placement decisions.",
-    "guide": "Call with {} to inspect this machine and bound Pen 2 peers, or pass local:true to read only this machine without contacting remote peers. With host, a full peer of the mesh reads that machine's scheduler; a worker member is refused (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
+    "guide": "Call with {} to inspect this machine and bound Pen 2 peers, or pass local:true to read only this machine without contacting remote peers. Each host's quotas[] includes summary fields (instanceId, busiestPercent, exhausted, resetsAt, checkedAt, stale) plus optional per-window windows[] (id, kind, label, usedPercent, exhausted, optional resetsAt, modelIds, and modelIdsOmitted). An omitted modelIds does not guarantee account-wide scope (inspect id and label). Older machines omit windows; capped or over-budget responses set windowsOmitted while keeping summary fields. With host, a full peer of the mesh reads that machine's scheduler; a worker member is refused (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -860,7 +860,57 @@
               "queued": { "type": ["integer", "null"] },
               "maxThreads": { "type": ["integer", "null"] },
               "allowGoals": { "type": "boolean" },
-              "quotas": { "type": "array" },
+              "quotas": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "instanceId": { "type": "string" },
+                    "busiestPercent": { "type": "number" },
+                    "exhausted": { "type": "boolean" },
+                    "resetsAt": { "type": ["string", "null"] },
+                    "checkedAt": { "type": "string" },
+                    "stale": { "type": "boolean" },
+                    "windows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string" },
+                          "kind": { "type": "string" },
+                          "label": { "type": "string" },
+                          "usedPercent": { "type": "number" },
+                          "exhausted": { "type": "boolean" },
+                          "resetsAt": { "type": "string" },
+                          "modelIds": {
+                            "type": "array",
+                            "items": { "type": "string" }
+                          },
+                          "modelIdsOmitted": { "type": "integer" }
+                        },
+                        "required": [
+                          "id",
+                          "kind",
+                          "label",
+                          "usedPercent",
+                          "exhausted"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "windowsOmitted": { "type": "integer" }
+                  },
+                  "required": [
+                    "instanceId",
+                    "busiestPercent",
+                    "exhausted",
+                    "resetsAt",
+                    "checkedAt",
+                    "stale"
+                  ],
+                  "additionalProperties": false
+                }
+              },
               "refusals": { "type": "array" }
             },
             "required": [
