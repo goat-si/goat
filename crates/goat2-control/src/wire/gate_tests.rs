@@ -958,3 +958,30 @@ async fn a_silent_voter_backs_off_exponentially_past_leaderless_ms_and_resets_on
     rig.transport.retry_now(PEER);
     assert!(rig.dials_next(1).await, "retry_now must reset voter wait");
 }
+
+#[tokio::test(start_paused = true)]
+async fn unchanged_role_set_peers_preserves_backoff_and_raft_config_bounds_log() {
+    let cfg = ControlTimings::direct().config();
+    assert_eq!(
+        cfg.snapshot_policy,
+        openraft::SnapshotPolicy::LogsSinceLast(500)
+    );
+    assert_eq!(cfg.max_in_snapshot_log_to_keep, 128);
+    assert_eq!(cfg.purge_batch_size, 128);
+
+    let rig = rig();
+    rig.transport.set_peers(&voter());
+    // Push voter past leaderless_ms into backoff wait.
+    let _ = rig.silence(1, Duration::from_secs(20)).await;
+    assert!(
+        !rig.dials_next(1).await,
+        "silent voter should be in backoff wait before set_peers"
+    );
+    // Re-applying identical role for PEER (e.g. unrelated cluster membership update) must NOT
+    // wipe PEER's backoff wait.
+    rig.transport.set_peers(&voter());
+    assert!(
+        !rig.dials_next(1).await,
+        "set_peers with unchanged role must preserve existing backoff wait"
+    );
+}

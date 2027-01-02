@@ -282,19 +282,30 @@ impl ForgeHost {
         };
         let operation = ForgeOperation::PullRequestActivity;
         let read = if service.is_scoped() {
-            let (source, _) = self
-                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
-                .await?;
-            service
-                .read_fresh_scoped(
-                    request,
-                    ExecutionContext {
-                        execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
-                        operation,
-                    },
-                    source,
-                )
-                .await
+            let mut attempt = 0u8;
+            loop {
+                let (source, _) = self
+                    .resolve_credential_source(
+                        Some(&request.host),
+                        Some(request.repository.as_str()),
+                    )
+                    .await?;
+                let res = service
+                    .read_fresh_scoped(
+                        request.clone(),
+                        ExecutionContext {
+                            execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
+                            operation,
+                        },
+                        source,
+                    )
+                    .await;
+                if matches!(res, Err(ForgeError::Invalidated)) && attempt == 0 {
+                    attempt = 1;
+                    continue;
+                }
+                break res;
+            }
         } else {
             service.read_fresh(request, operation).await
         };
@@ -332,9 +343,6 @@ impl ForgeHost {
             number: pr.number,
         };
         if service.is_scoped() {
-            let (source, _) = self
-                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
-                .await?;
             let operation = if include_detail {
                 ForgeOperation::PullRequestDetail
             } else {
@@ -345,8 +353,25 @@ impl ForgeHost {
                 operation,
             };
             if refresh {
-                service.invalidate(&request);
-                match service.read_fresh_scoped(request, ctx, source).await {
+                service.evict_cache(&request);
+                let mut attempt = 0u8;
+                let read = loop {
+                    let (source, _) = self
+                        .resolve_credential_source(
+                            Some(&request.host),
+                            Some(request.repository.as_str()),
+                        )
+                        .await?;
+                    let res = service
+                        .read_fresh_scoped(request.clone(), ctx.clone(), source)
+                        .await;
+                    if matches!(res, Err(ForgeError::Invalidated)) && attempt == 0 {
+                        attempt = 1;
+                        continue;
+                    }
+                    break res;
+                };
+                match read {
                     Ok(ForgeRead::Detail(d)) => {
                         let detail: PullRequestDetail = d.into();
                         let summary = detail.summary.clone();
@@ -364,6 +389,12 @@ impl ForgeHost {
                     Err(err) => Err(err.into()),
                 }
             } else {
+                let (source, _) = self
+                    .resolve_credential_source(
+                        Some(&request.host),
+                        Some(request.repository.as_str()),
+                    )
+                    .await?;
                 let id = service.open_scoped_surface(request, ctx, source)?;
                 let res = if include_detail {
                     service.read_contract_detail(id).await.map(|detail| {
@@ -378,7 +409,7 @@ impl ForgeHost {
             }
         } else if include_detail {
             let detail: PullRequestDetail = if refresh {
-                service.invalidate(&request);
+                service.evict_cache(&request);
                 match service
                     .read_fresh(request.clone(), ForgeOperation::PullRequestDetail)
                     .await
@@ -400,7 +431,7 @@ impl ForgeHost {
             Ok((summary, Some(detail)))
         } else {
             let summary = if refresh {
-                service.invalidate(&request);
+                service.evict_cache(&request);
                 match service
                     .read_fresh(request, ForgeOperation::PullRequestSummary)
                     .await

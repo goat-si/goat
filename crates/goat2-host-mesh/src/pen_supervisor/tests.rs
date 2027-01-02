@@ -1193,3 +1193,79 @@ async fn a_child_that_keeps_failing_is_reported_and_retried() {
     );
     sup.stop().await;
 }
+
+#[tokio::test]
+async fn dropping_supervisor_without_stop_aborts_task_and_stops_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = SupervisorConfig::new(
+        "/x/goat2-pen-rust".into(),
+        dir.path().into(),
+        PenChannel::Release,
+    );
+    assert!(
+        cfg.graceful_stop_timeout <= Duration::from_millis(4000),
+        "graceful_stop_timeout ({:?}) must leave headroom inside 5.5s host PEN_STOP_BUDGET",
+        cfg.graceful_stop_timeout
+    );
+    let dropped = Arc::new(tokio::sync::Notify::new());
+    struct DropNotifyProcess {
+        dropped: Arc<tokio::sync::Notify>,
+    }
+    impl Drop for DropNotifyProcess {
+        fn drop(&mut self) {
+            self.dropped.notify_one();
+        }
+    }
+    impl PenProcess for DropNotifyProcess {
+        fn pid(&self) -> Option<u32> {
+            Some(4242)
+        }
+        fn wait(&mut self) -> Pin<Box<dyn Future<Output = PenExitInfo> + Send + '_>> {
+            Box::pin(std::future::pending())
+        }
+        fn probe_health(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+            Box::pin(async { true })
+        }
+        fn terminate(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            // Simulate a hung terminate that exceeds shutdown budget; Drop must abort the task.
+            Box::pin(std::future::pending())
+        }
+    }
+    struct OneSpawner(Arc<tokio::sync::Notify>);
+    impl ProcessSpawner for OneSpawner {
+        fn spawn(&self, _: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
+            Ok(Box::new(DropNotifyProcess {
+                dropped: self.0.clone(),
+            }))
+        }
+    }
+    let sup = PenSupervisor::start_with_spawner(cfg.clone(), Arc::new(OneSpawner(dropped.clone())));
+    wait_for_snapshot(&mut sup.subscribe(), Duration::from_secs(2), |s| {
+        s.pid == Some(4242)
+    })
+    .await;
+    let notified = dropped.notified();
+    drop(sup);
+    tokio::time::timeout(Duration::from_secs(1), notified)
+        .await
+        .expect("dropping PenSupervisor without stop() must abort supervisor task and drop child");
+
+    // Cancelling/timing out `stop().await` mid-shutdown must also abort the task and drop child.
+    let dropped_on_timeout = Arc::new(tokio::sync::Notify::new());
+    let sup2 =
+        PenSupervisor::start_with_spawner(cfg, Arc::new(OneSpawner(dropped_on_timeout.clone())));
+    wait_for_snapshot(&mut sup2.subscribe(), Duration::from_secs(2), |s| {
+        s.pid == Some(4242)
+    })
+    .await;
+    let notified2 = dropped_on_timeout.notified();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), sup2.stop())
+            .await
+            .is_err(),
+        "hung terminate should hit timeout"
+    );
+    tokio::time::timeout(Duration::from_secs(1), notified2)
+        .await
+        .expect("cancelling stop().await must still abort supervisor task and drop child");
+}

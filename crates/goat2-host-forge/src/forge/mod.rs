@@ -619,6 +619,16 @@ impl ForgeService {
         );
     }
 
+    /// Drops cached entries for this PR without invalidating concurrent in-flight fresh reads.
+    /// Used by `refresh=true` readers (`pr_watch`, `pr_sync`, UI refresh) so overlapping reads
+    /// across operations (`Summary`, `Detail`, `Activity`) do not abort each other.
+    pub fn evict_cache(&self, request: &PullRequestRef) {
+        let mut state = lock_state(&self.state);
+        state.cache.retain(|key, _| {
+            !matches!(&key.request, RequestKey::Single(r) | RequestKey::PrRead(r, _) if r == request)
+        });
+    }
+
     /// Acquire identity only after lease admission and before consulting cache or flights.
     pub async fn read(&self, id: SurfaceId) -> Result<PullRequestSummary, ForgeError> {
         match self

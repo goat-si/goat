@@ -44,6 +44,28 @@ impl ProcessSpawner for RealProcessSpawner {
             // Seeds a relay-less node with the channel's relays (P0 2026-12-09); an env var so older binaries start.
             cmd.env(config.channel.default_relays_env(), "1");
         }
+        // Spawned from `run_supervisor_loop` on a persistent Tokio worker thread (never a
+        // short-lived blocking thread). Set `GOAT2_PEN_EXIT_ON_STDIN_EOF=1` ONLY when the pipe
+        // succeeds and is attached to stdin; never pair it with `Stdio::null()` (immediate EOF).
+        #[cfg(unix)]
+        let parent_death_pipe = if self.pen_subcommand {
+            match goat2_engine_api::spawn_guard::create_locked(std::io::pipe) {
+                Ok((reader, writer)) => {
+                    cmd.stdin(Stdio::from(reader));
+                    cmd.env("GOAT2_PEN_EXIT_ON_STDIN_EOF", "1");
+                    Some(writer)
+                }
+                Err(_) => {
+                    cmd.stdin(Stdio::null());
+                    None
+                }
+            }
+        } else {
+            cmd.stdin(Stdio::null());
+            None
+        };
+        #[cfg(not(unix))]
+        cmd.stdin(Stdio::null());
         cmd.args(&config.extra_args)
             .envs(
                 config
@@ -52,7 +74,6 @@ impl ProcessSpawner for RealProcessSpawner {
                     .map(|(k, v)| (k.as_str(), v.as_str())),
             )
             .env(config.channel.home_env(), &config.pen_home)
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         // Last, over anything inherited: only the user's own node writes ~/.ssh/goat2-pen (P0 2026-12-22).
@@ -70,6 +91,8 @@ impl ProcessSpawner for RealProcessSpawner {
         let stderr_task = spawn_stderr_drain(child.stderr.take(), Arc::clone(&stderr_buf));
         Ok(Box::new(RealPenProcess {
             child,
+            #[cfg(unix)]
+            _parent_death_pipe: parent_death_pipe,
             #[cfg(unix)]
             graceful_stop_timeout: config.graceful_stop_timeout,
             stderr_buf,
@@ -106,6 +129,10 @@ pub(super) fn spawn_stderr_drain(
 
 pub(super) struct RealPenProcess {
     child: goat2_engine_api::spawn_guard::OwnedChild,
+    /// Write end of the child's stdin pipe: closed atomically by the kernel if the host exits or
+    /// crashes so `goat2-pen-rust` observes stdin EOF and shuts down instead of orphaning.
+    #[cfg(unix)]
+    _parent_death_pipe: Option<std::io::PipeWriter>,
     #[cfg(unix)]
     graceful_stop_timeout: Duration,
     stderr_buf: Arc<std::sync::Mutex<VecDeque<u8>>>,
@@ -171,6 +198,11 @@ impl PenProcess for RealPenProcess {
 
     fn terminate(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
+            #[cfg(unix)]
+            {
+                // Close parent-death pipe early so stdin-EOF shutdown begins alongside SIGTERM.
+                let _ = self._parent_death_pipe.take();
+            }
             #[cfg(unix)]
             if let Some(pid) = self.child.id()
                 && pid > 0

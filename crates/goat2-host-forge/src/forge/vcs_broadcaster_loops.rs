@@ -43,6 +43,7 @@ use super::vcs_watcher::{remove_linux_watches_under, watch_linux_worktree_dirs};
 pub(super) const LOCAL_DEBOUNCE: Duration = Duration::from_millis(300);
 const INDEX_LOCK_RETRY_BASE: Duration = Duration::from_millis(200);
 const INDEX_LOCK_RETRY_MAX: Duration = Duration::from_secs(30);
+const MAX_INDEX_LOCK_RETRIES: usize = 6;
 const MAX_TRANSIENT_STATUS_RETRIES: usize = 3;
 const MIN_AUTO_FETCH_INTERVAL_MS: u32 = 100;
 const WINDOWS_RESYNC_INTERVAL: Duration = Duration::from_secs(30);
@@ -160,13 +161,16 @@ where
     Fut: std::future::Future<Output = Result<T, GitActionError>>,
 {
     let mut delay = base_delay;
+    let mut index_lock_failures = 0usize;
     let mut transient_failures = 0usize;
     loop {
         match read_once().await {
             Ok(status) => return Ok(status),
             Err(GitActionError::Precondition(msg))
-                if msg.to_ascii_lowercase().contains("index is locked") =>
+                if index_lock_failures < MAX_INDEX_LOCK_RETRIES
+                    && msg.to_ascii_lowercase().contains("index is locked") =>
             {
+                index_lock_failures += 1;
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {}
                     _ = wait_shutdown(shutdown_rx) => {
@@ -949,5 +953,33 @@ pub(super) async fn run_branch_debouncer(
             // Watcher-driven passes and polls that found a change keep the fast cadence.
             scan.record(!polled || changed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn stale_index_lock_status_read_stops_after_bounded_retries() {
+        let (_tx, mut shutdown_rx) = watch::channel(false);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = Arc::clone(&attempts);
+        let res = tokio::time::timeout(
+            Duration::from_millis(250),
+            retry_status_read(&mut shutdown_rx, Duration::from_millis(1), move || {
+                attempts_ref.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Err::<(), _>(GitActionError::Precondition(
+                        "Git index is locked by another process".into(),
+                    ))
+                }
+            }),
+        )
+        .await
+        .expect("stale index.lock retry must terminate within bound");
+        assert!(matches!(res, Err(GitActionError::Precondition(_))));
+        assert_eq!(attempts.load(Ordering::SeqCst), MAX_INDEX_LOCK_RETRIES + 1);
     }
 }

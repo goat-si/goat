@@ -141,16 +141,27 @@ impl ForgeHost {
             .repo_locks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        locks
-            .entry(common_dir)
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = locks.get(&common_dir).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(common_dir, Arc::downgrade(&lock));
+        lock
     }
 
     /// The per-repository write lock, for tests that check a cancelled write still holds it.
     #[cfg(all(test, unix))]
     pub(crate) fn repo_lock_for_tests(&self, key: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
         self.repo_lock(key)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn repo_lock_count_for_tests(&self) -> usize {
+        self.repo_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Prefer stored credentials over provider logins.

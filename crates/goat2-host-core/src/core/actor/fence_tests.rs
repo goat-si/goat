@@ -135,3 +135,31 @@ async fn a_result_found_twice_is_recorded_and_wakes_once() {
     assert_eq!(count("input.accepted"), 1);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn cancel_watch_wakes_skips_log_scan_when_no_system_input_is_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _store) = host_on(dir.path()).await;
+    let thread = create(&host, "idle", "user", None);
+    // Corrupt the on-disk log after the thread is created so any unnecessary full-log read_after(0)
+    // fails deterministically instead of silently succeeding.
+    let log_path = dir
+        .path()
+        .join("threads")
+        .join(thread.as_str())
+        .join("goat.jsonl");
+    assert!(
+        log_path.exists(),
+        "expected thread log at {}",
+        log_path.display()
+    );
+    std::fs::write(&log_path, "{not-valid-json\n").unwrap();
+
+    // No pending System inputs -> must short-circuit without scanning log.jsonl.
+    ask(&host, &thread, |tx| {
+        Msg::CancelWatchWakes(vec!["pr-watch:missing".into()], tx)
+    })
+    .await
+    .expect("cancel_watch_wakes must short-circuit when no System inputs are pending");
+    host.shutdown().await;
+}

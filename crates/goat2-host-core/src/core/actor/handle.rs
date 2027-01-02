@@ -684,7 +684,7 @@ impl Actor {
                     let _ = reply.send(result);
                 }
                 Msg::CancelWatchWakes(ids, reply) => {
-                    let _ = reply.send(self.cancel_watch_wakes(Some(&ids)));
+                    let _ = reply.send(self.cancel_watch_wakes(Some(&ids)).await);
                 }
                 Msg::TuiReleased => {
                     self.tui_wait_armed = false;
@@ -984,7 +984,8 @@ impl Actor {
         self.end_bg_processes().await;
         match crate::core::pr_watch::end_thread(&self.host, &self.id).await {
             Ok(ids) => {
-                if let Err(err) = self.cancel_watch_wakes(cancel_by_ids.then_some(ids.as_slice())) {
+                let ids = cancel_by_ids.then_some(ids.as_slice());
+                if let Err(err) = self.cancel_watch_wakes(ids).await {
                     tracing::warn!(thread = %self.id, error = %err.message, "could not cancel pull request wakes");
                 }
             }

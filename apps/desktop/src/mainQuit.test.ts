@@ -464,8 +464,8 @@ describe("crashpad handler cleanup on quit/update exit (P1-2)", () => {
     assert.deepEqual(findStaleCrashpadPids(psOutput, [crashDir], current, 1000), [201, 207]);
     // Blank version fails closed (sweeps nothing).
     assert.deepEqual(findStaleCrashpadPids(psOutput, [crashDir], "   ", 1000), []);
-    // Non-darwin platforms no-op cleanly without spawning /bin/ps.
-    assert.equal(sweepStaleMacCrashpadHandlers(dataDir, current, () => {}, "linux"), 0);
+    // Non-POSIX platforms no-op cleanly without spawning /bin/ps.
+    assert.equal(sweepStaleMacCrashpadHandlers(dataDir, current, () => {}, "win32"), 0);
   });
 
   it("runs cleanupCrashpad after installOnQuit and before app.exit(0)", async () => {

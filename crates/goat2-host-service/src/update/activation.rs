@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::ControlFlow;
 
 /// The launcher names an update may switch.
-pub const LAUNCHERS: [&str; 3] = ["goat2-host", "goat2", "goat2-pen"];
+pub const LAUNCHERS: [&str; 4] = ["goat2-host", "goat2", "goat2-pen", "goat2-pen-rust"];
 /// The journal's file name in `<prefix>/versions`.
 pub const JOURNAL: &str = ".activation.json";
 /// The prefix of the folder in `<prefix>/versions` where `update --stage-only` keeps a verified
@@ -412,20 +412,30 @@ fn recover_inner(
         let _ = fs::remove_file(&path);
         return Ok(Some("removed an unreadable activation journal".to_owned()));
     };
+    let young = now_ms.saturating_sub(journal.started_ms)
+        < u64::try_from(JOURNAL_STALE.as_millis()).unwrap_or(u64::MAX);
+    let updater_alive = journal.pid != std::process::id() && young && alive(journal.pid);
     if let Some(bin) = bin {
         let expected =
             fs::canonicalize(bin).map_err(|e| format!("cannot resolve launcher directory: {e}"))?;
-        let recorded = fs::canonicalize(&journal.previous.bin)
-            .map_err(|e| format!("cannot resolve journal launcher directory: {e}"))?;
+        let recorded = match fs::canonicalize(&journal.previous.bin) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !updater_alive => {
+                let _ = fs::remove_file(&path);
+                return Ok(Some(
+                    "removed an activation journal whose launcher directory no longer exists"
+                        .to_owned(),
+                ));
+            }
+            Err(e) => return Err(format!("cannot resolve journal launcher directory: {e}")),
+        };
         if expected != recorded {
             return Err(
                 "activation journal names a different launcher directory; refusing recovery".into(),
             );
         }
     }
-    let young = now_ms.saturating_sub(journal.started_ms)
-        < u64::try_from(JOURNAL_STALE.as_millis()).unwrap_or(u64::MAX);
-    if journal.pid != std::process::id() && young && alive(journal.pid) {
+    if updater_alive {
         return Err("another update is switching launchers now; try again when it ends".into());
     }
     let _ended = end_or_warn(home);
