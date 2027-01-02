@@ -2,6 +2,18 @@
 <resources>
     <string name="b30_account_change">Trocar conta</string>
     <string name="b30_picker_favorites">Favoritos</string>
+    <string name="b30_cap_image">Img</string>
+    <string name="b30_cap_video">Vídeo</string>
+    <string name="b30_cap_audio">Áudio</string>
+    <string name="b30_cap_pdf">PDF</string>
+    <string name="b30_cap_reasoning">Racioc.</string>
+    <string name="b30_cap_fast">Rápido</string>
+    <string name="b30_cap_web">Web</string>
+    <string name="b30_cap_multi">Multi</string>
+    <string name="b30_cap_max_output">%1$s saída</string>
+    <string name="b30_cap_retiring">Descont.</string>
+    <string name="b30_cap_retiring_upgrade">Descont. · %1$s</string>
+    <string name="b30_cap_upgrade">Atualizar · %1$s</string>
     <string name="b30_picker_default">Padrão</string>
     <string name="b30_picker_legacy">Legado</string>
     <string name="b30_picker_hidden">Oculto</string>

@@ -1,6 +1,7 @@
 use super::super::ops::race_with_dialog;
 use super::super::ops_keys::{editing_command, key_def, modifier_key, modifier_mask};
 use super::super::tab::{OpError, TabHandle};
+use super::hold::{Held, Hold};
 use super::landing::Element;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -274,13 +275,9 @@ pub(super) async fn mouse(
     dispatch(handle, "Input.dispatchMouseEvent", params).await
 }
 
-pub(super) async fn key_event(
-    handle: &TabHandle,
-    kind: &str,
-    key: &str,
-    mask: i64,
-) -> Result<(), OpError> {
-    let def = key_def(key).ok_or(OpError::Failed)?;
+/// The event of a key. None: no such key.
+pub(super) fn key_params(kind: &str, key: &str, mask: i64) -> Option<Value> {
+    let def = key_def(key)?;
     let mut params = json!({
         "type": kind,
         "key": def.key,
@@ -294,7 +291,6 @@ pub(super) async fn key_event(
         && mask & (2 | 4) == 0
         && let Some(text) = def.text
     {
-        params["type"] = json!("keyDown");
         params["text"] = json!(text);
         params["unmodifiedText"] = params["text"].clone();
     } else if kind == "keyDown" {
@@ -303,7 +299,7 @@ pub(super) async fn key_event(
             params["commands"] = json!([command]);
         }
     }
-    dispatch(handle, "Input.dispatchKeyEvent", params).await
+    Some(params)
 }
 
 pub(super) async fn press_combo(
@@ -311,50 +307,54 @@ pub(super) async fn press_combo(
     key: &str,
     modifiers: &[String],
     element: Option<Element>,
+    hold: Option<Duration>,
 ) -> Result<(), OpError> {
     handle.with_tab(|t| t.ime.clear());
-    let mut mask = 0;
-    for m in modifiers {
-        let name = modifier_key(m).ok_or(OpError::Failed)?;
-        mask |= modifier_mask(std::slice::from_ref(m));
-        key_event(handle, "keyDown", name, mask).await?;
-    }
+    let mut held = Held::new(handle);
     let pressed = async {
+        let mut mask = 0;
+        for m in modifiers {
+            let name = modifier_key(m).ok_or(OpError::Failed)?;
+            let before = mask;
+            mask |= modifier_mask(std::slice::from_ref(m));
+            held.key_down(name, mask, before).await?;
+        }
         if !modifiers.is_empty() {
             check_focus(handle, element).await?;
         }
-        key_event(handle, "keyDown", key, mask).await?;
-        key_event(handle, "keyUp", key, mask).await
+        held.key_down(key, mask, mask).await?;
+        held.release_after(hold).await
     }
     .await;
-    for m in modifiers.iter().rev() {
-        if let Some(name) = modifier_key(m) {
-            mask &= !modifier_mask(std::slice::from_ref(m));
-            let _ = key_event(handle, "keyUp", name, mask).await;
-        }
-    }
-    pressed
+    held.end(pressed).await
 }
 
-pub(super) async fn click_at(
-    handle: &TabHandle,
-    x: f64,
-    y: f64,
-    button: &str,
-    count: u64,
-    modifiers: &[String],
-) -> Result<(), OpError> {
+/// Where and how a click lands.
+pub(super) struct Press<'a> {
+    pub(super) at: (f64, f64),
+    pub(super) button: &'a str,
+    pub(super) count: u64,
+    pub(super) modifiers: &'a [String],
+    pub(super) hold: Option<Duration>,
+}
+
+pub(super) async fn click_at(handle: &TabHandle, press: Press<'_>) -> Result<(), OpError> {
     handle.with_tab(|t| t.ime.clear());
+    let Press {
+        at: (x, y),
+        button,
+        count,
+        modifiers,
+        hold,
+    } = press;
     let mask = modifier_mask(modifiers);
-    for m in modifiers {
-        if let Some(name) = modifier_key(m) {
-            key_event(handle, "keyDown", name, mask).await?;
+    let mut held = Held::new(handle);
+    let pressed = async {
+        for name in modifiers.iter().filter_map(|m| modifier_key(m)) {
+            held.key_down(name, mask, 0).await?;
         }
-    }
-    let clicked = async {
         mouse(handle, "mouseMoved", x, y, json!({"modifiers": mask})).await?;
         for n in 1..=count {
-            let e = json!({"button": button, "clickCount": n, "modifiers": mask});
             // Resolve and scroll the trigger before accepting its chooser.
             // A page may have opened another one during either step or on hover.
             handle.with_tab(|tab| {
@@ -362,18 +362,17 @@ pub(super) async fn click_at(
                     chooser.accepting = true;
                 }
             });
-            mouse(handle, "mousePressed", x, y, e.clone()).await?;
-            mouse(handle, "mouseReleased", x, y, e).await?;
+            let event = |kind: &str| json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": n, "modifiers": mask});
+            held.press("Input.dispatchMouseEvent", event("mousePressed"), event("mouseReleased")).await?;
+            match held.release_after(hold).await? {
+                Hold::Whole => {}
+                ended => return Ok(ended),
+            }
         }
-        Ok(())
+        Ok(Hold::Whole)
     }
     .await;
-    for m in modifiers.iter().rev() {
-        if let Some(name) = modifier_key(m) {
-            let _ = key_event(handle, "keyUp", name, 0).await;
-        }
-    }
-    clicked
+    held.end(pressed).await
 }
 
 pub(super) async fn input_kind(
@@ -455,7 +454,7 @@ impl Keyboard {
                 insert_text_with_ime_recovery(&self.on, &normalized[start..at]).await?;
                 check_focus(&self.on, self.element).await?;
             }
-            press_combo(&self.on, key, &[], self.element).await?;
+            press_combo(&self.on, key, &[], self.element, None).await?;
             start = at + ch.len_utf8();
             if start < normalized.len() {
                 check_focus(&self.on, self.element).await?;

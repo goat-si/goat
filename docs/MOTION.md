@@ -1,9 +1,9 @@
 # Bot Motion & Live Orbs Specification
 
 > **Status:** **2026-12-18 Recessed Precision Canon** — Owner-locked specification shipped on `goat2` (`#6234`, `#6249`, `#6260`, `#6277`, and Wave 3C offscreen orb pause gate). Supersedes the 2026-11-29 `FACE FINAL` static-head / flat-fill rule. Section 2 was rewritten on 2026-12-23 for the 3D face engine.
-> **Applies to:** `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`, `packages/goat2-client/runtime/goatBot/face.ts`, `packages/bot-face/src/shapes.ts`, `packages/bot-face/{src/engine/,rig/}`, `apps/web/src/components/goatBot/GoatBotFace.tsx`, `apps/web/src/face/`, `apps/web/src/onboarding/welcomeFace.ts`, `apps/mobile/src/features/goat-bot/GoatBotFace.tsx`, `apps/web/src/voice/{LiveVoiceOrbCanvas.tsx,liveVoiceOrb.css,orbMotion.ts,liveVoiceStateMachine.ts}`, and `apps/mobile/src/features/voice-input/LivePresenceOrb.tsx`.
+> **Applies to:** `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`, `packages/goat2-client/runtime/goatBot/face.ts`, `packages/bot-face/src/shapes.ts`, `packages/bot-face/{src/engine/,rig/}`, `apps/web/src/components/goatBot/GoatBotFace.tsx`, `apps/web/src/face/`, `apps/web/src/onboarding/welcomeFace.ts`, `crates/goat2-bot-face/`, `apps/mobile-ios/Sources/Features/Bots/Tab/`, `apps/mobile-android/app/src/main/java/si/goat/mobile/features/bots/face/`, `apps/web/src/voice/{LiveVoiceOrbCanvas.tsx,liveVoiceOrb.css,orbMotion.ts,liveVoiceStateMachine.ts}`, and `apps/mobile-ios/Sources/Features/Voice/LiveVoiceV2OverlayView.swift`.
 
-> `apps/mobile/` paths below refer to the archived React Native app (tag `archive-rn-mobile-legacy-20261223`).
+> `LivePresenceOrb.tsx` and the mobile state names in §3.2 come from the archived React Native app (tag `archive-rn-mobile-legacy-20261223`).
 
 ---
 
@@ -58,7 +58,7 @@ State timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`)
 | `working` | Bot thread or worker running | Looks around, inspects, tilts, nods. Now and then a headbutt, a hop, a flip or a spin, each about as often |
 | `connecting` | Waiting on provider handshake | Half-closed eyes, still |
 | `finished` | Run just completed (`4s` window) | Celebrates in one of five ways, never the same twice in a row: hop and spin, flip and nod, hop and headbutt, two hops, or nod and hop. Within 15 s of a full turn it picks one without a turn |
-| `idle` | Otherwise | Glances, looks up, inspects, flicks an ear. Now and then a nod, a head shake, a hop or a headbutt. Completely still between moves. On iOS an idle face also rests for good after 60 s without a touch or news: it ends its move, comes back to its still picture and stops there. A touch anywhere on the screen, a return to the tab, a new message or work starts it again (`BotFaceMotionView.swift`) |
+| `idle` | Otherwise | Glances, looks up, inspects, flicks an ear. Now and then a nod, a head shake, a hop or a headbutt. Completely still between moves. On iOS and Android an idle face also rests for good after 60 s without a touch or news: it ends its move, comes back to its still picture and stops there. A touch anywhere on the screen, a return to the tab, a new message or work starts it again (`BotFaceMotionView.swift`, `BotFaceMotion.kt`) |
 | `sleeping` | Inactive for 2 hours | Closed lids that curve down, head tilted and lowered, ears hanging. It breathes twice, then rests and stirs about once a minute. No z mark |
 
 - Moves come from a shuffled bag, so no move repeats back to back, also not the one a state opens with or a person asks for. Two big ones (spin, flip, headbutt, hop) never follow each other without a small one between them. A celebration is the exception: its first move may follow a big one or repeat the last move, and it may hold two big ones. The native apps seed it with the bot id. On web a face starts anew when the page wakes, when it wins the slot back and when it scrolls into view, so every start takes another seed (`apps/web/src/face/startSeeds.ts`), one that brings a working bot no full turn in the first 8 s.
@@ -90,7 +90,7 @@ State timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`)
 
 ## 3. Live Voice Orbs — Sculpted Velvet Acoustic Sphere (Phase 14 Target)
 
-Target files: `apps/web/src/voice/{LiveVoiceOrbCanvas.tsx,liveVoiceOrb.css,orbMotion.ts,liveVoiceStateMachine.ts}` and `apps/mobile/src/features/voice-input/LivePresenceOrb.tsx`.
+Files: `apps/web/src/voice/{LiveVoiceOrbCanvas.tsx,liveVoiceOrb.css,orbMotion.ts,liveVoiceStateMachine.ts}` and, on iOS, `LiveVoiceVelvetOrbView` in `apps/mobile-ios/Sources/Features/Voice/LiveVoiceV2OverlayView.swift`.
 
 ### 3.1 Visual Material Replacement
 
@@ -134,7 +134,7 @@ Every state pairs an accessible text label and glyph where applicable (never col
 
 ## 4. Overlays: Dialogs, the Command Palette, Popovers, Menus and Tooltips
 
-Rules in `apps/web/src/popup/popupPolish.css`, tests in `apps/web/src/popup/popupMotion.browser.test.tsx`.
+Rules in `apps/web/src/popup/popupPolish.css`.
 
 1. **They close at once, without a fade.** This holds for everything that takes the focus: dialogs, alert dialogs, the command palette, popovers and menus. Base UI gives the focus back only after the closing motion has ended. With a fade of 150 to 200 ms the first letters typed after Escape went into the closing window and were lost, and a lost letter is worse than a missing fade.
 2. **A closing fade is only allowed when the focus does not wait for it.** The focus has to be back within two frames (about 30 ms), as it is now, and the old layer may fade only as a picture: no focus, no pointer, hidden from screen readers.

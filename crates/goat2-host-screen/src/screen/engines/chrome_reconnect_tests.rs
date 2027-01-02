@@ -127,6 +127,7 @@ async fn a_tab_takes_clicks_again_once_its_minimized_window_is_restored() {
             count: None,
             modifiers: None,
             timeout_ms: None,
+            hold_ms: None,
             checked: None,
         };
         let deadline = Instant::now() + Duration::from_secs(5);

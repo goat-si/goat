@@ -43,6 +43,8 @@ export interface AttachGoatAppBridgeOptions {
   readonly onSettles?: ((at: number, last: LastChange) => void) | undefined;
   /** The host ended the page, and no session replaces the old one. */
   readonly onEnd?: (() => void) | undefined;
+  readonly onVisibility?: ArtifactBridgeOptions["onVisibility"];
+  readonly onVisibilityHeard?: ArtifactBridgeOptions["onVisibilityHeard"];
   /** An agent's call reached the page. The answer is called when the page is done with it. */
   readonly onCall?: (() => () => void) | undefined;
   readonly subscribeKvChanged?: ((listener: (ev: KvChangedEvent) => void) => () => void) | undefined;
@@ -168,6 +170,8 @@ export function attachGoatAppBridge(
         kvListeners.delete(listener);
       };
     },
+    onVisibility: options.onVisibility,
+    onVisibilityHeard: options.onVisibilityHeard,
     onLeft: () => options.onEnd?.(),
     onComposerChip: (chip) => {
       if (options.onComposerChip) return options.onComposerChip(chip);

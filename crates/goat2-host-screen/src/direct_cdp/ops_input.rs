@@ -16,6 +16,7 @@ mod actions;
 mod checked;
 mod dispatch;
 mod drag;
+mod hold;
 mod landing;
 mod set_value;
 mod target;
@@ -30,7 +31,7 @@ pub(crate) use {
     target::FRAMES_OF_ELEMENT_FN,
 };
 
-use dispatch::{check_focus, click_at, expired, mouse, press_combo};
+use dispatch::{Press, check_focus, click_at, expired, mouse, press_combo};
 use landing::{Element, HitTest, Landing, resolve_point};
 #[cfg(test)]
 pub(crate) use target::parse_role_selector;
@@ -62,6 +63,7 @@ struct Click<'a> {
     count: u64,
     modifiers: &'a [String],
     opens_chooser: bool,
+    hold: Option<std::time::Duration>,
 }
 
 impl Click<'_> {
@@ -91,13 +93,18 @@ impl Click<'_> {
 
     async fn press_at(&self, landing: Landing, effect: &mut Effect) -> Result<(), Value> {
         let Landing { on, x, y, .. } = landing;
-        if expired(&on) {
+        if expired(&on) || hold::too_long(&on, self.hold) {
             return Err(effect.fail("expired"));
         }
         effect.started = true;
-        click_at(&on, x, y, self.button, self.count, self.modifiers)
-            .await
-            .map_err(|_| lost_channel())
+        let press = Press {
+            at: (x, y),
+            button: self.button,
+            count: self.count,
+            modifiers: self.modifiers,
+            hold: self.hold,
+        };
+        click_at(&on, press).await.map_err(|_| lost_channel())
     }
 }
 
@@ -247,7 +254,7 @@ async fn replace_field(
     let sent = async {
         // Some editors cancel an insert of nothing.
         if first.is_empty() {
-            press_combo(&on, "Backspace", &[], Some(element)).await
+            press_combo(&on, "Backspace", &[], Some(element), None).await
         } else {
             insert_text_with_ime_recovery(&on, first).await
         }
@@ -289,6 +296,7 @@ pub(crate) async fn click_target_for_chooser(
         count: 1,
         modifiers: &[],
         opens_chooser: true,
+        hold: None,
     };
     click
         .press(handle, target, &mut Effect::default(), None)

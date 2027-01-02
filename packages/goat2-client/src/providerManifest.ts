@@ -17,6 +17,7 @@ export const PROVIDER_REASONING_OPTION_IDS: ReadonlyArray<string> = [
   "thinking_level",
   "thinkingLevel",
   "thought_level",
+  "thoughtLevel",
 ];
 
 const CLOUD_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
@@ -274,11 +275,22 @@ export function formatContextWindowTokens(tokens: number | undefined | null): st
     const k = tokens % 1_000 !== 0 && tokens % 1_024 === 0 ? tokens / 1_024 : Math.round(tokens / 1_000);
     return `${k}K`;
   }
-  return `${Math.round(tokens)}`;
+  const rounded = Math.round(tokens);
+  return rounded > 0 ? `${rounded}` : null;
+}
+
+export type ModelModality = "image" | "video" | "audio" | "pdf";
+
+export interface ModelEffortOption {
+  readonly id: string;
+  readonly label: string;
+  readonly isDefault: boolean;
 }
 
 export interface ModelCapabilitySummary {
   readonly contextLabel: string | null;
+  readonly maxOutputLabel: string | null;
+  readonly modalities: ReadonlyArray<ModelModality>;
   readonly hasImage: boolean;
   readonly hasVideo: boolean;
   readonly hasAudio: boolean;
@@ -288,6 +300,9 @@ export interface ModelCapabilitySummary {
   readonly hasWebSearch: boolean;
   readonly hasMultiAgent: boolean;
   readonly isRetiring: boolean;
+  readonly upgradeTargetSlug: string | null;
+  readonly effortOptions: ReadonlyArray<ModelEffortOption>;
+  readonly defaultEffortId: string | null;
 }
 
 const FAST_SERVICE_TIER_IDS: ReadonlySet<string> = new Set([
@@ -300,6 +315,10 @@ const FAST_SPEED_TIER_IDS: ReadonlySet<string> = new Set([
   "fast",
   "ultrafast",
 ]);
+
+const REASONING_OPTION_IDS_LOWER: ReadonlySet<string> = new Set(
+  PROVIDER_REASONING_OPTION_IDS.map((id) => id.toLowerCase()),
+);
 
 function hasFastSpeedTier(tiers: ReadonlyArray<string> | null | undefined): boolean {
   return (
@@ -319,43 +338,101 @@ export type ModelCapabilitySummaryInput = {
       })
     | null
     | undefined;
+  readonly optionDescriptors?: NonNullable<ServerProviderModel["capabilities"]>["optionDescriptors"] | null | undefined;
+  readonly options?: NonNullable<ServerProviderModel["capabilities"]>["optionDescriptors"] | null | undefined;
+  readonly supportsReasoningEffort?: boolean | null | undefined;
   readonly additionalSpeedTiers?: ReadonlyArray<string> | null | undefined;
 };
 
 export function summarizeModelCapabilities(model: ModelCapabilitySummaryInput): ModelCapabilitySummary {
   const caps = model.capabilities;
-  const descriptors = caps?.optionDescriptors ?? [];
+  const descriptors = caps?.optionDescriptors ?? model.optionDescriptors ?? model.options ?? [];
+  const reasoningDescriptor = descriptors.find(
+    (d): d is Extract<(typeof descriptors)[number], { type: "select" }> =>
+      d.type === "select" &&
+      (d.role === "reasoning" || REASONING_OPTION_IDS_LOWER.has(d.id.toLowerCase())),
+  );
+  const effortOptions: Array<ModelEffortOption> = reasoningDescriptor
+    ? reasoningDescriptor.options
+        .filter(
+          (option) =>
+            !reasoningDescriptor.promptInjectedValues?.includes(option.id) &&
+            !(
+              reasoningDescriptor.id.toLowerCase() === "reasoningeffort" &&
+              option.id.toLowerCase() === "persistent"
+            ),
+        )
+        .map((option) => ({
+          id: option.id,
+          label: option.label,
+          isDefault: option.isDefault === true,
+        }))
+    : [];
+  const currentEffort = reasoningDescriptor?.currentValue?.trim();
+  const defaultEffortId =
+    effortOptions.length === 0
+      ? null
+      : (currentEffort
+          ? effortOptions.find((option) => option.id.toLowerCase() === currentEffort.toLowerCase())?.id
+          : undefined) ??
+        effortOptions.find((option) => option.isDefault)?.id ??
+        null;
+
   const hasFast =
     caps?.supportsFastMode === true ||
     hasFastSpeedTier(model.additionalSpeedTiers) ||
     hasFastSpeedTier(caps?.additionalSpeedTiers) ||
     descriptors.some(
       (d) =>
-        (d.type === "boolean" && d.id === "fastMode") ||
+        (d.type === "boolean" && d.id.toLowerCase() === "fastmode") ||
         (d.type === "select" &&
-          d.id === "serviceTier" &&
+          (d.id.toLowerCase() === "servicetier" || d.id.toLowerCase() === "speed") &&
           d.options.some((o) => FAST_SERVICE_TIER_IDS.has(o.id.trim().toLowerCase()))) ||
         (d.type === "select" &&
-          d.id === "additionalSpeedTiers" &&
+          d.id.toLowerCase() === "additionalspeedtiers" &&
           d.options.some((o) => FAST_SPEED_TIER_IDS.has(o.id.trim().toLowerCase()))),
     );
   const hasReasoning =
     caps?.supportsReasoning === true ||
-    descriptors.some(
-      (d) =>
-        d.type === "select" &&
-        (d.role === "reasoning" || PROVIDER_REASONING_OPTION_IDS.includes(d.id)),
-    );
+    model.supportsReasoningEffort === true ||
+    effortOptions.length > 0 ||
+    reasoningDescriptor !== undefined ||
+    descriptors.some((d) => d.type === "boolean" && d.id.toLowerCase() === "thinking");
+
+  const hasImage = caps?.inputModalities?.image === true;
+  const hasVideo = caps?.inputModalities?.video === true || caps?.videoInput != null;
+  const hasAudio = caps?.inputModalities?.audio === true || caps?.audioInput != null;
+  const hasPdf = caps?.inputModalities?.pdf === true;
+  const modalities: Array<ModelModality> = [];
+  if (hasImage) modalities.push("image");
+  if (hasVideo) modalities.push("video");
+  if (hasAudio) modalities.push("audio");
+  if (hasPdf) modalities.push("pdf");
+
+  const retirementAt: unknown = caps?.retirementAt;
+  const isRetiring =
+    (typeof retirementAt === "string" && retirementAt.trim().length > 0) ||
+    (typeof retirementAt === "number" && Number.isFinite(retirementAt) && retirementAt > 0);
+  const upgradeTargetSlug =
+    typeof caps?.upgradeTargetSlug === "string" && caps.upgradeTargetSlug.trim().length > 0
+      ? caps.upgradeTargetSlug.trim()
+      : null;
+
   return {
     contextLabel: formatContextWindowTokens(caps?.contextWindowTokens),
-    hasImage: caps?.inputModalities?.image === true,
-    hasVideo: caps?.inputModalities?.video === true || caps?.videoInput !== undefined,
-    hasAudio: caps?.inputModalities?.audio === true || caps?.audioInput !== undefined,
-    hasPdf: caps?.inputModalities?.pdf === true,
+    maxOutputLabel: formatContextWindowTokens(caps?.maxOutputTokens),
+    modalities,
+    hasImage,
+    hasVideo,
+    hasAudio,
+    hasPdf,
     hasFast,
     hasReasoning,
     hasWebSearch: caps?.supportsWebSearch === true,
     hasMultiAgent: caps?.supportsMultiAgent === true,
-    isRetiring: typeof caps?.retirementAt === "string" && caps.retirementAt.trim().length > 0,
+    isRetiring,
+    upgradeTargetSlug,
+    effortOptions,
+    defaultEffortId,
   };
 }

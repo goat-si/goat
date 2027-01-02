@@ -61,16 +61,11 @@ impl TerminalService {
         launch: TerminalLaunch,
     ) -> Result<TerminalInfo, TerminalError> {
         use super::super::tui::{LAUNCH_FLAG, LAUNCH_SOCKET, Relay};
-        // Engines merge the host environment and configured overrides before
-        // handing off. Drop a copied VTE hint but preserve a distinct override.
+        // Engines merge the host environment and configured overrides before handing off.
+        // Drop a copied VTE hint (preserving a distinct override), strip inherited NO_COLOR /
+        // misleading COLORFGBG / outer TERM_PROGRAM hints, and default COLORTERM=truecolor.
         let mut launch = launch;
-        if let Some(inherited) = std::env::var_os("VTE_VERSION") {
-            launch.env.retain(|key, value| {
-                let vte = key == "VTE_VERSION"
-                    || cfg!(windows) && key.as_encoded_bytes().eq_ignore_ascii_case(b"VTE_VERSION");
-                !vte || *value != inherited
-            });
-        }
+        sanitize_relayed_env(&mut launch.env, std::env::var_os("VTE_VERSION").as_deref());
         let host = match &self.launcher {
             Some(launcher) => launcher.clone(),
             None => std::env::current_exe().map_err(|_| TerminalError::Tui("start"))?,
@@ -119,5 +114,64 @@ impl TerminalService {
             })
         })
         .await
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn sanitize_relayed_env(
+    env: &mut BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+    inherited_vte: Option<&std::ffi::OsStr>,
+) {
+    use super::super::tui::{is_colorterm_key, is_stripped_terminal_env};
+
+    env.retain(|key, value| {
+        if is_stripped_terminal_env(key) || (is_colorterm_key(key) && value.is_empty()) {
+            return false;
+        }
+        if let Some(inherited) = inherited_vte {
+            let vte = key == "VTE_VERSION"
+                || cfg!(windows) && key.as_encoded_bytes().eq_ignore_ascii_case(b"VTE_VERSION");
+            if vte && value.as_os_str() == inherited {
+                return false;
+            }
+        }
+        true
+    });
+    if !env
+        .iter()
+        .any(|(key, value)| is_colorterm_key(key) && !value.is_empty())
+    {
+        env.insert("COLORTERM".into(), "truecolor".into());
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    use super::super::super::tui::STRIPPED_TERMINAL_ENV_KEYS;
+    use super::*;
+    use std::ffi::{OsStr, OsString};
+
+    #[test]
+    fn sanitize_relayed_env_strips_no_color_and_hints_and_defaults_colorterm() {
+        let mut env: BTreeMap<OsString, OsString> = STRIPPED_TERMINAL_ENV_KEYS
+            .into_iter()
+            .map(|k| (k.into(), "1".into()))
+            .chain(
+                [("COLORTERM", ""), ("VTE_VERSION", "7600"), ("KEEP", "yes")]
+                    .map(|(k, v)| (k.into(), v.into())),
+            )
+            .collect();
+        sanitize_relayed_env(&mut env, Some(OsStr::new("7600")));
+        for k in STRIPPED_TERMINAL_ENV_KEYS
+            .into_iter()
+            .chain(["VTE_VERSION"])
+        {
+            assert!(!env.contains_key(OsStr::new(k)));
+        }
+        assert_eq!(env[OsStr::new("COLORTERM")], "truecolor");
+        assert_eq!(env[OsStr::new("KEEP")], "yes");
+        let mut explicit = BTreeMap::from([(OsString::from("COLORTERM"), OsString::from("24bit"))]);
+        sanitize_relayed_env(&mut explicit, None);
+        assert_eq!(explicit[OsStr::new("COLORTERM")], "24bit");
     }
 }

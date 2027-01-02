@@ -72,4 +72,25 @@ enum ComposerPickerL10n {
 
     static func options(_ summary: String, _ locale: Locale? = nil) -> String { GoatL10n.sourceText("Options, \(summary)", locale: locale) }
     static func runtime(_ mode: String, _ locale: Locale? = nil) -> String { GoatL10n.sourceText("Runtime, \(mode)", locale: locale) }
+
+    // MARK: - Compact model capability labels
+
+    static func capImage(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Img", ko: "이미지", locale: locale) }
+    static func capVideo(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Vid", ko: "동영상", locale: locale) }
+    static func capAudio(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Aud", ko: "오디오", locale: locale) }
+    static func capPdf(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("PDF", ko: "PDF", locale: locale) }
+    static func capReasoning(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Reason", ko: "추론", locale: locale) }
+    static func capFast(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Fast", ko: "빠름", locale: locale) }
+    static func capWebSearch(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Web", ko: "웹", locale: locale) }
+    static func capMultiAgent(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Multi", ko: "멀티", locale: locale) }
+    static func capMaxOutput(_ tokens: String, _ locale: Locale? = nil) -> String {
+        GoatL10n.sourceText("\(tokens) out", ko: "출력 \(tokens)", locale: locale)
+    }
+    static func capRetiring(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Retiring", ko: "종료 예정", locale: locale) }
+    static func capRetiringUpgrade(_ target: String, _ locale: Locale? = nil) -> String {
+        GoatL10n.sourceText("Retiring · \(target)", ko: "종료 예정 · \(target)", locale: locale)
+    }
+    static func capUpgrade(_ target: String, _ locale: Locale? = nil) -> String {
+        GoatL10n.sourceText("Upgrade · \(target)", ko: "업그레이드 · \(target)", locale: locale)
+    }
 }

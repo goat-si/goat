@@ -66,10 +66,15 @@ async function runPersonInput(harness: ChromeExtensionE2EHarness, fixtures: Fixt
     await waitForCondition("the wheel event on the page", async () => (await read(harness, tabId, `document.body.dataset.wheel === "yes"`)) || null, 10_000, 50);
     await dispatchMouseClick(harness, tabId, button.x, button.y);
     assert.equal(await read(harness, tabId, `document.getElementById("click-count").textContent`), "6");
-    // Right after the agent's click: a key is the person's, whatever the grace time.
+    await person.send("Runtime.evaluate", { expression: '["mouseup", "keyup"].forEach((kind) => addEventListener(kind, (e) => { document.body.dataset.up = (document.body.dataset.up ?? "") + (e.code ?? kind) + " "; }))' });
+    assertOkResult(await harness.cdpCall(tabId, "Input.dispatchKeyEvent", { type: "keyDown", key: "w", code: "KeyW", windowsVirtualKeyCode: 87 }), "a held key");
+    assertOkResult(await harness.cdpCall(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", ...button, button: "left", clickCount: 1 }), "a held button");
+    // Right after the agent's press: a key is the person's, whatever the grace time.
     await person.send("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA" });
     const yielded = await harness.waitForEvent(yieldOf(tabId), 10_000);
     assert.equal(yielded["reason"], "trusted_click");
+    const up = await person.send("Runtime.evaluate", { expression: "document.body.dataset.up" });
+    assert.deepEqual(up["result"], { type: "string", value: "mouseup KeyW " }, "what the agent held is let go before the debugger leaves");
   } finally {
     await person.leave();
     await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
