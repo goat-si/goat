@@ -220,8 +220,6 @@ function commitModeChange(
   normalized: ThemeMode,
   options?: { readonly syncHost?: boolean },
 ): boolean {
-  // What is shown now, so that the change is seen as one.
-  if (cachedSnapshot === null) getThemeSnapshot();
   currentMode = normalized;
   let persisted = true;
   if (typeof window !== "undefined") {
