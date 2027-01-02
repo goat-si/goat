@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio each way a stranger can make an unsafe archive is refused by a case of its own
 //! Repository archives (`git archive` zip files) and release files of GOAT apps. An archive is written by a stranger: its
 //! names, sizes and links are checked before a byte is kept, and nothing is unpacked onto the disk.
 

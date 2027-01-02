@@ -77,7 +77,12 @@ fn unreachable() -> Box<SurfaceError> {
 }
 
 fn too_large(what: &str, max_bytes: usize) -> Box<SurfaceError> {
-    let message = format!("{what} is larger than {} KiB.", max_bytes / 1024);
+    const MIB: usize = 1024 * 1024;
+    let limit = match max_bytes / MIB {
+        0 => format!("{} KiB", max_bytes / 1024),
+        mib => format!("{mib} MiB"),
+    };
+    let message = format!("{what} is larger than {limit}.");
     refusal(ErrorCode::InvalidRequest, "source_too_large", &message)
 }
 
@@ -204,6 +209,7 @@ impl AppSource for GitHub {
             _ => unreachable(),
         })
     }
+
     async fn release(
         &self,
         owner: &str,

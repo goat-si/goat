@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio the releases an author can change between preview and install need a source of their own
 //! Apps from the files of GitHub releases.
 
 use async_trait::async_trait;
