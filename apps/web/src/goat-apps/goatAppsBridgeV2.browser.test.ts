@@ -622,30 +622,17 @@ it("keeps an open page when someone else changes its app, until the person loads
     } });
     await goatAppsStore.refresh();
     const panelId = tabOf(canvas.id);
-    function DockUtilityMenuHost() {
+    const DockMenu = ({ place }: { readonly place: string }) => {
       const current = useGoatAppsState().installed.find((entry) => entry.manifest.id === canvas.id);
-      if (!current) return null;
-      return createElement(GoatAppUtilityMenu, {
-        app: current,
-        place: panelId,
-        slot: "right_dock",
-        onOpenPermissions: () => goatAppsStore.togglePermissionsOpen(appPageId(panelId, canvas.id)),
-      });
-    }
-    root.render(createElement(Fragment, null, createElement(SidebarPin, { app }),
-      createElement(DockUtilityMenuHost),
-      createElement(GoatAppPages), createElement(GoatAppDockSurface, { appId: canvas.id, title: "", panelId, visible: true })));
+      return current ? createElement(GoatAppUtilityMenu, { app: current, place, slot: "right_dock", onOpenPermissions: () => goatAppsStore.togglePermissionsOpen(appPageId(place, canvas.id)) }) : null;
+    };
+    root.render(createElement(Fragment, null, createElement(SidebarPin, { app }), createElement(DockMenu, { place: panelId }), createElement(GoatAppPages), createElement(GoatAppDockSurface, { appId: canvas.id, title: "", panelId, visible: true })));
     const title = () => goatAppsStore.getSnapshot().installed[0]?.sidebarItems?.[0]?.title;
     await vi.waitFor(() => expect(title()).toBe("canvas-A"), FRAME_LOADS);
     const notice = "[data-goat-app-changed] button";
     const clickMenuAction = async (action: "permissions" | "reload") => {
       button("[data-goat-app-overflow-trigger]").click();
-      const item = await vi.waitFor(() => {
-        const node = document.querySelector<HTMLElement>(`[data-goat-app-menu-action="${action}"]`);
-        if (!node) throw new Error(action);
-        return node;
-      });
-      item.click();
+      (await vi.waitFor(() => { const el = document.querySelector<HTMLElement>(`[data-goat-app-menu-action="${action}"]`); if (!el) throw new Error(action); return el; })).click();
     };
     let open = host.querySelector("iframe")!;
     const type = (text: string) => userEvent.fill(page.frameLocator(page.elementLocator(open)).getByRole("textbox"), text);

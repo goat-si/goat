@@ -89,7 +89,9 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
         openTabIds={snap.openTabIds}
         activeTabId={snap.activeTabId}
         installedById={installedById}
-        onOpenPermissions={(app) => setPermissionsAppId((prev) => (prev === app.manifest.id ? null : app.manifest.id))}
+        onOpenPermissions={(app, mode = "toggle") =>
+          setPermissionsAppId((prev) => (mode === "open" ? app.manifest.id : prev === app.manifest.id ? null : app.manifest.id))
+        }
         onOpenInRightDock={openInRightDock}
       />
 

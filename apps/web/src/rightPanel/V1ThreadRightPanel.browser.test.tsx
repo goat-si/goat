@@ -385,106 +385,65 @@ it("keeps permanent Side N tab labels with 40-char auto-summary in tooltip and a
   await expect.poll(() => restored).toEqual([{ threadId: "side-b", label: "Side 2" }]);
 });
 
-it("unifies active GOAT app controls into the right-panel trailing overflow menu and tab right-click without altering non-app tabs", async () => {
+it("unifies active GOAT app controls into the right-panel overflow menu and tab right-click without altering non-app tabs", async () => {
   await page.viewport(1440, 900);
-  const canvasCatalog = OFFICIAL_APPS_CATALOG[0]!;
-  let installedApp: InstalledGoatApp = {
-    manifest: canvasCatalog.manifest,
-    permissions: { ...canvasCatalog.manifest.permissions },
-    source: { kind: "catalog", repoUrl: canvasCatalog.repoUrl, commitSha: canvasCatalog.pinnedSha },
-    installedAtMs: 1,
-    updatedAtMs: 1,
-  };
-  const updateCalls: Array<{ appId: string; commitSha: string }> = [];
-  setAppsHttpTransportForTest({
-    base: location.origin,
-    token: null,
-    fetcher: async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/api/apps/rpc/list")) return Response.json({ apps: [installedApp] });
-      if (url.endsWith("/api/apps/rpc/update_sha")) {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { appId: string; commitSha: string };
-        updateCalls.push(body);
-        installedApp = { ...installedApp, source: { ...installedApp.source, commitSha: body.commitSha, latestSha: body.commitSha } };
-        return Response.json({ app: installedApp });
-      }
-      return Response.json({ ok: true });
-    },
-  });
+  const canvas = OFFICIAL_APPS_CATALOG[0]!, updateCalls: Array<{ appId: string; commitSha: string }> = [], openedHub: Array<string | undefined> = [];
+  let installedApp: InstalledGoatApp = { manifest: canvas.manifest, permissions: { ...canvas.manifest.permissions }, source: { kind: "catalog", repoUrl: canvas.repoUrl, commitSha: canvas.pinnedSha }, installedAtMs: 1, updatedAtMs: 1 };
+  setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/apps/rpc/list")) return Response.json({ apps: [installedApp] });
+    if (url.endsWith("/api/apps/rpc/update_sha")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { appId: string; commitSha: string };
+      updateCalls.push(body);
+      installedApp = { ...installedApp, source: { ...installedApp.source, commitSha: body.commitSha, latestSha: body.commitSha } };
+      return Response.json({ app: installedApp });
+    }
+    return Response.json({ ok: true });
+  } });
   await goatAppsStore.refresh();
-
-  const openedHub: Array<string | undefined> = [];
   cleanups.push(onOpenGoatAppsHub((appId) => openedHub.push(appId)));
-
   const store = useRightPanelStore.getState();
   store.openTerminal(ref, "term-1");
-  store.openGoatApp(ref, { appId: canvasCatalog.id, title: canvasCatalog.manifest.name });
+  store.openGoatApp(ref, { appId: canvas.id, title: canvas.manifest.name });
   store.setMaximized(ref, false);
-
-  const row = await mount(1440);
-  const bar = row.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
-
-  // No redundant header bar inside the dock viewport.
-  expect(row.querySelector("header")).toBeNull();
-  expect(row.textContent).not.toContain("Level 1 · Sandbox");
-
-  // Single 28x28px overflow button appears left of Maximize / Toggle when the GOAT app tab is active.
-  await expect.poll(() => barControls(bar)).toEqual([
-    "Add panel surface",
-    "More actions for GOAT Canvas",
-    "Maximize panel",
-    "Toggle right panel",
-  ]);
+  const row = await mount(1440), bar = row.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
+  expect([row.querySelector("header"), row.textContent?.includes("Level 1 · Sandbox")]).toEqual([null, false]);
+  await expect.poll(() => barControls(bar)).toEqual(["Add panel surface", "More actions for GOAT Canvas", "Maximize panel", "Toggle right panel"]);
   const trigger = bar.querySelector<HTMLButtonElement>('[data-goat-app-overflow-trigger="goat-canvas"]')!;
-  const triggerRect = trigger.getBoundingClientRect();
-  expect(Math.round(triggerRect.width)).toBe(28);
-  expect(Math.round(triggerRect.height)).toBe(28);
-
-  // Default state is silent: no monochrome deviation dot on the app tab.
-  const appTab = () => tabs(row).find((tab) => tab.getAttribute("aria-label") === "GOAT Canvas")!;
-  expect(appTab().querySelector("span.rounded-full")).toBeNull();
-
-  // Open the overflow menu: shows Full tab, Permissions, Reload, read-only footer, and hides Update when up to date.
-  await userEvent.click(trigger);
+  expect([Math.round(trigger.getBoundingClientRect().width), Math.round(trigger.getBoundingClientRect().height)]).toEqual([28, 28]);
+  const appTab = () => tabs(row).find((t) => t.getAttribute("aria-label") === "GOAT Canvas")!;
   const menu = () => document.querySelector<HTMLElement>('[data-goat-app-overflow-menu="goat-canvas"]');
+  const item = (a: string) => menu()!.querySelector<HTMLElement>(`[data-goat-app-menu-action="${a}"]`);
+  expect(appTab().querySelector("span.rounded-full")).toBeNull();
+  await userEvent.click(trigger);
   await expect.poll(menu).not.toBeNull();
-  expect(menu()!.querySelector('[data-goat-app-menu-action="open-full-tab"]')).not.toBeNull();
-  expect(menu()!.querySelector('[data-goat-app-menu-action="permissions"]')).not.toBeNull();
-  expect(menu()!.querySelector('[data-goat-app-menu-action="reload"]')).not.toBeNull();
-  expect(menu()!.querySelector('[data-goat-app-menu-action="update"]')).toBeNull();
-  const footer = menu()!.querySelector<HTMLElement>("[data-goat-app-menu-footer]")!;
-  expect(footer.textContent).toContain(`v${canvasCatalog.manifest.version}`);
-  expect(footer.textContent).toContain("Level 1 · Sandbox");
-
-  // Clicking Permissions opens the dock permissions drawer.
-  await userEvent.click(menu()!.querySelector<HTMLElement>('[data-goat-app-menu-action="permissions"]')!);
+  expect([["open-full-tab", "permissions", "reload"].every((a) => item(a) !== null), item("update"), menu()!.querySelector("[data-goat-app-menu-footer]")?.textContent?.includes(`v${canvas.manifest.version}`)]).toEqual([true, null, true]);
+  await userEvent.click(item("permissions")!);
   await expect.poll(() => row.querySelector("[data-dock-permissions]")).not.toBeNull();
-
-  // When an update becomes available, the monochrome dot appears on the tab and Update appears in the right-click menu.
   const nextSha = "a".repeat(40);
   installedApp = { ...installedApp, source: { ...installedApp.source, latestSha: nextSha } };
   await goatAppsStore.refresh();
   await expect.poll(() => appTab().querySelector("span.rounded-full")).not.toBeNull();
-
   await userEvent.click(appTab(), { button: "right" });
   await expect.poll(menu).not.toBeNull();
-  const updateItem = menu()!.querySelector<HTMLElement>('[data-goat-app-menu-action="update"]')!;
-  expect(updateItem).not.toBeNull();
-  await userEvent.click(updateItem);
-  await expect.poll(() => updateCalls).toEqual([{ appId: canvasCatalog.id, commitSha: nextSha }]);
-
-  // Clicking Open in full tab opens the app tab in the Apps Hub.
+  expect(["close", "close-others", "close-to-right", "close-all"].every((a) => item(a) !== null)).toBe(true);
+  await userEvent.click(item("update")!);
+  await expect.poll(() => updateCalls).toEqual([{ appId: canvas.id, commitSha: nextSha }]);
   await userEvent.click(trigger);
   await expect.poll(menu).not.toBeNull();
-  await userEvent.click(menu()!.querySelector<HTMLElement>('[data-goat-app-menu-action="open-full-tab"]')!);
-  expect(openedHub).toEqual([canvasCatalog.id]);
-
-  // Switching to a non-app tab hides the overflow button and leaves non-app chrome untouched.
-  const terminalTab = tabs(row).find((tab) => tab.getAttribute("aria-label") === "Terminal 1")!;
-  await userEvent.click(terminalTab);
-  await expect.poll(() => barControls(bar)).toEqual([
-    "Add panel surface",
-    "Maximize panel",
-    "Toggle right panel",
-  ]);
+  await userEvent.click(item("open-full-tab")!);
+  expect(openedHub).toEqual([canvas.id]);
+  await userEvent.click(tabs(row).find((t) => t.getAttribute("aria-label") === "Terminal 1")!);
+  await expect.poll(() => barControls(bar)).toEqual(["Add panel surface", "Maximize panel", "Toggle right panel"]);
+  await userEvent.click(appTab(), { button: "right" });
+  await expect.poll(menu).not.toBeNull();
+  await userEvent.click(item("permissions")!);
+  await expect.poll(() => row.querySelector("[data-dock-permissions]")).not.toBeNull();
+  await userEvent.click(appTab(), { button: "right" });
+  await expect.poll(menu).not.toBeNull();
+  await userEvent.click(item("close")!);
+  await expect.poll(() => tabs(row).map((t) => t.getAttribute("aria-label"))).toEqual(["Terminal 1"]);
+  store.openGoatApp(ref, { appId: canvas.id, title: canvas.manifest.name });
+  await expect.poll(() => tabs(row).map((t) => t.getAttribute("aria-label"))).toEqual(["Terminal 1", "GOAT Canvas"]);
+  expect(row.querySelector("[data-dock-permissions]")).toBeNull();
 });
