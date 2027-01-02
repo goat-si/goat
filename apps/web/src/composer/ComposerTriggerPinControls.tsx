@@ -44,9 +44,8 @@ export function SkillTriggerRow({
   return (
     <div
       data-composer-trigger-row={item.id}
-      data-highlighted={isHighlighted ? "true" : undefined}
       className={cn(
-        "group/row flex w-full items-center rounded-lg transition-colors duration-[90ms] ease-out hover:duration-0",
+        "group/skill-row flex w-full items-center rounded-lg transition-colors duration-[90ms] ease-out hover:duration-0",
         isHighlighted
           ? "bg-accent text-accent-foreground"
           : "text-foreground hover:bg-accent/60",
@@ -70,7 +69,7 @@ export function SkillTriggerRow({
         data-trigger-option-index={flatIndex}
         data-highlighted={isHighlighted ? "true" : undefined}
         className={cn(
-          "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1.5 ps-2.5 pe-1.5 text-left text-xs outline-none",
+          "group/row flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1.5 ps-2.5 pe-1.5 text-left text-xs outline-none",
           item.zone === "other" && "opacity-80",
         )}
         onPointerDown={keepEditorFocus}
@@ -92,8 +91,8 @@ export function SkillTriggerRow({
           pin === "pinned"
             ? "cursor-pointer text-(--fg-primary) hover:bg-foreground/[0.08]"
             : pin === "full"
-              ? "cursor-default text-muted-foreground opacity-0 group-hover/row:opacity-45 group-data-highlighted/row:opacity-45 pointer-coarse:opacity-45"
-              : "cursor-pointer text-muted-foreground opacity-0 hover:bg-foreground/[0.08] hover:text-(--fg-primary) group-hover/row:opacity-100 group-data-highlighted/row:opacity-100 pointer-coarse:opacity-100",
+              ? cn("cursor-default text-muted-foreground", isHighlighted ? "opacity-45" : "opacity-0 group-hover/skill-row:opacity-45 pointer-coarse:opacity-45")
+              : cn("cursor-pointer text-muted-foreground hover:bg-foreground/[0.08] hover:text-(--fg-primary)", isHighlighted ? "opacity-100" : "opacity-0 group-hover/skill-row:opacity-100 pointer-coarse:opacity-100"),
         )}
         onPointerDown={keepEditorFocus}
         onMouseDown={keepEditorFocus}
