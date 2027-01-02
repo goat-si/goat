@@ -50,7 +50,7 @@ async function setup() {
   owner.focused = true;
   const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; if (!on) page.focused = false; }, setBounds: mock.fn() };
   const win = Object.assign(new EventEmitter(), { isFocused: () => win.focused as boolean, focused: true, contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } });
-  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), passShortcut: mock.fn(), setZoomOfWindow: mock.fn(async (_tab: string, _zoom: number) => {}) };
+  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), passShortcut: mock.fn(), setZoomFactor: mock.fn(async (_tab: string, _zoom: number, _isExact?: boolean) => {}) };
   const { stepStarts } = createAppPageViews({
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
@@ -251,7 +251,7 @@ describe("the pages of apps", () => {
     await now.open(now.owner);
     now.owner.zoom = 1.2;
     now.place(true);
-    assert.equal(now.manage.setZoomOfWindow.mock.calls.at(-1)!.arguments[1], 1.2);
+    assert.deepEqual(now.manage.setZoomFactor.mock.calls.at(-1)!.arguments.slice(1), [1.2, true]);
   });
 
   it("give the keyboard back to GOAT when it needs it, and not for a passing notice", async () => {
