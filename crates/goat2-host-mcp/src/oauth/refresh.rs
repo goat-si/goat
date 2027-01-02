@@ -906,44 +906,39 @@ pub(in crate::oauth) mod tests {
         let base = auth.base.lock().unwrap().clone();
         let dir = tempfile::tempdir().unwrap();
         let (broker, settings, store) = seed_broker(dir.path(), &base, &["fake", "keep"]);
+        let rf = &broker.refresh_flights;
+        let wait = || tokio::time::timeout(Duration::from_secs(5), auth.refresh_entered.notified());
 
-        // An abandoned begin_login (pending-login supersession only) must not fence or revoke an
-        // in-flight refresh, and a default-account commit must not fence named accounts.
+        // Abandoned begin_login and sibling-account commits must not fence an active refresh.
         let (rel_keep, gate_keep) = oneshot::channel();
         *auth.refresh_gate.lock().unwrap() = Some(gate_keep);
-        let bk = broker.clone();
-        let keeping = tokio::spawn(async move { bk.refresh("keep", "at-keep").await });
-        tokio::time::timeout(Duration::from_secs(5), auth.refresh_entered.notified())
-            .await
-            .unwrap();
+        let keeping = tokio::spawn({
+            let b = broker.clone();
+            async move { b.refresh("keep", "at-keep").await }
+        });
+        wait().await.unwrap();
         let _abandoned = broker.bump_sign_in_epoch("keep");
-        let named_key = McpOAuthBroker::flight_key_for_storage_key("fake#account-work");
-        let named_epoch = broker.refresh_flights.epoch_of(&named_key);
-        broker
-            .refresh_flights
-            .bump_account_epoch(&McpOAuthBroker::flight_key_for_storage_key("fake"));
-        assert!(
-            broker
-                .refresh_flights
-                .is_epoch_current(&named_key, named_epoch)
-        );
+        let named = McpOAuthBroker::flight_key_for_storage_key("fake#account-work");
+        let named_epoch = rf.epoch_of(&named);
+        rf.bump_account_epoch(&McpOAuthBroker::flight_key_for_storage_key("fake"));
+        assert!(rf.is_epoch_current(&named, named_epoch));
         let _ = rel_keep.send(());
-        let kept = keeping.await.unwrap().unwrap();
-        assert_ne!(kept, "at-keep");
+        assert_ne!(keeping.await.unwrap().unwrap(), "at-keep");
         assert_eq!(auth.revocations.load(Ordering::SeqCst), 0);
 
         let (release, gate) = oneshot::channel();
         *auth.refresh_gate.lock().unwrap() = Some(gate);
-        let b1 = broker.clone();
-        let refreshing = tokio::spawn(async move { b1.refresh("fake", "at-fake").await });
-        tokio::time::timeout(Duration::from_secs(5), auth.refresh_entered.notified())
-            .await
-            .unwrap();
-        let b2 = broker.clone();
-        let revoking = tokio::spawn(async move { b2.revoke("fake").await });
+        let refreshing = tokio::spawn({
+            let b = broker.clone();
+            async move { b.refresh("fake", "at-fake").await }
+        });
+        wait().await.unwrap();
+        let revoking = tokio::spawn({
+            let b = broker.clone();
+            async move { b.revoke("fake").await }
+        });
         tokio::task::yield_now().await;
         let _ = release.send(());
-
         assert_eq!(
             refreshing.await.unwrap().unwrap_err(),
             McpOAuthErrorCode::Refresh
@@ -953,8 +948,9 @@ pub(in crate::oauth) mod tests {
             broker.connection(&settings.get(), "fake").state,
             McpOAuthState::SignedOut
         );
-        assert!(store.load("fake").unwrap().is_none());
-        assert!(auth.revocations.load(Ordering::SeqCst) >= 2);
+        assert!(
+            store.load("fake").unwrap().is_none() && auth.revocations.load(Ordering::SeqCst) >= 2
+        );
     }
 
     #[tokio::test]
