@@ -336,12 +336,18 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
             h('tr', {{}}, '', h('td', {{}}, 'Next')),
           ),
         );
+        const carriedHdrTable = h('table', {{}}, '',
+          h('tbody', {{}}, '',
+            h('tr', {{}}, '', h('th', {{ rowspan: 2 }}, 'Group'), h('td', {{}}, 'Alpha')),
+            h('tr', {{}}, '', h('td', {{}}, 'Cookie: sid=tok1234567890abcdef')),
+          ),
+        );
         const bulletinDl = h('dl', {{}}, '',
           h('dt', {{}}, 'Owner'), h('dd', {{}}, 'Core Team'),
           h('dt', {{}}, 'Tags'), h('dd', {{}}, 'browser'), h('dd', {{}}, 'tables'),
           h('dt', {{}}, 'Auth'), h('dd', {{}}, 'Bearer'), h('dd', {{}}, 'tok1234567890abcdef'),
         );
-        const root = h('body', {{}}, '', dataTable, bulletinTable, carriedSecretTable, bulletinDl);
+        const root = h('body', {{}}, '', dataTable, bulletinTable, carriedSecretTable, carriedHdrTable, bulletinDl);
         globalThis.TextEncoder = class {{ encode(s) {{ return {{ length: s.length }}; }} }};
         globalThis.document = {{
           createRange: () => ({{ selectNodeContents() {{}}, getClientRects: () => [{{ width: 10, height: 10 }}] }}),
@@ -349,6 +355,7 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
             if (s === 'table.data tr') return dataTable.tBodies[0].rows[0];
             if (s === 'table.bulletin tr') return bulletinTable.tBodies[0].rows[0];
             if (s === 'table.secret tr') return carriedSecretTable.tBodies[0].rows[0];
+            if (s === 'table.hdr tr') return carriedHdrTable.tBodies[0].rows[0];
             if (s === 'dl') return bulletinDl;
             return root.querySelector(s);
           }},
@@ -356,6 +363,7 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
             if (s === 'table.data tr') return dataTable.tBodies[0].rows;
             if (s === 'table.bulletin tr') return bulletinTable.tBodies[0].rows;
             if (s === 'table.secret tr') return carriedSecretTable.tBodies[0].rows;
+            if (s === 'table.hdr tr') return carriedHdrTable.tBodies[0].rows;
             if (s === 'dl') return [bulletinDl];
             return root.querySelectorAll(s);
           }},
@@ -385,6 +393,10 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
           rows: 'table.secret tr', maxRows: 10, maxChars: 10000,
           fields: [{{ get: 'text' }}],
         }});
+        const carriedHdr = extract({{
+          rows: 'table.hdr tr', maxRows: 10, maxChars: 10000,
+          fields: [{{ get: 'text' }}],
+        }});
         const dl = extract({{
           rows: 'dl', maxRows: 10, maxChars: 10000,
           fields: [{{ get: 'text' }}],
@@ -394,6 +406,7 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
           row2WitnessHasCarried: cols[3][1][0].some((p) => p.includes('Engineering')) && cols[3][1][2].split(' ')[0] !== 'a',
           carriedOriginWitness: carriedPos[3][1][0].some((p) => p.includes('Bearer') && p.includes('tok1234567890abcdef')),
           carriedRow2Whole: carriedWhole[3][1][1][0],
+          carriedHdrRow2: carriedHdr[3][1][1][0],
           dataWhole: dataWhole[3].map((r) => r[1][0]),
           bulletin: bulletin[3].map((r) => r[1][0]),
           dl: dl[3].map((r) => r[1][0]),
@@ -421,6 +434,7 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
             "row2WitnessHasCarried": true,
             "carriedOriginWitness": true,
             "carriedRow2Whole": false,
+            "carriedHdrRow2": false,
             "dataWhole": [
                 "Engineering\tAlice\t95",
                 "Engineering\tBob\t88",

@@ -84,7 +84,7 @@
   var TOKEN = '[id^="cf-chl-widget-"][id$="_response"]';
   var GEETEST_BOX = ".geetest_panel_box, .geetest_popup_box, .geetest_box";
   var GEETEST_ROOT = ".geetest_holder, .geetest_captcha, .geetest_widget";
-  var GEETEST_NAMES = ["geetest_validate", "captcha_output"];
+  var GEETEST_DONE = ".geetest_success, .geetest_lock_success, .geetest_success_radar_tip, .geetest_success_box";
   var AWS_WIDGET = "awswaf-captcha, #amzn-captcha-verify-button, .amzn-captcha-modal, #aws-waf-captcha-container";
   function is(el, selector) { return Element.prototype.matches.call(el, selector); }
   function hasOuter(el, selector) {
@@ -101,7 +101,7 @@
     if (is(el, GEETEST_BOX)) return "geetest";
     if (is(el, GEETEST_ROOT)) {
       if (hasOuter(el, GEETEST_ROOT)) return null;
-      return answered(el, GEETEST_NAMES, GEETEST_ROOT) ? null : "geetest";
+      return is(el, GEETEST_DONE) || Boolean(el.querySelector(GEETEST_DONE)) ? null : "geetest";
     }
     if (is(el, ".frc-captcha")) return frcCompleted(el) ? null : "friendlycaptcha";
     if (is(el, "#sec-if-cpt-container, iframe#sec-cpt-if")) return "akamai";

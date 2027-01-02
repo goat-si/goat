@@ -86,7 +86,7 @@
     const hasCar=g&&u.some(c=>up(c)&&up(c)!==row);
     if(!wit&&hasCar&&unsafeCar(row,u))return false;
     const joined=u.map(it).join(' ');
-    if(!wit&&(cardRe.test(flat(joined))||(!hasCar&&hdrLine.test(it(row)))))return hasCar?false:null;
+    if(!wit&&(cardRe.test(flat(joined))||hdrLine.test(it(row))||hdrLine.test(joined)))return hasCar?false:null;
     const out=[];
     for(let i=0;i<u.length;){
       if(kv&&tn(u[i])===kt&&u[i+1]&&tn(u[i+1])===vt){

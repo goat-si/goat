@@ -316,15 +316,29 @@ describe("challenge_probe detect-only signatures", () => {
     expect(probe([{ tag: "iframe", attrs: { src: "https://captcha.awswaf.com.evil.test/frame" } }])).toBe(false);
     expect(probe([{ tag: "form", attrs: { action: "https://awswaf.com.evil.test/verify" } }])).toBe(false);
 
-    // GeeTest v3/v4 widgets, popups, solved states, nested holder, neighbor isolation, and spoofed host.
+    // GeeTest v3/v4 widgets, popups, DOM completion markers, nested holder, neighbor isolation, spoofed host, and zero value reads.
     expect(probe([{ tag: "div", cls: ["geetest_widget"] }])).toEqual({ vendor: "geetest", kind: "widget" });
     expect(probe([{ tag: "iframe", attrs: { src: "https://gcaptcha4.geetest.com/load" } }])).toEqual({ vendor: "geetest", kind: "widget" });
-    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "div", cls: ["geetest_widget"] }] }, { tag: "input", attrs: { name: "geetest_validate" }, value: "ok" }] }])).toBe(false);
-    expect(probe([{ tag: "div", cls: ["geetest_captcha"], children: [{ tag: "input", attrs: { name: "captcha_output" }, value: "v4" }] }])).toBe(false);
-    expect(probe([{ tag: "div", children: [{ tag: "div", cls: ["geetest_panel_box"] }, { tag: "input", attrs: { name: "captcha_output" }, value: "v4" }] }])).toEqual({ vendor: "geetest", kind: "widget" });
-    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "input", attrs: { name: "geetest_validate" }, value: "tok" }] }, { tag: "div", cls: ["geetest_holder"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
-    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "input", attrs: { name: "geetest_validate" }, value: "tok1" }, { tag: "input", attrs: { name: "captcha_output" }, value: "tok2" }] }, { tag: "div", cls: ["geetest_holder"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
+    expect(probe([{ tag: "div", cls: ["geetest_holder", "geetest_success"], children: [{ tag: "div", cls: ["geetest_widget"] }] }])).toBe(false);
+    expect(probe([{ tag: "div", cls: ["geetest_captcha"], children: [{ tag: "div", cls: ["geetest_lock_success"] }] }])).toBe(false);
+    expect(probe([{ tag: "div", children: [{ tag: "div", cls: ["geetest_panel_box"] }, { tag: "div", cls: ["geetest_holder", "geetest_success"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
+    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder", "geetest_success"] }, { tag: "div", cls: ["geetest_holder"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
     expect(probe([{ tag: "iframe", attrs: { src: "https://geetest.com.evil.test/load" } }])).toBe(false);
+    let gtReads = 0;
+    const gtDoc = {
+      nodeType: 9, baseURI: "https://example.test/", children: [] as unknown[],
+      createTreeWalker() {
+        const inpV3 = { nodeType: 1, tagName: "INPUT", id: "", attrs: { name: "geetest_validate" }, children: [], parentElement: null as unknown, get value() { gtReads += 1; return "v3-tok"; }, isConnected: true, ownerDocument: { defaultView: { scrollX: 0, scrollY: 0 } }, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200, height: 60, right: 200, bottom: 60 }), getRootNode() { return gtDoc; }, getAttribute(k: string) { return (this.attrs as Record<string, string>)[k] ?? null; }, querySelector: () => null, querySelectorAll: () => [] };
+        const inpV4 = { nodeType: 1, tagName: "INPUT", id: "", attrs: { name: "captcha_output" }, children: [], parentElement: null as unknown, get value() { gtReads += 1; return "v4-tok"; }, isConnected: true, ownerDocument: { defaultView: { scrollX: 0, scrollY: 0 } }, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200, height: 60, right: 200, bottom: 60 }), getRootNode() { return gtDoc; }, getAttribute(k: string) { return (this.attrs as Record<string, string>)[k] ?? null; }, querySelector: () => null, querySelectorAll: () => [] };
+        const box = { nodeType: 1, tagName: "DIV", id: "", cls: ["geetest_holder"], attrs: {}, children: [inpV3, inpV4], parentElement: null, isConnected: true, ownerDocument: { defaultView: { scrollX: 0, scrollY: 0 } }, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200, height: 60, right: 200, bottom: 60 }), getRootNode() { return gtDoc; }, getAttribute: () => null, querySelector: () => null, querySelectorAll: () => [] };
+        inpV3.parentElement = box; inpV4.parentElement = box;
+        const list = [box, inpV3, inpV4]; let idx = 0;
+        return { nextNode: () => list[idx++] ?? null };
+      },
+      querySelector: () => null, querySelectorAll: () => [],
+    };
+    expect(new Function("document", "Element", `return (${CHALLENGE_PROBE})();`)(gtDoc, { prototype: { matches(this: { cls?: string[]; tagName: string }, s: string) { return s.split(",").some((p) => p.trim() === ".geetest_holder" && (this.cls ?? []).includes("geetest_holder")); } } })).toEqual({ vendor: "geetest", kind: "widget" });
+    expect(gtReads).toBe(0);
 
     // FriendlyCaptcha v1/v2 widgets, DOM completion markers, iframe, and strict zero-reads of token value getters.
     expect(probe([{ tag: "div", cls: ["frc-captcha"] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });

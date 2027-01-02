@@ -44,6 +44,13 @@ Addressed all 3 P1 findings from Round 3 review:
 - **Post-probe secret fencing (`ops_wait.rs`)**: re-swept child frame secrets via `oopif::sweep_secrets` and re-evaluated `known_and_seen_secrets` AFTER `probe_admitted_oopifs` returns so secrets appearing during a child probe cannot bypass fencing.
 - **Zero token-value reads on FriendlyCaptcha (`challenge_probe.js`)**: replaced `frcSolved` `.value` inspection with non-token DOM completion markers (`data-state="completed"`, `.frc-success`); regression test asserts `0` reads of the response input's `.value` getter.
 
+## Round 4 independent review fixes (`d4198af25b` -> HEAD)
+
+Addressed all 3 P1 findings from Round 4 review:
+- **Carried-row header lines (`extract_page.js`)**: applied `hdrLine` unconditionally to both carried and non-carried rows (withholding carried rows with `Cookie:`/`Authorization:` headers via `false` and preserving original witnesses on non-carried rows via `null`).
+- **Post-sweep coverage enforcement (`ops_wait.rs`)**: tracked `matched_child` from `probe_admitted_oopifs` and checked post-probe `sweep_secrets` coverage for the matched child (or all admitted children on negative waits), failing closed if any required post-sweep is missing/incomplete.
+- **Zero token-value reads on GeeTest (`challenge_probe.js`)**: switched GeeTest v3/v4 completion detection to non-token DOM markers (`.geetest_success`, `.geetest_lock_success`, `.geetest_success_radar_tip`, `.geetest_success_box`) so ALL four new vendors (AWS WAF, GeeTest, FriendlyCaptcha, Akamai) perform strictly zero reads of response token `.value` getters (`gtReads === 0`, `frcReads === 0`).
+
 ## Verification
 
 - `pnpm --filter @goat2/browser-core test` (151 passed) and `pnpm --filter @goat2/browser-core typecheck`.
