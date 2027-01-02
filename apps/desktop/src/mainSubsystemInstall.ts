@@ -11,7 +11,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
-  MessageChannelMain,
+  Menu, MessageChannelMain,
   nativeImage,
   net,
   powerMonitor,
@@ -166,7 +166,8 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     {
       fromId: (id) => webContents.fromId(id),
       platform: process.platform,
-      windowInBackground: guestWindowInBackground,
+      // The action comes later, because it can close the page that is still handing over the key.
+      windowInBackground: guestWindowInBackground, sendAppAction: (action) => void setImmediate(() => Menu.sendActionToFirstResponder(action)),
       now: () => Date.now(),
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

@@ -14,7 +14,9 @@ function setup(t: TestContext, mode: "keys" | "echo" | "background" | "popup", p
   const background = { value: mode === "background" || mode === "popup" };
   const start = clock.now();
   const wallNow = () => 1_700_000_000_000 + (clock.now() - start);
-  const input = createGuestInput({ port: { ...port, windowInBackground: () => background.value }, store, ...(mode === "echo" && { wallNow }) });
+  const appActions: string[] = [];
+  const guestPort = { ...port, windowInBackground: () => background.value, sendAppAction: (action: string) => { appActions.push(action); } };
+  const input = createGuestInput({ port: guestPort, store, ...(mode === "echo" && { wallNow }) });
   const host = makeTestHostWebContents();
   const { webContents: wc, listeners, ipcListeners } = makeListenedWebContents();
   wc.hostWebContents = host;
@@ -36,7 +38,7 @@ function setup(t: TestContext, mode: "keys" | "echo" | "background" | "popup", p
     return preventDefault.mock.callCount();
   };
   const report = (raw: object) => ipcListeners.get(HUMAN_INPUT_CHANNEL)!({} as never, raw as never);
-  return { input, wc, host, controllers, fire, report, background, wallNow, advance: clock.advance };
+  return { input, wc, host, controllers, fire, report, background, wallNow, appActions, advance: clock.advance };
 }
 
 describe("preview guest hard reload chord", () => {
@@ -63,22 +65,20 @@ describe("preview guest hard reload chord", () => {
     assert.deepEqual(calls(wc.setIgnoreMenuShortcuts), [[true]]);
     press(ctrl, 0, 1);
   });
-  it("lets only editing keys and Quit, Hide, Hide Others and Minimize of macOS go on to the menu of the app", t => {
-    const ignores = (platform: NodeJS.Platform) => {
-      const { wc, press } = keys(t, platform);
-      const mod = platform === "darwin" ? { meta: true } : { control: true };
-      return (over: Partial<Electron.Input>) => {
-        press({ ...mod, ...over }, 0, 0);
-        return calls(wc.setIgnoreMenuShortcuts).at(-1)?.[0];
-      };
-    };
-    const option = { alt: true, code: "KeyH", key: "˙" };
-    const mac = ignores("darwin");
-    for (const over of [{ key: "c" }, { key: "q" }, { key: "h" }, option, { key: "m" }]) assert.equal(mac(over), false);
-    for (const over of [{ key: "b" }, { key: "M", shift: true }, { key: "q", control: true }, { ...option, code: "KeyQ" }]) assert.equal(mac(over), true);
-    const linux = ignores("linux");
-    assert.equal(linux({ key: "c" }), false);
-    for (const key of ["q", "h", "m"]) assert.equal(linux({ key }), true);
+  it("takes Quit, Hide, Hide Others and Minimize of macOS before the website, but not from an agent", async t => {
+    const key = { type: "keyDown", key: "q", code: "", meta: true, control: false, shift: false, alt: false, isAutoRepeat: false };
+    const { input, wc, fire, appActions } = setup(t, "keys");
+    const press = (over: Partial<Electron.Input>) => fire("before-input-event", { ...key, ...over });
+    const option = { alt: true, key: "˙", code: "KeyH" };
+    for (const over of [{}, { key: "h" }, option, { key: "m" }, { key: "h", isAutoRepeat: true }]) assert.equal(press(over), 1);
+    for (const over of [{ key: "b" }, { key: "M", shift: true }, { control: true }, { ...option, code: "KeyQ" }]) assert.equal(press(over), 0);
+    await input.withAgentInputInjection("tab", async () => press({}));
+    Object.assign(wc, { focusedFrame: null });
+    press({});
+    assert.deepEqual(appActions, ["terminate:", "hide:", "hideOtherApplications:", "performMiniaturize:"]);
+    const linux = setup(t, "keys", "linux");
+    linux.fire("before-input-event", { ...key, meta: false, control: true });
+    assert.deepEqual(linux.appActions, []);
   });
   // Each keydown specifies consumption and cumulative hard reloads.
   const chord = (name: string, platform: NodeJS.Platform, steps: [Partial<Electron.Input>, number, number][], plain = 0) =>

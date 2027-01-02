@@ -1,4 +1,4 @@
-const isEditingShortcut = (
+export const isPreviewEditingShortcut = (
   input: Electron.Input,
   platform: NodeJS.Platform,
 ): boolean => {
@@ -20,13 +20,3 @@ const isEditingShortcut = (
     (key === "y" && platform === "win32")
   );
 };
-
-/** Quit, Hide, Hide Others and Minimize of macOS: they belong to the whole app. */
-const isAppShortcut = (input: Electron.Input, platform: NodeJS.Platform): boolean => {
-  if (platform !== "darwin" || !input.meta || input.control || input.shift) return false;
-  return input.alt ? input.code === "KeyH" : ["q", "h", "m"].includes(input.key.toLowerCase());
-};
-
-/** The keys that go on from a website to the menu of the app. */
-export const isPreviewMenuShortcut = (input: Electron.Input, platform: NodeJS.Platform): boolean =>
-  isEditingShortcut(input, platform) || isAppShortcut(input, platform);

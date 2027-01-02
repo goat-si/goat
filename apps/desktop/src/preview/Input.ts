@@ -1,4 +1,5 @@
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
+import { withAppShortcuts } from "./appShortcuts.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
@@ -9,7 +10,7 @@ import {
 } from "./GuestProtocol.ts";
 import { attempt } from "./ManagerErrors.ts";
 import type { PreviewForwardedShortcut } from "./previewContracts.ts";
-import { isPreviewMenuShortcut } from "./previewMenuShortcut.ts";
+import { isPreviewEditingShortcut } from "./previewEditingShortcut.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { isPreviewHardReloadShortcut } from "./previewHardReload.ts";
 import { isPreviewRefreshShortcut } from "./previewRefresh.ts";
@@ -449,7 +450,7 @@ export const createGuestInput = (deps: {
     if (input.type !== "keyDown" || (!input.meta && !input.control && isImeComposingInput(input))) return;
     applyIgnoreMenuShortcuts(
       contents,
-      !isPreviewMenuShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
+      !isPreviewEditingShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
     );
   };
   const findForwardedShortcut = (keys: Parameters<typeof matchesKeybindingShortcut>[0]) =>
@@ -618,7 +619,7 @@ export const createGuestInput = (deps: {
       } catch {
       }
     };
-    const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
+    const beforeInput = withAppShortcuts(port, (input) => !isAgentInjectingInput(tabId) && holdsKeyboardFocus(wc) && !forwardedCommandOf(input), (event, input) => {
       // Only local keyboard events hit before-input-event (agent CDP/widget input bypasses it).
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
@@ -641,8 +642,7 @@ export const createGuestInput = (deps: {
           handleHumanInput(rawKey);
         }
       }
-      const imeComposing = isImeComposingInput(input);
-      if (!input.meta && !input.control && imeComposing) return;
+      if (!input.meta && !input.control && isImeComposingInput(input)) return;
       syncMenuShortcuts(wc, input);
       const host = wc.hostWebContents;
       const forwarded =
@@ -666,7 +666,7 @@ export const createGuestInput = (deps: {
         }
         return;
       }
-      if ((!imeComposing || input.meta || input.control) && isPreviewRefreshShortcut(input, hostPlatform)) {
+      if (isPreviewRefreshShortcut(input, hostPlatform)) {
         event.preventDefault();
         try {
           attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => wc.reload());
@@ -674,7 +674,7 @@ export const createGuestInput = (deps: {
         }
         return;
       }
-    };
+    });
     const unhandledShortcut = (event: Electron.IpcMainEvent, input: unknown) => {
       const host = wc.hostWebContents;
       if (event.senderFrame !== wc.mainFrame || !host || host.isDestroyed() || !holdsKeyboardFocus(wc))
