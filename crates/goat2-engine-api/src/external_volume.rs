@@ -34,8 +34,8 @@ const NON_SYMLINK_CACHE_MAX_ENTRIES: usize = 2048;
 static MOUNT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(any(target_os = "macos", test, feature = "test-support"))]
-fn bump_mount_generation() -> u64 {
-    MOUNT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1
+fn bump(generation: &AtomicU64) -> u64 {
+    generation.fetch_add(1, Ordering::AcqRel) + 1
 }
 
 /// The permission macOS asks for before a program reads the volume.
@@ -135,7 +135,7 @@ pub fn volume_of(path: &Path) -> Option<Volume> {
     if snapshot.entries.is_empty() {
         return None;
     }
-    volume_of_with_snapshot(path, &snapshot, real_read_link)
+    volume_of_with_snapshot(path, &snapshot, path_cache(), real_read_link)
 }
 
 fn real_read_link(at: &Path) -> LinkProbe {
@@ -149,10 +149,11 @@ fn real_read_link(at: &Path) -> LinkProbe {
 fn volume_of_with_snapshot(
     path: &Path,
     snapshot: &MountSnapshot,
+    cached: &RwLock<PathCache>,
     probe: impl Fn(&Path) -> LinkProbe,
 ) -> Option<Volume> {
     {
-        let cache = path_cache().read().unwrap_or_else(|e| e.into_inner());
+        let cache = cached.read().unwrap_or_else(|e| e.into_inner());
         if cache.is_fresh(snapshot.generation)
             && let Some(cached) = cache.paths.get(path)
         {
@@ -169,7 +170,7 @@ fn volume_of_with_snapshot(
         &snapshot.entries,
         |at| {
             {
-                let cache = path_cache().read().unwrap_or_else(|e| e.into_inner());
+                let cache = cached.read().unwrap_or_else(|e| e.into_inner());
                 if cache.is_fresh(snapshot.generation) && cache.non_symlinks.contains(at) {
                     return None;
                 }
@@ -191,7 +192,7 @@ fn volume_of_with_snapshot(
 
     let cacheable_path = result.is_some() || (!saw_unconfirmed && !hit_max_links);
     if !confirmed_non_symlinks.is_empty() || cacheable_path {
-        let mut cache = path_cache().write().unwrap_or_else(|e| e.into_inner());
+        let mut cache = cached.write().unwrap_or_else(|e| e.into_inner());
         if snapshot.generation < cache.generation {
             return result;
         }
@@ -330,6 +331,7 @@ fn system_mounts_cached() -> MountSnapshot {
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
 struct MountCache {
+    generation: &'static AtomicU64,
     fetched_at: Option<Instant>,
     entries: Arc<[MountEntry]>,
     #[cfg(target_os = "macos")]
@@ -338,8 +340,9 @@ struct MountCache {
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
 impl MountCache {
-    fn new() -> Self {
+    fn new(generation: &'static AtomicU64) -> Self {
         Self {
+            generation,
             fetched_at: None,
             entries: empty_entries(),
             #[cfg(target_os = "macos")]
@@ -355,14 +358,14 @@ impl MountCache {
     ) -> MountSnapshot {
         if self.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
             return MountSnapshot {
-                generation: MOUNT_GENERATION.load(Ordering::Acquire),
+                generation: self.generation.load(Ordering::Acquire),
                 entries: Arc::clone(&self.entries),
             };
         }
         match fetch(&mut self.scratch) {
             Some(fresh) => self.store_fresh(fresh),
             None => MountSnapshot {
-                generation: MOUNT_GENERATION.load(Ordering::Acquire),
+                generation: self.generation.load(Ordering::Acquire),
                 entries: Arc::clone(&self.entries),
             },
         }
@@ -376,14 +379,14 @@ impl MountCache {
     ) -> MountSnapshot {
         if self.fetched_at.is_some_and(|at| at.elapsed() < ttl) {
             return MountSnapshot {
-                generation: MOUNT_GENERATION.load(Ordering::Acquire),
+                generation: self.generation.load(Ordering::Acquire),
                 entries: Arc::clone(&self.entries),
             };
         }
         match fetch() {
             Some(fresh) => self.store_fresh(fresh),
             None => MountSnapshot {
-                generation: MOUNT_GENERATION.load(Ordering::Acquire),
+                generation: self.generation.load(Ordering::Acquire),
                 entries: Arc::clone(&self.entries),
             },
         }
@@ -393,9 +396,9 @@ impl MountCache {
         let fresh: Vec<MountEntry> = fresh.into_iter().map(MountEntry::new).collect();
         let generation = if fresh.as_slice() != self.entries.as_ref() {
             self.entries = Arc::from(fresh);
-            bump_mount_generation()
+            bump(self.generation)
         } else {
-            MOUNT_GENERATION.load(Ordering::Acquire)
+            self.generation.load(Ordering::Acquire)
         };
         self.fetched_at = Some(Instant::now());
         MountSnapshot {
@@ -408,7 +411,7 @@ impl MountCache {
 #[cfg(target_os = "macos")]
 fn system_mounts_cached() -> MountSnapshot {
     static CACHE: OnceLock<Mutex<MountCache>> = OnceLock::new();
-    let mut cache = lock(CACHE.get_or_init(|| Mutex::new(MountCache::new())));
+    let mut cache = lock(CACHE.get_or_init(|| Mutex::new(MountCache::new(&MOUNT_GENERATION))));
     cache.snapshot_with_ttl(MOUNTS_CACHE_TTL, query_system_mounts)
 }
 
@@ -742,7 +745,7 @@ pub mod test_hooks {
         };
         let mut reg = lock(registry());
         reg.push((volume.clone(), access));
-        bump_mount_generation();
+        bump(&MOUNT_GENERATION);
         Mounted(volume)
     }
 
@@ -750,7 +753,7 @@ pub mod test_hooks {
         fn drop(&mut self) {
             let mut reg = lock(registry());
             reg.retain(|(volume, _)| volume != &self.0);
-            bump_mount_generation();
+            bump(&MOUNT_GENERATION);
         }
     }
 

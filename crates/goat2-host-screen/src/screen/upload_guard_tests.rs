@@ -183,7 +183,8 @@ fn agent_downloads_bucket_is_deterministic_and_traversal_safe() {
 fn resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks_personal_and_sibling()
  {
     let base = TempDir::new().unwrap();
-    let home = base.path().join("home");
+    // By its real name: a path that goes through a link is refused, and the temp folder of macOS lies behind one.
+    let home = canonicalize_clean(base.path()).unwrap().join("home");
     let data_dir = home.join(".goat2-test");
     let scratch_parent = home.join(".cache/goat2/scratch");
     let thread_scratch = scratch_parent.join("wt-abc123");

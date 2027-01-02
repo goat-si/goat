@@ -139,6 +139,9 @@ pub fn with_only_home<'a>(
 /// runtime folder the host looks for the account's own, and the systemd it finds there names the account's real home
 /// whatever HOME says.
 ///
+/// On macOS temp folders go to /private/tmp. A Mac's own one is behind a link and below /var, a system folder that the
+/// host takes as a workspace only after a question, so tests that open a workspace passed on Linux alone.
+///
 /// Why: tests held the update and install locks of whoever ran them, left lock files among their systemd units, and on
 /// Linux a launcher switch in a temp folder asked that person's running hosts to end their fenced agent sessions
 /// (2027-01-01).
@@ -147,6 +150,11 @@ pub fn with_only_home<'a>(
 pub fn isolate_home() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
+        #[cfg(target_os = "macos")]
+        unsafe {
+            std::env::set_var("TMPDIR", "/private/tmp");
+        }
         let given = std::env::var_os(OWN_HOME).map(std::path::PathBuf::from);
         let is_given = given.is_some_and(|home| home.is_dir());
         if is_given && !cfg!(target_os = "linux") {
@@ -154,7 +162,7 @@ pub fn isolate_home() {
         }
         let before = std::env::var_os(HOME);
         let folder = private_tempdir().keep();
-        // The host compares resolved paths, and the temp folder of macOS is behind a link.
+        // The host compares resolved paths, and a temp folder can be behind a link.
         #[cfg(unix)]
         let folder = std::fs::canonicalize(folder).unwrap();
         // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
