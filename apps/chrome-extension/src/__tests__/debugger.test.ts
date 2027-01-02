@@ -268,15 +268,9 @@ describe("debugger: onDetach 3-branch FSM & BFCache", () => {
     expect(h.dbg.isAttached(10)).toBe(false);
     expect(h.dbg.getTabState(10)).toBe("user_in_control");
     expect(h.attachSpy).not.toHaveBeenCalled();
-    expect(h.yields).toHaveLength(1);
-    expect(h.yields[0]?.reason).toBe("canceled_by_user");
-    expect(h.cdpDetaches).toHaveLength(1);
-    expect(h.cdpDetaches[0]?.reason).toBe("canceled_by_user");
+    for (const frames of [h.yields, h.cdpDetaches]) expect(frames.map(({ reason }) => reason)).toEqual(["canceled_by_user"]);
 
-    await expect(h.dbg.attachTab(10)).rejects.toMatchObject({
-      code: "user_in_control",
-      nothingSent: true,
-    });
+    await expect(h.dbg.attachTab(10)).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
   });
 
   it("Branch 2: replaced_with_devtools NEVER competes with DevTools and marks devtools_open", async () => {
@@ -287,13 +281,9 @@ describe("debugger: onDetach 3-branch FSM & BFCache", () => {
     await h.dbg.handleDebuggerDetach({ tabId: 10 }, "replaced_with_devtools");
     expect(h.dbg.getTabState(10)).toBe("devtools_open");
     expect(h.attachSpy).not.toHaveBeenCalled();
-    expect(h.cdpDetaches).toHaveLength(1);
-    expect(h.cdpDetaches[0]?.reason).toBe("replaced_with_devtools");
+    expect(h.cdpDetaches.map(({ reason }) => reason)).toEqual(["replaced_with_devtools"]);
 
-    await expect(h.dbg.sendCommand(10, "Page.getNavigationHistory")).rejects.toMatchObject({
-      code: "devtools_open",
-      nothingSent: true,
-    });
+    await expect(h.dbg.sendCommand(10, "Page.getNavigationHistory")).rejects.toMatchObject({ code: "devtools_open", nothingSent: true });
   });
 
   it("Branch 3a: target_closed when tab is gone emits cdp.detach + tab.removed", async () => {
@@ -391,28 +381,19 @@ describe("debugger: error mapping & orphan reconciliation", () => {
         { backendNodeId: 1, files: ["/tmp/a.txt"] },
         "child-oopif-session-1",
       ),
-    ).rejects.toMatchObject({
-      code: "unsupported_oopif_upload",
-      nothingSent: true,
-    });
+    ).rejects.toMatchObject({ code: "unsupported_oopif_upload", nothingSent: true });
 
     // 3. Foreign extension conflict on attach
     const h2 = createHarness({
       attachError: new Error("Cannot access a chrome-extension:// URL of different extension"),
     });
-    await expect(h2.dbg.attachTab(10)).rejects.toMatchObject({
-      code: "foreign_extension_conflict",
-      nothingSent: true,
-    });
+    await expect(h2.dbg.attachTab(10)).rejects.toMatchObject({ code: "foreign_extension_conflict", nothingSent: true });
 
     // 4. Minimized window screenshot -> capture_surface_unavailable
     const h3 = createHarness({
       windows: new Map([[1, { id: 1, focused: false, incognito: false, state: "minimized" }]]),
     });
-    await expect(h3.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({
-      code: "capture_surface_unavailable",
-      nothingSent: true,
-    });
+    await expect(h3.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({ code: "capture_surface_unavailable", nothingSent: true });
 
     // 5. A hung capture ends with its budget, or at once when a person takes the tab
     for (const [budgetMs, waitMs, code] of [[4_000, 4_000, "capture_surface_unavailable"], [60_000, CAPTURE_SCREENSHOT_TIMEOUT_MS, "capture_surface_unavailable"], [4_000, 3_500, "user_in_control"]] as const) {
