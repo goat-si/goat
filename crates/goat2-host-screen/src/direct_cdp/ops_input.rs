@@ -22,11 +22,16 @@ mod set_value;
 mod target;
 
 pub(crate) use {
-    checked::PROBE_CHECKED_FN, dispatch::ACTIVE_INPUT_KIND_FN, drag::DRAG_SOURCE_FN,
-    landing::HOLDS_FOCUS_FN, target::FRAMES_OF_ELEMENT_FN,
+    checked::PROBE_CHECKED_FN,
+    dispatch::{
+        ACTIVE_INPUT_KIND_FN, ImeFocusState, ime_set_composition, insert_text_with_ime_recovery,
+    },
+    drag::DRAG_SOURCE_FN,
+    landing::HOLDS_FOCUS_FN,
+    target::FRAMES_OF_ELEMENT_FN,
 };
 
-use dispatch::{Press, check_focus, click_at, dispatch, expired, mouse, press_combo};
+use dispatch::{Press, check_focus, click_at, expired, mouse, press_combo};
 use landing::{Element, HitTest, Landing, resolve_point};
 #[cfg(test)]
 pub(crate) use target::parse_role_selector;
@@ -168,7 +173,8 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
             let Some(plain) = said.strip_prefix("insert\n").filter(|_| !expired(&on)) else {
                 return lost_channel();
             };
-            let insert = dispatch(&on, "Input.insertText", json!({"text": one_newline(plain)}));
+            let plain_norm = one_newline(plain);
+            let insert = insert_text_with_ime_recovery(&on, &plain_norm);
             if !matches!(race_with_dialog(&on, insert).await, Ok(Some(_))) {
                 return lost_channel();
             }
@@ -250,7 +256,7 @@ async fn replace_field(
         if first.is_empty() {
             press_combo(&on, "Backspace", &[], Some(element), None).await
         } else {
-            dispatch(&on, "Input.insertText", json!({"text": first})).await
+            insert_text_with_ime_recovery(&on, first).await
         }
     };
     let sent = race_with_dialog(&on, sent).await;
@@ -297,6 +303,24 @@ pub(crate) async fn click_target_for_chooser(
         .await
 }
 
+/// Whether `op` is handled by this input module.
+pub(crate) fn handles_op(op: &str) -> bool {
+    matches!(
+        op,
+        "click"
+            | "hover"
+            | "type_text"
+            | "press_key"
+            | "scroll"
+            | "set_value"
+            | "drag"
+            | "select"
+            | "select_text"
+            | "paste"
+            | "ime_set_composition"
+    )
+}
+
 /// Runs one input op.
 pub(crate) async fn run(
     handle: &TabHandle,
@@ -320,6 +344,23 @@ pub(crate) async fn run(
         "select" => actions::run_select(handle, request).await,
         "select_text" => actions::run_select_text(handle, request).await,
         "drag" => drag::run(handle, request).await,
+        "ime_set_composition" => {
+            let Some(text) = request.get("text").and_then(Value::as_str) else {
+                return refused("params_not_allowed");
+            };
+            let sel_start = request
+                .get("selectionStart")
+                .and_then(Value::as_i64)
+                .unwrap_or(text.encode_utf16().count() as i64);
+            let sel_end = request
+                .get("selectionEnd")
+                .and_then(Value::as_i64)
+                .unwrap_or(sel_start);
+            match ime_set_composition(handle, text, sel_start, sel_end).await {
+                Ok(()) => dispatched_ok(&handle.request_id, None),
+                Err(_) => lost_channel(),
+            }
+        }
         _ => refused("unsupported_op"),
     }
 }

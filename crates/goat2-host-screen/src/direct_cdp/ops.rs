@@ -95,19 +95,7 @@ pub(crate) async fn dispatch(
     request: &Map<String, Value>,
     upload_roots: &[PathBuf],
 ) -> Value {
-    let is_input = matches!(
-        op,
-        "click"
-            | "hover"
-            | "type_text"
-            | "press_key"
-            | "scroll"
-            | "set_value"
-            | "drag"
-            | "select"
-            | "select_text"
-            | "paste"
-    );
+    let is_input = super::ops_input::handles_op(op);
     // Before the address is checked, which may be another one after the wait.
     let document = if is_input {
         match super::paint_guard::wait_first_paint(handle).await {
@@ -229,8 +217,7 @@ async fn dispatch_core(
         "observe" => observe(handle, request).await,
         "read_page" => read_page(handle, request).await,
         "screenshot" => ops_screenshot::screenshot(handle, request).await,
-        "click" | "hover" | "type_text" | "press_key" | "scroll" | "set_value" | "drag"
-        | "select" | "select_text" | "paste" => {
+        op if super::ops_input::handles_op(op) => {
             on_heap(|| super::ops_input::run(handle, op, request, upload_roots)).await
         }
         "wait_for" | "verify_state" | "wait_for_function" | "dom_settle" => {

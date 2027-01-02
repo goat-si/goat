@@ -1,12 +1,152 @@
 //! Mutable browser state, session roles, options, and error types split from `browser.rs`.
 
 use super::egress::AgentPolicy;
+use super::guard::LoopbackGrants;
 use super::stability::cleanup_detached_oopif;
-use super::tab::{Context, Frames, TabEntry, TabLifecycleState};
-use super::transport::CdpError;
+use super::tab::{Context, Controller, Frames, TabEntry, TabLifecycleState};
+use super::transport::{CdpError, CdpTarget, CdpTransport};
+use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+/// Blocking permission descriptors denied via `Browser.setPermission` in headed virtual-screen mode.
+pub(crate) fn blocking_permission_descriptors() -> Vec<Value> {
+    vec![
+        json!({"name": "notifications"}),
+        json!({"name": "geolocation"}),
+        json!({"name": "camera"}),
+        json!({"name": "microphone"}),
+        json!({"name": "midi"}),
+        json!({"name": "midi", "sysex": true}),
+        json!({"name": "clipboard-read"}),
+        json!({"name": "local-fonts"}),
+        json!({"name": "window-management"}),
+        json!({"name": "idle-detection"}),
+        json!({"name": "local-network-access"}),
+    ]
+}
+
+/// Best-effort denial of all 11 blocking permission prompts on `browser_context_id` (or default context).
+pub(crate) async fn deny_blocking_permissions(
+    transport: &dyn CdpTransport,
+    browser_context_id: Option<&str>,
+    deadline: Instant,
+) {
+    for descriptor in blocking_permission_descriptors() {
+        let mut params = json!({
+            "permission": descriptor,
+            "setting": "denied",
+        });
+        if let Some(ctx) = browser_context_id {
+            params["browserContextId"] = json!(ctx);
+        }
+        if let Err(err) = transport
+            .call(
+                &CdpTarget::browser(),
+                "Browser.setPermission",
+                params,
+                deadline,
+            )
+            .await
+        {
+            tracing::debug!(error = %err, "direct CDP: Browser.setPermission skipped");
+        }
+    }
+}
+
+/// A tab's identity when it is registered.
+pub(crate) struct NewTab<'a> {
+    pub(crate) thread_key: &'a str,
+    pub(crate) context: &'a Arc<Context>,
+    pub(crate) target_id: &'a str,
+    pub(crate) session: &'a str,
+    pub(crate) tab_id: String,
+    pub(crate) main_frame_id: String,
+    pub(crate) popup: Option<super::tab::PopupOf>,
+}
+
+pub(crate) fn new_tab_entry(new: NewTab<'_>) -> TabEntry {
+    TabEntry {
+        tab_id: new.tab_id,
+        thread_key: new.thread_key.to_owned(),
+        generation: 1,
+        target_id: new.target_id.to_owned(),
+        session_id: new.session.to_owned(),
+        external_tab_id: None,
+        agent_owned: true,
+        lifecycle_state: TabLifecycleState::Attached,
+        must_look_again: false,
+        frame_sessions: HashMap::new(),
+        main_frame_id: new.main_frame_id,
+        context: new.context.clone(),
+        url: "about:blank".to_owned(),
+        title: String::new(),
+        loader_id: None,
+        nav_phase: "idle",
+        surface_generation: 1,
+        doc_generation: 1,
+        controller: Controller::Agent,
+        live: Default::default(),
+        logs: Default::default(),
+        network: Default::default(),
+        routes: Default::default(),
+        downloads: Default::default(),
+        uploads: Default::default(),
+        popup: new.popup,
+        seen_secrets: Default::default(),
+        seen_overflow: false,
+        sweep: (false, false),
+        needs_fresh_observe: false,
+        unknown_effect: false,
+        kept: None,
+        dialog: None,
+        dialog_seq: 0,
+        emulation: None,
+        world: None,
+        pierced_closed_nodes: Default::default(),
+        oopif: Default::default(),
+        pending_file_chooser: None,
+        screenshot_scale: None,
+        op_lock: Arc::new(tokio::sync::Mutex::new(())),
+        paint_state: Default::default(),
+        ime: Default::default(),
+        changed: Arc::new(Notify::new()),
+        load_fired: true,
+    }
+}
+
+/// Single-thread owner binding for a persistent named profile's on-disk default browser context.
+/// Prevents cross-thread cookie, loopback grant, popup, and origin-grant sharing.
+pub(crate) struct PersistentDefault {
+    pub(crate) context_id: String,
+    pub(crate) grants: LoopbackGrants,
+    owner_thread: Mutex<Option<String>>,
+}
+
+impl PersistentDefault {
+    pub(crate) fn new(context_id: String, grants: LoopbackGrants) -> Self {
+        Self {
+            context_id,
+            grants,
+            owner_thread: Mutex::new(None),
+        }
+    }
+
+    /// Claims the persistent default context for `thread_key` if unclaimed or already owned by it.
+    pub(crate) fn claim_for_thread(&self, thread_key: &str) -> bool {
+        let mut owner = self.owner_thread.lock().unwrap_or_else(|e| e.into_inner());
+        match owner.as_deref() {
+            None => {
+                *owner = Some(thread_key.to_owned());
+                true
+            }
+            Some(current) => current == thread_key,
+        }
+    }
+}
 
 /// Closed tab ids remembered to answer tab_closed / not_owner (tabManager.ts MAX_CLOSED_TABS).
 const MAX_CLOSED_TABS: usize = 4096;
@@ -34,6 +174,12 @@ pub(crate) struct BrowserOptions {
     pub(crate) state_seal_key: Option<Arc<goat2_host_secrets::state_seal::StateSealKey>>,
     /// Trusted host-owned registry of explicit browser state handoff consents.
     pub(crate) state_consents: super::state_handoff::StateHandoffConsentRegistry,
+    /// Ephemeral throwaway profile (default) or opt-in persistent named profile.
+    pub(crate) profile_mode: super::process::ProfileMode,
+    /// Opt-in Linux `Xvfb` virtual-screen headed mode.
+    pub(crate) virtual_screen: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) xvfb_path: Option<PathBuf>,
 }
 
 /// What a session is attached to.

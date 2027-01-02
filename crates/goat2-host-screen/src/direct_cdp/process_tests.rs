@@ -13,6 +13,10 @@ fn spec(executable: PathBuf) -> LaunchSpec {
         by_pipe: false,
         sandbox: true,
         language: None,
+        profile_mode: ProfileMode::Ephemeral,
+        virtual_screen: false,
+        #[cfg(target_os = "linux")]
+        xvfb_path: None,
     }
 }
 
@@ -63,13 +67,18 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
         "--disable-breakpad",
         "--disable-popup-blocking",
         "--headless=new",
-        "--password-store=basic",
         "--disable-features=Translate,MediaRouter,OptimizationHints,msSingleSignOnOSForPrimaryAccountIsShared",
         "--proxy-server=socks5://127.0.0.1:9",
         "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
     ] {
+        assert!(args.iter().any(|a| a == wanted), "{wanted}");
+    }
+    assert_eq!(keychain_args("macos"), ["--use-mock-keychain"]);
+    assert_eq!(keychain_args("linux"), ["--password-store=basic"]);
+    assert!(keychain_args("windows").is_empty());
+    for wanted in keychain_args(std::env::consts::OS) {
         assert!(args.iter().any(|a| a == wanted), "{wanted}");
     }
     // Popups are adopted as guarded tabs (popup.rs), so the browser may create them.
@@ -593,4 +602,281 @@ async fn windows_real_browser_leaves_no_orphans_or_profile() {
             .await
             .unwrap();
     }
+}
+
+#[test]
+fn persistent_profile_rejects_symlinks_non_0700_and_invalid_names() {
+    use super::super::profile_lock::{
+        ProfileSecurityError, persistent_profile_path, prepare_profile_dirs,
+        write_disable_printing_preference,
+    };
+    let root = tempfile::tempdir().unwrap();
+    for bad in [
+        "",
+        "../escape",
+        ".hidden",
+        "-lead",
+        "a/b",
+        "a\\b",
+        &"a".repeat(65),
+    ] {
+        assert_eq!(
+            persistent_profile_path(root.path(), bad),
+            Err(ProfileSecurityError::InvalidName),
+            "bad name: {bad}"
+        );
+    }
+    let valid = persistent_profile_path(root.path(), "work_profile-1").unwrap();
+    assert_eq!(
+        valid,
+        root.path().join("browser-profiles").join("work_profile-1")
+    );
+    let crashpad = prepare_profile_dirs(&valid, true).unwrap();
+    assert_eq!(crashpad, valid.join("crashpad"));
+    assert!(valid.is_dir() && crashpad.is_dir());
+
+    // Preferences merge preserves sibling settings and sets printing.enabled = false.
+    let prefs_dir = valid.join("Default");
+    std::fs::create_dir_all(&prefs_dir).unwrap();
+    std::fs::write(
+        prefs_dir.join("Preferences"),
+        r#"{"profile":{"name":"kept"},"printing":{"foo":1,"enabled":true}}"#,
+    )
+    .unwrap();
+    write_disable_printing_preference(&valid).unwrap();
+    let merged: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(prefs_dir.join("Preferences")).unwrap())
+            .unwrap();
+    assert_eq!(merged["profile"]["name"], "kept");
+    assert_eq!(merged["printing"]["foo"], 1);
+    assert_eq!(merged["printing"]["enabled"], false);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&valid).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&crashpad).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        // Non-0700 profile dir is rejected without silently chmodding.
+        let loose = persistent_profile_path(root.path(), "loose").unwrap();
+        std::fs::create_dir_all(&loose).unwrap();
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            prepare_profile_dirs(&loose, true),
+            Err(ProfileSecurityError::InsecurePermissions)
+        );
+
+        // Symlink profile dir is rejected.
+        let real_target = root.path().join("real-target");
+        std::fs::create_dir_all(&real_target).unwrap();
+        std::fs::set_permissions(&real_target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sym = persistent_profile_path(root.path(), "symlinked").unwrap();
+        std::os::unix::fs::symlink(&real_target, &sym).unwrap();
+        assert_eq!(
+            prepare_profile_dirs(&sym, true),
+            Err(ProfileSecurityError::Symlink)
+        );
+
+        // Non-0700 or symlink crashpad subdir is also rejected.
+        std::fs::set_permissions(&crashpad, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            prepare_profile_dirs(&valid, true),
+            Err(ProfileSecurityError::InsecurePermissions)
+        );
+        std::fs::remove_dir(&crashpad).unwrap();
+        std::os::unix::fs::symlink(&real_target, &crashpad).unwrap();
+        assert_eq!(
+            prepare_profile_dirs(&valid, true),
+            Err(ProfileSecurityError::Symlink)
+        );
+    }
+}
+
+#[test]
+fn concurrent_flock_profile_lock_is_rejected_until_released() {
+    use super::super::profile_lock::{ProfileLock, ProfileLockError, prepare_profile_dirs};
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("browser-profiles").join("locked");
+    prepare_profile_dirs(&profile, true).unwrap();
+
+    let first = ProfileLock::acquire(&profile, Duration::from_secs(60)).unwrap();
+    assert!(matches!(
+        ProfileLock::acquire(&profile, Duration::from_secs(60)),
+        Err(ProfileLockError::AlreadyHeld { .. })
+    ));
+    drop(first);
+    let second = ProfileLock::acquire(&profile, Duration::from_secs(60)).unwrap();
+    drop(second);
+}
+
+#[cfg(unix)]
+#[test]
+fn pid_start_time_mismatch_prevents_reaping_unrelated_process() {
+    use super::super::profile_lock::{
+        OrphanReapOutcome, ProcessIdentity, process_start_time, reap_verified_orphan,
+    };
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", "exec sleep 60"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).unwrap();
+    let pid = child.id();
+    let actual = process_start_time(pid).expect("live child start time");
+
+    let mismatched_time = ProcessIdentity {
+        pid,
+        start_time: actual.wrapping_add(1),
+        boot_id: super::super::profile_lock::current_boot_id(),
+    };
+    assert_eq!(
+        reap_verified_orphan(&mismatched_time, Duration::from_millis(200)),
+        OrphanReapOutcome::StartTimeMismatch
+    );
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "unrelated process must stay alive"
+    );
+
+    if super::super::profile_lock::current_boot_id().is_some() {
+        let mismatched_boot = ProcessIdentity {
+            pid,
+            start_time: actual,
+            boot_id: Some("00000000-0000-0000-0000-000000000000".to_owned()),
+        };
+        assert_eq!(
+            reap_verified_orphan(&mismatched_boot, Duration::from_millis(200)),
+            OrphanReapOutcome::BootIdMismatch
+        );
+        assert!(child.try_wait().unwrap().is_none());
+    }
+
+    let exact = ProcessIdentity::for_pid(pid).expect("exact identity");
+    assert_eq!(
+        reap_verified_orphan(&exact, Duration::from_secs(2)),
+        OrphanReapOutcome::Reaped
+    );
+    let _ = child.wait();
+}
+
+#[test]
+fn macos_timeout_headed_flags_and_tmutil_verification() {
+    assert_eq!(startup_timeout_for("macos", true), Duration::from_secs(60));
+    assert_eq!(startup_timeout_for("macos", false), Duration::from_secs(30));
+    assert_eq!(startup_timeout_for("linux", true), Duration::from_secs(30));
+    assert_eq!(
+        startup_timeout_for("windows", true),
+        Duration::from_secs(25)
+    );
+
+    let headed: Vec<String> = launch_args_for(&spec("chrome".into()), Path::new("/p"), true)
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(!headed.iter().any(|a| a == "--headless=new"));
+    for flag in [
+        "--ozone-platform=x11",
+        "--use-angle=swiftshader-webgl",
+        "--force-device-scale-factor=2",
+    ] {
+        assert!(headed.iter().any(|a| a == flag), "missing {flag}");
+    }
+    assert_eq!(
+        super::super::browser_state::blocking_permission_descriptors().len(),
+        11
+    );
+    let persistent_default = super::super::browser_state::PersistentDefault::new(
+        "ctx-default".to_owned(),
+        super::super::guard::LoopbackGrants::default(),
+    );
+    assert!(persistent_default.claim_for_thread("thread-a"));
+    assert!(persistent_default.claim_for_thread("thread-a"));
+    assert!(!persistent_default.claim_for_thread("thread-b"));
+
+    #[cfg(unix)]
+    {
+        use super::super::profile_lock::{
+            TMUTIL_TIMEOUT, TmutilOutcome, exclude_from_time_machine_with,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let make_script = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            goat2_engine_api::spawn_guard::create_locked(|| {
+                std::fs::write(&p, body).unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            });
+            p
+        };
+        let ok_tmutil = make_script(
+            "tmutil-ok",
+            "#!/bin/sh\nif [ \"$1\" = isexcluded ]; then printf '[Excluded]\\t%s\\n' \"$2\"; fi\nexit 0\n",
+        );
+        assert_eq!(
+            exclude_from_time_machine_with(&ok_tmutil, dir.path(), TMUTIL_TIMEOUT),
+            TmutilOutcome::Excluded
+        );
+        let inc_tmutil = make_script(
+            "tmutil-inc",
+            "#!/bin/sh\nif [ \"$1\" = isexcluded ]; then printf '[Included]\\t%s\\n' \"$2\"; fi\nexit 0\n",
+        );
+        assert_eq!(
+            exclude_from_time_machine_with(&inc_tmutil, dir.path(), TMUTIL_TIMEOUT),
+            TmutilOutcome::NotExcluded
+        );
+        let slow_tmutil = make_script("tmutil-slow", "#!/bin/sh\nexec sleep 10\n");
+        assert_eq!(
+            exclude_from_time_machine_with(&slow_tmutil, dir.path(), Duration::from_millis(100)),
+            TmutilOutcome::TimedOut
+        );
+    }
+}
+
+#[tokio::test]
+async fn persistent_profile_retains_state_across_restarts() {
+    use crate::direct_cdp::{DirectCdpConfig, DirectCdpTabPort, test_support};
+    if resolve_browser(None, None).is_none() {
+        eprintln!("NOT RUN: no Chromium on this machine");
+        return;
+    }
+    let data_dir = tempfile::tempdir().unwrap();
+    let server = test_support::Server::start(test_support::html(
+        r#"<html><body><p id="v">init</p><script>
+        if (location.search === '?write') { localStorage.setItem('persistKey', 'goat-retained'); }
+        document.getElementById('v').textContent = 'val:' + (localStorage.getItem('persistKey') || 'missing');
+        </script></body></html>"#,
+    ))
+    .await;
+
+    let first_port = DirectCdpTabPort::new(
+        DirectCdpConfig::for_host(None, None)
+            .with_persistent_profile(data_dir.path().to_path_buf(), "persist-e2e"),
+    );
+    let tab1 = test_support::open(&first_port, &server.url("/?write")).await;
+    assert!(test_support::read_until(&first_port, &tab1, "val:goat-retained").await);
+    first_port.shutdown().await;
+
+    let profile_dir = data_dir.path().join("browser-profiles").join("persist-e2e");
+    assert!(
+        profile_dir.is_dir(),
+        "persistent profile must survive shutdown"
+    );
+    assert!(
+        profile_dir.join("crashpad").is_dir(),
+        "crashpad dir must exist"
+    );
+
+    let second_port = DirectCdpTabPort::new(
+        DirectCdpConfig::for_host(None, None)
+            .with_persistent_profile(data_dir.path().to_path_buf(), "persist-e2e"),
+    );
+    let tab2 = test_support::open(&second_port, &server.url("/")).await;
+    assert!(test_support::read_until(&second_port, &tab2, "val:goat-retained").await);
+    second_port.shutdown().await;
 }

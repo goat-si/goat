@@ -280,11 +280,33 @@ pub(super) fn handle_with_target(
                 tab_of_session_or_child(browser, session),
                 params.get("data"),
             ) {
-                {
+                let target = reply_target(session, raw_target);
+                let watched = {
                     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let watched = state.frames.page.is_watching_drag(&tab, &target);
                     state.frames.page.drag_reported(&tab, data);
-                }
+                    watched
+                };
                 browser.with_tab(&tab, |t| t.changed.notify_waiters());
+                if browser.virtual_screen_headed && !watched {
+                    let browser = browser.clone();
+                    tokio::spawn(async move {
+                        let cancel = json!({
+                            "type": "dragCancel",
+                            "x": 0,
+                            "y": 0,
+                            "data": {"items": [], "dragOperationsMask": 1},
+                        });
+                        let _ = browser
+                            .call_target(
+                                &target,
+                                "Input.dispatchDragEvent",
+                                cancel,
+                                Instant::now() + CALL_BUDGET,
+                            )
+                            .await;
+                    });
+                }
             }
         }
         "Page.javascriptDialogClosed" => {
@@ -902,6 +924,9 @@ fn on_attached(
             json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
         )
         .await;
+        if is_frame && browser.virtual_screen_headed {
+            let _ = call("Input.setInterceptDrags", json!({"enabled": true})).await;
+        }
         let _ = call("Runtime.runIfWaitingForDebugger", json!({})).await;
     });
 }

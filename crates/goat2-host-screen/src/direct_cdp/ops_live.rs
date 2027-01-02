@@ -562,6 +562,7 @@ async fn dispatch_input(handle: &TabHandle, event: LiveViewInputEvent) -> Result
             if button != LiveViewMouseButton::None {
                 handle.with_tab(|t| match action {
                     LiveViewMouseAction::Down => {
+                        t.ime.clear();
                         t.live.pressed_buttons.insert(name, (x, y));
                     }
                     LiveViewMouseAction::Up => {
@@ -621,14 +622,18 @@ async fn dispatch_input(handle: &TabHandle, event: LiveViewInputEvent) -> Result
                 params["commands"] = json!([command]);
             }
             cdp("Input.dispatchKeyEvent", params).await?;
-            handle.with_tab(|t| t.live.pressed_keys.insert(held, (key, code)));
+            handle.with_tab(|t| {
+                t.ime.clear();
+                t.live.pressed_keys.insert(held, (key, code));
+            });
         }
         LiveViewInputEvent::Text { text } => {
-            cdp(
-                "Input.insertText",
-                json!({"text": utf16_prefix(text.as_str(), MAX_TEXT_UTF16)}),
+            super::ops_input::insert_text_with_ime_recovery(
+                handle,
+                utf16_prefix(text.as_str(), MAX_TEXT_UTF16),
             )
-            .await?;
+            .await
+            .map_err(|_| ())?;
         }
         LiveViewInputEvent::Probe { x, y } => {
             let editable = handle

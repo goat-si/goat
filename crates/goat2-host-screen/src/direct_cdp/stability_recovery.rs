@@ -104,8 +104,10 @@ async fn configure_reattached_session(
             json!({
                 "width": DEFAULT_VIEWPORT.0,
                 "height": DEFAULT_VIEWPORT.1,
-                "deviceScaleFactor": 1,
+                "deviceScaleFactor": 0,
                 "mobile": false,
+                "screenWidth": DEFAULT_VIEWPORT.0,
+                "screenHeight": DEFAULT_VIEWPORT.1,
             }),
             deadline,
         )
@@ -118,6 +120,16 @@ async fn configure_reattached_session(
             deadline,
         )
         .await;
+    if browser.virtual_screen_headed {
+        let _ = browser
+            .call_target(
+                &target,
+                "Input.setInterceptDrags",
+                json!({"enabled": true}),
+                deadline,
+            )
+            .await;
+    }
     Ok(())
 }
 

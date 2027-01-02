@@ -135,6 +135,7 @@ impl Browser {
                 screenshot_scale: None,
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),
                 paint_state,
+                ime: Default::default(),
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
             },

@@ -135,12 +135,9 @@ pub(super) async fn make_test_browser<T: CdpTransport + 'static>(
         grants: LoopbackGrants::default(),
         _proxy: Some(proxy),
     });
-    browser
-        .state
-        .lock()
-        .unwrap()
-        .contexts
-        .insert(ctx.id.clone(), ctx.clone());
+    let mut state = browser.state.lock().unwrap();
+    state.contexts.insert(ctx.id.clone(), ctx.clone());
+    drop(state);
     (browser, ctx, tx)
 }
 
@@ -195,6 +192,7 @@ pub(super) fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) 
             screenshot_scale: None,
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             paint_state: Default::default(),
+            ime: Default::default(),
             changed: Arc::new(Notify::new()),
             load_fired: true,
         },

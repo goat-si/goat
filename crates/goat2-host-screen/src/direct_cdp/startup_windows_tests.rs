@@ -67,6 +67,8 @@ async fn a_browser_that_never_gets_ready_ends_after_25_seconds_with_its_tree() {
         origin_grants: crate::direct_cdp::origin_grants::OriginGrantTable::new(),
         state_seal_key: None,
         state_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry::new(),
+        profile_mode: ProfileMode::Ephemeral,
+        virtual_screen: false,
     };
     let started = std::time::Instant::now();
     // The caller would wait longer.

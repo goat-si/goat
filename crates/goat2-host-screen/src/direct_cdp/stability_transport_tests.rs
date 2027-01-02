@@ -333,6 +333,7 @@ pub(super) fn attached_tab(ctx: Arc<Context>, session_id: &str) -> TabEntry {
         screenshot_scale: None,
         op_lock: Arc::new(tokio::sync::Mutex::new(())),
         paint_state: Default::default(),
+        ime: Default::default(),
         changed: Arc::new(Notify::new()),
         load_fired: true,
     }

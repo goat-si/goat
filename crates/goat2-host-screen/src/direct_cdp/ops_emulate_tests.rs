@@ -21,10 +21,8 @@ fn emulation_requests_are_checked_and_only_changes_are_sent() {
         &json!({"viewport": {"width": 400, "height": 800, "hasTouch": true}, "offline": true}),
     ))
     .unwrap();
-    let undo: Vec<&str> = emulation_steps(busy.as_ref(), None)
-        .iter()
-        .map(|s| s.0)
-        .collect();
+    let undo_steps = emulation_steps(busy.as_ref(), None);
+    let undo: Vec<&str> = undo_steps.iter().map(|s| s.0).collect();
     assert_eq!(
         undo,
         [
@@ -32,6 +30,19 @@ fn emulation_requests_are_checked_and_only_changes_are_sent() {
             "Emulation.setTouchEmulationEnabled",
             "Network.emulateNetworkConditions"
         ]
+    );
+    assert_eq!(undo_steps[0].1["deviceScaleFactor"], json!(0));
+    let setup = crate::direct_cdp::browser::page_setup_for(false);
+    let metrics = setup
+        .iter()
+        .find(|(m, _, _)| *m == "Emulation.setDeviceMetricsOverride")
+        .unwrap();
+    assert_eq!(metrics.1["deviceScaleFactor"], json!(0));
+    let headed_setup = crate::direct_cdp::browser::page_setup_for(true);
+    assert!(
+        headed_setup
+            .iter()
+            .any(|(m, p, _)| { *m == "Input.setInterceptDrags" && p["enabled"] == json!(true) })
     );
 }
 

@@ -143,7 +143,7 @@ pub(crate) fn emulation_steps(
                 "screenWidth": v["width"], "screenHeight": v["height"],
             }),
             None => json!({
-                "width": DEFAULT_VIEWPORT.0, "height": DEFAULT_VIEWPORT.1, "deviceScaleFactor": 1, "mobile": false,
+                "width": DEFAULT_VIEWPORT.0, "height": DEFAULT_VIEWPORT.1, "deviceScaleFactor": 0, "mobile": false,
                 "screenWidth": DEFAULT_VIEWPORT.0, "screenHeight": DEFAULT_VIEWPORT.1,
             }),
         };

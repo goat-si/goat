@@ -9,12 +9,23 @@
 //! (Unix) or closes its kill-on-close job (Windows) on shutdown and on drop.
 
 use super::diagnostics::{self, LaunchProblem};
-use super::profile_lock::{ProfileLock, probe_devtools_active_port};
+#[cfg(target_os = "linux")]
+use super::profile_lock::write_disable_printing_preference;
+use super::profile_lock::{
+    OrphanReapOutcome, ProcessIdentity, ProfileLock, clean_stale_chromium_singletons,
+    clear_orphan_record, persistent_profile_path, prepare_profile_dirs, probe_devtools_active_port,
+    read_orphan_record, reap_verified_orphan, write_orphan_record,
+};
 use super::stability::WsInstanceGuard;
-use super::transport::{CdpConnection, CdpError, CdpEvents};
+use super::transport::{CdpConnection, CdpError, CdpEvents, CdpTarget, CdpTransport};
+#[cfg(target_os = "linux")]
+use super::virtual_screen::{VirtualScreen, VirtualScreenStart};
 use goat2_engine_api::vault_fence::HostFolder;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -22,6 +33,18 @@ use tokio::time::Instant;
 
 #[path = "process_locale.rs"]
 mod locale;
+
+/// Whether a managed Chromium launch uses a throwaway profile or an opt-in persistent profile
+/// under `<data_dir>/browser-profiles/<name>/`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ProfileMode {
+    #[default]
+    Ephemeral,
+    Persistent {
+        data_dir: PathBuf,
+        name: String,
+    },
+}
 
 /// What to launch.
 #[derive(Clone, Debug)]
@@ -35,6 +58,14 @@ pub(crate) struct LaunchSpec {
     pub(crate) sandbox: bool,
     /// The BCP-47 language of its pages ([LaunchSpec::host_language]); None leaves it to the browser.
     pub(crate) language: Option<String>,
+    /// Ephemeral throwaway profile (default) or opt-in persistent named profile.
+    pub(crate) profile_mode: ProfileMode,
+    /// Opt-in Linux `Xvfb` headed virtual-screen mode (falls back to headless if `Xvfb` is absent).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) virtual_screen: bool,
+    /// Optional explicit `Xvfb` binary override on Linux (used by tests to simulate missing/custom `Xvfb`).
+    #[cfg(target_os = "linux")]
+    pub(crate) xvfb_path: Option<PathBuf>,
 }
 
 impl LaunchSpec {
@@ -99,8 +130,68 @@ pub(crate) const ALLOWED_ENV_VARS: &[&str] = &[
 ];
 
 /// The longest a browser may take from its start until it takes commands, whatever its caller would wait.
-pub(crate) const STARTUP_TIMEOUT: Duration =
-    Duration::from_secs(if cfg!(windows) { 25 } else { 30 });
+/// macOS first launch allows 60s for cold Gatekeeper/dyld initialization.
+pub(crate) const MACOS_FIRST_LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(if cfg!(target_os = "macos") {
+    60
+} else if cfg!(windows) {
+    25
+} else {
+    30
+});
+
+/// Tracks whether at least one managed browser launch has completed in this host process.
+static COMPLETED_FIRST_LAUNCH: AtomicBool = AtomicBool::new(false);
+
+/// Readiness timeout for a browser launch on `os`.
+pub(crate) fn startup_timeout_for(os: &str, first_launch: bool) -> Duration {
+    match os {
+        "macos" if first_launch => MACOS_FIRST_LAUNCH_TIMEOUT,
+        "windows" => Duration::from_secs(25),
+        _ => Duration::from_secs(30),
+    }
+}
+
+/// Readiness timeout for the next browser launch on this machine.
+pub(crate) fn current_startup_timeout() -> Duration {
+    startup_timeout_for(
+        std::env::consts::OS,
+        !COMPLETED_FIRST_LAUNCH.load(Ordering::Acquire),
+    )
+}
+
+/// Graceful shutdown phases: `Browser.close` (5s) -> `SIGTERM` (2s) -> `SIGKILL`.
+pub(crate) const GRACEFUL_CDP_CLOSE_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const GRACEFUL_SIGTERM_WAIT: Duration = Duration::from_secs(2);
+
+/// Discovers the non-empty default browser context ID reported by Chromium's initial `about:blank`
+/// page, used by persistent named profiles so non-incognito tabs persist storage across restarts.
+pub(crate) async fn default_browser_context_id(
+    transport: &dyn CdpTransport,
+    deadline: Instant,
+) -> Option<String> {
+    let reply = transport
+        .call(
+            &CdpTarget::browser(),
+            "Target.getTargets",
+            json!({}),
+            deadline,
+        )
+        .await
+        .ok()?;
+    reply
+        .get("targetInfos")
+        .and_then(Value::as_array)
+        .and_then(|infos| {
+            infos.iter().find_map(|info| {
+                (info.get("type").and_then(Value::as_str) == Some("page"))
+                    .then(|| info.get("browserContextId").and_then(Value::as_str))
+                    .flatten()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })
+        })
+}
 
 /// The longest end of a start in which the port is also looked for in the profile folder.
 const PORT_FILE_WAIT: Duration = Duration::from_millis(2500);
@@ -199,8 +290,27 @@ fn webgl_args(os: &str) -> &'static [&'static str] {
     }
 }
 
+/// Platform-specific credential store flags so headless/virtual-screen browsers never block on OS keyrings.
+pub(crate) fn keychain_args(os: &str) -> &'static [&'static str] {
+    match os {
+        "macos" => &["--use-mock-keychain"],
+        "linux" => &["--password-store=basic"],
+        _ => &[],
+    }
+}
+
 /// The browser arguments for a launch (without the executable).
+#[cfg(test)]
 pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi::OsString> {
+    launch_args_for(spec, profile_dir, false)
+}
+
+/// The browser arguments for a launch, switching between headless and Linux Xvfb headed mode.
+pub(crate) fn launch_args_for(
+    spec: &LaunchSpec,
+    profile_dir: &Path,
+    headed_virtual_screen: bool,
+) -> Vec<std::ffi::OsString> {
     let mut user_data_dir = std::ffi::OsString::from("--user-data-dir=");
     user_data_dir.push(profile_dir.as_os_str());
     let mut args: Vec<std::ffi::OsString> = if spec.by_pipe {
@@ -211,11 +321,13 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
             "--remote-debugging-address=127.0.0.1".into(),
         ]
     };
-    args.extend([
-        user_data_dir,
+    args.push(user_data_dir);
+    if !headed_virtual_screen {
         // The full browser without a window. Chrome before 128 ran its old headless mode for a bare
         // --headless; chrome-headless-shell takes any value.
-        "--headless=new".into(),
+        args.push("--headless=new".into());
+    }
+    args.extend([
         // Several tabs share one invisible window, and only one of them counts as visible. The others
         // must go on painting and running their timers, or a capture of them would wait or come out blank.
         "--disable-renderer-backgrounding".into(),
@@ -234,8 +346,6 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         // The last one lets Edge sign pages in with the account of this computer's user.
         "--disable-features=Translate,MediaRouter,OptimizationHints,msSingleSignOnOSForPrimaryAccountIsShared".into(),
         "--metrics-recording-only".into(),
-        "--password-store=basic".into(),
-        "--use-mock-keychain".into(),
         "--mute-audio".into(),
         "--hide-scrollbars".into(),
         "--window-size=1440,900".into(),
@@ -248,12 +358,23 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".into(),
     ]);
+    args.extend(keychain_args(std::env::consts::OS).iter().map(Into::into));
     if let Some(language) = &spec.language {
         args.push(format!("--lang={language}").into());
         // --lang is the language of the browser itself; pages and servers see this one.
         args.push(format!("--accept-lang={}", locale::accept_languages(language)).into());
     }
-    args.extend(webgl_args(std::env::consts::OS).iter().map(Into::into));
+    if headed_virtual_screen {
+        args.extend([
+            "--ozone-platform=x11".into(),
+            "--use-gl=angle".into(),
+            "--use-angle=swiftshader-webgl".into(),
+            "--enable-unsafe-swiftshader".into(),
+            "--force-device-scale-factor=2".into(),
+        ]);
+    } else {
+        args.extend(webgl_args(std::env::consts::OS).iter().map(Into::into));
+    }
     if !spec.sandbox {
         args.push("--no-sandbox".into());
     }
@@ -307,16 +428,43 @@ fn resolve_from(
         .or_else(goat2_host_kit::chromium::system_browser)
 }
 
-/// A running browser. Dropping it kills the whole process tree and removes the profile folder.
+/// Storage backing a browser profile: throwaway ephemeral folder (deleted on exit) or persistent
+/// named profile (preserved across restarts).
+enum ProfileStorage {
+    Ephemeral(HostFolder),
+    Persistent(PathBuf),
+}
+
+impl ProfileStorage {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Ephemeral(folder) => folder.path(),
+            Self::Persistent(path) => path.as_path(),
+        }
+    }
+}
+
+/// Prepared profile state held before spawning Chromium.
+struct PreparedProfile {
+    storage: ProfileStorage,
+    crashpad_dir: PathBuf,
+    profile_lock: ProfileLock,
+    use_lock: Option<goat2_host_kit::chromium::BrowserLock>,
+}
+
+/// A running browser. Dropping it kills the whole process tree and removes ephemeral profile folders.
 pub(crate) struct BrowserProcess {
     child: Child,
     tree: goat2_engine_api::spawn_guard::ProcessTree,
     pid: Option<u32>,
     reaped: bool,
+    headed_virtual_screen: bool,
+    #[cfg(target_os = "linux")]
+    virtual_screen: Option<VirtualScreen>,
     profile_lock: Option<ProfileLock>,
     _use_lock: Option<goat2_host_kit::chromium::BrowserLock>,
-    /// None once its removal began.
-    profile_dir: Option<HostFolder>,
+    /// None once cleanup began.
+    profile_storage: Option<ProfileStorage>,
 }
 
 /// How long a profile folder removal is retried after the kill (async shutdown and drop thread).
@@ -354,7 +502,14 @@ impl std::fmt::Debug for BrowserProcess {
 
 impl BrowserProcess {
     fn profile_path(&self) -> &Path {
-        (self.profile_dir.as_ref()).map_or(Path::new(""), HostFolder::path)
+        self.profile_storage
+            .as_ref()
+            .map_or(Path::new(""), ProfileStorage::path)
+    }
+
+    /// Whether this browser is running headed inside a Linux `Xvfb` virtual screen.
+    pub(crate) fn is_headed_virtual_screen(&self) -> bool {
+        self.headed_virtual_screen
     }
 
     /// Starts the browser and opens its DevTools connection before `deadline`.
@@ -373,12 +528,60 @@ impl BrowserProcess {
         deadline: Instant,
         ws_guard: WsInstanceGuard,
     ) -> Result<(Self, CdpConnection, CdpEvents), LaunchError> {
+        let prep_spec = spec.clone();
+        let prepared = match tokio::time::timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || Self::prepare_profile(&prep_spec)),
+        )
+        .await
+        {
+            Ok(Ok(result)) => result?,
+            Ok(Err(_)) => return Err(LaunchError::Spawn),
+            Err(_) => return Err(LaunchError::Timeout),
+        };
+        #[cfg(target_os = "linux")]
+        let virtual_screen = if spec.virtual_screen {
+            match VirtualScreen::start(prepared.storage.path(), spec.xvfb_path.as_deref()).await {
+                Ok(VirtualScreenStart::Started(vs)) => {
+                    if let Err(err) = write_disable_printing_preference(prepared.storage.path()) {
+                        tracing::warn!(error = %err, "direct CDP: failed to disable printing preference");
+                    }
+                    Some(*vs)
+                }
+                Ok(VirtualScreenStart::FallbackHeadless { reason }) => {
+                    tracing::info!(
+                        reason,
+                        "direct CDP: virtual screen unavailable; falling back to headless mode"
+                    );
+                    None
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "direct CDP: virtual screen start failed; falling back to headless mode"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         #[cfg(not(windows))]
-        let mut process = Self::start(spec)?;
+        let mut process = {
+            #[cfg(target_os = "linux")]
+            {
+                Self::start(spec, prepared, virtual_screen)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Self::start(spec, prepared)?
+            }
+        };
         #[cfg(windows)]
         let mut process = {
             let spec = spec.clone();
-            Self::started_by(deadline, move || Self::start(&spec)).await?
+            Self::started_by(deadline, move || Self::start(&spec, prepared)).await?
         };
         let stderr = process.child.stderr.take().ok_or(LaunchError::Spawn)?;
         let mut lines = BufReader::new(stderr).lines();
@@ -400,6 +603,7 @@ impl BrowserProcess {
                 connection.call(None, "Browser.getVersion", serde_json::json!({}), deadline);
             return match version.await {
                 Ok(_) => {
+                    COMPLETED_FIRST_LAUNCH.store(true, Ordering::Release);
                     process.touch_profile_heartbeat();
                     Ok((process, connection, events))
                 }
@@ -442,7 +646,7 @@ impl BrowserProcess {
             }
         })
         .await;
-        // On every error below, dropping `process` kills the tree and removes the profile.
+        // On every error below, dropping `process` kills the tree and removes ephemeral profiles.
         let url = match found {
             Ok(Some(url)) => url,
             Ok(None) => {
@@ -455,8 +659,60 @@ impl BrowserProcess {
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         let (connection, events) =
             CdpConnection::connect_ws_guarded(&url, deadline, ws_guard).await?;
+        COMPLETED_FIRST_LAUNCH.store(true, Ordering::Release);
         process.touch_profile_heartbeat();
         Ok((process, connection, events))
+    }
+
+    /// Prepares and validates the profile and crashpad directories, acquires exclusive `flock`
+    /// ownership, reaps any PID+start-time verified orphan browser, and applies macOS Time Machine
+    /// exclusion on persistent profiles.
+    fn prepare_profile(spec: &LaunchSpec) -> Result<PreparedProfile, LaunchError> {
+        let use_lock =
+            goat2_host_kit::chromium::use_lock(&spec.executable).map_err(|_| LaunchError::Spawn)?;
+        let (storage, persistent) = match &spec.profile_mode {
+            ProfileMode::Ephemeral => (
+                ProfileStorage::Ephemeral(
+                    HostFolder::new("goat2-cdp-").map_err(|_| LaunchError::Spawn)?,
+                ),
+                false,
+            ),
+            ProfileMode::Persistent { data_dir, name } => {
+                let path =
+                    persistent_profile_path(data_dir, name).map_err(|_| LaunchError::Spawn)?;
+                (ProfileStorage::Persistent(path), true)
+            }
+        };
+        let crashpad_dir =
+            prepare_profile_dirs(storage.path(), persistent).map_err(|_| LaunchError::Spawn)?;
+        let profile_lock = ProfileLock::acquire(storage.path(), Duration::from_secs(60))
+            .map_err(|_| LaunchError::Spawn)?;
+        if persistent {
+            if let Some(orphan) = read_orphan_record(storage.path()) {
+                if reap_verified_orphan(&orphan, GRACEFUL_SIGTERM_WAIT) == OrphanReapOutcome::Failed
+                {
+                    return Err(LaunchError::Spawn);
+                }
+                clear_orphan_record(storage.path());
+            }
+            clean_stale_chromium_singletons(storage.path());
+        }
+        #[cfg(target_os = "macos")]
+        if persistent {
+            let outcome = super::profile_lock::exclude_from_time_machine(storage.path());
+            if outcome != super::profile_lock::TmutilOutcome::Excluded {
+                tracing::warn!(
+                    ?outcome,
+                    "direct CDP: macOS Time Machine exclusion could not be verified for persistent profile"
+                );
+            }
+        }
+        Ok(PreparedProfile {
+            storage,
+            crashpad_dir,
+            profile_lock,
+            use_lock,
+        })
     }
 
     /// Windows can hold up the start of a program, a virus scanner for one, so that happens beside this task. A start whose
@@ -479,20 +735,26 @@ impl BrowserProcess {
         }
     }
 
-    /// Starts the browser in a new profile folder. It can block on Windows, see [Self::launch_guarded].
-    fn start(spec: &LaunchSpec) -> Result<Self, LaunchError> {
-        let use_lock =
-            goat2_host_kit::chromium::use_lock(&spec.executable).map_err(|_| LaunchError::Spawn)?;
-        let profile_dir = HostFolder::new("goat2-cdp-").map_err(|_| LaunchError::Spawn)?;
-        let profile_lock = match ProfileLock::acquire(profile_dir.path(), Duration::from_secs(60)) {
-            Ok(lock) => lock,
-            Err(_) => return Err(LaunchError::Spawn),
-        };
+    /// Starts the browser in a prepared profile folder. It can block on Windows, see [Self::launch_guarded].
+    fn start(
+        spec: &LaunchSpec,
+        prepared: PreparedProfile,
+        #[cfg(target_os = "linux")] virtual_screen: Option<VirtualScreen>,
+    ) -> Result<Self, LaunchError> {
+        #[cfg(target_os = "linux")]
+        let headed_virtual_screen = virtual_screen.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let headed_virtual_screen = false;
+
         let mut command = browser_command(spec);
         command
-            .args(launch_args(spec, profile_dir.path()))
+            .args(launch_args_for(
+                spec,
+                prepared.storage.path(),
+                headed_virtual_screen,
+            ))
             .env_clear()
-            .current_dir(profile_dir.path())
+            .current_dir(prepared.storage.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -501,6 +763,9 @@ impl BrowserProcess {
             command.stdin(Stdio::piped()).stdout(Stdio::piped());
         }
         for key in ALLOWED_ENV_VARS {
+            if headed_virtual_screen && matches!(*key, "DISPLAY" | "WAYLAND_DISPLAY") {
+                continue;
+            }
             if let Some(value) = std::env::var_os(key) {
                 command.env(
                     key,
@@ -512,6 +777,12 @@ impl BrowserProcess {
                 );
             }
         }
+        command.env("BREAKPAD_DUMP_LOCATION", &prepared.crashpad_dir);
+        #[cfg(target_os = "linux")]
+        if let Some(vs) = virtual_screen.as_ref() {
+            command.env("DISPLAY", vs.display());
+            command.env("XAUTHORITY", vs.xauthority());
+        }
         #[cfg(unix)]
         command.process_group(0);
         let spawned = goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut command, |c| {
@@ -521,14 +792,23 @@ impl BrowserProcess {
             Ok(spawned) => spawned,
             Err(_) => return Err(LaunchError::Spawn),
         };
+        let pid = child.id();
+        if let Some(pid) = pid
+            && let Some(identity) = ProcessIdentity::for_pid(pid)
+        {
+            write_orphan_record(prepared.storage.path(), &identity);
+        }
         let process = Self {
-            pid: child.id(),
+            pid,
             child,
             tree,
             reaped: false,
-            profile_lock: Some(profile_lock),
-            _use_lock: use_lock,
-            profile_dir: Some(profile_dir),
+            headed_virtual_screen,
+            #[cfg(target_os = "linux")]
+            virtual_screen,
+            profile_lock: Some(prepared.profile_lock),
+            _use_lock: prepared.use_lock,
+            profile_storage: Some(prepared.storage),
         };
         #[cfg(unix)]
         if !spec.by_pipe {
@@ -578,30 +858,93 @@ impl BrowserProcess {
         }
     }
 
-    /// Kills the tree, reaps the browser (bounded) and removes the profile folder. Windows keeps
-    /// the files of a killed process locked until it has fully exited, so removal is retried
-    /// (bounded) instead of tried once.
-    pub(crate) async fn shutdown(mut self) {
-        self.kill_now();
+    /// Gracefully closes the browser (`Browser.close` 5s -> `SIGTERM` 2s -> `SIGKILL`), reaps it,
+    /// clears orphan tracking, shuts down any virtual screen, and removes ephemeral profile dirs
+    /// (preserving persistent named profiles).
+    pub(crate) async fn shutdown_graceful(mut self, transport: Option<&Arc<dyn CdpTransport>>) {
         if !self.reaped
-            && let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await
+            && let Some(transport) = transport
+            && !transport.is_closed()
         {
-            self.reaped = true;
+            let close_deadline = Instant::now() + GRACEFUL_CDP_CLOSE_WAIT;
+            let transport = transport.clone();
+            let close_call = tokio::spawn(async move {
+                let _ = transport
+                    .call(
+                        &CdpTarget::browser(),
+                        "Browser.close",
+                        json!({}),
+                        close_deadline,
+                    )
+                    .await;
+            });
+            if matches!(
+                tokio::time::timeout(GRACEFUL_CDP_CLOSE_WAIT, self.child.wait()).await,
+                Ok(Ok(_))
+            ) {
+                self.reaped = true;
+            }
+            close_call.abort();
+        }
+        #[cfg(unix)]
+        if !self.reaped
+            && let Some(pid) = self.pid
+            && let Ok(pgid) = i32::try_from(pid)
+        {
+            // SAFETY: the unreaped leader still pins this numeric process group id.
+            unsafe {
+                libc::kill(-pgid, libc::SIGTERM);
+            }
+            if matches!(
+                tokio::time::timeout(GRACEFUL_SIGTERM_WAIT, self.child.wait()).await,
+                Ok(Ok(_))
+            ) {
+                self.reaped = true;
+            }
+        }
+        if !self.reaped {
+            self.kill_now();
+            if !self.reaped
+                && let Ok(Ok(_)) =
+                    tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await
+            {
+                self.reaped = true;
+            }
+        } else {
+            #[cfg(unix)]
+            with_a_port().retain(|group| u32::try_from(*group).ok() != self.pid);
+            self.tree.close();
+        }
+        if let Some(storage) = self.profile_storage.as_ref() {
+            clear_orphan_record(storage.path());
         }
         // Release lockfile before profile directory removal.
         drop(self.profile_lock.take());
-        // Taken, so the drop that follows has nothing left to remove.
-        if let Some(folder) = self.profile_dir.take() {
+        #[cfg(target_os = "linux")]
+        if let Some(vs) = self.virtual_screen.take() {
+            vs.shutdown().await;
+        }
+        if let Some(ProfileStorage::Ephemeral(folder)) = self.profile_storage.take() {
             let _ = tokio::task::spawn_blocking(move || remove_profile_dir_blocking(&folder)).await;
         }
+    }
+
+    /// Shuts down the browser without a CDP transport handle (`SIGTERM` 2s -> `SIGKILL`).
+    pub(crate) async fn shutdown(self) {
+        self.shutdown_graceful(None).await;
     }
 }
 
 impl Drop for BrowserProcess {
     fn drop(&mut self) {
         self.kill_now();
+        if let Some(storage) = self.profile_storage.as_ref() {
+            clear_orphan_record(storage.path());
+        }
         drop(self.profile_lock.take());
-        let Some(folder) = self.profile_dir.take() else {
+        #[cfg(target_os = "linux")]
+        drop(self.virtual_screen.take());
+        let Some(ProfileStorage::Ephemeral(folder)) = self.profile_storage.take() else {
             return;
         };
         // Off the async runtime: Windows keeps the files locked until the killed tree has exited. Without a thread the folder
