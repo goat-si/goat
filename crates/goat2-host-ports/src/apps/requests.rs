@@ -51,6 +51,16 @@ impl ReleaseRef {
     }
 }
 
+/// Without `appIds`: every installed app. `force`: also when GitHub was asked not long ago.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CheckUpdates {
+    #[serde(default)]
+    pub app_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub force: bool,
+}
+
 /// The file of a release and the code in it, as somebody was shown them.
 pub(super) struct ReleaseFile {
     pub tag: String,
@@ -119,6 +129,9 @@ pub(super) struct UpdateRelease {
     bundle_id: String,
     #[serde(default)]
     pub allow_downgrade: bool,
+    /// The `updateDiff.id` that somebody was shown.
+    #[serde(default)]
+    pub update_diff_id: Option<String>,
 }
 
 impl UpdateRelease {
@@ -139,6 +152,12 @@ pub(super) struct FolderRef {
     /// The bundle the person was shown.
     #[serde(default)]
     pub bundle_id: Option<String>,
+    /// The `updateDiff.id` that somebody was shown, when the folder is installed already.
+    #[serde(default)]
+    pub update_diff_id: Option<String>,
+    /// Somebody was shown an app that is not installed.
+    #[serde(default)]
+    pub is_new: bool,
 }
 
 #[derive(Deserialize)]

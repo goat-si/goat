@@ -1,6 +1,7 @@
 import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import "../i18n/groups/goatApps.ts";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../components/ui/menu";
+import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useWebT } from "../i18n/index.ts";
 import type { RightPanelSurface } from "../rightPanelStore.ts";
@@ -8,9 +9,11 @@ import { appPageId, APPS_PAGE, isAppPageOutdated, pageKey, useAppPages } from ".
 import { appsOffered } from "./deferredApps.ts";
 import { reloadGoatAppPage } from "./GoatAppFrame.tsx";
 import { AppKindIcon, AppsGridIcon, CloseGlyph, DockPanelIcon, FullTabIcon, RefreshGlyph, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
-import { goatAppHasDeviation, goatAppHasUpdate, goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
+import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { openGoatAppsHub } from "./navigation.ts";
-import { isValidCommitSha, type InstalledGoatApp } from "./types.ts";
+import type { InstalledGoatApp } from "./types.ts";
+import { updateApp } from "./updateApp.ts";
+import { goatAppHasDeviation, offeredUpdate, updateCheckOf, useUpdateChecks } from "./updateChecks.ts";
 
 const NO_PENDING_SURFACES: ReadonlySet<string> = new Set();
 
@@ -55,7 +58,6 @@ export interface GoatAppUtilityMenuProps {
   readonly onOpenInRightDock?: (() => void) | undefined;
   readonly onOpenFullTab?: (() => void) | undefined;
   readonly onReload?: (() => void) | undefined;
-  readonly onUpdate?: (() => void) | undefined;
 }
 
 export function GoatAppUtilityMenu(props: GoatAppUtilityMenuProps) {
@@ -64,8 +66,7 @@ export function GoatAppUtilityMenu(props: GoatAppUtilityMenuProps) {
   const pageId = appPageId(place, app.manifest.id);
   const page = useAppPages((state) => state.pages[pageId]);
   const ended = useAppPages((state) => state.ended[pageId]);
-  const hasUpdate = goatAppHasUpdate(app);
-  const latestSha = app.source.latestSha?.trim();
+  const offer = offeredUpdate(app, useUpdateChecks());
   const moreActionsLabel = t("sidebar.projects.moreActionsFor", { name: app.manifest.name });
   const levelLabel = app.manifest.level === 2 ? t("goatApps.level2Short") : t("goatApps.level1Short");
   const isOutdated = page !== undefined && (isAppPageOutdated(pageId) || pageKey(page.app) !== pageKey(app));
@@ -89,12 +90,10 @@ export function GoatAppUtilityMenu(props: GoatAppUtilityMenuProps) {
     else reloadGoatAppPage(place, app);
   };
 
-  const handleUpdate = () => {
-    if (props.onUpdate) {
-      props.onUpdate();
-    } else if (latestSha && isValidCommitSha(latestSha)) {
-      void goatAppsStore.updateSha(app.manifest.id, latestSha);
-    }
+  const handleUpdate = async () => {
+    const done = offer && await updateApp(app, offer);
+    // The menu is gone by then, and the page of the app has no other place for it.
+    if (done && !done.ok) toastManager.add({ type: "error", title: t("goatApps.update.failedTitle", { name: app.manifest.name }), description: done.message });
   };
 
   return (
@@ -150,8 +149,8 @@ export function GoatAppUtilityMenu(props: GoatAppUtilityMenuProps) {
           <RefreshGlyph size={14} />
           <span>{t("goatApps.actions.reload")}</span>
         </MenuItem>
-        {hasUpdate ? (
-          <MenuItem data-goat-app-menu-action="update" onClick={handleUpdate}>
+        {offer ? (
+          <MenuItem data-goat-app-menu-action="update" onClick={() => void handleUpdate()}>
             <UpdateArrowGlyph size={14} />
             <span>{t("browser.saveLogin.update")}</span>
           </MenuItem>
@@ -232,6 +231,7 @@ export function useRightPanelGoatAppControls(params: {
   const offered = appsOffered();
   const hasAppSurface = offered && surfaces.some((surface) => surface.kind === "goat-app");
   const snap = useGoatAppsState();
+  const checks = useUpdateChecks();
   if (hasAppSurface) goatAppsStore.ensureLoaded();
 
   const findInstalled = (appId: string) => snap.installed.find((entry) => entry.manifest.id === appId) ?? null;
@@ -244,7 +244,7 @@ export function useRightPanelGoatAppControls(params: {
     for (const surface of surfaces) {
       if (surface.kind !== "goat-app") continue;
       const installed = findInstalled(surface.appId);
-      if (installed && goatAppHasDeviation(installed)) {
+      if (installed && goatAppHasDeviation(installed, checks)) {
         if (ids === null) ids = new Set<string>();
         ids.add(surface.id);
       }
@@ -351,6 +351,7 @@ export function GoatAppsTabBar({
   readonly onOpenInRightDock?: ((app: InstalledGoatApp) => void) | undefined;
 }) {
   const t = useWebT();
+  const checks = useUpdateChecks();
   const [menuState, setMenuState] = useState<{
     readonly source: "button" | "context";
     readonly appId: string;
@@ -389,11 +390,12 @@ export function GoatAppsTabBar({
           const tabApp = installedById.get(tabId);
           if (!tabApp) return null;
           const active = activeTabId === tabId;
-          const hasDeviation = goatAppHasDeviation(tabApp);
+          const hasDeviation = goatAppHasDeviation(tabApp, checks), check = updateCheckOf(tabApp, checks);
           const deviationDescription = hasDeviation
             ? [
                 tabApp.remix?.active ? t("goatApps.remix.badge") : null,
-                goatAppHasUpdate(tabApp) ? t("browser.saveLogin.update") : null,
+                offeredUpdate(tabApp, checks) ? t("browser.saveLogin.update") : null,
+                check?.state === "digest_changed_warning" && check.release ? t("goatApps.update.digestChanged", { tag: check.release.tag }) : null,
                 tabApp.permissions.network ? t("goatApps.permissions.network.label") : null,
                 (tabApp.notGranted && tabApp.notGranted.length > 0) ||
                 (tabApp.manifest.level === 2 && tabApp.sidecarConsentAccepted === false)

@@ -1,6 +1,6 @@
 // The entry's side of GOAT Apps: the store, its API and every app view are the appsShell.tsx chunk. It loads after the
 // first frame, or with the start route when apps were pinned last time, so their pins wait only for the host's list.
-import { createElement, useSyncExternalStore, type ComponentProps } from "react";
+import { createElement, Fragment, useSyncExternalStore, type ComponentProps } from "react";
 import { isHostedWeb } from "../hosted/hostedHttp.ts";
 import type { Transport } from "../host/transport.ts";
 import type { UiState } from "../ui-state/uiState.ts";
@@ -105,10 +105,10 @@ export function DeferredSidebarApps(props: ComponentProps<AppsShell["SidebarApps
   return apps && appsOffered() && createElement(apps.shell.SidebarApps, props);
 }
 
-/** The running pages of apps, in one place above every mode of the window. */
+/** The running pages of apps, and the question before an update, in one place above every mode of the window. */
 export function DeferredAppPages() {
   const apps = useSyncExternalStore(subscribe, readView, readView);
-  return apps && appsOffered() && createElement(apps.shell.GoatAppPages);
+  return apps && appsOffered() && createElement(Fragment, null, createElement(apps.shell.GoatAppPages), createElement(apps.shell.ReleaseUpdateDialog));
 }
 
 const hasChips = (draftKey: string) => (view?.shell.chips.getAppComposerChips(draftKey).length ?? 0) > 0;

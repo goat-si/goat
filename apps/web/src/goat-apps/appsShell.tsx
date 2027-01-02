@@ -10,6 +10,7 @@ import { GoatAppPages } from "./GoatAppPages.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { onOpenGoatAppsHub } from "./navigation.ts";
 import { railAppsModel, type AppsUi } from "./railApps.tsx";
+import { ReleaseUpdateDialog } from "./ReleaseUpdateDialog.tsx";
 import { SidebarApps } from "./SidebarApps.tsx";
 
 /** Keeps the installed apps current and answers requests for the Apps hub until the returned stop runs. */
@@ -32,4 +33,4 @@ function follow(transport: Transport | undefined, ui: AppsUi): () => void {
   };
 }
 
-export const appsShell = { store: goatAppsStore, follow, railAppsModel, SidebarApps, chips, AppComposerChipStrip, GoatAppPages };
+export const appsShell = { store: goatAppsStore, follow, railAppsModel, SidebarApps, chips, AppComposerChipStrip, GoatAppPages, ReleaseUpdateDialog };

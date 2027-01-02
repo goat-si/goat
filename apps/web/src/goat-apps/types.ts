@@ -90,6 +90,15 @@ export interface GoatAppManifest {
   } | undefined;
 }
 
+/** The file of a GitHub release. Its SHA-256 is what pins the code: an author can move a tag and replace a file. */
+export interface GoatAppRelease {
+  readonly tag: string;
+  readonly assetName: string;
+  readonly assetSha256: string;
+  readonly commitSha?: string | undefined;
+  readonly publishedAt?: string | undefined;
+}
+
 export interface InstalledGoatApp {
   readonly railPinned?: boolean;
   readonly sidebarPinned?: boolean;
@@ -97,10 +106,12 @@ export interface InstalledGoatApp {
   readonly manifest: GoatAppManifest;
   readonly permissions: GoatAppPermissions;
   readonly source: {
-    readonly kind: "catalog" | "github" | "local" | "local_dir";
+    readonly kind: "catalog" | "github" | "github_release" | "local" | "local_dir";
     readonly repoUrl?: string | undefined;
     readonly commitSha?: string | undefined;
-    readonly latestSha?: string | undefined;
+    readonly releaseTag?: string | undefined;
+    readonly assetName?: string | undefined;
+    readonly assetSha256?: string | undefined;
   };
   /** Grows on the host with every change of any app. This is the one of the app's last change. */
   readonly revision?: number | undefined;
@@ -126,6 +137,8 @@ export interface CatalogEntry {
   readonly pinnedSha: string;
   /** What GOAT installed before. Whoever has one of these is offered the update, and nobody who chose another commit is. */
   readonly formerShas: readonly string[];
+  /** What is installed instead of the commit, which is the one that the release was made from. */
+  readonly release?: GoatAppRelease | undefined;
   readonly manifest: GoatAppManifest;
 }
 

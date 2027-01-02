@@ -29,6 +29,8 @@ pub struct GitHubRelease {
     #[serde(default)]
     pub prerelease: bool,
     #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
     pub assets: Vec<GitHubReleaseAsset>,
 }
 

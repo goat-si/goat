@@ -3,6 +3,7 @@ import { isAbsolutePath, isNetworkPath } from "@goat2/client/path";
 import { authHeaders } from "../host/authHeaders.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { hostedHttp, isHostedWeb } from "../hosted/hostedHttp.ts";
+import { readUpdateDiff, type AppUpdateDiff } from "./appUpdateDiff.ts";
 import {
   isLevel2Runtime,
   isValidCommitSha,
@@ -21,6 +22,9 @@ export interface LocalImportPreview {
   readonly manifest: GoatAppManifest;
   readonly bundleId: string;
   readonly bundleBytes?: number | undefined;
+  readonly updateDiff?: AppUpdateDiff | undefined;
+  /** It is not installed from there. An older host does not say so, and refuses to hear it. */
+  readonly isNew?: boolean | undefined;
 }
 
 export interface AppsHttpTransport {
@@ -67,6 +71,7 @@ type AppsRpcMethod =
   | "list" | "get" | "update_sha" | "uninstall"
   | "preview_github" | "install_github"
   | "preview_local" | "install_local"
+  | "check_updates" | "preview_release" | "install_release" | "update_release"
   | "pin_rail" | "set_permissions" | "set_bridge"
   | "remix_local" | "publish_prepare"
   | "open" | "close" | "finish" | "call_tool" | "tool_result" | "answer_page";
@@ -114,27 +119,29 @@ export async function callAppsRpc<T>(
   }
 }
 
-function extractRepoSlug(repoUrl: string): { readonly owner: string; readonly repo: string } | null {
+/** `https://github.com/<owner>/<repo>`, however it was typed. Null: it is no such address. */
+export function githubRepoUrl(repoUrl: string): string | null {
   const trimmed = repoUrl.trim().replace(/\.git$/i, "").replace(/\/+$/, "");
   const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/i.exec(trimmed);
   if (!match || !match[1] || !match[2]) return null;
-  return { owner: match[1], repo: match[2] };
+  return `https://github.com/${match[1]}/${match[2]}`;
 }
 
+export const invalidRepoUrl = {
+  ok: false, code: "invalid_github_url", message: "Enter a valid https://github.com/<owner>/<repo> URL.",
+} as const;
 const invalidSha = {
   ok: false, code: "invalid_commit_sha", message: "Pin an exact 40-character hexadecimal Git commit SHA (INV-03).",
 } as const;
 
 function validateGitHubCoordinates(repoUrl: string, commitSha: string) {
-  const parsed = extractRepoSlug(repoUrl);
-  if (!parsed) return { ok: false, code: "invalid_github_url", message: "Enter a valid https://github.com/<owner>/<repo> URL." } as const;
+  const address = githubRepoUrl(repoUrl);
+  if (!address) return invalidRepoUrl;
   if (!isValidCommitSha(commitSha)) return invalidSha;
-  return { ok: true, value: {
-    repoUrl: `https://github.com/${parsed.owner}/${parsed.repo}`, commitSha: commitSha.trim().toLowerCase(),
-  } } as const;
+  return { ok: true, value: { repoUrl: address, commitSha: commitSha.trim().toLowerCase() } } as const;
 }
 
-function previewDetails(json: Record<string, unknown>) {
+export function previewDetails(json: Record<string, unknown>) {
   const candidate = (json.preview ?? json) as Record<string, unknown>;
   const manifest = candidate.manifest as GoatAppManifest | undefined;
   if (!manifest || typeof manifest.id !== "string" || !manifest.id.trim() ||
@@ -155,9 +162,11 @@ function previewDetails(json: Record<string, unknown>) {
   } else if (manifest.level === 2 && !manifest.runtime.remoteMcp) {
     return undefined;
   }
+  const updateDiff = readUpdateDiff(candidate);
+  if (updateDiff === null) return undefined;
   return {
     candidate,
-    details: { manifest, bundleId: bundle, bundleBytes: typeof bundleBytes === "number" ? bundleBytes : undefined },
+    details: { manifest, bundleId: bundle, bundleBytes: typeof bundleBytes === "number" ? bundleBytes : undefined, updateDiff },
   };
 }
 
@@ -209,13 +218,13 @@ export async function previewLocalApp(
       const preview = previewDetails(json);
       if (!preview?.details.bundleId) return undefined;
       if (preview.candidate.path !== undefined && preview.candidate.path !== path) return undefined;
-      return { ...preview.details, path, bundleId: preview.details.bundleId };
+      return { ...preview.details, path, bundleId: preview.details.bundleId, ...(preview.candidate.isNew === true && { isNew: true }) };
     },
     options,
   );
 }
 
-function readApp(json: Record<string, unknown>, appId?: string) {
+export function readApp(json: Record<string, unknown>, appId?: string) {
   const app = json.app as InstalledGoatApp | undefined;
   return app?.manifest?.id && (!appId || appId === app.manifest.id) && app.permissions && app.source ? app : undefined;
 }
@@ -243,27 +252,36 @@ export async function installGitHubApp(
 }
 
 export async function installLocalApp(
-  input: { readonly path: string; readonly bundleId?: string | undefined },
+  input: { readonly path: string; readonly bundleId?: string | undefined; readonly updateDiffId?: string | undefined; readonly isNew?: boolean | undefined },
   transport?: AppsHttpTransport | null,
 ): Promise<AppsApiResult<InstalledGoatApp>> {
   const path = input.path.trim();
   if (!isLocalFolder(path)) return invalidLocalPath;
-  const { bundleId } = input;
+  const { bundleId, updateDiffId, isNew } = input;
   if (!bundleId?.trim()) return { ok: false, code: "preview_required", message: "Preview the local app before installing." };
-  return callAppsRpc(
+  return requestChange(
     "install_local",
-    { path, bundleId },
+    { path, bundleId, ...(updateDiffId && { updateDiffId }), ...(isNew && { isNew }) },
     (json) => {
       const app = json.app as InstalledGoatApp | undefined;
       return app?.manifest?.id && app.permissions && app.source?.kind === "local_dir" &&
         app.bundleId === bundleId ? app : undefined;
     },
-    { transport },
+    transport,
   );
 }
 
 /** Longer than the host itself waits for GitHub: with the account of this machine 10 seconds for each call of gh, 92 for the address and 120 for the archive. */
 const UPDATE_MS = 300_000;
+
+/** Nobody can work in the open pages until a change of their app is over, so a host that hangs must not hold it for good. */
+export async function requestChange(method: "update_sha" | "update_release" | "install_local" | "set_permissions", body: Record<string, unknown>,
+  pick: (json: Record<string, unknown>) => InstalledGoatApp | undefined, transport?: AppsHttpTransport | null): Promise<AppsApiResult<InstalledGoatApp>> {
+  const limit = new AbortController(), timer = setTimeout(() => limit.abort(), UPDATE_MS);
+  const res = await callAppsRpc(method, body, pick, { transport, signal: limit.signal });
+  clearTimeout(timer);
+  return res.ok || !limit.signal.aborted ? res : { ok: false, code: "no_answer", message: "GOAT host did not answer in time. The update may still finish." };
+}
 
 export async function updateAppSha(
   input: { readonly appId: string; readonly commitSha: string },
@@ -271,11 +289,7 @@ export async function updateAppSha(
 ): Promise<AppsApiResult<InstalledGoatApp>> {
   if (!isValidCommitSha(input.commitSha)) return invalidSha;
   const body = { appId: input.appId, commitSha: input.commitSha.trim().toLowerCase() };
-  // Nobody can work in the open pages until this is over, so a host that hangs must not hold it for good.
-  const limit = new AbortController(), timer = setTimeout(() => limit.abort(), UPDATE_MS);
-  const res = await callAppsRpc("update_sha", body, json => readApp(json, input.appId), { transport, signal: limit.signal });
-  clearTimeout(timer);
-  return res.ok || !limit.signal.aborted ? res : { ok: false, code: "no_answer", message: "GOAT host did not answer in time. The update may still finish." };
+  return requestChange("update_sha", body, json => readApp(json, input.appId), transport);
 }
 
 export function uninstallGoatApp(appId: string, transport?: AppsHttpTransport | null) {
@@ -297,7 +311,7 @@ export async function setAppPermissions(
   if (update.permissions !== undefined) body.permissions = update.permissions;
   if (typeof update.sidecarConsent === "boolean") body.sidecarConsent = update.sidecarConsent;
   if (typeof update.bundleId === "string" && update.bundleId.length > 0) body.bundleId = update.bundleId;
-  return callAppsRpc("set_permissions", body, json => readApp(json, appId), { transport });
+  return requestChange("set_permissions", body, json => readApp(json, appId), transport);
 }
 
 export async function remixLocalApp(
