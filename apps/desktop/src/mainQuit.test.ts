@@ -38,6 +38,7 @@ function createHarness(overrides: {
   readonly installOnQuitVersion?: string;
   readonly executeJavaScript?: () => Promise<unknown>;
   readonly detaches?: () => Promise<boolean>;
+  readonly leavesPopups?: () => Promise<boolean>;
 } = {}) {
   let isShown = true;
   const window = {
@@ -54,6 +55,7 @@ function createHarness(overrides: {
   let installOnQuitCalls = 0;
   let cancelHandOffCalls = 0;
   let quitCalls = 0;
+  let popupStays = 0;
   const exitCodes: number[] = [];
 
   const app = {
@@ -153,7 +155,7 @@ function createHarness(overrides: {
     browserDownloads: () => ({ dispose() {} }),
     macSnapShot: () => ({ dispose() {} }),
     localPreview: () => ({ revokeAll() {} }),
-    previewManager: () => ({ destroy: async () => {} }),
+    previewManager: () => ({ destroy: async () => {}, popupLeave: { leave: overrides.leavesPopups ?? (async () => true), stay: () => { popupStays += 1; } } }),
   });
 
   mainQuit.registerBeforeQuit();
@@ -169,6 +171,7 @@ function createHarness(overrides: {
     emitBeforeQuit,
     isShown: () => isShown,
     logs,
+    popupStays: () => popupStays,
     hostUpdateStops,
     counts: () => ({
       dialogCalls,
@@ -187,6 +190,17 @@ async function flushMicrotasks(): Promise<void> {
     await Promise.resolve();
   }
 }
+
+it("asks about the popups of websites before anything is hidden or stopped, and stays as it was when somebody cancels", async () => {
+  const leaves = Promise.withResolvers<boolean>();
+  const quit = createHarness({ dialogHandler: async () => ({ response: 1 }), executeJavaScript: async () => undefined, leavesPopups: () => leaves.promise });
+  quit.emitBeforeQuit(makeQuitEvent());
+  await flushMicrotasks();
+  assert.deepEqual([quit.counts().dialogCalls, quit.isShown(), quit.counts().hostStopCalls], [1, true, 0]);
+  leaves.resolve(false);
+  await flushMicrotasks();
+  assert.deepEqual([quit.isShown(), quit.counts().hostStopCalls, quit.counts().cancelHandOffCalls, quit.mainQuit.hasWaited(), quit.popupStays()], [true, 0, 1, false, 1]);
+});
 
 it("takes the windows away after the question, and stops the host once the apps in them are done", async () => {
   const stored = Promise.withResolvers<void>();
@@ -538,7 +552,7 @@ describe("crashpad handler cleanup on quit/update exit (P1-2)", () => {
       browserDownloads: () => ({ dispose() {} }),
       macSnapShot: () => ({ dispose() {} }),
       localPreview: () => ({ revokeAll() {} }),
-      previewManager: () => ({ destroy: async () => {} }),
+      previewManager: () => ({ destroy: async () => {}, popupLeave: { leave: async () => true, stay() {} } }),
       cleanupCrashpad: () => { order.push("cleanupCrashpad"); },
     });
     mainQuit.finishWillQuit(makeQuitEvent() as unknown as Electron.Event);

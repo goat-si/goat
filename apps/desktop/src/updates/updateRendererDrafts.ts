@@ -36,7 +36,8 @@ export async function cancelRendererRestart(contents: readonly DraftWindow[]): P
   }));
 }
 
-export async function prepareRendererRestart(contents: readonly DraftWindow[]): Promise<boolean> {
+/** `leavesPopups` asks about what somebody typed in the popups of websites, once no draft can stop the update. */
+export async function prepareRendererRestart(contents: readonly DraftWindow[], leavesPopups: () => Promise<boolean> = async () => true): Promise<boolean> {
   const deadline = Date.now() + 2000;
   const allowed = await Promise.all(contents.map(async (target) => {
     const ticket = held.get(target) ?? ++nextTicket;
@@ -53,7 +54,7 @@ export async function prepareRendererRestart(contents: readonly DraftWindow[]): 
     })()`);
     return accepted && held.get(target) === ticket;
   }));
-  if (allowed.every(Boolean)) {
+  if (allowed.every(Boolean) && await leavesPopups()) {
     // While the host still runs, and once no draft can stop the update any more.
     const tickets = contents.map((target) => held.get(target));
     await finishWindows(contents);

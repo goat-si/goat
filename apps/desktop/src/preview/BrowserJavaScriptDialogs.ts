@@ -58,6 +58,8 @@ interface OpenDialog {
 interface InstalledDialogHandler {
   readonly guest: Electron.WebContents;
   readonly dispose: (options?: { readonly closing?: boolean }) => void;
+  /** Whether somebody is asked before the page is closed. An agent that drives it leaves it. */
+  readonly asksPerson: () => boolean;
   updateOptions: (options?: InstallJavaScriptDialogsOptions) => void;
 }
 
@@ -393,8 +395,10 @@ export function createBrowserJavaScriptDialogs(deps?: {
       cancelActiveDialog();
     };
 
+    const asksPerson = (): boolean => !(activeOptions?.isAgentDriven ?? isAgentOrBackground)();
+
     const onWillPreventUnload = (event: Electron.Event): void => {
-      if ((activeOptions?.isAgentDriven ?? isAgentOrBackground)()) {
+      if (!asksPerson()) {
         if (typeof event?.preventDefault === "function") event.preventDefault();
         nextDialogSeq += 1;
         const origin = currentOrigin();
@@ -483,6 +487,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
     installed.set(guestId, {
       guest,
       dispose,
+      asksPerson,
       updateOptions: (next) => {
         if (!next) return;
         activeOptions = {
@@ -500,6 +505,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
 
   return {
     install,
+    asksPerson: (webContentsId: number): boolean => installed.get(webContentsId)?.asksPerson() === true,
     answer(webContentsId: number, answer: JavaScriptDialogAnswer): boolean {
       return settleOpen(webContentsId, answer.accept, answer.promptText ?? "");
     },

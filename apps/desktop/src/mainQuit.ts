@@ -200,7 +200,7 @@ export interface MainQuitContext {
   readonly browserDownloads: () => { dispose(): void };
   readonly macSnapShot: () => { dispose(): void };
   readonly localPreview: () => { revokeAll(): void };
-  readonly previewManager: () => { destroy(): Promise<void> };
+  readonly previewManager: () => { destroy(): Promise<void>; readonly popupLeave: { leave(mayAsk: boolean): Promise<boolean>; stay(): void } };
   readonly desktopRuntime?: () => { dispose(): void } | undefined;
   // Reject new agent tabs during quit so they cannot spawn hidden windows.
   readonly onQuittingChange?: (quitting: boolean) => void;
@@ -240,6 +240,7 @@ export function createMainQuit(ctx: MainQuitContext): {
   const bringBack = () => {
     showWindows();
     showWindows = () => {};
+    if (ctx.isInstalled()) ctx.previewManager().popupLeave.stay();
   };
   const inst = ctx.isInstalled, sup = ctx.supervisor;
   const cleanupCrashpad = () => cleanupCrashpadOf(ctx, platform);
@@ -369,8 +370,11 @@ export function createMainQuit(ctx: MainQuitContext): {
       fromSignal = false;
       void (async () => {
         if (ask) awaitingConfirm = true;
-        const answer = await confirmQuit(ask);
+        const confirmed = await confirmQuit(ask);
         if (myGen !== gen) return;
+        const leaves = !ask || confirmed === "cancel" || !ctx.isInstalled() || await ctx.previewManager().popupLeave.leave(true);
+        if (myGen !== gen) return;
+        const answer = leaves ? confirmed : "cancel";
         awaitingConfirm = false;
         trace.mark("confirm-quit", fromTcc ? "skipped:tcc" : answer);
         if (answer === "cancel") {

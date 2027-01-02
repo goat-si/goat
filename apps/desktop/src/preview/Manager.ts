@@ -51,6 +51,7 @@ import { createRecording, type Recording } from "./Recording.ts";
 import { createScreencast, IDLE_POSTER_DEADLINE_MS } from "./Screencast.ts";
 import { createLiveFrameCapture } from "./LiveFrameCapture.ts";
 import { createTabLife, createTabStore, type OpenLinkListener, type StateListener } from "./TabLife.ts";
+import { createPopupLeave } from "./leavePopups.ts";
 import type { BackgroundThrottlingController } from "../window/backgroundThrottling.ts";
 
 export type { PreviewNavStatus, PreviewTabState } from "./TabLife.ts";
@@ -68,6 +69,8 @@ export const createPreviewManager = (
     readonly popupPreload?: string;
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
     readonly onBeforeUnload?: BeforeUnloadPrompt;
+    /** The same question before GOAT goes, while Cancel still leaves everything as it was. */
+    readonly askToLeave?: (webContentsId: number) => Promise<boolean>;
     readonly onGuestPromptReset?: (webContentsId: number) => void;
     readonly onGuestRegistered?: (webContentsId: number) => void;
     readonly egress?: AgentEgressOptions;
@@ -231,8 +234,11 @@ export const createPreviewManager = (
     isExplicitAgentLoopbackNav: (tabId, url) => automation.isExplicitAgentLoopbackNav(tabId, url),
     egress,
     ...(options?.onPersonDialog ? { onPersonDialog: options.onPersonDialog } : {}),
-    ...(options?.onBeforeUnload ? { onBeforeUnload: options.onBeforeUnload } : {}),
+    onBeforeUnload: (request) => popupLeave.hasLeft(request.webContentsId) || options?.onBeforeUnload?.(request) === true,
     ...(options?.onGuestPromptReset ? { onGuestPromptReset: options.onGuestPromptReset } : {}),
+  });
+  const popupLeave = createPopupLeave({
+    popups: () => tabs.listPopups().map((popup) => popup.webContents), asksPerson: tabs.asksPerson, ask: options?.askToLeave ?? (async () => false),
   });
   const annotation = createAnnotationCapture({
     captureExemption: exemptCapture,
@@ -918,6 +924,7 @@ export const createPreviewManager = (
     listPopups: tabs.listPopups,
     getPopup: tabs.getPopup,
     adoptPopup: tabs.adoptPopup,
+    popupLeave,
     openDevTools: tabs.openDevTools,
     findInPage,
     stopFindInPage,

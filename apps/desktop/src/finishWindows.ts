@@ -28,7 +28,7 @@ const BEFORE_CLOSE = `(async () => {
   await Promise.all(waits);
 })()`;
 
-async function atMost(ms: number, done: Promise<unknown>, late?: () => void): Promise<void> {
+export async function atMost(ms: number, done: Promise<unknown>, late?: () => void): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([done, new Promise<void>((resolve) => { timer = setTimeout(() => { late?.(); resolve(); }, ms); })]);
   clearTimeout(timer);
