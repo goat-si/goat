@@ -325,7 +325,7 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
             h('tr', {{}}, '', h('th', {{}}, 'Author'), h('td', {{}}, 'Alice'), h('th', {{}}, 'Date'), h('td', {{}}, '2027-01-02')),
             h('tr', {{}}, '', h('th', {{}}, 'Draft'), h('td', {{ contenteditable: 'true' }}, 'typed secret')),
             h('tr', {{}}, '', h('th', {{}}, 'Bearer'), h('td', {{}}, 'tok1234567890abcdef')),
-            h('tr', {{}}, '', h('th', {{}}, '4111 1111'), h('td', {{}}, '1111 1111')),
+            h('tr', {{}}, '', h('th', {{}}, '4111   1111'), h('td', {{}}, '1111   1111')),
             h('tr', {{}}, '', h('th', {{ rowspan: 0 }}, 'Attachments'), h('td', {{}}, 'spec.pdf')),
             h('tr', {{}}, '', h('td', {{}}, 'slides.pdf')),
           ),
@@ -339,6 +339,7 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
         const bulletinDl = h('dl', {{}}, '',
           h('dt', {{}}, 'Owner'), h('dd', {{}}, 'Core Team'),
           h('dt', {{}}, 'Tags'), h('dd', {{}}, 'browser'), h('dd', {{}}, 'tables'),
+          h('dt', {{}}, 'Auth'), h('dd', {{}}, 'Bearer'), h('dd', {{}}, 'tok1234567890abcdef'),
         );
         const root = h('body', {{}}, '', dataTable, bulletinTable, carriedSecretTable, bulletinDl);
         globalThis.TextEncoder = class {{ encode(s) {{ return {{ length: s.length }}; }} }};
@@ -430,12 +431,12 @@ fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
                 "Author: Alice\nDate: 2027-01-02",
                 false,
                 "Bearer tok1234567890abcdef",
-                "4111 1111 1111 1111",
+                "4111   1111 1111   1111",
                 "Attachments: spec.pdf",
                 "Attachments: slides.pdf",
             ],
             "dl": [
-                "Owner: Core Team\nTags: browser, tables",
+                "Owner: Core Team\nTags: browser, tables\nAuth: Bearer tok1234567890abcdef",
             ],
         }))
     );

@@ -49,11 +49,16 @@
     }
     return false;
   }
-  // FriendlyCaptcha puts dot-prefixed status sentinels (.UNSTARTED, .SOLVING, .EXPIRED) in its field until solved.
-  // Reads field.value once and checks only non-emptiness and byte 0 !== '.' (46), never copying or returning the token.
-  function frcSolved(field) {
-    var value = field.value;
-    return typeof value === "string" && value.length > 0 && value.charCodeAt(0) !== 46;
+  // FriendlyCaptcha completion uses non-token DOM markers only (zero reads of the response input's value getter).
+  function frcCompleted(el) {
+    if (el.getAttribute("data-state") === "completed") return true;
+    if (typeof el.querySelector === "function" && el.querySelector(".frc-success")) return true;
+    for (var up = outside(el), hops = 0; up && hops < 3; up = outside(up), hops += 1) {
+      if (up.nodeType === 1 && is(up, ".frc-captcha")) {
+        return up.getAttribute("data-state") === "completed" || Boolean(up.querySelector(".frc-success"));
+      }
+    }
+    return false;
   }
   function ofFrame(frame) {
     var url;
@@ -70,7 +75,7 @@
     if (under(host, "awswaf.com")) return "awswaf";
     if (under(host, "geetest.com")) return "geetest";
     if (under(host, "friendlycaptcha.com") || under(host, "frcapi.com")) {
-      return answered(frame, ["frc-captcha-solution", "frc-captcha-response"], 'iframe[src*="friendlycaptcha.com"], iframe[src*="frcapi.com"], .frc-captcha', frcSolved) ? null : "friendlycaptcha";
+      return frcCompleted(frame) ? null : "friendlycaptcha";
     }
     return null;
   }
@@ -80,7 +85,6 @@
   var GEETEST_BOX = ".geetest_panel_box, .geetest_popup_box, .geetest_box";
   var GEETEST_ROOT = ".geetest_holder, .geetest_captcha, .geetest_widget";
   var GEETEST_NAMES = ["geetest_validate", "captcha_output"];
-  var FRC_NAMES = ["frc-captcha-solution", "frc-captcha-response"];
   var AWS_WIDGET = "awswaf-captcha, #amzn-captcha-verify-button, .amzn-captcha-modal, #aws-waf-captcha-container";
   function is(el, selector) { return Element.prototype.matches.call(el, selector); }
   function hasOuter(el, selector) {
@@ -99,7 +103,7 @@
       if (hasOuter(el, GEETEST_ROOT)) return null;
       return answered(el, GEETEST_NAMES, GEETEST_ROOT) ? null : "geetest";
     }
-    if (is(el, ".frc-captcha")) return answered(el, FRC_NAMES, ".frc-captcha", frcSolved) ? null : "friendlycaptcha";
+    if (is(el, ".frc-captcha")) return frcCompleted(el) ? null : "friendlycaptcha";
     if (is(el, "#sec-if-cpt-container, iframe#sec-cpt-if")) return "akamai";
     if (is(el, "#sec-overlay") && el.querySelector('#sec-text-container, #sec-cpt-if, #sec-if-cpt-container, [id^="sec-cpt"]')) return "akamai";
     return null;

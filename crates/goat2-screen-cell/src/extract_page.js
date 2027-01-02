@@ -69,10 +69,13 @@
     }else return;
     return c?(tail?q(c,tail):c):null;
   };
-  // Preserve whitespace after auth/flag labels and guard split card numbers and carried rowspan secret rows.
+  // Preserve whitespace after auth/flag labels and guard split card numbers, header lines, and carried rowspan secret rows.
   const noCol=/(?:^|\s)(?:bearer|basic|--?[a-z0-9_-]*(?:token|key|secret|passw\w*|cred\w*))$|[=-]$/i;
   const cue=/\b(?:bearer|basic|authorization|cookie|set-cookie|token|secret|passw\w*|passphrase|api[-_]?key|private[-_]?key|access[-_]?key|cred\w*)\b/i;
+  const hdrLine=/(?:^|\n)[ \t]*(?:proxy-)?(?:authorization|cookie|set-cookie)[ \t]*:/i;
   const cardRe=/\d(?:[\s-]?\d){12,18}/;
+  const joinVals=vs=>{const fs=vs.filter(Boolean);return fs.length?fs.reduce((a,b)=>a+(noCol.test(a)||/^=/.test(b)?' ':', ')+b):'';};
+  const unsafeCar=(row,u)=>u.some(c=>{const o=up(c);if(!o||o===row)return false;const t=it(o);return cue.test(t)||cardRe.test(flat(t));});
   const fmt=(row,wit)=>{
     const rd=e=>wit?it(e):textOf(e),g=rowGrid(row);
     const u=g?g.cs.filter((c,i)=>c&&c!==g.cs[i-1])
@@ -81,16 +84,16 @@
     const kt=g?'TH':'DT',vt=g?'TD':'DD',kv=u.some((c,i)=>tn(c)===kt&&u[i+1]&&tn(u[i+1])===vt);
     if(!kv&&!g?.sp)return null;
     const hasCar=g&&u.some(c=>up(c)&&up(c)!==row);
-    if(!wit&&hasCar&&u.some(c=>{const o=up(c);if(!o||o===row)return false;const t=it(o);return cue.test(t)||cardRe.test(t);}))return false;
+    if(!wit&&hasCar&&unsafeCar(row,u))return false;
     const joined=u.map(it).join(' ');
-    if(!wit&&cardRe.test(joined))return hasCar?false:null;
+    if(!wit&&(cardRe.test(flat(joined))||(!hasCar&&hdrLine.test(it(row)))))return hasCar?false:null;
     const out=[];
     for(let i=0;i<u.length;){
       if(kv&&tn(u[i])===kt&&u[i+1]&&tn(u[i+1])===vt){
         const k=rd(u[i++]),vs=[];
         if(k===false)return false;
         while(i<u.length&&tn(u[i])===vt){const v=rd(u[i++]);if(v===false)return false;vs.push(flat(v));if(g)break;}
-        const fk=flat(k),j=vs.filter(Boolean).join(', ');
+        const fk=flat(k),j=joinVals(vs);
         out.push(fk?fk+(noCol.test(fk)||/^=/.test(j)?' ':': ')+j:j);
       }else{const t=rd(u[i++]);if(t===false)return false;out.push(flat(t));}
     }

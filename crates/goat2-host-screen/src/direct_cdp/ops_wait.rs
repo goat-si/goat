@@ -751,21 +751,30 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             } else {
                 None
             };
-            let post_secrets = if admitted.is_empty() {
+            let pre_secrets = if admitted.is_empty() {
                 super::ops::known_secrets(handle).await
             } else {
                 super::ops::known_and_seen_secrets(handle).await
             };
-            let fenced_now = text_fenced(post_secrets);
+            let mut fenced_now = text_fenced(pre_secrets);
+            let mut probed_child = false;
             if !fenced_now
                 && !admitted.is_empty()
                 && (negative_state == res.met)
-                && let Some(child_res) =
-                    probe_admitted_oopifs(&args, &admitted, swept.as_ref(), negative_state).await
-                && (child_res.met != res.met
-                    || (!res.met && child_res.reason.as_deref() == Some("text_offscreen")))
             {
-                res = child_res;
+                probed_child = true;
+                if let Some(child_res) =
+                    probe_admitted_oopifs(&args, &admitted, swept.as_ref(), negative_state).await
+                    && (child_res.met != res.met
+                        || (!res.met && child_res.reason.as_deref() == Some("text_offscreen")))
+                {
+                    res = child_res;
+                }
+            }
+            // Re-check after child probes so a secret that appeared during the probe fences the result.
+            if !fenced_now && probed_child && has_text {
+                let _ = super::oopif::sweep_secrets(handle).await;
+                fenced_now = text_fenced(super::ops::known_and_seen_secrets(handle).await);
             }
             // Decided before anything in the answer counts: a page can get such a text during the wait.
             let hides_words = has_text && !sees_all_dots(handle).await;

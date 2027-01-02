@@ -6,7 +6,7 @@ Base: `926123a41db` (`origin/goat2`).
 
 1. **Detect-only bot-challenge signatures** (`packages/browser-core/src/page-scripts/challenge_probe.js`):
    - Added strictly detect-only signatures (zero clicking, solving, or token value reads) for AWS WAF CAPTCHA (`awswaf`), GeeTest v3/v4 (`geetest`), FriendlyCaptcha v1/v2 (`friendlycaptcha`), and Akamai Bot Manager interstitials/overlays (`akamai`).
-   - Enforced hostname validation via `URL` parsing (`under()` / `urlUnder()`) to block spoofed domains (`*.evil.test`), dot-prefixed FriendlyCaptcha status sentinel checks (`.UNSTARTED`, `.SOLVING`, `.EXPIRED`, ...), nested GeeTest container deduplication in `answered()`, and passive SDK/sensor exclusion (`edge.sdk.awswaf.com/.../jsapi.js`, `/_bm/sensor.js`).
+   - Enforced hostname validation via `URL` parsing (`under()` / `urlUnder()`) to block spoofed domains (`*.evil.test`), DOM-marker completion checks for FriendlyCaptcha (`data-state="completed"` / `.frc-success`, zero reads of response input `.value` getters), nested GeeTest container deduplication in `answered()`, and passive SDK/sensor exclusion (`edge.sdk.awswaf.com/.../jsapi.js`, `/_bm/sensor.js`).
 2. **Push-based extension popup** (`apps/chrome-extension/src/popup/popup.ts`, `apps/chrome-extension/src/popup/popupSubscription.ts`, `apps/chrome-extension/src/popupPortHub.ts`, `apps/chrome-extension/src/backgroundState.ts`, `apps/chrome-extension/src/backgroundRoutes.ts`, `apps/chrome-extension/src/protocol.ts`, `apps/chrome-extension/src/chrome-types.d.ts`):
    - Replaced the 1.5s `setInterval` poll in `popup.ts` with a push-based `chrome.runtime.connect({ name: "goat.ui.popup" })` subscription, bounded exponential reconnect on mid-session disconnect, safe one-shot `sendUiMessage` fallback when `runtime.connect` is unavailable or unsupported, and listener/port cleanup on `pagehide`/`unload`.
    - Wired `chrome.runtime.onConnect` synchronously via `rehydrateSessionStateHelper` (`backgroundState.ts` -> `popupPortHub.ts`) with strict `port.sender?.id === api.runtime.id` validation, `WeakMap`-scoped multi-controller isolation, coalesced snapshot delivery on badge/session/UI/lifecycle updates, and zero edits to `background.ts`.
@@ -36,6 +36,13 @@ Addressed all 4 P1 and 3 P2 findings from Round 2 review:
 - **Single value-getter read in `challenge_probe.js`**: `frcSolved` reads `field.value` once into a local binding before checking type, non-emptiness, and `charCodeAt(0) !== 46`.
 - **Offscreen OOPIF clip & same-process/late frames**: intersected OOPIF `DOM.getBoxModel` clip with `Page.getLayoutMetrics` layout viewport `(vw, vh)`, removed the `frame_sessions.is_empty()` early return in `admitted_wait_frames`, and sliced `wait_for` at 200ms so late-attaching frames are discovered during the wait.
 - **Pause retry starvation in `popupSubscription.ts`**: preserved an already-armed `pauseRetryTimer` when repeated unsaved snapshots arrive instead of cancelling and resetting it.
+
+## Round 3 independent review fixes (`c79cfc3426` -> HEAD)
+
+Addressed all 3 P1 findings from Round 3 review:
+- **Multi-`<dd>` Bearer and preformatted split-card witnesses (`extract_page.js`)**: joined adjacent `<dd>` values with `' '` when the preceding value ends with a `noCol` cue (e.g., `Bearer`) or the next starts with `'='`, ran `cardRe` against whitespace-collapsed `flat(joined)` / `flat(it(o))`, and fell back to raw `row.innerText` when header lines appear at start-of-line in non-carried rows; stripped size 14,052 chars (1,497 chars headroom on 12-col `collect()`).
+- **Post-probe secret fencing (`ops_wait.rs`)**: re-swept child frame secrets via `oopif::sweep_secrets` and re-evaluated `known_and_seen_secrets` AFTER `probe_admitted_oopifs` returns so secrets appearing during a child probe cannot bypass fencing.
+- **Zero token-value reads on FriendlyCaptcha (`challenge_probe.js`)**: replaced `frcSolved` `.value` inspection with non-token DOM completion markers (`data-state="completed"`, `.frc-success`); regression test asserts `0` reads of the response input's `.value` getter.
 
 ## Verification
 

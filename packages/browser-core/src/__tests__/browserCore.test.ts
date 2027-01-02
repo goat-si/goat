@@ -326,30 +326,31 @@ describe("challenge_probe detect-only signatures", () => {
     expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "input", attrs: { name: "geetest_validate" }, value: "tok1" }, { tag: "input", attrs: { name: "captcha_output" }, value: "tok2" }] }, { tag: "div", cls: ["geetest_holder"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
     expect(probe([{ tag: "iframe", attrs: { src: "https://geetest.com.evil.test/load" } }])).toBe(false);
 
-    // FriendlyCaptcha v1/v2 widgets, dot-prefixed sentinels, solved tokens, neighbor isolation, and iframe.
+    // FriendlyCaptcha v1/v2 widgets, DOM completion markers, iframe, and strict zero-reads of token value getters.
     expect(probe([{ tag: "div", cls: ["frc-captcha"] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
     for (const [name, val] of [["frc-captcha-solution", ".UNSTARTED"], ["frc-captcha-solution", ".SOLVING"], ["frc-captcha-response", ".EXPIRED"]] as const) {
       expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name }, value: val }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
     }
-    expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-solution" }, value: "v1-ok" }] }])).toBe(false);
-    expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: "v2-ok" }] }])).toBe(false);
-    // FriendlyCaptcha value getter is read at most once per widget check.
+    expect(probe([{ tag: "div", cls: ["frc-captcha"], attrs: { "data-state": "completed" } }])).toBe(false);
+    expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "div", cls: ["frc-success"] }] }])).toBe(false);
+    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["frc-captcha"], attrs: { "data-state": "completed" } }, { tag: "div", cls: ["frc-captcha"] }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
+    expect(probe([{ tag: "iframe", attrs: { src: "https://global.frcapi.com/widget" } }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
+    expect(probe([{ tag: "div", cls: ["frc-captcha"], attrs: { "data-state": "completed" }, children: [{ tag: "iframe", attrs: { src: "https://global.frcapi.com/widget" } }] }])).toBe(false);
+    // FriendlyCaptcha response value getter is NEVER read (zero token reads).
     let frcReads = 0;
     const frcDoc = {
       nodeType: 9, baseURI: "https://example.test/", children: [] as unknown[],
       createTreeWalker() {
-        const inp = { nodeType: 1, tagName: "INPUT", id: "", attrs: { name: "frc-captcha-response" }, children: [], parentElement: null as unknown, get value() { frcReads += 1; return "v2-ok"; }, isConnected: true, ownerDocument: { defaultView: { scrollX: 0, scrollY: 0 } }, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200, height: 60, right: 200, bottom: 60 }), getRootNode() { return frcDoc; }, getAttribute(k: string) { return (this.attrs as Record<string, string>)[k] ?? null; }, querySelector: () => null, querySelectorAll: () => [] };
-        const box = { nodeType: 1, tagName: "DIV", id: "", cls: ["frc-captcha"], attrs: {}, children: [inp], parentElement: null, isConnected: true, ownerDocument: { defaultView: { scrollX: 0, scrollY: 0 } }, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200, height: 60, right: 200, bottom: 60 }), getRootNode() { return frcDoc; }, getAttribute: () => null, querySelector: () => null, querySelectorAll: (s: string) => s === '[name="frc-captcha-response"]' ? [inp] : [] };
+        const inp = { nodeType: 1, tagName: "INPUT", id: "", attrs: { name: "frc-captcha-response" }, children: [], parentElement: null as unknown, get value() { frcReads += 1; return "v2-token"; }, isConnected: true, ownerDocument: { defaultView: { scrollX: 0, scrollY: 0 } }, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200, height: 60, right: 200, bottom: 60 }), getRootNode() { return frcDoc; }, getAttribute(k: string) { return (this.attrs as Record<string, string>)[k] ?? null; }, querySelector: () => null, querySelectorAll: () => [] };
+        const box = { nodeType: 1, tagName: "DIV", id: "", cls: ["frc-captcha"], attrs: {}, children: [inp], parentElement: null, isConnected: true, ownerDocument: { defaultView: { scrollX: 0, scrollY: 0 } }, checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200, height: 60, right: 200, bottom: 60 }), getRootNode() { return frcDoc; }, getAttribute: () => null, querySelector: () => null, querySelectorAll: () => [] };
         inp.parentElement = box;
         const list = [box, inp]; let idx = 0;
         return { nextNode: () => list[idx++] ?? null };
       },
       querySelector: () => null, querySelectorAll: () => [],
     };
-    expect(new Function("document", "Element", `return (${CHALLENGE_PROBE})();`)(frcDoc, { prototype: { matches(this: { cls?: string[]; tagName: string }, s: string) { return s === ".frc-captcha" && (this.cls ?? []).includes("frc-captcha"); } } })).toBe(false);
-    expect(frcReads).toBe(1);
-    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: "ok" }] }, { tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: ".UNSTARTED" }] }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
-    expect(probe([{ tag: "iframe", attrs: { src: "https://global.frcapi.com/widget" } }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
+    expect(new Function("document", "Element", `return (${CHALLENGE_PROBE})();`)(frcDoc, { prototype: { matches(this: { cls?: string[]; tagName: string }, s: string) { return s === ".frc-captcha" && (this.cls ?? []).includes("frc-captcha"); } } })).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
+    expect(frcReads).toBe(0);
 
     // Akamai Bot Manager interstitials, visible overlays, and negatives (hidden, query-string path, unrelated, passive sensor).
     expect(probe([{ tag: "script", attrs: { src: "/_sec/cp_challenge/sec-cpt.js" } }])).toEqual({ vendor: "akamai", kind: "page" });
