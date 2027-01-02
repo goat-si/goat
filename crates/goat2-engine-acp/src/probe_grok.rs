@@ -580,7 +580,7 @@ pub async fn check_grok_provider_status(
         .is_some();
     let binary = command.program.to_string_lossy();
     let (program, version_result) = probe_version(
-        cli_candidates(&command.program, &probe_env),
+        goat2_engine_api::macos_asks::for_a_check(cli_candidates(&command.program, &probe_env)),
         &probe_env,
         &config.sensitive_env,
         Some(&spawn_cwd),

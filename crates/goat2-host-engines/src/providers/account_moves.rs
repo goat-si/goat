@@ -377,7 +377,8 @@ impl Providers {
     }
 }
 
-/// Whether the last check found the account installed, working and not signed out.
+/// Whether the last check found the account installed, working and not signed out. GOAT moves a thread there by itself, so
+/// macOS must not ask about its program.
 fn usable(probe: &ProviderProbeResult) -> bool {
     probe.installed
         && !matches!(
@@ -385,6 +386,7 @@ fn usable(probe: &ProviderProbeResult) -> bool {
             ServerProviderState::Error | ServerProviderState::Disabled
         )
         && probe.auth.status != ServerProviderAuthStatus::Unauthenticated
+        && !goat2_engine_api::macos_asks::is_held(probe)
 }
 
 #[cfg(test)]

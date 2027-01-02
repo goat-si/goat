@@ -319,7 +319,7 @@ pub async fn thread_launch(
     let mut prewarmed = None;
     if let Some(start) = &start {
         accounts_ready(host, start).await;
-        if let Ok(selection) = resolve_start(host.provider_registry(), start.clone(), runs) {
+        if let Ok(selection) = resolve_start(host.provider_registry(), start.clone(), runs).await {
             let _ =
                 crate::core::check_child_plan_support(host, &selection, &child_interaction_mode)
                     .await;
@@ -521,7 +521,7 @@ pub async fn thread_launch(
         .map(|card| card.engine.model_selection);
     let selection = match (started, start) {
         (Some(selection), _) => selection,
-        (None, Some(start)) => match resolve_start(host.provider_registry(), start, runs) {
+        (None, Some(start)) => match resolve_start(host.provider_registry(), start, runs).await {
             Ok(selection) => selection,
             Err(refused) => return refused,
         },

@@ -25,6 +25,7 @@ use crate::engine::{
 use crate::home_layout::Redactor;
 use crate::probe::format_rfc3339_ms;
 use crate::process::ChildProcess;
+use crate::program_fallback::ProgramAttempts;
 use crate::protocol::client::InitializeParams;
 use crate::protocol::methods;
 use crate::protocol::server::Notification;
@@ -732,19 +733,32 @@ struct Codex {
 }
 
 impl Codex {
+    /// For a check, which nobody asked for.
     async fn open(options: &CodexEngineOptions, target: &ProviderTarget) -> Result<Self, String> {
-        Self::open_watching(options, target, None, None, |_| {}).await
+        let (launch, effective) = Self::launch(options, target)?;
+        let attempts = ProgramAttempts::for_a_check(&launch);
+        Self::open_one_of(attempts, &effective, None, None, |_| {}).await
     }
 
     async fn open_watching(
         options: &CodexEngineOptions,
         target: &ProviderTarget,
         deadline: Option<Instant>,
+        stopped: Option<&mut oneshot::Receiver<()>>,
+        watch: impl FnMut(u32),
+    ) -> Result<Self, String> {
+        let (launch, effective) = Self::launch(options, target)?;
+        let attempts = ProgramAttempts::new(&launch);
+        Self::open_one_of(attempts, &effective, deadline, stopped, watch).await
+    }
+
+    async fn open_one_of(
+        mut attempts: ProgramAttempts<'_>,
+        effective: &CodexEngineOptions,
+        deadline: Option<Instant>,
         mut stopped: Option<&mut oneshot::Receiver<()>>,
         mut watch: impl FnMut(u32),
     ) -> Result<Self, String> {
-        let (launch, effective) = Self::launch(options, target)?;
-        let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
         while let Some(candidate) = attempts.next() {
             if let Some(stop) = stopped.as_mut()
                 && !matches!(stop.try_recv(), Err(oneshot::error::TryRecvError::Empty))
@@ -754,7 +768,7 @@ impl Codex {
             if deadline.is_some_and(|until| Instant::now() >= until) {
                 return Err(EXPIRED.into());
             }
-            let codex = match Self::spawn_launch(&effective, &candidate).await {
+            let codex = match Self::spawn_launch(effective, &candidate).await {
                 Ok(codex) => codex,
                 Err(_) => {
                     attempts.failed("could not start");

@@ -100,6 +100,11 @@ impl EngineFactory for MuseFactory {
         true
     }
 
+    async fn checked_program(&self, target: &ProviderTarget) -> Option<std::path::PathBuf> {
+        let launch = MuseLaunch::from_spec(target.launch.as_ref());
+        launch.command(None, &[]).cli_candidates().next()
+    }
+
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
         Ok(super::probe::probe(&MuseLaunch::default()).await)
     }

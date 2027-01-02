@@ -251,6 +251,11 @@ pub trait EngineFactory: Send + Sync + 'static {
         let _ = target;
         Err(crate::vault_fence::FILES_UNKNOWN.into())
     }
+    /// The program that a check of `target` starts first. None when it starts none, or when the driver cannot say. Starts nothing.
+    async fn checked_program(&self, target: &ProviderTarget) -> Option<PathBuf> {
+        let _ = target;
+        None
+    }
     /// Install, version, sign-in state and models, without starting a session. The host probes
     /// every registered provider through this, without knowing the driver crate.
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {

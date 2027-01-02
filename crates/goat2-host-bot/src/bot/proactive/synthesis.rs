@@ -359,9 +359,12 @@ pub(super) async fn write(
         return unavailable("the main bot has no session", 0);
     };
     let selection = &card.engine.model_selection;
-    let Ok((factory, target, driver)) = host
-        .providers_service()
-        .factory_for_start(selection.instance_id.as_str())
+    let providers = host.providers_service();
+    let instance = selection.instance_id.as_str();
+    if providers.check_not_held(instance).await.is_err() {
+        return unavailable("macOS asks a person about the main bot's provider first", 0);
+    }
+    let Ok((factory, target, driver)) = providers.factory_for_start(selection.instance_id.as_str())
     else {
         return unavailable("the main bot's provider is not available", 0);
     };

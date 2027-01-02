@@ -50,12 +50,17 @@ async fn drain_phases(
 }
 
 #[cfg(unix)]
-fn fallback_options(entries: Vec<Entry>) -> (tempfile::TempDir, CodexEngineOptions) {
+fn fallback_options(entries: Vec<Entry>) -> ((tempfile::TempDir, impl Sized), CodexEngineOptions) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::create_dir_all(root.join("first")).unwrap();
-    std::fs::create_dir_all(root.join("second")).unwrap();
+    for folder in ["first", "asks", "second"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
     test_script::write_script(&root.join("first/codex"), "#!/bin/sh\nexit 0\n");
+    // macOS asks a person about this one. Only what a person wants may start it.
+    let asked = format!("#!/bin/sh\necho x >> '{}/asked'\n", root.display());
+    test_script::write_script(&root.join("asks/codex"), &asked);
+    let asks = goat2_engine_api::macos_asks::test_support::ask_about(&root.join("asks/codex"));
     std::os::unix::fs::symlink(
         env!("CARGO_BIN_EXE_goat2-fake-codex"),
         root.join("second/codex"),
@@ -65,9 +70,9 @@ fn fallback_options(entries: Vec<Entry>) -> (tempfile::TempDir, CodexEngineOptio
     opts.program = "codex".into();
     opts.env_set.push((
         "PATH".into(),
-        std::env::join_paths([root.join("first"), root.join("second")]).unwrap(),
+        std::env::join_paths(["first", "asks", "second"].map(|folder| root.join(folder))).unwrap(),
     ));
-    (dir, opts)
+    ((dir, asks), opts)
 }
 
 #[cfg(unix)]
@@ -76,29 +81,22 @@ async fn auth_operations_fall_back_when_first_program_closes_before_initialize()
     use goat2_engine_codex::auth::{AuthFlows, RefreshOutcome};
     let chatgpt = json!({"account": {"type": "chatgpt", "email": "fallback@example.com"}});
 
-    let (_dir, opts) = fallback_options(session(
-        rpc(2, "account/read", json!({}), chatgpt.clone()).to_vec(),
-    ));
+    let entries = session(rpc(2, "account/read", json!({}), chatgpt.clone()).to_vec());
+    let (dir, opts) = fallback_options(entries);
     let methods = CodexEngineFactory::new(opts)
         .auth_methods(&default_target())
         .await
         .unwrap();
-    assert_eq!(
-        methods[0].account_email.as_deref(),
-        Some("fallback@example.com")
-    );
+    let email = methods[0].account_email.as_deref();
+    assert_eq!(email, Some("fallback@example.com"));
+    assert!(!dir.0.path().join("asked").exists());
 
-    let (_dir, opts) = fallback_options(session(
-        rpc(2, "account/logout", json!({}), json!({})).to_vec(),
-    ));
-    assert_eq!(
-        CodexEngineFactory::new(opts)
-            .auth_logout(&default_target())
-            .await
-            .unwrap()
-            .phase,
-        ProviderAuthPhase::Idle
-    );
+    let entries = session(rpc(2, "account/logout", json!({}), json!({})).to_vec());
+    let (dir, opts) = fallback_options(entries);
+    let factory = CodexEngineFactory::new(opts);
+    let signed_out = factory.auth_logout(&default_target()).await.unwrap();
+    assert_eq!(signed_out.phase, ProviderAuthPhase::Idle);
+    assert!(dir.0.path().join("asked").exists());
 
     let (_dir, opts) = fallback_options(session(
         rpc(
@@ -149,7 +147,7 @@ async fn auth_does_not_retry_after_initialize_rejection_or_success() {
         r#"{"id":1,"result":{}}"#,
     ] {
         let (dir, opts) = fallback_options(Vec::new());
-        let root = dir.path();
+        let root = dir.0.path();
         test_script::write_script(
             &root.join("first/codex"),
             &format!("#!/bin/sh\nread line\nprintf '%s\\n' '{response}'\n"),

@@ -26,6 +26,7 @@ pub mod home;
 pub mod image_tokens;
 pub mod install_lock;
 pub mod loopback_callback;
+pub mod macos_asks;
 pub mod native_work;
 pub mod node_inspector;
 pub mod open_paths;
