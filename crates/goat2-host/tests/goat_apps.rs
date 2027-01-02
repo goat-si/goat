@@ -571,12 +571,12 @@ async fn the_owners_bot_reaches_an_app_until_the_owner_closes_it() {
     let mut window = r.apps.window_events();
     let opens = async {
         let asked = asked_for_page(&mut window).await;
+        r.rpc("answer_page", json!({"request": asked["request"]}))
+            .await;
         let stop =
             json!({"type": "stop_thread", "reqId": "s", "clientRequestId": "s", "threadId": bot});
         let stop = serde_json::from_value(stop).unwrap();
         r.host.command(stop).await.unwrap();
-        r.rpc("answer_page", json!({"request": asked["request"]}))
-            .await;
         let shell = json!({"kind": "desktop", "origin": "goat2://app"});
         let open = json!({"appId": "canvas", "shell": shell, "threadId": bot});
         let page = r.rpc("open", open).await;
@@ -588,6 +588,8 @@ async fn the_owners_bot_reaches_an_app_until_the_owner_closes_it() {
     };
     let (refused, heard) = tokio::join!(as_bot(), opens);
     assert_eq!((refused.as_str(), heard), ("no_active_run", None));
+    // Nor does one that the engine still sends after the stop, with the page open by now.
+    assert_eq!(as_bot().await, "no_active_run");
 }
 
 /// A client from outside GOAT with full access, through the router: no app, no name, until a person turns
