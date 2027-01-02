@@ -214,6 +214,10 @@ fn pair_to_u16(a: u8, b: u8, big_endian: bool) -> u16 {
 }
 
 /// Inspect buffered stream prefix and return `(encoding, bom_bytes_to_skip)` once certain.
+///
+/// Pure-ASCII prefixes without NULs stay in `Detecting` until either a newline is followed by a
+/// non-NUL byte, a valid multi-byte UTF-8 sequence appears, or `DETECT_MAX_BYTES` is reached so
+/// BOM-less UTF-16LE CJK like `你好\n` (`60 4f 7d 59 0a 00`) is chunk-boundary invariant.
 fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
     if buf.is_empty() {
         return eof.then_some((StreamEncoding::Utf8, 0));
@@ -227,14 +231,12 @@ fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
     if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Some((StreamEncoding::Utf8, 3));
     }
-    // Wait when prefix could still complete a BOM.
     if !eof
         && ((buf.len() == 1 && matches!(buf[0], 0xFF | 0xFE | 0xEF))
             || (buf.len() == 2 && buf == [0xEF, 0xBB]))
     {
         return None;
     }
-    // Hold a single byte until the second byte arrives so BOM-less UTF-16LE/BE is not misclassified.
     if !eof && buf.len() < 2 {
         return None;
     }
@@ -263,10 +265,15 @@ fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
     }
 
     if !eof {
-        let has_nul = buf.contains(&0);
-        if !has_nul {
-            let valid_utf8 = std::str::from_utf8(buf).is_ok();
-            if valid_utf8 && (buf.len() >= 4 || buf.contains(&b'\n') || buf.contains(&b'\r')) {
+        if !buf.contains(&0)
+            && let Ok(text) = std::str::from_utf8(buf)
+        {
+            let has_multibyte_utf8 = buf.iter().any(|&b| b >= 0x80) && buf.len() >= 4;
+            let has_non_final_eol = buf
+                .iter()
+                .enumerate()
+                .any(|(i, &b)| (b == b'\n' || b == b'\r') && i + 1 < buf.len());
+            if (has_multibyte_utf8 || has_non_final_eol) && !text.is_empty() {
                 return Some((StreamEncoding::Utf8, 0));
             }
         }
@@ -277,27 +284,22 @@ fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
     Some((StreamEncoding::Utf8, 0))
 }
 
-/// Streaming line splitter layered over [`StreamingOutputDecoder`].
+/// Streaming line splitter layered over [`StreamingOutputDecoder`] and
+/// [`crate::worktree::git::LineSplitter`].
 ///
-/// Decodes UTF-16LE/UTF-16BE/UTF-8 to UTF-8 first, then splits on `\r\n`, `\n`, or `\r` so an
-/// odd-byte chunk split inside a UTF-16 newline (`0x0A 0x00` or `0x00 0x0A`) never misaligns
-/// subsequent code units.
+/// Decodes UTF-16LE/UTF-16BE/UTF-8 to UTF-8 first so odd-byte chunk splits inside UTF-16 newlines
+/// never misalign code units, then delegates line capping, PEM opening detection, and credential
+/// prefix masking to the shared host `LineSplitter`.
 pub struct StreamingDecodedLineSplitter {
     decoder: StreamingOutputDecoder,
-    partial: String,
-    max_line_bytes: usize,
-    pending_cr: bool,
-    cut_current: bool,
+    lines: crate::worktree::git::LineSplitter,
 }
 
 impl StreamingDecodedLineSplitter {
     pub fn new(max_line_bytes: usize) -> Self {
         Self {
             decoder: StreamingOutputDecoder::new(),
-            partial: String::new(),
-            max_line_bytes: max_line_bytes.max(64),
-            pending_cr: false,
-            cut_current: false,
+            lines: crate::worktree::git::LineSplitter::new(max_line_bytes.max(64)),
         }
     }
 
@@ -305,59 +307,23 @@ impl StreamingDecodedLineSplitter {
         self.decoder.detected_encoding()
     }
 
+    pub fn partial_names_credential(&self) -> bool {
+        self.lines.partial_names_credential()
+    }
+
     pub fn push(&mut self, bytes: &[u8], on_line: &mut impl FnMut(&str, bool)) {
         let decoded = self.decoder.push(bytes);
-        self.push_decoded(&decoded, on_line);
+        if !decoded.is_empty() {
+            self.lines.push(decoded.as_bytes(), on_line);
+        }
     }
 
     pub fn finish(&mut self, on_line: &mut impl FnMut(&str, bool)) {
         let decoded = self.decoder.finish();
-        self.push_decoded(&decoded, on_line);
-        if self.pending_cr {
-            self.pending_cr = false;
-            self.emit_partial(on_line);
-        } else if !self.partial.is_empty() {
-            self.emit_partial(on_line);
+        if !decoded.is_empty() {
+            self.lines.push(decoded.as_bytes(), on_line);
         }
-    }
-
-    pub fn partial_text(&self) -> &str {
-        &self.partial
-    }
-
-    fn push_decoded(&mut self, text: &str, on_line: &mut impl FnMut(&str, bool)) {
-        for ch in text.chars() {
-            if self.pending_cr {
-                self.pending_cr = false;
-                if ch == '\n' {
-                    self.emit_partial(on_line);
-                    continue;
-                }
-                self.emit_partial(on_line);
-            }
-            match ch {
-                '\r' => {
-                    self.pending_cr = true;
-                }
-                '\n' => {
-                    self.emit_partial(on_line);
-                }
-                other => {
-                    if self.partial.len() + other.len_utf8() > self.max_line_bytes {
-                        self.cut_current = true;
-                        self.emit_partial(on_line);
-                    }
-                    self.partial.push(other);
-                }
-            }
-        }
-    }
-
-    fn emit_partial(&mut self, on_line: &mut impl FnMut(&str, bool)) {
-        let cut = self.cut_current;
-        self.cut_current = false;
-        let line = std::mem::take(&mut self.partial);
-        on_line(&line, cut);
+        self.lines.emit(on_line);
     }
 }
 
@@ -375,6 +341,26 @@ pub struct EncodingCorruptionCounts {
 impl EncodingCorruptionCounts {
     pub fn total(self) -> usize {
         self.single_mojibake + self.double_mojibake + self.replacement_chars
+    }
+
+    fn saturating_delta(self, baseline: Self) -> Self {
+        Self {
+            single_mojibake: self
+                .single_mojibake
+                .saturating_sub(baseline.single_mojibake),
+            double_mojibake: self
+                .double_mojibake
+                .saturating_sub(baseline.double_mojibake),
+            replacement_chars: self
+                .replacement_chars
+                .saturating_sub(baseline.replacement_chars),
+        }
+    }
+
+    fn add_assign(&mut self, other: Self) {
+        self.single_mojibake += other.single_mojibake;
+        self.double_mojibake += other.double_mojibake;
+        self.replacement_chars += other.replacement_chars;
     }
 }
 
@@ -455,15 +441,26 @@ fn char_to_windows1252_byte(c: char) -> Option<u8> {
     }
 }
 
-/// Returns true when a 2-byte sequence looks like a natural uppercase accented letter immediately
-/// followed by closing punctuation/quote/dash (e.g. `“CAFÉ”`, `“GÅ”`, `“NOËL”`).
-fn is_natural_accented_letter_before_punctuation(b0: u8, b1: u8) -> bool {
+/// Returns true when a 2-byte sequence looks like a natural ALL-CAPS accented word ending right
+/// before closing punctuation (e.g. `“CAFÉ”`, `“GÅ”`, `“MAÇÃ”`, `“NOËL”`).
+///
+/// Requires an uppercase letter immediately before `b0` and no alphabetic letter immediately after
+/// `b1`, so Polish `ą` -> `Ä…` (`wÄ…tek` or standalone `Ä…`) and `cafÃ”` are still caught.
+fn is_natural_uppercase_word_before_punctuation(
+    prev: Option<char>,
+    b0: u8,
+    b1: u8,
+    after: Option<char>,
+) -> bool {
     let accented_letter = matches!(
         b0,
-        0xC4..=0xC6 | 0xC8..=0xCF | 0xD2..=0xD6 | 0xD8..=0xDC
+        0xC3..=0xC6 | 0xC8..=0xCF | 0xD2..=0xD6 | 0xD8..=0xDC
     );
     let closing_punct = matches!(b1, 0x85 | 0x92 | 0x94 | 0x96 | 0x97 | 0x9B | 0xB7 | 0xBB);
-    accented_letter && closing_punct
+    accented_letter
+        && closing_punct
+        && prev.is_some_and(char::is_uppercase)
+        && after.is_none_or(|c| !c.is_alphabetic())
 }
 
 /// Attempt to decode a valid non-ASCII UTF-8 character starting at `bytes[idx]` where every element
@@ -516,12 +513,16 @@ fn scan_single_mojibake(text: &str) -> MojibakeScan {
     while idx < chars.len() {
         if let Some((decoded, seq_len)) = try_decode_utf8_from_cp1252(&cp_bytes, idx) {
             let next_is_match = try_decode_utf8_from_cp1252(&cp_bytes, idx + seq_len).is_some();
+            let prev_char = idx.checked_sub(1).and_then(|p| chars.get(p).copied());
+            let after_char = chars.get(idx + seq_len).copied();
             let suppress = seq_len == 2
                 && !prev_was_match
                 && !next_is_match
                 && cp_bytes[idx]
                     .zip(cp_bytes[idx + 1])
-                    .is_some_and(|(b0, b1)| is_natural_accented_letter_before_punctuation(b0, b1));
+                    .is_some_and(|(b0, b1)| {
+                        is_natural_uppercase_word_before_punctuation(prev_char, b0, b1, after_char)
+                    });
             if !suppress {
                 single_count += 1;
                 decoded_chars.push(decoded);
@@ -553,8 +554,7 @@ pub fn measure_encoding_corruption(text: &str) -> EncodingCorruptionCounts {
     let pass1 = scan_single_mojibake(text);
     let mut double_mojibake = 0usize;
     for run in &pass1.unmangled_runs {
-        let pass2 = scan_single_mojibake(run);
-        double_mojibake += pass2.single_count;
+        double_mojibake += scan_single_mojibake(run).single_count;
     }
     let replacement_chars = text.chars().filter(|&ch| ch == '\u{FFFD}').count();
     EncodingCorruptionCounts {
@@ -564,8 +564,8 @@ pub fn measure_encoding_corruption(text: &str) -> EncodingCorruptionCounts {
     }
 }
 
-/// Count how many non-ASCII characters recovered from newly appearing mojibake in `after`
-/// correspond to characters that disappeared from `before`.
+/// Count how many non-ASCII characters recovered from mojibake in `after` correspond to characters
+/// that disappeared from `before`.
 fn count_corrupted_prior_chars(before: &str, after: &str, pass1_after: &MojibakeScan) -> usize {
     if pass1_after.decoded_chars.is_empty() {
         return 0;
@@ -600,35 +600,127 @@ fn count_corrupted_prior_chars(before: &str, after: &str, pass1_after: &Mojibake
     matched
 }
 
+/// Compute newly introduced corruption and corrupted prior non-ASCII chars across aligned hunks so
+/// repairing old damage in one line never masks newly introduced `U+FFFD` or mojibake in another.
+fn measure_hunk_deltas(before: &str, after: &str) -> (EncodingCorruptionCounts, usize) {
+    let b_lines: Vec<&str> = before.lines().collect();
+    let a_lines: Vec<&str> = after.lines().collect();
+
+    let mut b_pos = 0usize;
+    let mut a_pos = 0usize;
+    let mut added = EncodingCorruptionCounts::default();
+    let mut corrupted_prior = 0usize;
+
+    let mut after_index: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, &line) in a_lines.iter().enumerate() {
+        after_index.entry(line).or_default().push(idx);
+    }
+
+    while b_pos < b_lines.len() || a_pos < a_lines.len() {
+        if b_pos < b_lines.len() && a_pos < a_lines.len() && b_lines[b_pos] == a_lines[a_pos] {
+            b_pos += 1;
+            a_pos += 1;
+            continue;
+        }
+        // Find the nearest common anchor line ahead of `(b_pos, a_pos)`.
+        let mut anchor = None;
+        let search_limit = (b_pos + 128).min(b_lines.len());
+        for (bi, &line) in b_lines.iter().enumerate().take(search_limit).skip(b_pos) {
+            if let Some(positions) = after_index.get(line)
+                && let Some(&ai) = positions
+                    .iter()
+                    .find(|&&ai| ai >= a_pos && ai <= a_pos + 128)
+            {
+                let cost = (bi - b_pos) + (ai - a_pos);
+                if anchor.is_none_or(|(_, _, best_cost)| cost < best_cost) {
+                    anchor = Some((bi, ai, cost));
+                }
+            }
+        }
+        let (b_end, a_end) = match anchor {
+            Some((bi, ai, _)) => (bi, ai),
+            None => (b_lines.len(), a_lines.len()),
+        };
+
+        let b_hunk = &b_lines[b_pos..b_end];
+        let a_hunk = &a_lines[a_pos..a_end];
+        if b_hunk.len() == a_hunk.len() {
+            for (&bl, &al) in b_hunk.iter().zip(a_hunk.iter()) {
+                let b_counts = measure_encoding_corruption(bl);
+                let a_pass1 = scan_single_mojibake(al);
+                let a_counts = counts_from_scan(al, &a_pass1);
+                added.add_assign(a_counts.saturating_delta(b_counts));
+                corrupted_prior += count_corrupted_prior_chars(bl, al, &a_pass1);
+            }
+        } else {
+            let b_joined = b_hunk.join("\n");
+            let a_joined = a_hunk.join("\n");
+            let b_counts = measure_encoding_corruption(&b_joined);
+            let a_pass1 = scan_single_mojibake(&a_joined);
+            let a_counts = counts_from_scan(&a_joined, &a_pass1);
+            added.add_assign(a_counts.saturating_delta(b_counts));
+            corrupted_prior += count_corrupted_prior_chars(&b_joined, &a_joined, &a_pass1);
+        }
+        b_pos = b_end;
+        a_pos = a_end;
+    }
+
+    (added, corrupted_prior)
+}
+
+fn counts_from_scan(text: &str, pass1: &MojibakeScan) -> EncodingCorruptionCounts {
+    let mut double_mojibake = 0usize;
+    for run in &pass1.unmangled_runs {
+        double_mojibake += scan_single_mojibake(run).single_count;
+    }
+    EncodingCorruptionCounts {
+        single_mojibake: pass1.single_count,
+        double_mojibake,
+        replacement_chars: text.chars().filter(|&ch| ch == '\u{FFFD}').count(),
+    }
+}
+
+/// Extract valid UTF-8 text from raw bytes without synthesizing fake `U+FFFD` replacement
+/// characters for invalid byte sequences (e.g., legacy non-UTF-8 files on disk).
+fn extract_lossless_utf8_baseline(bytes: &[u8]) -> String {
+    if let Ok(valid) = std::str::from_utf8(bytes) {
+        return valid.to_owned();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        match std::str::from_utf8(&bytes[offset..]) {
+            Ok(valid) => {
+                out.push_str(valid);
+                break;
+            }
+            Err(err) => {
+                let valid_len = err.valid_up_to();
+                if valid_len > 0 {
+                    if let Ok(valid) = std::str::from_utf8(&bytes[offset..offset + valid_len]) {
+                        out.push_str(valid);
+                    }
+                    offset += valid_len;
+                }
+                offset += err.error_len().unwrap_or(bytes.len() - offset);
+            }
+        }
+    }
+    out
+}
+
 /// Evaluate a proposed agent file write/edit against the file's pre-edit content (`None` for a new
-/// file). Pre-existing mojibake or `U+FFFD` counts in `before` form the baseline, so untouched
-/// damage produces [`EncodingGuardVerdict::Clean`].
+/// file). Pre-existing mojibake or `U+FFFD` counts in untouched lines form the baseline so old
+/// damage yields [`EncodingGuardVerdict::Clean`], while repairing old damage in one hunk cannot
+/// cancel out newly introduced corruption in another.
 pub fn evaluate_file_edit_encoding(before: Option<&str>, after: &str) -> EncodingGuardReport {
     let baseline = before.map(measure_encoding_corruption).unwrap_or_default();
     let pass1_after = scan_single_mojibake(after);
-    let mut double_after = 0usize;
-    for run in &pass1_after.unmangled_runs {
-        double_after += scan_single_mojibake(run).single_count;
-    }
-    let proposed = EncodingCorruptionCounts {
-        single_mojibake: pass1_after.single_count,
-        double_mojibake: double_after,
-        replacement_chars: after.chars().filter(|&ch| ch == '\u{FFFD}').count(),
+    let proposed = counts_from_scan(after, &pass1_after);
+    let (added, corrupted_prior_chars) = match before {
+        Some(prev) => measure_hunk_deltas(prev, after),
+        None => (proposed, 0),
     };
-    let added = EncodingCorruptionCounts {
-        single_mojibake: proposed
-            .single_mojibake
-            .saturating_sub(baseline.single_mojibake),
-        double_mojibake: proposed
-            .double_mojibake
-            .saturating_sub(baseline.double_mojibake),
-        replacement_chars: proposed
-            .replacement_chars
-            .saturating_sub(baseline.replacement_chars),
-    };
-    let corrupted_prior_chars = before
-        .map(|prev| count_corrupted_prior_chars(prev, after, &pass1_after))
-        .unwrap_or(0);
 
     let (verdict, reason) = if added.total() == 0 {
         (EncodingGuardVerdict::Clean, None)
@@ -670,13 +762,11 @@ pub fn evaluate_file_edit_encoding(before: Option<&str>, after: &str) -> Encodin
     }
 }
 
-/// Read the pre-edit baseline of `path` (if it already exists) and evaluate `proposed` content.
+/// Read the pre-edit baseline of `path` (if it already exists) without synthesizing `U+FFFD` for
+/// non-UTF-8 bytes, and evaluate `proposed` content.
 pub fn check_agent_file_write(path: &Path, proposed: &str) -> io::Result<EncodingGuardReport> {
     let before = match fs::read(path) {
-        Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            Some(text)
-        }
+        Ok(bytes) => Some(extract_lossless_utf8_baseline(&bytes)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(err),
     };

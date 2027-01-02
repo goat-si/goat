@@ -11,14 +11,17 @@ use std::process::Command;
 /// hitting ~8 KB argv truncation or Windows/MSYS2 argv backslash mangling.
 pub const GIT_BASH_CMD_ENV_VAR: &str = "GOAT2_BASH_CMD";
 
+/// Temporary shell variable name stripped from child exports even under `set -a` (`allexport`).
+pub const GIT_BASH_TMP_VAR: &str = "__goat2_cmd";
+
 /// Byte length threshold at or above which Git Bash commands switch from `-c <cmd>` argv to
 /// environment-variable transport.
 pub const GIT_BASH_ENV_TRANSPORT_THRESHOLD: usize = 4_096;
 
 /// Short `-c` trampoline that copies the command from [`GIT_BASH_CMD_ENV_VAR`], immediately unsets
-/// the exported environment variable, and evaluates the command in the current shell.
-pub const GIT_BASH_ENV_EVAL_TRAMPOLINE: &str =
-    r#"__goat2_cmd="$GOAT2_BASH_CMD"; unset GOAT2_BASH_CMD; eval -- "$__goat2_cmd""#;
+/// the exported environment variable, clears any export attribute on `__goat2_cmd`, and evaluates
+/// the command in the current shell.
+pub const GIT_BASH_ENV_EVAL_TRAMPOLINE: &str = r#"__goat2_cmd="$GOAT2_BASH_CMD"; unset GOAT2_BASH_CMD; export -n __goat2_cmd 2>/dev/null || true; eval -- "$__goat2_cmd""#;
 
 /// Prepared invocation arguments and optional transport environment variable for Git Bash.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,7 +158,7 @@ pub fn windows_shell_args_and_env(
 /// Configure a `std::process::Command` to execute `command` under `shell` on Windows.
 ///
 /// - Git Bash (`bash.exe` / `sh.exe`): uses env-var transport for long or backslash-bearing
-///   commands and clears any inherited `GOAT2_BASH_CMD` otherwise.
+///   commands and clears any inherited `GOAT2_BASH_CMD` / `__goat2_cmd`.
 /// - PowerShell (`powershell.exe` / `pwsh.exe`): passes `-NoProfile -NonInteractive -Command`.
 /// - `cmd.exe`: passes `/d /s /c`.
 pub fn apply_windows_shell_invocation(
@@ -166,12 +169,43 @@ pub fn apply_windows_shell_invocation(
 ) -> io::Result<()> {
     let inv = windows_shell_args_and_env(shell, command, login)?;
     cmd.args(&inv.args);
-    if let Some((key, value)) = inv.env_var {
-        cmd.env(key, value);
-    } else if is_bash_executable(shell) {
-        cmd.env_remove(GIT_BASH_CMD_ENV_VAR);
+    if is_bash_executable(shell) {
+        cmd.env_remove(GIT_BASH_TMP_VAR);
+        if let Some((key, value)) = inv.env_var {
+            cmd.env(key, value);
+        } else {
+            cmd.env_remove(GIT_BASH_CMD_ENV_VAR);
+        }
     }
     Ok(())
+}
+
+/// Resolve a requested shell path on Windows into a real executable.
+///
+/// - POSIX defaults (`/bin/sh`, `/bin/bash`, bare `sh`/`bash`/`bash.exe`) and Microsoft Store
+///   `WindowsApps\bash.exe` stubs resolve via [`discover_git_bash`], falling back to
+///   [`resolve_windows_powershell`] when Git Bash is unavailable.
+/// - Bare `powershell` / `powershell.exe` resolves strictly via [`resolve_windows_powershell`].
+/// - Explicit existing paths (e.g., `C:\Program Files\Git\bin\bash.exe`, `pwsh.exe`, `cmd.exe`)
+///   are kept as-is.
+pub fn resolve_windows_shell(requested: &Path) -> io::Result<PathBuf> {
+    let raw = requested.to_string_lossy();
+    let trimmed = raw.trim();
+    let is_posix_default = matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "" | "/bin/sh" | "/bin/bash" | "/usr/bin/bash" | "sh" | "bash" | "bash.exe" | "sh.exe"
+    );
+    if is_posix_default || is_windows_apps_bash_stub(requested) {
+        if let Some(bash) = discover_git_bash() {
+            return Ok(bash);
+        }
+        return resolve_windows_powershell();
+    }
+    if trimmed.eq_ignore_ascii_case("powershell") || trimmed.eq_ignore_ascii_case("powershell.exe")
+    {
+        return resolve_windows_powershell();
+    }
+    Ok(requested.to_path_buf())
 }
 
 /// Discover a real Git Bash (`bash.exe`) installation on Windows, explicitly skipping any
@@ -369,8 +403,10 @@ pub struct WindowsShellOutput {
     pub timed_out: bool,
 }
 
-/// Run a Windows shell command, decoding piped stdout and stderr via [`StreamingOutputDecoder`],
-/// and settling only after BOTH the shell exits AND stdout/stderr reach EOF (or timeout elapses).
+/// Run a Windows shell command inside a kill-on-close [`goat2_engine_api::spawn_guard::ProcessTree`],
+/// decoding piped stdout and stderr via [`StreamingOutputDecoder`], and settling only after BOTH
+/// the shell exits AND stdout/stderr reach EOF (terminating the entire process tree on timeout
+/// or lingering pipe-holding descendants so captured output is never silently discarded).
 #[cfg(windows)]
 pub async fn run_windows_shell_command(
     shell: &Path,
@@ -381,19 +417,22 @@ pub async fn run_windows_shell_command(
     timeout: Option<std::time::Duration>,
     exit_drain: std::time::Duration,
 ) -> io::Result<WindowsShellOutput> {
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     use std::process::Stdio;
+    use std::sync::{Arc, Mutex};
+
+    use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
     use tokio::io::AsyncReadExt;
 
     use crate::encoding_guard::{StreamEncoding, StreamingOutputDecoder};
 
-    let mut std_cmd = Command::new(shell);
+    let resolved_shell = resolve_windows_shell(shell)?;
+    let mut std_cmd = Command::new(&resolved_shell);
     std_cmd.no_console_window();
     goat2_engine_api::process::scrub_host_runtime_env(&mut std_cmd);
     for (k, v) in extra_env {
         std_cmd.env(k, v);
     }
-    apply_windows_shell_invocation(&mut std_cmd, shell, command, login)?;
+    apply_windows_shell_invocation(&mut std_cmd, &resolved_shell, command, login)?;
     std_cmd
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -402,8 +441,7 @@ pub async fn run_windows_shell_command(
     goat2_engine_api::node_inspector::remove_inspector_node_options(&mut std_cmd, true);
 
     let mut cmd = tokio::process::Command::from(std_cmd);
-    cmd.kill_on_drop(true);
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
+    let (mut child, tree) = ProcessTree::spawn(&mut cmd, |c| spawn_locked(|| c.spawn()))?;
 
     let stdout_pipe = child
         .stdout
@@ -414,68 +452,98 @@ pub async fn run_windows_shell_command(
         .take()
         .ok_or_else(|| io::Error::other("child stderr pipe unavailable"))?;
 
+    let out_buf = Arc::new(Mutex::new((String::new(), StreamEncoding::Utf8)));
+    let err_buf = Arc::new(Mutex::new((String::new(), StreamEncoding::Utf8)));
+
     async fn drain_decoded_pipe<R: tokio::io::AsyncRead + Unpin>(
         mut pipe: R,
-    ) -> (String, StreamEncoding) {
+        slot: Arc<Mutex<(String, StreamEncoding)>>,
+    ) {
         let mut decoder = StreamingOutputDecoder::new();
-        let mut text = String::new();
         let mut buf = [0u8; 8192];
         loop {
             match pipe.read(&mut buf).await {
                 Ok(0) => break,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
-                Ok(n) => text.push_str(&decoder.push(&buf[..n])),
+                Ok(n) => {
+                    let piece = decoder.push(&buf[..n]);
+                    let enc = decoder.detected_encoding().unwrap_or(StreamEncoding::Utf8);
+                    let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.0.push_str(&piece);
+                    guard.1 = enc;
+                }
             }
         }
-        text.push_str(&decoder.finish());
-        (
-            text,
-            decoder.detected_encoding().unwrap_or(StreamEncoding::Utf8),
-        )
+        let tail = decoder.finish();
+        let enc = decoder.detected_encoding().unwrap_or(StreamEncoding::Utf8);
+        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+        guard.0.push_str(&tail);
+        guard.1 = enc;
     }
 
-    let mut stdout_task = tokio::spawn(drain_decoded_pipe(stdout_pipe));
-    let mut stderr_task = tokio::spawn(drain_decoded_pipe(stderr_pipe));
+    let mut stdout_task = tokio::spawn(drain_decoded_pipe(stdout_pipe, Arc::clone(&out_buf)));
+    let mut stderr_task = tokio::spawn(drain_decoded_pipe(stderr_pipe, Arc::clone(&err_buf)));
 
-    let wait_status = match timeout {
-        Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
+    let settle_all = async {
+        let status = child.wait().await?;
+        if tokio::time::timeout(exit_drain, async {
+            let _ = (&mut stdout_task).await;
+            let _ = (&mut stderr_task).await;
+        })
+        .await
+        .is_err()
+        {
+            // A lingering grandchild kept stdout/stderr open after the shell exited: terminate
+            // the job so inherited pipe handles close cleanly and both tasks reach real EOF.
+            tree.terminate();
+            let final_drain = exit_drain.max(std::time::Duration::from_secs(1));
+            if tokio::time::timeout(final_drain, async {
+                let _ = (&mut stdout_task).await;
+                let _ = (&mut stderr_task).await;
+            })
+            .await
+            .is_err()
+            {
+                stdout_task.abort();
+                stderr_task.abort();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "stdout/stderr did not reach EOF after shell exit and tree termination",
+                ));
+            }
+        }
+        Ok(status)
+    };
+
+    let settled = match timeout {
+        Some(limit) => match tokio::time::timeout(limit, settle_all).await {
             Ok(res) => Some(res?),
             Err(_) => {
+                tree.terminate();
                 let _ = child.kill().await;
                 let _ = child.wait().await;
+                if tokio::time::timeout(exit_drain, async {
+                    let _ = (&mut stdout_task).await;
+                    let _ = (&mut stderr_task).await;
+                })
+                .await
+                .is_err()
+                {
+                    stdout_task.abort();
+                    stderr_task.abort();
+                }
                 None
             }
         },
-        None => Some(child.wait().await?),
+        None => Some(settle_all.await?),
     };
 
-    let (stdout, stdout_encoding, stderr, stderr_encoding) =
-        match tokio::time::timeout(exit_drain, async {
-            let (out, out_enc) = (&mut stdout_task)
-                .await
-                .unwrap_or_else(|_| (String::new(), StreamEncoding::Utf8));
-            let (err, err_enc) = (&mut stderr_task)
-                .await
-                .unwrap_or_else(|_| (String::new(), StreamEncoding::Utf8));
-            (out, out_enc, err, err_enc)
-        })
-        .await
-        {
-            Ok(done) => done,
-            Err(_) => {
-                stdout_task.abort();
-                stderr_task.abort();
-                (
-                    String::new(),
-                    StreamEncoding::Utf8,
-                    String::new(),
-                    StreamEncoding::Utf8,
-                )
-            }
-        };
+    tree.close();
+    let (stdout, stdout_encoding) = out_buf.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let (stderr, stderr_encoding) = err_buf.lock().unwrap_or_else(|p| p.into_inner()).clone();
 
-    match wait_status {
+    match settled {
         Some(status) => Ok(WindowsShellOutput {
             exit_code: status.code(),
             stdout,

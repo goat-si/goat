@@ -667,6 +667,10 @@ impl ProjectScripts {
                 ));
             }
         }
+        #[cfg(windows)]
+        let resolved_shell = crate::windows_shell::resolve_windows_shell(shell)?;
+        #[cfg(windows)]
+        let shell = resolved_shell.as_path();
         let mut sandbox_temp_dir = None;
         let mut sandboxed = if sandbox_cfg.mode.is_enabled() {
             let temp_dir = crate::sandbox::SandboxTempDir::create()

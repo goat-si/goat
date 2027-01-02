@@ -349,9 +349,10 @@ pub async fn run_shell_script(
     .await
 }
 
-/// Windows project script runner: uses Git Bash env-var transport or System32 PowerShell flags,
-/// decodes streaming UTF-16LE/UTF-16BE/UTF-8 stdout and stderr, redacts every line, and settles
-/// on BOTH shell exit and stdout/stderr EOF.
+/// Windows project script runner: resolves POSIX/WindowsApps/bare PowerShell paths, uses Git Bash
+/// env-var transport or System32 PowerShell flags, decodes streaming UTF-16LE/UTF-16BE/UTF-8 stdout
+/// and stderr, redacts every line (matching Unix credential-cut hiding), and settles on BOTH shell
+/// exit and stdout/stderr EOF inside a kill-on-close process tree.
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink, timeouts and secrets are separate inputs
 pub async fn run_shell_script_with_env(
@@ -365,11 +366,12 @@ pub async fn run_shell_script_with_env(
     (timeout, timeout_after_output): (Option<Duration>, bool),
     secret_env: goat2_host_secrets::ProjectSecretEnv,
 ) -> std::io::Result<ScriptOutcome> {
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
     use tokio::io::AsyncReadExt;
 
     let started = Instant::now();
-    let mut cmd = tokio::process::Command::new(shell);
+    let resolved_shell = crate::windows_shell::resolve_windows_shell(shell)?;
+    let mut cmd = tokio::process::Command::new(&resolved_shell);
     cmd.no_console_window();
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     let home = goat2_engine_api::home::home_dir();
@@ -399,17 +401,21 @@ pub async fn run_shell_script_with_env(
     for (key, value) in secret_env.vars() {
         cmd.env(key, value);
     }
-    crate::windows_shell::apply_windows_shell_invocation(cmd.as_std_mut(), shell, command, true)?;
+    crate::windows_shell::apply_windows_shell_invocation(
+        cmd.as_std_mut(),
+        &resolved_shell,
+        command,
+        true,
+    )?;
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
 
     let _live_secrets = secret_env.register_live();
     drop(secret_env);
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
+    let (mut child, tree) = ProcessTree::spawn(&mut cmd, |c| spawn_locked(|| c.spawn()))?;
     drop(cmd);
 
     let stdout = child
@@ -463,6 +469,9 @@ pub async fn run_shell_script_with_env(
                         Err(_) => break,
                         Ok(n) => {
                             splitter.push(&buf[..n], &mut sink);
+                            if splitter.partial_names_credential() {
+                                state.lock().unwrap_or_else(|p| p.into_inner()).hide_rest();
+                            }
                         }
                     }
                 }
@@ -512,13 +521,32 @@ pub async fn run_shell_script_with_env(
 
     match wait_res {
         Ok(status) => {
-            if tokio::time::timeout(EXIT_DRAIN, drain_both).await.is_err() {
-                out_task.abort();
-                err_task.abort();
-            }
+            let drained = if tokio::time::timeout(EXIT_DRAIN, drain_both).await.is_ok() {
+                true
+            } else {
+                tree.terminate();
+                let ok = tokio::time::timeout(EXIT_DRAIN, async {
+                    let _ = (&mut out_task).await;
+                    let _ = (&mut err_task).await;
+                })
+                .await
+                .is_ok();
+                if !ok {
+                    out_task.abort();
+                    err_task.abort();
+                }
+                ok
+            };
+            tree.close();
             {
                 let _st = state.lock().unwrap_or_else(|p| p.into_inner());
                 forward.store(false, Ordering::SeqCst);
+            }
+            if !drained {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "script stdout/stderr did not reach EOF after shell exit",
+                ));
             }
             Ok(ScriptOutcome::Completed {
                 exit_code: status.code(),
@@ -526,12 +554,14 @@ pub async fn run_shell_script_with_env(
             })
         }
         Err(limit) => {
+            tree.terminate();
             let _ = child.kill().await;
             let _ = child.wait().await;
             if tokio::time::timeout(EXIT_DRAIN, drain_both).await.is_err() {
                 out_task.abort();
                 err_task.abort();
             }
+            tree.close();
             {
                 let _st = state.lock().unwrap_or_else(|p| p.into_inner());
                 forward.store(false, Ordering::SeqCst);

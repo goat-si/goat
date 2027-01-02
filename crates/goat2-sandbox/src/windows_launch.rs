@@ -77,7 +77,9 @@ use desktop::Desktop;
 mod shell;
 #[cfg(test)]
 use shell::GIT_BASH_ENV_EVAL_TRAMPOLINE;
-use shell::{GIT_BASH_CMD_ENV_VAR, is_windows_apps_bash_stub, prepare_git_bash_launch};
+use shell::{
+    GIT_BASH_CMD_ENV_VAR, GIT_BASH_TMP_VAR, is_windows_apps_bash_stub, prepare_git_bash_launch,
+};
 
 const STAGE: &str = "windows_container";
 /// Every container name starts so. The number of the launcher's process follows.
@@ -269,7 +271,10 @@ pub fn run_windows_launch(
     };
 
     let prepared_bash = prepare_git_bash_launch(&program, args)?;
-    environment.retain(|key, _| !key.eq_ignore_ascii_case(GIT_BASH_CMD_ENV_VAR));
+    environment.retain(|key, _| {
+        !key.eq_ignore_ascii_case(GIT_BASH_CMD_ENV_VAR)
+            && !key.eq_ignore_ascii_case(GIT_BASH_TMP_VAR)
+    });
     if let Some((key, value)) = prepared_bash.env_var {
         environment.insert(key.to_owned(), value);
     }

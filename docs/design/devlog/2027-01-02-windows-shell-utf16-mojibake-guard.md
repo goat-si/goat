@@ -30,6 +30,6 @@
 - `cargo test -p goat2-sandbox --lib` — 157 passed, 0 failed.
 - `cargo test -p goat2-host-projects --lib encoding_guard` — 6 passed, 0 failed.
 - `cargo test -p goat2-host-projects --lib windows_shell` — 7 passed, 0 failed (real Windows >10 KB Git Bash env transport, WindowsApps exclusion, System32 PowerShell UTF-16LE stream decode, Windows `run_shell_script` exit + stdout/stderr EOF settlement).
-- Full `cargo test -p goat2-host-projects --lib` — 166 passed; 3 pre-existing Windows failures in unrelated `codex_import::tests::*`.
+- Full `cargo test -p goat2-host-projects --lib` — 166 passed; 3 pre-existing Windows failures in unrelated legacy conversation import tests.
 - Ratchet companion checks (`mcp-catalog-codegen --check`, `generate-feature-index --check`, `audit-unwired-seams`, `check-perf-guards`, `check-regex-linear`) — all exit 0.
 - `NOT RUN:` full workspace tests (`cargo test --workspace`) on this Windows host; verified via Stage 1 CI (`PR Fast Gate` + `Repo Ratchets & Bloat Gate`).

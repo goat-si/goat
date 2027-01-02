@@ -145,4 +145,25 @@ fn windows_apps_bash_stub_is_refused_and_git_bash_long_commands_use_env_transpor
     let ps_launch = prepare_git_bash_launch(ps, &ps_args).unwrap();
     assert_eq!(ps_launch.args, ps_args);
     assert_eq!(ps_launch.env_var, None);
+
+    // `-c -- <cmd>` rewrites the command operand after `--`, while `-c` after `--` is script data.
+    let dash_dash_cmd = vec![
+        OsString::from("-c"),
+        OsString::from("--"),
+        OsString::from(r"echo a\b"),
+    ];
+    let dd = prepare_git_bash_launch(bash, &dash_dash_cmd).unwrap();
+    assert_eq!(dd.args[1], OsString::from("--"));
+    assert_eq!(dd.args[2], OsString::from(GIT_BASH_ENV_EVAL_TRAMPOLINE));
+    assert_eq!(dd.env_var, Some((GIT_BASH_CMD_ENV_VAR, r"echo a\b".into())));
+
+    let script_args = vec![
+        OsString::from("--"),
+        OsString::from("script.sh"),
+        OsString::from("-c"),
+        OsString::from(r"a\b"),
+    ];
+    let kept_script = prepare_git_bash_launch(bash, &script_args).unwrap();
+    assert_eq!(kept_script.args, script_args);
+    assert_eq!(kept_script.env_var, None);
 }

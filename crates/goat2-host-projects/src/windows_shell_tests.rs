@@ -104,8 +104,8 @@ async fn real_windows_git_bash_env_transport_runs_over_10kb_and_unsets_env_var()
     let dir = tempfile::tempdir().unwrap();
     let payload = format!(r"{}\dir\sub\file.txt", "x".repeat(11_000));
     let command = format!(
-        "printf '%s|%s' '{}' \"${{{}-UNSET}}\"",
-        payload, GIT_BASH_CMD_ENV_VAR
+        "set -a; printf '%s|%s|%s' '{}' \"${{{}-UNSET}}\" \"$(printenv {} || echo UNEXPORTED)\"",
+        payload, GIT_BASH_CMD_ENV_VAR, GIT_BASH_TMP_VAR
     );
     assert!(command.len() > 10_240);
 
@@ -114,7 +114,7 @@ async fn real_windows_git_bash_env_transport_runs_over_10kb_and_unsets_env_var()
         &command,
         dir.path(),
         false,
-        &[],
+        &[(GIT_BASH_TMP_VAR.to_owned(), "inherited-leak".to_owned())],
         Some(std::time::Duration::from_secs(15)),
         std::time::Duration::from_secs(2),
     )
@@ -122,7 +122,37 @@ async fn real_windows_git_bash_env_transport_runs_over_10kb_and_unsets_env_var()
     .unwrap();
     assert!(!out.timed_out);
     assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
-    assert_eq!(out.stdout, format!("{payload}|UNSET"));
+    assert_eq!(out.stdout, format!("{payload}|UNSET|UNEXPORTED"));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn real_windows_resolve_shell_handles_posix_default_and_windows_apps_stub() {
+    let from_sh = resolve_windows_shell(Path::new("/bin/sh")).unwrap();
+    assert!(
+        !is_windows_apps_bash_stub(&from_sh),
+        "{}",
+        from_sh.display()
+    );
+    assert!(from_sh.is_file(), "{}", from_sh.display());
+
+    let stub = Path::new(r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\bash.exe");
+    let from_stub = resolve_windows_shell(stub).unwrap();
+    assert!(
+        !is_windows_apps_bash_stub(&from_stub),
+        "{}",
+        from_stub.display()
+    );
+
+    let from_ps = resolve_windows_shell(Path::new("powershell.exe")).unwrap();
+    assert!(
+        from_ps
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(r"\system32\windowspowershell\v1.0\powershell.exe"),
+        "{}",
+        from_ps.display()
+    );
 }
 
 #[cfg(windows)]

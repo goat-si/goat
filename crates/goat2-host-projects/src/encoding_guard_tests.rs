@@ -91,6 +91,19 @@ fn streaming_decoder_detects_bomless_utf16_and_handles_odd_byte_newline_boundari
         Some(StreamEncoding::Utf16Le)
     );
     assert_eq!(k_lines, vec!["한", "글"]);
+
+    // BOM-less UTF-16LE CJK whose first 4 bytes are pure ASCII (`你好\n` = 60 4f 7d 59 0a 00)
+    // must decode identically across every chunk size.
+    let cjk_le = encode_utf16_le("你好\n", false);
+    for chunk_size in [1, 2, 3, 4, 5, 6] {
+        let (decoded, enc) = decode_with_chunk_size(&cjk_le, chunk_size);
+        assert_eq!(decoded, "你好\n", "chunk_size={chunk_size}");
+        assert_eq!(
+            enc,
+            Some(StreamEncoding::Utf16Le),
+            "chunk_size={chunk_size}"
+        );
+    }
 }
 
 #[test]
@@ -114,7 +127,7 @@ fn mojibake_guard_detects_single_double_and_fffd_with_zero_false_positives_on_cl
     for clean in [
         "plain ascii code fn main() {}",
         "한국어 정상 텍스트 — “안녕하세요” 🚀",
-        "Résumé, naïve, über, español, “CAFÉ”, “GÅ”, “NOËL”",
+        "Résumé, naïve, über, español, “CAFÉ”, “GÅ”, “NOËL”, “MAÇÃ” “MAÇÃ”",
         "日本語と中文とΕλληνικάとКириллица",
     ] {
         let counts = measure_encoding_corruption(clean);
@@ -124,6 +137,10 @@ fn mojibake_guard_detects_single_double_and_fffd_with_zero_false_positives_on_cl
             "unexpected corruption on clean input: {clean}"
         );
     }
+
+    // Polish ą -> Ä… must still be detected (standalone and inside words).
+    assert_eq!(measure_encoding_corruption("Ä…").single_mojibake, 1);
+    assert_eq!(measure_encoding_corruption("wÄ…tek").single_mojibake, 1);
 
     // Single mojibake (UTF-8 decoded as Windows-1252 once).
     let single_korean = measure_encoding_corruption("í•œêµ\u{00AD}ì–´");
@@ -172,6 +189,14 @@ fn mojibake_guard_is_baseline_relative_and_refuses_destructive_corruption() {
     assert_eq!(report.verdict, EncodingGuardVerdict::Refuse);
     assert_eq!(report.added.double_mojibake, 1);
 
+    // Repairing old damage on line 1 cannot cancel newly introduced U+FFFD on another line.
+    let repair_and_corrupt = evaluate_file_edit_encoding(
+        Some("old \u{FFFD}\nmiddle\n한국어\n"),
+        "old ok\nmiddle\n\u{FFFD}\n",
+    );
+    assert_eq!(repair_and_corrupt.verdict, EncodingGuardVerdict::Refuse);
+    assert_eq!(repair_and_corrupt.added.replacement_chars, 1);
+
     // Single isolated mojibake on a brand-new file produces Warn.
     let report = evaluate_file_edit_encoding(None, "note: cafÃ©");
     assert_eq!(report.verdict, EncodingGuardVerdict::Warn);
@@ -194,4 +219,13 @@ fn write_agent_file_guarded_preserves_disk_file_when_refusing_corruption() {
     let ok = write_agent_file_guarded(&file, "한국어 수정\n").unwrap();
     assert_eq!(ok.verdict, EncodingGuardVerdict::Clean);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "한국어 수정\n");
+
+    // Legacy non-UTF-8 bytes on disk must NOT grant a synthetic U+FFFD baseline.
+    let legacy = dir.path().join("legacy.txt");
+    std::fs::write(&legacy, b"hello \xC8\xAB world\n").unwrap();
+    let err = write_agent_file_guarded(&legacy, "hello \u{FFFD} world\n").unwrap_err();
+    assert!(matches!(
+        err,
+        GuardedFileWriteError::EncodingCorruptionRefused { .. }
+    ));
 }
