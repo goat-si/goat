@@ -102,6 +102,22 @@ it("says whether GOAT is dark, when the page opens and when that changes", async
   document.documentElement.removeAttribute("class");
 });
 
+it("asks for the keyboard when something of GOAT opened while the window was hidden", async () => {
+  const state = vi.spyOn(document, "visibilityState", "get"), hidden = vi.spyOn(document, "hidden", "get");
+  const show = (shown: boolean) => { state.mockReturnValue(shown ? "visible" : "hidden"); hidden.mockReturnValue(!shown); document.dispatchEvent(new Event("visibilitychange")); };
+  const dialog = document.createElement("div");
+  dialog.innerHTML = '<div role="dialog"><input></div>';
+  document.body.append(dialog);
+  for (const opens of [false, true]) {
+    show(false);
+    if (opens) dialog.querySelector("input")!.focus();
+    views.place.mockClear();
+    show(true);
+    expect(views.place.mock.calls.some(([said]) => said.keyboard)).toBe(opens);
+  }
+  dialog.remove();
+});
+
 const lastSaid = () => views.place.mock.calls.at(-1)?.[0].free as boolean | undefined;
 
 it("is free only when the browser is certain that nothing lies over it", () => {

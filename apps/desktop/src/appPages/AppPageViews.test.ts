@@ -226,6 +226,17 @@ describe("the pages of apps", () => {
     answer = async () => false;
     for (let n = 0; n < 4; n += 1) await later();
     assert.equal(await later(), 0, "one that never answers is asked again");
+    controlled("human");
+    let late: (isInText: boolean) => void = () => {};
+    answer = () => new Promise((resolve) => { late = resolve; });
+    now.page.emit("before-mouse-event", {}, { type: "mouseDown" });
+    await later();
+    late(false);
+    await new Promise(setImmediate);
+    assert.equal(await later(), 0, "a slow page whose button was pressed");
+    controlled("none");
+    late(false);
+    await new Promise(setImmediate);
     now.page.emit("focus");
     now.stepStarts("goat2-local:thr_1", "app:notes")!();
     answer = async () => true;

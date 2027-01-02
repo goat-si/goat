@@ -6,6 +6,8 @@ import type { AgentPage } from "./pagesForAgents.ts";
 export interface PersonPage extends AgentPage {
   readonly view: WebContentsView;
   shown: boolean;
+  /** When the person last did something in the page, or came back to it. */
+  actedAt: number;
   /** When the person last pressed Tab in the page. */
   tabbedAt: number;
 }
@@ -40,7 +42,9 @@ export function watchPerson(page: PersonPage, { hasLeft, isKept, overtakes }: {
   readonly overtakes: () => void;
 }) {
   const contents = page.view.webContents;
-  let looking: ReturnType<typeof setInterval> | undefined, askedAt = -Infinity, actedAt = 0;
+  let looking: ReturnType<typeof setInterval> | undefined, askedAt = -Infinity;
+  /** What the page said since the person last acted there. */
+  let isInText: boolean | undefined;
   const isHere = (kind: "pointer" | "key") => {
     if (page.isAgents) overtakes();
     page.isAgents = false;
@@ -48,7 +52,8 @@ export function watchPerson(page: PersonPage, { hasLeft, isKept, overtakes }: {
     looking ??= setInterval(look, STILL_THERE_MS);
   };
   const acts = (kind: "pointer" | "key") => {
-    actedAt = Date.now();
+    page.actedAt = Date.now();
+    isInText = undefined;
     isHere(kind);
   };
   const stop = () => {
@@ -56,18 +61,19 @@ export function watchPerson(page: PersonPage, { hasLeft, isKept, overtakes }: {
     looking = undefined;
   };
   // An agent that was let in since has moved the cursor.
-  const isOver = () => contents.isDestroyed() || hasLeft() || page.isAgents || Date.now() - actedAt > FORGOTTEN_MS;
+  const isOver = () => contents.isDestroyed() || hasLeft() || page.isAgents || Date.now() - page.actedAt > FORGOTTEN_MS;
   const look = () => {
     if (isOver()) return stop();
     const now = Date.now();
     // A busy page answers late. Until then nothing has changed.
-    if (now - askedAt < ANSWERS_MS) return isHere("pointer");
+    if (now - askedAt < ANSWERS_MS) return isInText !== false && isHere("pointer");
     askedAt = now;
-    void Promise.resolve(contents.focusedFrame?.executeJavaScript(IS_IN_TEXT)).catch(() => false).then((isInText: unknown) => {
+    void Promise.resolve(contents.focusedFrame?.executeJavaScript(IS_IN_TEXT)).catch(() => false).then((answer: unknown) => {
       if (askedAt !== now) return;
       askedAt = -Infinity;
       if (isOver()) return stop();
-      if (isInText === true) return looking && isHere("pointer");
+      isInText = answer === true;
+      if (isInText) return looking && isHere("pointer");
       // An app can open a text a moment after the press. Whatever it does while agents are kept out anyway is seen here.
       if (!isKept()) stop();
     });
@@ -76,7 +82,7 @@ export function watchPerson(page: PersonPage, { hasLeft, isKept, overtakes }: {
   contents.on("focus", () => {
     if (page.isAgents) return;
     // A page that is covered by a notice gets the focus back by itself.
-    if (page.shown) actedAt = Date.now();
+    if (page.shown) page.actedAt = Date.now();
     looking ??= setInterval(look, STILL_THERE_MS);
   });
   contents.on("before-input-event", (_event, input) => {
@@ -113,7 +119,9 @@ export function watchReturns<Page extends PersonPage>(isOpen: (page: Page) => bo
       win.on("focus", () => {
         const page = before.get(owner);
         before.delete(owner);
-        if (page && isOpen(page)) page.view.webContents.focus();
+        if (!page || !isOpen(page)) return;
+        page.actedAt = Date.now();
+        page.view.webContents.focus();
       });
     },
     entered: (page: Page): void => void last.set(page.owner, page),

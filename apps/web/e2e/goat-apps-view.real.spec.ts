@@ -159,21 +159,29 @@ test("agents work in the page of an app while the person types, and the person g
     const field = ofA!.locator("#of-the-person");
     const [view] = await drawn(app);
     const intoField = () => pressAt(app, view!.x + 120, view!.y + 140);
+    /** As long as the cursor of the person stands in a text, no agent comes back. */
+    const outOfField = () => pressAt(app, view!.x + 8, view!.y + 320);
+    const agentComesBack = async () => {
+      await outOfField();
+      await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    };
     for (const step of ["keydown", "mousedown"] as const) {
       const interrupted = await atWork(a, ofA!, step);
       await intoField();
       expect(await interrupted.answer, step).toContain("user_in_control");
       await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
-      // The person pauses, and the agent may come back.
-      await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+      await agentComesBack();
     }
-    // The keyboard is still in the app. The next words of the person arrive there, and end the agent's work as well.
-    await intoField();
-    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    // The keyboard is still in the app. A key of the person there ends the agent's work as well.
     const overtaken = await atWork(a, ofA!);
-    await typeText("the person goes on", 28);
+    await pressKey("Escape");
     expect(await overtaken.answer).toContain("user_in_control");
+    await intoField();
+    await typeText("the person goes on", 28);
     await expect(field).toHaveValue("the person goes on");
+    // discipline-allow: test-fixed-sleep longer than the pause after which an agent comes back to a page without a cursor
+    await page.waitForTimeout(5_000);
+    expect(await cell(a, 'return "let in";'), "the person thinks").toContain("user_in_control");
 
     // A notice over the app hides it, and the person goes on typing there.
     await page.evaluate(() => {
@@ -229,7 +237,7 @@ test("agents work in the page of an app while the person types, and the person g
     await page.evaluate(() => { Object.assign(window, { isSameWindow: true }); });
     await intoField();
     await typeText("x", 28);
-    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    await agentComesBack();
     expect(await cell(a, 'await t.press("Ctrl+r"); return "pressed";')).toContain("pressed");
     expect(await page.evaluate(() => "isSameWindow" in window), "the window did not load again").toBe(true);
 
@@ -256,7 +264,7 @@ test("agents work in the page of an app while the person types, and the person g
       document.body.append(link);
     });
     const pressed = () => ofA!.evaluate(() => (window as unknown as { pressed?: number }).pressed ?? 0);
-    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    await agentComesBack();
     expect(await cell(a, "await t.observe(); await t.click({ x: 120, y: 220 });")).toMatch(/status\W+completed/);
     await expect.poll(pressed).toBe(1);
     await pressAt(app, view!.x + 120, view!.y + 220);
@@ -270,7 +278,7 @@ test("agents work in the page of an app while the person types, and the person g
     await expect.poll(tries, "the session stops the one that gets past it").toEqual({ app: 1, plain: 1 });
 
     // A page that was closed only stores what was done in it last. Its agent stops there, and gets the same page when it opens it again.
-    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    await agentComesBack();
     const closing = await atWork(a, ofA!, "mousedown");
     await page.locator("[data-right-panel-tab]", { hasText: CANVAS.name }).locator('button[aria-label^="Close"]').click();
     expect(await closing.answer).toContain("app_page_closing");
@@ -370,7 +378,7 @@ test("the full tab of an app passes GOAT's shortcuts, and says when the app stop
     const field = canvas.locator("#field"), at = (await field.boundingBox())!;
     const other = (act: "open" | "focus" | "destroy") => app.evaluate(async ({ BrowserWindow }, what) => {
       const held = globalThis as unknown as { other: Electron.BrowserWindow };
-      if (what === "open") held.other = new BrowserWindow({ x: 0, y: 0, width: 200, height: 120 });
+      if (what === "open") held.other = new BrowserWindow({ x: 1_300, y: 700, width: 200, height: 120 });
       if (what === "destroy") held.other.destroy();
       else held.other.focus();
     }, act);

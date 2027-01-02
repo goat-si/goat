@@ -13,6 +13,7 @@ const SAY_AGAIN_MS = 300;
     that the browser can tell that something lies over the page. */
 const OPENS_MS = 1_000;
 const PORT = "goat2:app-page-port";
+const STEPS: ReadonlySet<string> = new Set<AgentStep>(["stepStarts", "stepEnds", "personActs"]);
 
 interface Request {
   readonly page: string;
@@ -236,7 +237,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     if (event.type === "gone") failed();
     if (event.type === "focus") enter(3);
     if (event.type === "load") frame.dispatchEvent(new Event("load"));
-    if (event.type === "stepStarts" || event.type === "stepEnds" || event.type === "personActs") frame.dispatchEvent(new CustomEvent<AgentStep>(AGENT_STEP, { detail: event.type }));
+    if (STEPS.has(event.type)) frame.dispatchEvent(new CustomEvent(AGENT_STEP, { detail: event.type }));
     if (event.type === "tabOut") {
       focus.move();
       views.tabOn(page, event.backward);
