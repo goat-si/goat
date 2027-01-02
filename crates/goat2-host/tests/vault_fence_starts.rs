@@ -220,6 +220,7 @@ const STARTS: &[(&str, usize, Why)] = &[
     ),
     ("goat2-host-projects/src/sandbox.rs", 2, WORKFLOW),
     ("goat2-host-projects/src/sandbox_capture.rs", 3, WORKFLOW),
+    ("goat2-host-projects/src/windows_shell.rs", 1, WINDOWS),
     ("goat2-host-scheduler/src/gate_script.rs", 2, Asks),
     ("goat2-host-screen/src/direct_cdp/diagnostics.rs", 1, System),
     ("goat2-host-screen/src/direct_cdp/process.rs", 2, Asks),

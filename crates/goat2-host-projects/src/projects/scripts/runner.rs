@@ -94,7 +94,7 @@ pub enum ScriptOutcome {
     },
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink and both timeouts are separate inputs
 pub async fn run_shell_script(
     shell: &Path,
@@ -121,35 +121,31 @@ pub async fn run_shell_script(
     .await
 }
 
-/// [run_shell_script] with the project's secrets (P15-PR5): only in the child's environment, never
-/// a file; registered for redaction for the whole run, and taken out of every output line too.
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink, timeouts and secrets are separate inputs
-pub async fn run_shell_script_with_env(
+/// Shared Unix/Windows command preparation so `runner.rs` keeps a single `Command::new` site
+/// with identical environment scrubbing, scratch-dir provisioning, and project secret injection.
+#[cfg(any(unix, windows))]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, project paths and secrets are separate inputs
+async fn prepare_shell_command(
     shell: &Path,
     command: &str,
     project_root: &Path,
     worktree: Option<&Path>,
     cwd: &Path,
     data_dir: &Path,
-    on_line: Option<LineSink>,
-    (timeout, timeout_after_output): (Option<Duration>, bool),
-    secret_env: goat2_host_secrets::ProjectSecretEnv,
-) -> std::io::Result<ScriptOutcome> {
-    use tokio::io::AsyncReadExt;
-
-    let mut started = Instant::now();
-    let request = goat2_host_kit::fenced_start::work_request(cwd)
-        .await
-        .inspect_err(|error| {
-            goat2_host_kit::fenced_start::log_refusal("project script", error);
-        })?;
+    secret_env: &goat2_host_secrets::ProjectSecretEnv,
+) -> std::io::Result<tokio::process::Command> {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    let mut cmd = tokio::process::Command::new(shell);
+
+    #[cfg(windows)]
+    let resolved = crate::windows_shell::resolve_windows_shell(shell)?;
+    #[cfg(unix)]
+    let resolved = shell.to_path_buf();
+
+    let mut cmd = tokio::process::Command::new(&resolved);
     cmd.no_console_window();
     // As for setup scripts: this host's own wiring and a folder inherited from GOAT 1 stay out.
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
-    cmd.arg("-l").arg("-c").arg(command).current_dir(cwd);
+    cmd.current_dir(cwd);
     let home = goat2_engine_api::home::home_dir();
     let scratch_target = worktree.unwrap_or(cwd);
     let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
@@ -178,6 +174,51 @@ pub async fn run_shell_script_with_env(
     for (key, value) in secret_env.vars() {
         cmd.env(key, value);
     }
+    #[cfg(unix)]
+    cmd.arg("-l").arg("-c").arg(command);
+    #[cfg(windows)]
+    crate::windows_shell::apply_windows_shell_invocation(
+        cmd.as_std_mut(),
+        &resolved,
+        command,
+        true,
+    )?;
+    Ok(cmd)
+}
+
+/// [run_shell_script] with the project's secrets (P15-PR5): only in the child's environment, never
+/// a file; registered for redaction for the whole run, and taken out of every output line too.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink, timeouts and secrets are separate inputs
+pub async fn run_shell_script_with_env(
+    shell: &Path,
+    command: &str,
+    project_root: &Path,
+    worktree: Option<&Path>,
+    cwd: &Path,
+    data_dir: &Path,
+    on_line: Option<LineSink>,
+    (timeout, timeout_after_output): (Option<Duration>, bool),
+    secret_env: goat2_host_secrets::ProjectSecretEnv,
+) -> std::io::Result<ScriptOutcome> {
+    use tokio::io::AsyncReadExt;
+
+    let mut started = Instant::now();
+    let request = goat2_host_kit::fenced_start::work_request(cwd)
+        .await
+        .inspect_err(|error| {
+            goat2_host_kit::fenced_start::log_refusal("project script", error);
+        })?;
+    let mut cmd = prepare_shell_command(
+        shell,
+        command,
+        project_root,
+        worktree,
+        cwd,
+        data_dir,
+        &secret_env,
+    )
+    .await?;
     let _live_secrets = secret_env.register_live();
     drop(secret_env);
     let (mut child, mut group_guard, mut reader) = if let Some(request) = request {
@@ -322,33 +363,6 @@ pub async fn run_shell_script_with_env(
     }
 }
 
-#[cfg(windows)]
-#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink and both timeouts are separate inputs
-pub async fn run_shell_script(
-    shell: &Path,
-    command: &str,
-    project_root: &Path,
-    worktree: Option<&Path>,
-    cwd: &Path,
-    data_dir: &Path,
-    on_line: Option<LineSink>,
-    timeout: Option<Duration>,
-    timeout_after_output: bool,
-) -> std::io::Result<ScriptOutcome> {
-    run_shell_script_with_env(
-        shell,
-        command,
-        project_root,
-        worktree,
-        cwd,
-        data_dir,
-        on_line,
-        (timeout, timeout_after_output),
-        goat2_host_secrets::ProjectSecretEnv::default(),
-    )
-    .await
-}
-
 /// Windows project script runner: resolves POSIX/WindowsApps/bare PowerShell paths, uses Git Bash
 /// env-var transport or System32 PowerShell flags, decodes streaming UTF-16LE/UTF-16BE/UTF-8 stdout
 /// and stderr, redacts every line (matching Unix credential-cut hiding), and settles on BOTH shell
@@ -366,49 +380,21 @@ pub async fn run_shell_script_with_env(
     (timeout, timeout_after_output): (Option<Duration>, bool),
     secret_env: goat2_host_secrets::ProjectSecretEnv,
 ) -> std::io::Result<ScriptOutcome> {
-    use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
+    use goat2_engine_api::spawn_guard::{ProcessTree, spawn_locked};
     use tokio::io::AsyncReadExt;
 
     let started = Instant::now();
-    let resolved_shell = crate::windows_shell::resolve_windows_shell(shell)?;
-    let mut cmd = tokio::process::Command::new(&resolved_shell);
-    cmd.no_console_window();
-    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
-    let home = goat2_engine_api::home::home_dir();
-    let scratch_target = worktree.unwrap_or(cwd);
-    let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
-        home.as_deref(),
-        &data_dir.join("worktrees"),
-        scratch_target,
-    )
-    .ok();
-    if let Some(scratch) = &scratch_dir {
-        let _ = fs::create_dir_all(scratch);
-    }
-    let env_opts = crate::worktree::setup_script::SetupScriptEnvOptions {
-        scratch_dir: scratch_dir.as_deref(),
-        home: home.as_deref(),
-    };
-    let vars = crate::worktree::setup_script::setup_script_env_off_runtime(
+    let mut cmd = prepare_shell_command(
+        shell,
+        command,
         project_root,
         worktree,
-        &env_opts,
+        cwd,
+        data_dir,
+        &secret_env,
     )
     .await?;
-    for (k, v) in vars {
-        cmd.env(k, v);
-    }
-    for (key, value) in secret_env.vars() {
-        cmd.env(key, value);
-    }
-    crate::windows_shell::apply_windows_shell_invocation(
-        cmd.as_std_mut(),
-        &resolved_shell,
-        command,
-        true,
-    )?;
-    cmd.current_dir(cwd)
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
