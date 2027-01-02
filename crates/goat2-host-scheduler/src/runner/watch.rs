@@ -18,8 +18,7 @@ impl Runner {
         mut card_rx: broadcast::Receiver<CardUpdate>,
         active_run_guard: ActiveRunGuard,
     ) {
-        let store = Arc::clone(self.store());
-        let clock = Arc::clone(self.clock());
+        let runner = self.clone();
         let watch_host = host.clone();
         let thread_id = firing.thread_id.clone();
         let handle = tokio::spawn(async move {
@@ -56,8 +55,7 @@ impl Runner {
                 };
                 finish_watched_run(
                     &watch_host,
-                    &store,
-                    &clock,
+                    &runner,
                     &firing,
                     run_id.as_ref(),
                     outcome,
@@ -96,8 +94,7 @@ impl Runner {
                                         if delivered.outcome == DeliveryOutcome::Refused {
                                             finish_watched_run(
                                                 &watch_host,
-                                                &store,
-                                                &clock,
+                                                &runner,
                                                 &firing,
                                                 tracked_run_id.as_ref(),
                                                 FiringOutcome::Failed(
@@ -114,8 +111,7 @@ impl Runner {
                                     {
                                         finish_watched_run(
                                             &watch_host,
-                                            &store,
-                                            &clock,
+                                            &runner,
                                             &firing,
                                             tracked_run_id.as_ref(),
                                             FiringOutcome::Cancelled,
@@ -142,8 +138,7 @@ impl Runner {
                                         let outcome = finish_outcome(finished);
                                         finish_watched_run(
                                             &watch_host,
-                                            &store,
-                                            &clock,
+                                            &runner,
                                             &firing,
                                             Some(&finished.run_id),
                                             outcome,
@@ -173,8 +168,7 @@ impl Runner {
                             {
                                 finish_watched_run(
                                     &watch_host,
-                                    &store,
-                                    &clock,
+                                    &runner,
                                     &firing,
                                     tracked_run_id.as_ref(),
                                     FiringOutcome::Failed("target thread was deleted".into()),
@@ -337,8 +331,7 @@ pub(super) fn ring_routine(host: &Host, thread: &ThreadId, end: RoutineEnd<'_>) 
 
 async fn finish_watched_run(
     host: &Host,
-    store: &Arc<Mutex<ScheduleStore>>,
-    clock: &ScheduleClock,
+    runner: &Runner,
     firing: &WatchedFiring,
     run_id: Option<&RunId>,
     outcome: FiringOutcome,
@@ -452,26 +445,36 @@ async fn finish_watched_run(
         quiet::keep_read_after_silent_run(host, thread_id, firing_id, run_id).await;
     }
 
-    let finished_at_ms = (clock)();
-    let mut guard = store.lock().unwrap_or_else(|p| p.into_inner());
-    if let Err(err) = guard.record_run_settled(
-        task_id,
-        firing_id,
-        run_id.map(RunId::as_str),
-        RunSettlement {
-            succeeded,
-            nothing_to_do,
-            finished_at_ms,
-            error,
-            notification_suppressed,
-        },
-    ) {
-        tracing::warn!(task_id, firing_id, %err, "failed to record scheduled task run completion");
-    }
-    if !succeeded && !cancelled && firing.automatic {
-        let (schedule, timing) = &firing.fired_with;
-        quiet::apply_failure_backoff(&mut guard, task_id, finished_at_ms, (schedule, timing));
-    }
+    let finished_at_ms = runner.now_ms();
+    let counts_as_failure = !succeeded && !cancelled && !stopped;
+    let settlement_outcome = {
+        let mut guard = runner.store().lock().unwrap_or_else(|p| p.into_inner());
+        let outcome = match guard.record_run_settled(
+            task_id,
+            firing_id,
+            run_id.map(RunId::as_str),
+            RunSettlement {
+                succeeded,
+                nothing_to_do,
+                finished_at_ms,
+                error,
+                notification_suppressed,
+                counts_as_failure,
+            },
+        ) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                tracing::warn!(task_id, firing_id, %err, "failed to record scheduled task run completion");
+                goat2_host_ports::scheduled_tasks::SettlementOutcome::default()
+            }
+        };
+        if !succeeded && !cancelled && firing.automatic {
+            let (schedule, timing) = &firing.fired_with;
+            quiet::apply_failure_backoff(&mut guard, task_id, finished_at_ms, (schedule, timing));
+        }
+        outcome
+    };
+    runner.handle_settlement_effects(host, task_id, finished_at_ms, &settlement_outcome);
 }
 
 pub(super) async fn read_run_reply_and_notified(

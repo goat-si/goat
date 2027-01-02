@@ -1,11 +1,11 @@
 //! The ticker and the dispatch of one firing into a bound or fresh thread. Split out of
 //! scheduled_tasks/runner.rs (Wave F).
 
+use super::resilience::append_prior_failure_summary;
 use super::thread_defaults::{resolve_gate_context, resolve_new_thread_defaults};
 use super::*;
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_ports::scheduled_tasks::TimerClaim;
-use goat2_host_ports::scheduled_tasks::quiet_endings::is_first_failed_start;
 
 /// A webhook delivery carried by a firing: its id (the firing id and input key) and the task and
 /// routing the delivery was decided with. The firing goes on only while the stored task still
@@ -250,6 +250,7 @@ impl Runner {
             if let Err(err) = self.open_started() {
                 tracing::warn!(%err, "webhook endpoints of started scheduled tasks were not opened");
             }
+            let _ = self.notify_auto_disabled_due(&host);
             let (earliest, first_end) = {
                 let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
                 (store.earliest_next_run_ms(), store.earliest_expiry_ms())
@@ -364,109 +365,33 @@ impl Runner {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
 
-        let guard = DispatchGuard::acquire(self.dispatching(), self.dispatch_done(), &task.id)
-            .ok_or_else(|| {
-                ScheduleError::Conflict(format!(
+        let guard = match DispatchGuard::acquire(self.dispatching(), self.dispatch_done(), &task.id)
+        {
+            Some(guard) => guard,
+            None => {
+                if automatic
+                    && task.schedule.is_periodic()
+                    && let Some(outcome) = self.handle_periodic_overrun(&task, now_ms, false)?
+                {
+                    return Ok(outcome);
+                }
+                return Err(ScheduleError::Conflict(format!(
                     "scheduled task '{}' is already dispatching",
                     task.id
-                ))
-            })?;
+                )));
+            }
+        };
+
+        if automatic
+            && task.schedule.is_periodic()
+            && self.active_firing_id_for_task(&task.id).is_some()
+            && let Some(outcome) = self.handle_periodic_overrun(&task, now_ms, true)?
+        {
+            return Ok(outcome);
+        }
 
         self.dispatch_task_with_guard(host, task, now_ms, webhook, guard, automatic)
             .await
-    }
-
-    /// Record a firing that failed before its run started. An automatic one reaches the phone, and `retry` says whether
-    /// it is also tried again soon.
-    pub(super) fn record_failed_firing(
-        &self,
-        host: &Host,
-        task: &TaskRecord,
-        now_ms: i64,
-        failed_run: LastRunRecord,
-        automatic: bool,
-        retry: bool,
-    ) {
-        let thread = failed_run.thread_id.clone();
-        let reason = failed_run.error.clone().unwrap_or_default();
-        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-        let recorded = store.record_dispatch_failed(&task.id, now_ms, failed_run, &reason);
-        if automatic && retry {
-            quiet::apply_failure_backoff(
-                &mut store,
-                &task.id,
-                self.now_ms(),
-                (&task.schedule, &task.timing),
-            );
-        }
-        drop(store);
-        // A failure that is not tried again soon is news each time, like that of a run. Without a record of earlier runs the
-        // person is told once too often, never too seldom.
-        let news = match &recorded {
-            Ok(Some(task)) if retry => is_first_failed_start(&task.recent_runs),
-            _ => true,
-        };
-        // Someone who started it by hand sees the refusal there. Without a thread the alert would lead nowhere.
-        if automatic
-            && news
-            && let Some(thread) = thread
-        {
-            let end = RoutineEnd {
-                title: &task.title,
-                run_id: None,
-                result: Err(&reason),
-                important_updates: false,
-            };
-            super::watch::ring_routine(host, &ThreadId::new(thread), end);
-        }
-    }
-
-    fn record_completed_firing(
-        &self,
-        task: &TaskRecord,
-        now_ms: i64,
-        firing_id: String,
-        requested_at: String,
-        completed_at: Option<String>,
-        gate_skipped: bool,
-    ) -> Result<RunNowOutcome, ScheduleError> {
-        let dispatch_status = if gate_skipped {
-            "gate_skipped"
-        } else {
-            "accepted"
-        };
-        let run = LastRunRecord {
-            firing_id: firing_id.clone(),
-            run_id: None,
-            thread_id: task.bound_thread_id.clone(),
-            status: "completed".to_owned(),
-            dispatch_status: dispatch_status.to_owned(),
-            requested_at,
-            dispatched_at: if gate_skipped {
-                None
-            } else {
-                completed_at.clone()
-            },
-            completed_at,
-            error: None,
-            notification_suppressed: gate_skipped.then_some(true),
-            nothing_to_do: gate_skipped.then_some(true),
-        };
-        let updated = self
-            .store()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .record_gate_noop(&task.id, now_ms, run)?;
-        let view = updated.as_ref().unwrap_or(task).to_view();
-        Ok(RunNowOutcome {
-            scheduled_task_id: task.id.clone(),
-            firing_id,
-            thread_id: task.bound_thread_id.clone().unwrap_or_default(),
-            link: None,
-            run_id: None,
-            dispatch_status: dispatch_status.to_owned(),
-            task: view,
-        })
     }
 
     pub(super) async fn dispatch_task_with_guard(
@@ -498,7 +423,7 @@ impl Runner {
         // A webhook firing also stops when the task no longer matches what the delivery was
         // decided with (switched trigger or delivery mode, rebound, gate or prompt changed).
         // Somebody can give the task another prompt while this run prepares with the one it has read.
-        let was_outside = {
+        let (was_outside, resilience) = {
             let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
             if let Some(firing) = &webhook {
                 if let Some(reason) =
@@ -509,7 +434,9 @@ impl Runner {
             } else {
                 self.check_still_runs(&store, &task, automatic)?;
             }
-            store.has_outside_origin(&task.id)?
+            let outside = store.has_outside_origin(&task.id)?;
+            let resilience = store.resilience_state(&task.id)?.unwrap_or_default();
+            (outside, resilience)
         };
 
         let firing_id = webhook_id
@@ -666,6 +593,11 @@ impl Runner {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
             effective_prompt =
                 crate::gate_script::append_framed_gate_output(&effective_prompt, &out, &nonce);
+        }
+        if resilience.consecutive_failures > 0 {
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            effective_prompt =
+                append_prior_failure_summary(&effective_prompt, &resilience, &task, &nonce);
         }
 
         let is_fresh_thread = task.bound_thread_id.is_none();

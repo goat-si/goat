@@ -142,6 +142,7 @@ impl ScheduledTaskService {
                 .public_webhook_address(record)
                 .map(super::webhook_model::WebhookPath);
         }
+        super::service_resilience::attach_resilience_view(store, record, &mut view)?;
         Ok(view)
     }
 
@@ -593,6 +594,7 @@ impl ScheduledTaskService {
             let routing_change = req.webhook_routing.clone();
             let routing_patch = req.webhook_routing_patch.clone();
             let is_outside = req.is_outside;
+            let overrun_policy = req.overrun_policy;
             let existing_routing = store.webhook_routing(&existing.id)?;
             let updated = updated_task_record(existing, req, now_ms)?;
             let routing = match (routing_change, routing_patch) {
@@ -605,10 +607,19 @@ impl ScheduledTaskService {
             };
             // Re-validated on every write: unbinding a `post` task is refused.
             let routing = check_routing(&updated, routing)?;
+            if overrun_policy.is_some() && !updated.schedule.is_periodic() {
+                return Err(ScheduleError::InvalidRequest(
+                    "overrunPolicy applies only to periodic (interval or fixed_time) schedules"
+                        .to_owned(),
+                ));
+            }
             if is_outside == Some(true) {
                 store.set_outside_origin(&updated.id, true)?;
             }
             store.write_task_with_routing(&updated, false, Some(routing.as_ref()))?;
+            if let Some(policy) = overrun_policy {
+                store.set_overrun_policy(&updated.id, policy, now_ms)?;
+            }
             // A script that stays may still be somebody else's.
             if is_outside == Some(false) && updated.gate_script.is_none() {
                 store.set_outside_origin(&updated.id, false)?;
