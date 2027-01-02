@@ -44,6 +44,16 @@ impl Pool {
     pub fn reading(&self) -> i64 {
         self.reading.load(Ordering::SeqCst)
     }
+
+    /// Configured global queued-byte ceiling.
+    pub fn max_queued(&self) -> i64 {
+        self.max_queued
+    }
+
+    /// Configured global large-read ceiling.
+    pub fn max_reading(&self) -> i64 {
+        self.max_reading
+    }
 }
 
 fn to_i64(n: usize) -> i64 {

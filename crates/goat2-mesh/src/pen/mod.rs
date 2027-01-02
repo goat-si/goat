@@ -1,6 +1,7 @@
 //! Pen 2 node, seen from a program on the same machine (pen/protocol/CONTRACT.md "Services",
 //! "Traffic counters").
 
+mod candidate;
 mod control;
 mod dial;
 mod home;
@@ -15,6 +16,13 @@ mod ssh_dir;
 mod webhook;
 pub use webhook::{MemberKeys, attach_webhooks, member_keys};
 
+pub use candidate::{
+    CandidateTier, DEFAULT_DIRECT_HEAD_START, DEFAULT_MAX_PARALLEL_DIRECT, DialCandidate,
+    DirectFailureDiagnostics, DirectFailureReason, DirectFallbackRaceOutcome, ProbeRacePlan,
+    ProbeRacePolicy, ScheduledProbe, classify_direct_ip, execute_probe_race,
+    is_dialable_direct_addr, is_tailscale_ipv4, is_tailscale_ipv6, plan_probe_race,
+    race_direct_and_fallback, rank_dial_candidates,
+};
 pub use control::{
     ControlError, ControlStream, DirectSetAnswer, InviteWas, NodeStatus, OpError, Registration,
     RegistrationEvent, ReportError, ServiceClientEntry, TrafficReport, connect, register,

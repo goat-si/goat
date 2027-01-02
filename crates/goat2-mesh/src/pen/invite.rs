@@ -10,8 +10,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac as _};
 use rand::RngCore as _;
 use sha2::{Digest as _, Sha256};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 
+use super::candidate::{is_tailscale_ipv4, is_tailscale_ipv6};
 use super::home::PenChannel;
 use super::key::decode_key32;
 
@@ -251,23 +252,11 @@ pub fn pair_qr_direct(
     Ok(out)
 }
 
-/// 100.64.0.0/10: Tailscale's IPv4 range (RFC 6598 shared address space).
-fn tailscale_v4(ip: &Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    a == 100 && (b & 0xc0) == 64
-}
-
-/// fd7a:115c:a1e0::/48: Tailscale's IPv6 range.
-fn tailscale_v6(ip: &Ipv6Addr) -> bool {
-    let s = ip.segments();
-    s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
-}
-
 /// An address a phone dials as a direct candidate (pen/internal/phoneoracle DialableDirectIP; pairing.ts directAddressAllowed):
 /// RFC 1918, 100.64.0.0/10 or fc00::/7, never with an IPv6 zone or flow label.
 fn qr_dialable(a: &SocketAddr) -> bool {
     match a {
-        SocketAddr::V4(a) => a.ip().is_private() || tailscale_v4(a.ip()),
+        SocketAddr::V4(a) => a.ip().is_private() || is_tailscale_ipv4(a.ip()),
         SocketAddr::V6(a) => {
             a.scope_id() == 0 && a.flowinfo() == 0 && (a.ip().segments()[0] & 0xfe00) == 0xfc00
         }
@@ -279,8 +268,8 @@ fn qr_dialable(a: &SocketAddr) -> bool {
 /// [PAIR_QR_MAX_DIRECT]. Public addresses never go into a QR.
 pub fn qr_direct_addrs(candidates: &[String]) -> Vec<SocketAddr> {
     let rank = |a: &SocketAddr| match a.ip() {
-        IpAddr::V4(ip) if tailscale_v4(&ip) => 0,
-        IpAddr::V6(ip) if tailscale_v6(&ip) => 1,
+        IpAddr::V4(ip) if is_tailscale_ipv4(&ip) => 0,
+        IpAddr::V6(ip) if is_tailscale_ipv6(&ip) => 1,
         IpAddr::V4(_) => 2,
         IpAddr::V6(_) => 3,
     };

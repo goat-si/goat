@@ -34,7 +34,7 @@ pub(crate) use types::{DEFAULT_HOT_CARDS, ReplayReason, label};
 use types::{Fences, Held, Rank, Staging, new_generation};
 
 pub struct MachineCards {
-    machine: MachineRef,
+    machine: Arc<MachineRef>,
     /// This host's own labels for the machine's cards ([Self::label]); shared by the hub's projections.
     labels: Arc<std::sync::OnceLock<CardLabels>>,
     generation: Epoch,
@@ -104,14 +104,26 @@ impl MachineCards {
     /// An empty projection of `machine` holding at most `cap` quiet cards (and up to
     /// `cap + MAX_PROTECTED_OVERFLOW` non-pinned protected cards).
     pub fn new(machine: MachineRef, cap: NonZeroUsize) -> Self {
+        Self::new_arc(Arc::new(machine), cap)
+    }
+
+    pub(crate) fn new_arc(machine: Arc<MachineRef>, cap: NonZeroUsize) -> Self {
         let protected_cap =
             NonZeroUsize::new(cap.get().saturating_add(MAX_PROTECTED_OVERFLOW)).unwrap_or(cap);
-        Self::with_protected_cap(machine, cap, protected_cap)
+        Self::with_protected_cap_arc(machine, cap, protected_cap)
     }
 
     /// An empty projection with explicit quiet `cap` and hard non-pinned `protected_cap` (>= `cap`).
     pub fn with_protected_cap(
         machine: MachineRef,
+        cap: NonZeroUsize,
+        protected_cap: NonZeroUsize,
+    ) -> Self {
+        Self::with_protected_cap_arc(Arc::new(machine), cap, protected_cap)
+    }
+
+    fn with_protected_cap_arc(
+        machine: Arc<MachineRef>,
         cap: NonZeroUsize,
         protected_cap: NonZeroUsize,
     ) -> Self {
@@ -172,7 +184,18 @@ impl MachineCards {
         cards: Vec<ThreadCard>,
         omitted_count: u64,
     ) -> Self {
-        let mut result = Self::new(machine, cap);
+        Self::hydrated_arc_with_omitted(Arc::new(machine), cap, epoch, seq, cards, omitted_count)
+    }
+
+    pub(crate) fn hydrated_arc_with_omitted(
+        machine: Arc<MachineRef>,
+        cap: NonZeroUsize,
+        epoch: Epoch,
+        seq: u64,
+        cards: Vec<ThreadCard>,
+        omitted_count: u64,
+    ) -> Self {
+        let mut result = Self::new_arc(machine, cap);
         result.begin_replay();
         for card in cards {
             result.changed(card);
@@ -187,8 +210,12 @@ impl MachineCards {
         self.mirror_seq = self.remote.as_ref().map_or(0, |(_, seq)| *seq);
     }
 
-    pub(crate) fn set_machine(&mut self, machine: MachineRef) {
+    pub(crate) fn set_machine_arc(&mut self, machine: Arc<MachineRef>) {
         self.machine = machine;
+    }
+
+    pub(crate) fn into_generation(self) -> Epoch {
+        self.generation
     }
 
     pub(crate) fn take_mirror(&mut self) -> Vec<MirrorChange> {
@@ -207,7 +234,7 @@ impl MachineCards {
         if let Some((epoch, caught_up)) = &self.remote {
             self.mirror_seq = self.mirror_seq.max(*caught_up).max(seq);
             self.mirror_pending.push(MirrorChange::Delta {
-                machine: self.machine.clone(),
+                machine: (*self.machine).clone(),
                 epoch: epoch.clone(),
                 seq: self.mirror_seq,
                 cards,
@@ -309,7 +336,7 @@ impl MachineCards {
     pub(super) fn report_watched(&mut self, mut card: ThreadCard) {
         if !self.held.contains_key(&card.id) && self.watched.contains(&card.id) {
             card.card_seq = self.next();
-            card.machine = Some(self.machine.clone());
+            card.machine = Some((*self.machine).clone());
             self.watched_out.push(CardChange::Changed(Arc::new(card)));
         }
     }

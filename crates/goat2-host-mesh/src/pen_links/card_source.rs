@@ -17,6 +17,8 @@ pub struct PenCardConn {
     path: Option<PathWatch>,
     /// A direct candidate's verified hello, used when it is committed.
     candidate_hello: Option<PeerHello>,
+    /// For a pre-approved primary-relay upgrade candidate: `(from_relay, to_relay, reason)`.
+    relay_switch: Option<(String, String, FailoverReason)>,
     /// True when closed for a planned replay (refill/opened) so Drop skips disconnect flash.
     replacing: bool,
 }
@@ -96,6 +98,7 @@ impl CardSource for PenCardSource {
         &mut self,
         after: Option<(goat2_contracts::Epoch, u64)>,
     ) -> Result<Self::Conn, LinkError> {
+        let dial_started = std::time::Instant::now();
         let (mut socket, path) =
             match dial_path_with(&self.transport, &self.target, PEER_CARDS_PATH).await {
                 Ok(s) => s,
@@ -110,6 +113,7 @@ impl CardSource for PenCardSource {
                     return Err(err);
                 }
             };
+        let dial_elapsed = dial_started.elapsed();
         let check = HelloCheck {
             expect_device: Some(self.device.clone()),
         };
@@ -158,6 +162,9 @@ impl CardSource for PenCardSource {
                             return;
                         };
                         if let Some(links) = weak.upgrade() {
+                            if let PenPath::Relay(Some(url)) = &seen {
+                                links.record_relay_dial_success(url, dial_elapsed);
+                            }
                             links.on_link_path(&node, link_gen, conn_gen, &seen);
                         }
                     })
@@ -171,6 +178,7 @@ impl CardSource for PenCardSource {
                     path_task,
                     path: watch,
                     candidate_hello: None,
+                    relay_switch: None,
                     replacing: false,
                 })
             }
@@ -212,6 +220,14 @@ impl CardSource for PenCardSource {
         &self,
         after: (goat2_contracts::Epoch, u64),
     ) -> impl std::future::Future<Output = Option<PenCardConn>> + Send {
+        let open = self.open_direct_diagnosed(after);
+        async move { open.await.ok() }
+    }
+
+    fn open_direct_diagnosed(
+        &self,
+        after: (goat2_contracts::Epoch, u64),
+    ) -> impl std::future::Future<Output = Result<PenCardConn, DirectFailureReason>> + Send {
         let transport = self.transport.clone();
         let target = self.target.clone();
         let device = self.device.clone();
@@ -219,11 +235,23 @@ impl CardSource for PenCardSource {
         let link_gen = self.link_gen;
         let text_only = Arc::clone(&self.text_only);
         async move {
-            let (stream, path) = transport.open_direct(target.clone()).await?;
-            if !matches!(*path.borrow(), Some(PenPath::Direct(_))) {
-                return None;
+            let links = pen_links
+                .upgrade()
+                .ok_or(DirectFailureReason::CommitRejected)?;
+            if links.direct_upgrade_cached_absent(&target.node_id) {
+                return Err(DirectFailureReason::NoDirectAddress);
             }
-            let mut socket = upgrade(stream, PEER_CARDS_PATH).await.ok()?;
+            let Ok(_permit) = Arc::clone(&links.direct_upgrade_semaphore).try_acquire_owned()
+            else {
+                return Err(DirectFailureReason::NodeBusy);
+            };
+            let (stream, path) = transport.open_direct_diagnosed(target.clone()).await?;
+            if !matches!(*path.borrow(), Some(PenPath::Direct(_))) {
+                return Err(DirectFailureReason::NonDirectPath);
+            }
+            let mut socket = upgrade(stream, PEER_CARDS_PATH)
+                .await
+                .map_err(|_| DirectFailureReason::HelloOrUpgradeFailed)?;
             let check = HelloCheck {
                 expect_device: Some(device),
             };
@@ -231,14 +259,14 @@ impl CardSource for PenCardSource {
                 Ok(hello) => hello,
                 Err(error) => {
                     tracing::warn!(node = %target.node_id, ?error, "a direct card stream failed its hello: the relayed link stays");
-                    return None;
+                    return Err(DirectFailureReason::HelloOrUpgradeFailed);
                 }
             };
             let inner =
                 start_cards_with(socket, Some(after), CardsAsk::of(&hello.hello, &text_only))
                     .await
-                    .ok()?;
-            Some(PenCardConn {
+                    .map_err(|_| DirectFailureReason::HelloOrUpgradeFailed)?;
+            Ok(PenCardConn {
                 inner,
                 pen_links,
                 pen_node_id: target.node_id,
@@ -247,8 +275,36 @@ impl CardSource for PenCardSource {
                 path_task: None,
                 path: Some(path),
                 candidate_hello: Some(hello),
+                relay_switch: None,
                 replacing: false,
             })
+        }
+    }
+
+    fn upgrade_wake(&self) -> Option<Arc<tokio::sync::Notify>> {
+        self.pen_links
+            .upgrade()
+            .map(|links| Arc::clone(&links.direct_upgrade_wake))
+    }
+
+    fn should_attempt_primary_relay(&self, current_relay: &str) -> bool {
+        self.pen_links
+            .upgrade()
+            .is_none_or(|links| links.should_attempt_primary_relay(current_relay))
+    }
+
+    fn direct_upgrade_cached_absent(&self) -> bool {
+        self.pen_links
+            .upgrade()
+            .is_some_and(|links| links.direct_upgrade_cached_absent(&self.target.node_id))
+    }
+
+    fn on_direct_upgrade_outcome(&self, outcome: Result<(), DirectFailureReason>) {
+        if let Some(links) = self.pen_links.upgrade() {
+            match outcome {
+                Ok(()) => links.record_direct_success(&self.target.node_id),
+                Err(reason) => links.record_direct_failure(&self.target.node_id, reason),
+            }
         }
     }
 
@@ -264,14 +320,24 @@ impl CardSource for PenCardSource {
         let link_gen = self.link_gen;
         let text_only = Arc::clone(&self.text_only);
         async move {
+            let started = std::time::Instant::now();
             let (stream, path) = transport
                 .open_primary_relay(target.clone(), current_relay.clone())
                 .await?;
-            if !matches!(&*path.borrow(), Some(PenPath::Relay(Some(url))) if url != &current_relay)
-            {
-                return None;
-            }
-            let mut socket = upgrade(stream, PEER_CARDS_PATH).await.ok()?;
+            let new_relay = match &*path.borrow() {
+                Some(PenPath::Relay(Some(url))) if url != &current_relay => url.clone(),
+                _ => return None,
+            };
+            let elapsed = started.elapsed();
+            let mut socket = match upgrade(stream, PEER_CARDS_PATH).await {
+                Ok(socket) => socket,
+                Err(_) => {
+                    if let Some(links) = pen_links.upgrade() {
+                        links.record_relay_dial_failure(&new_relay);
+                    }
+                    return None;
+                }
+            };
             let check = HelloCheck {
                 expect_device: Some(device),
             };
@@ -279,13 +345,31 @@ impl CardSource for PenCardSource {
                 Ok(hello) => hello,
                 Err(error) => {
                     tracing::warn!(node = %target.node_id, ?error, "a primary-relay card stream failed its hello: the relayed link stays");
+                    if let Some(links) = pen_links.upgrade() {
+                        links.record_relay_dial_failure(&new_relay);
+                    }
                     return None;
                 }
             };
             let inner =
-                start_cards_with(socket, Some(after), CardsAsk::of(&hello.hello, &text_only))
+                match start_cards_with(socket, Some(after), CardsAsk::of(&hello.hello, &text_only))
                     .await
-                    .ok()?;
+                {
+                    Ok(inner) => inner,
+                    Err(_) => {
+                        if let Some(links) = pen_links.upgrade() {
+                            links.record_relay_dial_failure(&new_relay);
+                        }
+                        return None;
+                    }
+                };
+            let reason = {
+                let links = pen_links.upgrade()?;
+                links.record_relay_dial_success(&new_relay, elapsed);
+                // Filter ineligible relay candidates BEFORE returning `Some` to the race so an
+                // unapproved verification probe cannot cancel an in-flight direct open.
+                links.should_commit_relay_switch(&current_relay, &new_relay)?
+            };
             Some(PenCardConn {
                 inner,
                 pen_links,
@@ -295,24 +379,26 @@ impl CardSource for PenCardSource {
                 path_task: None,
                 path: Some(path),
                 candidate_hello: Some(hello),
+                relay_switch: Some((current_relay, new_relay, reason)),
                 replacing: false,
             })
         }
     }
 
-    /// Commits a direct candidate: it becomes the link's connection under a new generation (so the relayed one's drop
-    /// reports nothing), its direct path is recorded, and the machine's pooled mux stream is retired so the next
-    /// request dials again, with the direct head start.
+    /// Commits a direct or primary-relay candidate: retains the final link-generation fence,
+    /// preserves the actual selected path through commit, records relay failover transitions only
+    /// after commit succeeds, and retires the machine's pooled mux stream so the next request
+    /// dials again.
     fn commit_upgrade(&self, candidate: &mut PenCardConn) -> bool {
         let Some(links) = self.pen_links.upgrade() else {
             return false;
         };
+        let path = candidate.path.as_ref().and_then(|p| p.borrow().clone());
         let Some(hello) = candidate.candidate_hello.take() else {
             return false;
         };
-        // The candidate's path was checked when it opened (direct, or the primary relay): it is recorded with the
-        // connection, in one step (P15-9).
-        let path = candidate.path.as_ref().and_then(|p| p.borrow().clone());
+        // The candidate's path was checked when it opened (direct, or an approved primary relay):
+        // it is recorded with the connection, in one step (P15-9).
         let Some(conn_gen) = links.on_link_connected_on_path(
             &self.target.node_id,
             &self.device,
@@ -322,6 +408,9 @@ impl CardSource for PenCardSource {
         ) else {
             return false;
         };
+        if let Some((from_relay, to_relay, reason)) = candidate.relay_switch.take() {
+            links.record_relay_failover(&from_relay, Some(&to_relay), reason);
+        }
         candidate.conn_gen = Some(conn_gen);
         links.retire_mux_conn(&self.target.node_id);
         true

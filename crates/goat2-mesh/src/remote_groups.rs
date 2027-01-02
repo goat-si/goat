@@ -89,7 +89,7 @@ impl Feed {
     pub(crate) fn forget_rollups(&self) {
         let mut machines = self.hub.lock();
         if let Some(e) = machines
-            .get_mut(&self.machine.node_id)
+            .get_mut(self.machine.node_id.as_str())
             .filter(|e| e.owner == self.owner)
             && e.rollups.take().is_some()
         {
@@ -104,7 +104,7 @@ impl Feed {
         }
         let mut machines = self.hub.lock();
         let Some(e) = machines
-            .get_mut(&self.machine.node_id)
+            .get_mut(self.machine.node_id.as_str())
             .filter(|e| e.owner == self.owner)
         else {
             return;

@@ -205,7 +205,7 @@ impl MachineCards {
         if self.mirror_enabled {
             self.mirror_seq = remote_seq;
             self.mirror_pending.push(MirrorChange::Snapshot {
-                machine: self.machine.clone(),
+                machine: (*self.machine).clone(),
                 epoch,
                 seq: remote_seq,
                 cards: st.cards.values().cloned().collect(),

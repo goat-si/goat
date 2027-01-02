@@ -181,6 +181,7 @@ impl PenLinks {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clear();
+            self.clear_all_no_direct_path_cache();
             self.close_all_mux();
             let drained: Vec<(String, Member)> = {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());

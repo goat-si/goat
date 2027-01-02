@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use goat2_contracts::{MAX_TAILNET_PEERS, TailnetOs, TailnetPeer, TailnetPeerList, TailscaleState};
 use goat2_fleet::naming::{TailnetDevice, TailscaleRead};
-use goat2_mesh::pen::PenChannel;
+use goat2_mesh::pen::{
+    DialCandidate, DirectFailureReason, PenChannel, ProbeRacePolicy, execute_probe_race,
+    plan_probe_race,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -367,20 +370,66 @@ pub async fn list_with_fleet(
         .map(|(_, ip)| read.peers.iter().find(|d| d.ips.contains(ip)))
         .collect();
     let matched_ids = match_fleet_members(&device_for, self_device_id, fleet_members);
-    let answers = futures_util::future::join_all(found.iter().zip(matched_ids.iter()).map(
-        |((_, ip), fleet_node_id)| {
-            let goat = goat.clone();
-            let addr = SocketAddr::new(*ip, port);
-            let skip = fleet_node_id.is_some();
-            async move {
-                if skip {
-                    false
-                } else {
-                    goat.goat_at(addr).await
+    let answers = futures_util::future::join_all(
+        found
+            .iter()
+            .zip(device_for.iter())
+            .zip(matched_ids.iter())
+            .map(|(((_, primary_ip), device), fleet_node_id)| {
+                let goat = goat.clone();
+                let primary_ip = *primary_ip;
+                let ips: Vec<IpAddr> = device
+                    .map(|d| d.ips.clone())
+                    .filter(|list| !list.is_empty())
+                    .unwrap_or_else(|| vec![primary_ip]);
+                let skip = fleet_node_id.is_some();
+                async move {
+                    if skip {
+                        return (primary_ip, false);
+                    }
+                    let dial_candidates: Vec<DialCandidate> = ips
+                        .iter()
+                        .filter_map(|ip| {
+                            let addr = SocketAddr::new(*ip, port);
+                            DialCandidate::direct(&addr.to_string(), true)
+                        })
+                        .collect();
+                    if dial_candidates.is_empty() {
+                        let addr = SocketAddr::new(primary_ip, port);
+                        return (primary_ip, goat.goat_at(addr).await);
+                    }
+                    let plan = plan_probe_race(
+                        &dial_candidates,
+                        ProbeRacePolicy {
+                            max_parallel_direct: 2,
+                            direct_head_start: Duration::ZERO,
+                            direct_wave_stagger: Duration::from_millis(150),
+                        },
+                    );
+                    let (winner, _) = execute_probe_race(plan, move |cand| {
+                        let goat = Arc::clone(&goat);
+                        async move {
+                            let addr = cand
+                                .endpoint
+                                .strip_prefix("ws://")
+                                .unwrap_or(&cand.endpoint)
+                                .parse::<SocketAddr>()
+                                .map_err(|_| DirectFailureReason::ProtocolError)?;
+                            if goat.goat_at(addr).await {
+                                Ok(addr.ip())
+                            } else {
+                                Err(DirectFailureReason::DialFailed)
+                            }
+                        }
+                    })
+                    .await;
+                    match winner {
+                        Some((_, ip)) => (ip, true),
+                        None => (primary_ip, false),
+                    }
                 }
-            }
-        },
-    ))
+            }),
+    )
     .await;
     let mut peers: Vec<TailnetPeer> = found
         .into_iter()
@@ -388,7 +437,7 @@ pub async fn list_with_fleet(
         .zip(matched_ids)
         .zip(answers)
         .map(
-            |((((name, ip), device), fleet_node_id), goat)| TailnetPeer {
+            |((((name, _primary_ip), device), fleet_node_id), (ip, goat))| TailnetPeer {
                 os: device
                     .filter(|d| !d.os.is_empty())
                     .map(|d| TailnetOs::from_tailscale(&d.os)),

@@ -36,8 +36,10 @@ use goat2_fleet::{FleetMachineTelemetry, RelayTrafficCounters};
 use goat2_mesh::connect::{DialRank, slots_for_mesh_size};
 use goat2_mesh::link::{CardConn, CardSource, LinkError, SourceFrame};
 use goat2_mesh::pen::{
-    DirectClass, PathWatch, PenChannel, PenNode, PenPath, ServiceTarget, SnapshotMember,
+    DEFAULT_MAX_PARALLEL_DIRECT, DirectClass, DirectFailureDiagnostics, DirectFailureReason,
+    PathWatch, PenChannel, PenNode, PenPath, ServiceTarget, SnapshotMember, SnapshotRelay,
 };
+use goat2_mesh::relay_health::{FailoverReason, RelayFailoverTelemetry, RelaySelector};
 use goat2_mesh::remote::AttachError;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
@@ -80,6 +82,7 @@ pub use card_source::*;
 use interest::*;
 use mux_conn::*;
 pub use peers::PenHubState;
+use relay::PeerRelayState;
 use tasks::*;
 pub use transport::*;
 
@@ -394,43 +397,6 @@ pub struct PenCardSource {
     text_only: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// Per-peer relay/direct transport telemetry state.
-///
-/// Keeps monotonic byte totals separate from the currently active local link transport path
-/// (`Option<MachinePath>`) so reconnecting a peer never inflates active connection counts,
-/// disconnecting clears `active_path` and `active_relay_url`, and unverified remote self-reports
-/// (`reported_relay_url`) never mark a locally direct link as relayed.
-#[derive(Debug, Clone, Default)]
-struct PeerRelayState {
-    bytes_in: u64,
-    bytes_out: u64,
-    active_path: Option<MachinePath>,
-    /// Most recently observed local path (direct vs relay), preserved across disconnects as a
-    /// `DialRank` hint for subsequent reconnects/probes without affecting active link telemetry.
-    last_known_path: Option<MachinePath>,
-    active_relay_url: Option<String>,
-    /// The address class of a direct active path, when Pen named one.
-    active_direct_route: Option<DirectRoute>,
-    reported_relay_url: Option<String>,
-}
-
-impl PeerRelayState {
-    fn to_counters(&self) -> RelayTrafficCounters {
-        let (direct_connections, relayed_connections, active_relay_url) = match &self.active_path {
-            Some(MachinePath::Direct) => (1, 0, None),
-            Some(MachinePath::Relay) => (0, 1, self.active_relay_url.clone()),
-            Some(MachinePath::Unknown(_)) | None => (0, 0, None),
-        };
-        RelayTrafficCounters {
-            bytes_in: self.bytes_in,
-            bytes_out: self.bytes_out,
-            relayed_connections,
-            direct_connections,
-            active_relay_url,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordStatusOutcome {
     Applied,
@@ -463,6 +429,7 @@ pub type PeerConnectedCallback = Arc<dyn Fn(String) + Send + Sync>;
 /// Every member's link for one Pen service run (dropped with the run: links and tasks stop).
 pub struct PenLinks {
     transport: Arc<dyn PeerTransport>,
+    pen_node: Option<(PenChannel, PathBuf)>,
     self_id: String,
     links: Arc<RemoteLinks>,
     bindings: Arc<Bindings>,
@@ -484,6 +451,21 @@ pub struct PenLinks {
     members: Mutex<HashMap<String, Member>>,
     /// Per-Pen-node relay and direct transport telemetry state.
     relay_counters: Mutex<BTreeMap<String, PeerRelayState>>,
+    /// Leaf-locked multi-relay health scorer (EWMA latency, circuit breaker, failover telemetry).
+    relay_health: Mutex<RelaySelector>,
+    /// Last snapshot relay list observed via `sync_relays` or `pen_snapshot::node_info`.
+    last_snapshot_relays: Mutex<Vec<SnapshotRelay>>,
+    /// Monotonic origin used to compute deterministic millisecond timestamps for `relay_health`.
+    relay_health_epoch: std::time::Instant,
+    /// Per-Pen-node structured diagnostics explaining direct-path outcomes and relay fallbacks.
+    direct_diagnostics: Mutex<BTreeMap<String, DirectFailureDiagnostics>>,
+    /// Negative cache for peers that answered `no_direct_path` (`DirectMode::Off`); cleared on
+    /// direct-mode changes or snapshot updates so upgrades do not hammer Pen needlessly.
+    no_direct_path_until: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// Bounded concurrency gate across concurrent direct-upgrade probes (prevents `busy` storms).
+    direct_upgrade_semaphore: Arc<tokio::sync::Semaphore>,
+    /// Wakeup signal that resets direct-upgrade backoff on `DirectMode` or relay-recovery events.
+    direct_upgrade_wake: Arc<tokio::sync::Notify>,
     /// Direct-path hints by Pen node, for the remote thread views that watch them (direct_hint.rs).
     direct_hints: Mutex<HashMap<String, watch::Sender<direct_hint::DirectPathHint>>>,
     /// Last successful local Pen traffic report, keyed by Pen node, never by a peer RPC.
@@ -605,13 +587,18 @@ impl PenLinks {
         bindings: Arc<Bindings>,
         alerts: Arc<IdentityAlerts>,
     ) -> Arc<Self> {
-        Self::with_transport(
-            Arc::new(PenServiceTransport::new(node, binary)),
+        let pen_meta = (node.channel, node.dir.clone());
+        Self::with_transport_channel_and_config(
+            (
+                Arc::new(PenServiceTransport::new(node, binary)),
+                Some(pen_meta),
+            ),
             self_id,
             links,
             bindings,
             alerts,
             None,
+            PenLinksConfig::default(),
         )
     }
 
@@ -624,13 +611,18 @@ impl PenLinks {
         alerts: Arc<IdentityAlerts>,
         on_change: Option<ChangeHook>,
     ) -> Arc<Self> {
-        let links = Self::with_transport(
-            Arc::new(PenServiceTransport::new(node.clone(), binary)),
+        let pen_meta = (node.channel, node.dir.clone());
+        let links = Self::with_transport_channel_and_config(
+            (
+                Arc::new(PenServiceTransport::new(node.clone(), binary)),
+                Some(pen_meta),
+            ),
             self_id,
             links,
             bindings,
             alerts,
             on_change,
+            PenLinksConfig::default(),
         );
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let task = handle.spawn(relay_sample_loop(Arc::downgrade(&links), node));
@@ -670,8 +662,29 @@ impl PenLinks {
         on_change: Option<ChangeHook>,
         config: PenLinksConfig,
     ) -> Arc<Self> {
+        Self::with_transport_channel_and_config(
+            (transport, None),
+            self_id,
+            links,
+            bindings,
+            alerts,
+            on_change,
+            config,
+        )
+    }
+
+    fn with_transport_channel_and_config(
+        (transport, pen_node): (Arc<dyn PeerTransport>, Option<(PenChannel, PathBuf)>),
+        self_id: String,
+        links: Arc<RemoteLinks>,
+        bindings: Arc<Bindings>,
+        alerts: Arc<IdentityAlerts>,
+        on_change: Option<ChangeHook>,
+        config: PenLinksConfig,
+    ) -> Arc<Self> {
         let this = Arc::new(PenLinks {
             transport,
+            pen_node,
             self_id,
             links,
             bindings,
@@ -686,6 +699,15 @@ impl PenLinks {
             focus_tx: watch::channel(0u64).0,
             members: Mutex::new(HashMap::new()),
             relay_counters: Mutex::new(BTreeMap::new()),
+            relay_health: Mutex::new(RelaySelector::default()),
+            last_snapshot_relays: Mutex::new(Vec::new()),
+            relay_health_epoch: std::time::Instant::now(),
+            direct_diagnostics: Mutex::new(BTreeMap::new()),
+            no_direct_path_until: Mutex::new(HashMap::new()),
+            direct_upgrade_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                DEFAULT_MAX_PARALLEL_DIRECT,
+            )),
+            direct_upgrade_wake: Arc::new(tokio::sync::Notify::new()),
             direct_hints: Mutex::new(HashMap::new()),
             relay_day_bytes: Mutex::new(None),
             relay_sample_task: Mutex::new(None),
@@ -725,6 +747,14 @@ impl PenLinks {
             #[cfg(test)]
             probe_sweeps: AtomicU64::new(0),
         });
+        if let Some((ch, ref dir)) = this.pen_node {
+            crate::pen_snapshot::register_relay_wake(
+                ch,
+                &this.self_id,
+                Some(dir.clone()),
+                Arc::downgrade(&this.direct_upgrade_wake),
+            );
+        }
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let interval = config
                 .idle_evict_after

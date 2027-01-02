@@ -87,3 +87,18 @@ fn a_relay_that_loses_its_uplink_is_lost_once() {
     let gone = relays_snapshot(&[("https://b.example", "up")]);
     assert_eq!(lost_relays(&after, &gone), vec!["https://c.example"]);
 }
+
+#[test]
+fn node_info_ranked_demotes_circuit_open_primary_behind_healthy_fallback() {
+    use goat2_mesh::relay_health::RelaySelector;
+    let data = tempfile::tempdir().unwrap();
+    let mut selector = RelaySelector::default();
+    selector.record_success("https://a.example", 25.0, 1_000);
+    selector.record_success("https://b.example", 40.0, 1_000);
+    for i in 0..3 {
+        selector.record_failure("https://a.example", 2_000 + i * 100);
+    }
+    let snap = relays_snapshot(&[("https://a.example", "up"), ("https://b.example", "up")]);
+    let info = node_info_ranked(&pen_node(data.path()), &snap, &selector, 2_500).unwrap();
+    assert_eq!(info.relays, vec!["https://b.example", "https://a.example"]);
+}

@@ -530,3 +530,26 @@ async fn traffic_writer_io_errors_propagate_to_traffic_logger() {
         "retried summary must report linesDropped:1 after broken writer; got: {lines:?}"
     );
 }
+
+#[tokio::test]
+async fn relay_readiness_tracks_memory_pressure_and_closing_without_changing_healthz() {
+    use crate::readiness::RelayReadinessState;
+    struct TogglePressure(Arc<std::sync::atomic::AtomicBool>);
+    impl MemoryPressure for TogglePressure {
+        fn tight(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    let tight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wiring = Wiring {
+        memory_pressure: Some(Arc::new(TogglePressure(Arc::clone(&tight)))),
+        ..Wiring::default()
+    };
+    let relay = Relay::new(Config::default(), wiring).unwrap();
+    assert_eq!(relay.readiness().state, RelayReadinessState::Ready);
+    tight.store(true, Ordering::SeqCst);
+    assert_eq!(relay.readiness().state, RelayReadinessState::Overloaded);
+    tight.store(false, Ordering::SeqCst);
+    relay.close().await;
+    assert_eq!(relay.readiness().state, RelayReadinessState::Closing);
+}

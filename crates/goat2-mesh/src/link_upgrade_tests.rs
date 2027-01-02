@@ -521,19 +521,26 @@ async fn a_stalled_direct_open_still_lets_the_primary_relay_upgrade_run() {
     l.primary_enabled
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let old = l.connect_and_catch_up().await;
-    // The direct-only open never answers (a blackholed LAN or Tailnet candidate): it is given up after its own
-    // UPGRADE_TIMEOUT and the primary relay is still asked in the same attempt.
-    let (after, _stalled) = l.attempt().await;
+    // The direct-only open never answers (a blackholed LAN or Tailnet candidate): primary relay
+    // starts after the direct head start (before UPGRADE_TIMEOUT) and cancels the stalled direct
+    // branch as soon as primary wins.
+    let (after, stalled) = l.attempt().await;
     let started = tokio::time::Instant::now();
     let (primary_after, _, reply) = bounded(l.primary.recv()).await.unwrap();
     assert_eq!(primary_after, after);
-    assert!(started.elapsed() >= UPGRADE_TIMEOUT);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= crate::pen::DEFAULT_DIRECT_HEAD_START);
+    assert!(elapsed < UPGRADE_TIMEOUT);
     let (tx, rx) = mpsc::unbounded_channel();
     reply.send(Some(rx)).unwrap();
     bounded(old.closed()).await;
+    assert!(stalled.is_closed(), "losing direct probe must be cancelled");
     tx.send(SourceFrame::Changed(Box::new(card("y", 12, T))))
         .unwrap();
     l.changed().await;
     assert_eq!(l.commits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let diag = l.stats.lock().unwrap().direct_diagnostics.clone();
+    assert_eq!(diag.cancelled_by_fallback, 1);
+    assert_eq!(diag.timeout, 0);
     l.task.abort();
 }

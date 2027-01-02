@@ -163,7 +163,7 @@ impl MachineCards {
         let prev_parent_meta = self.inbox_parent_meta.remove(&id);
         let seq = self.next();
         card.card_seq = seq;
-        card.machine = Some(self.machine.clone());
+        card.machine = Some((*self.machine).clone());
         let mut ranked_down = false;
         let old_card = self.held.remove(&id).map(|old| {
             self.by_activity

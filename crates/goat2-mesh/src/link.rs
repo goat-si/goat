@@ -19,6 +19,7 @@ use rand::Rng as _;
 
 use crate::cards::{CardChange, MachineCards, ReplayReason};
 use crate::connect::{DialGate, DialRank, retry_delay, short_drop_delay};
+use crate::pen::{DirectFailureDiagnostics, DirectFailureReason};
 use crate::remote::Feed;
 
 /// Frames that arrive within this long of a window's first frame are applied as one batch (PRD perf.md #14
@@ -109,6 +110,20 @@ pub trait CardSource: Send + Sync + 'static {
         std::future::ready(None)
     }
 
+    /// Diagnosed variant of [`CardSource::open_direct`]: returns a structured
+    /// [`DirectFailureReason`] explaining why the direct attempt did not succeed. The default
+    /// delegates to [`CardSource::open_direct`] so existing sources remain compatible.
+    fn open_direct_diagnosed(
+        &self,
+        after: (Epoch, u64),
+    ) -> impl Future<Output = Result<Self::Conn, DirectFailureReason>> + Send {
+        async move {
+            self.open_direct(after)
+                .await
+                .ok_or(DirectFailureReason::DialFailed)
+        }
+    }
+
     /// Opens a candidate connection on the dialing node's primary relay only, subscribed from `after`, for a link whose
     /// connection runs on another relay (`current_relay`, [CardConn::relay]): a link that fell onto a slow fallback
     /// relay while the primary blinked moves back once the primary carries it again. Like [CardSource::open_direct]
@@ -121,6 +136,30 @@ pub trait CardSource: Send + Sync + 'static {
     ) -> impl Future<Output = Option<Self::Conn>> + Send {
         std::future::ready(None)
     }
+
+    /// Optional wakeup signal that resets upgrade backoff and triggers an immediate upgrade probe
+    /// (e.g. when `DirectMode` transitions from `Off` to `Tailnet`/`Lan` or a primary relay
+    /// recovers in the snapshot).
+    fn upgrade_wake(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
+
+    /// Whether a relayed link currently on `current_relay` should attempt `open_primary_relay`
+    /// when a direct upgrade attempt fails (allows skipping probes while primaries are circuit-open).
+    fn should_attempt_primary_relay(&self, _current_relay: &str) -> bool {
+        true
+    }
+
+    /// Whether a direct-path probe should currently be skipped because `no_direct_path` is
+    /// negatively cached (skips without inflating direct-attempt/failure diagnostic counters).
+    fn direct_upgrade_cached_absent(&self) -> bool {
+        false
+    }
+
+    /// Unified callback invoked once per direct-upgrade attempt outcome (`Ok(())` after a direct
+    /// candidate commits, or the exact [`DirectFailureReason`] including `Timeout` and
+    /// `CommitRejected`) so host diagnostics stay strictly synchronized with [`LinkStats`].
+    fn on_direct_upgrade_outcome(&self, _outcome: Result<(), DirectFailureReason>) {}
 
     /// Makes `candidate`, from [CardSource::open_direct], the link's connection; the relayed one is dropped right
     /// after. False when the link moved on meanwhile: the candidate is then dropped and the relayed connection stays.
@@ -212,6 +251,8 @@ pub struct LinkStats {
     /// They hold no dial gate slot and are not in `history`, which counts the link's own dials.
     pub upgrade_attempts: u64,
     pub upgrades: u64,
+    /// Structured direct-path upgrade outcomes explaining why a peer remained on relay.
+    pub direct_diagnostics: DirectFailureDiagnostics,
     /// The newest attempts, oldest first ([DIAL_HISTORY] at most).
     pub history: Vec<DialRecord>,
     /// The slot release of the dial still opening: read by [LinkStats::view], so a release by the 5 s hold shows
@@ -512,162 +553,8 @@ impl Drop for Settle {
     }
 }
 
-/// Upper bound on backoff between repeated failed direct/primary-relay upgrade attempts.
-const DIRECT_UPGRADE_MAX_INTERVAL: Duration = Duration::from_secs(600);
-
-/// The wait before the next upgrade attempt: 1x for the first two attempts, then doubles up to
-/// [DIRECT_UPGRADE_MAX_INTERVAL] so permanently relayed links do not probe every 60 s forever.
-fn upgrade_wait(consecutive_failures: u32) -> Duration {
-    let shift = consecutive_failures.saturating_sub(1).min(4);
-    let base = DIRECT_UPGRADE_INTERVAL
-        .saturating_mul(1u32 << shift)
-        .min(DIRECT_UPGRADE_MAX_INTERVAL);
-    base + UPGRADE_JITTER.mul_f64(rand::rng().random::<f64>())
-}
-
-/// An upgrade attempt in flight: the direct candidate's open, and the cursor it subscribed from.
-type Attempt<'a, C> = (
-    std::pin::Pin<Box<dyn Future<Output = Option<C>> + Send + 'a>>,
-    Epoch,
-);
-
-/// Applies the connection's frames in windows until it ends (None), or until the projection wants a full replay
-/// (the link then reconnects without a cursor). A replay that only fills freed places waits until `next_refill`,
-/// with the connection serving on.
-///
-/// While the connection runs through a relay it also tries, every [DIRECT_UPGRADE_INTERVAL], to move onto a direct
-/// path (PERF-P1-08), or, when none answers and the connection runs on another relay than the dialing node's primary,
-/// onto the primary relay. The attempt runs beside the connection, which keeps delivering frames and answering pings,
-/// and subscribes from the projection's cursor at that moment. Its candidate replaces the connection only when the
-/// projection still resumes under that cursor's epoch (no replay or reset began meanwhile) and the source commits it;
-/// frames the old connection delivered after that cursor arrive again on the new one and the per-card fences drop the
-/// repeats. Anything else drops the candidate and the relayed connection runs on.
-async fn pump<S: CardSource>(
-    feed: &mut Feed,
-    conn: &mut S::Conn,
-    source: &S,
-    stats: &Arc<Mutex<LinkStats>>,
-    next_refill: Option<tokio::time::Instant>,
-) -> Option<ReplayReason> {
-    let wake = feed.replay_wake();
-    // The replay the projection wants now, unless it has to wait.
-    let due = |reason: Option<ReplayReason>| {
-        let early = next_refill.is_some_and(|at| tokio::time::Instant::now() < at);
-        reason.filter(|reason| *reason != ReplayReason::Refill || !early)
-    };
-    // A refill is waiting for `next_refill`.
-    let mut waiting = false;
-    let mut upgrade_failures = 0u32;
-    let mut try_at = tokio::time::Instant::now() + upgrade_wait(0);
-    let mut attempt: Option<Attempt<'_, S::Conn>> = None;
-    loop {
-        let first = tokio::select! {
-            frame = conn.next() => match frame { Some(frame) => frame, None => return None },
-            _ = wake.notified() => {
-                let wanted = feed.apply(|p| (Vec::new(), p.replay_reason()));
-                if let Some(reason) = due(wanted) { return Some(reason); }
-                waiting = wanted.is_some();
-                continue;
-            }
-            _ = tokio::time::sleep_until(next_refill.unwrap_or(try_at)), if waiting => {
-                waiting = false;
-                if let Some(reason) = feed.apply(|p| (Vec::new(), p.replay_reason())) {
-                    return Some(reason);
-                }
-                continue;
-            }
-            _ = tokio::time::sleep_until(try_at), if attempt.is_none() => {
-                try_at = tokio::time::Instant::now() + upgrade_wait(upgrade_failures);
-                if !conn.relayed() {
-                    continue;
-                }
-                let Some(after) = feed.apply(|p| (Vec::new(), p.resume_from())) else {
-                    continue;
-                };
-                stats.lock().unwrap_or_else(|p| p.into_inner()).upgrade_attempts += 1;
-                let epoch = after.0.clone();
-                let relay = conn.relay();
-                // Direct first; the primary relay only when no direct path answered. Each gets its own bound, so a
-                // direct candidate that stalls (a blackholed LAN or Tailnet address) never keeps the primary from
-                // being asked.
-                let open = async move {
-                    if let Ok(Some(candidate)) =
-                        tokio::time::timeout(UPGRADE_TIMEOUT, source.open_direct(after.clone())).await
-                    {
-                        return Some(candidate);
-                    }
-                    let relay = relay?;
-                    tokio::time::timeout(UPGRADE_TIMEOUT, source.open_primary_relay(after, relay))
-                        .await
-                        .ok()
-                        .flatten()
-                };
-                attempt = Some((Box::pin(open), epoch));
-                continue;
-            }
-            candidate = async {
-                match attempt.as_mut() {
-                    Some((future, epoch)) => Some((future.as_mut().await, epoch.clone())),
-                    None => None,
-                }
-            }, if attempt.is_some() => {
-                let Some((candidate, epoch)) = candidate else { continue };
-                attempt = None;
-                let mut upgraded = false;
-                if let Some(mut candidate) = candidate {
-                    let same = feed.apply(|p| (Vec::new(), p.resume_from()))
-                        .is_some_and(|(now, _)| now == epoch);
-                    if same && source.commit_upgrade(&mut candidate) {
-                        *conn = candidate;
-                        stats.lock().unwrap_or_else(|p| p.into_inner()).upgrades += 1;
-                        upgraded = true;
-                    }
-                }
-                upgrade_failures = if upgraded { 0 } else { upgrade_failures.saturating_add(1) };
-                try_at = tokio::time::Instant::now() + upgrade_wait(upgrade_failures);
-                continue;
-            }
-        };
-        let mut batch = vec![first];
-        let until = tokio::time::Instant::now() + BATCH_WINDOW;
-        let mut ended = false;
-        while batch.len() < BATCH_MAX_FRAMES && tokio::time::Instant::now() < until {
-            match tokio::time::timeout_at(until, conn.next()).await {
-                Ok(Some(frame)) => batch.push(frame),
-                Ok(None) => {
-                    ended = true;
-                    break;
-                }
-                Err(_) => break,
-            }
-        }
-        if batch
-            .iter()
-            .any(|frame| matches!(frame, SourceFrame::BotsChanged))
-        {
-            feed.bots_changed();
-        }
-        let mut rollups = Vec::new();
-        let wanted = feed.apply(|p| {
-            let mut out = Vec::new();
-            for frame in batch {
-                match frame {
-                    SourceFrame::Rollups(frame) => rollups.push(*frame),
-                    frame => out.extend(apply(p, frame)),
-                }
-            }
-            (out, p.replay_reason())
-        });
-        feed.rollups(rollups);
-        if let Some(reason) = due(wanted) {
-            return Some(reason);
-        }
-        waiting = wanted.is_some();
-        if ended {
-            return None;
-        }
-    }
-}
+mod pump;
+use pump::pump;
 
 fn apply(p: &mut MachineCards, frame: SourceFrame) -> Vec<CardChange> {
     match frame {

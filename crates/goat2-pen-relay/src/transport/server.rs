@@ -341,6 +341,28 @@ impl Relay {
         self.core.pool.reading()
     }
 
+    /// Point-in-time load and readiness snapshot (Issue #7114). Snapshots state counters under
+    /// `Core::lock`, drops the lock, then reads atomic pool ceilings and cgroup memory pressure
+    /// without ever holding the mutex across filesystem I/O.
+    pub fn readiness(&self) -> crate::readiness::RelayReadiness {
+        let (closing, sockets, rooms) = {
+            let st = self.core.lock();
+            (st.closing, st.total, st.rooms.len())
+        };
+        let memory_tight = self.core.memory.as_ref().is_some_and(|m| m.tight());
+        crate::readiness::RelayReadiness::evaluate(crate::readiness::RelayReadinessInput {
+            closing,
+            memory_tight,
+            sockets,
+            max_sockets: self.core.transport.max_sockets(),
+            rooms,
+            queued_bytes: self.core.pool.queued(),
+            max_queued_bytes: self.core.pool.max_queued(),
+            reading_bytes: self.core.pool.reading(),
+            max_reading_bytes: self.core.pool.max_reading(),
+        })
+    }
+
     /// Billing account id bound to `node_id`'s room, or empty when offline (`RoomAccount`).
     pub fn room_account(&self, node_id: &str) -> String {
         self.core

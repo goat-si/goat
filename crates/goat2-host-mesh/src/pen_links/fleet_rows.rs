@@ -217,6 +217,7 @@ impl PenLinks {
                 }
             }
             self.record_connection_disconnected(&node);
+            self.clear_no_direct_path_cache(&node);
             self.restart_members(&[node.as_str()]);
             self.reconcile_links_locked();
         }
@@ -268,6 +269,8 @@ impl PenLinks {
                 }
                 self.record_connection_disconnected(pen_node);
                 self.record_connection_disconnected(former);
+                self.clear_no_direct_path_cache(pen_node);
+                self.clear_no_direct_path_cache(former);
                 self.restart_members(&[pen_node, former]);
             }
             self.reconcile_links_locked();

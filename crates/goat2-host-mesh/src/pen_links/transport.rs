@@ -117,10 +117,22 @@ pub trait PeerTransport: Send + Sync + 'static {
     fn open_direct(&self, _target: ServiceTarget) -> DirectTransportFuture {
         Box::pin(std::future::ready(None))
     }
+
+    /// Diagnosed variant of [`PeerTransport::open_direct`] returning a structured
+    /// [`DirectFailureReason`] when no direct path opened. Default delegates to
+    /// [`PeerTransport::open_direct`].
+    fn open_direct_diagnosed(&self, target: ServiceTarget) -> DiagnosedDirectTransportFuture {
+        let open = self.open_direct(target);
+        Box::pin(async move { open.await.ok_or(DirectFailureReason::DialFailed) })
+    }
 }
 
 /// A direct-only stream with the path its session won, or None.
 pub type DirectTransportFuture = Pin<Box<dyn Future<Output = Option<(PeerIo, PathWatch)>> + Send>>;
+
+/// A direct-only stream with the path its session won, or the structured reason direct failed.
+pub type DiagnosedDirectTransportFuture =
+    Pin<Box<dyn Future<Output = Result<(PeerIo, PathWatch), DirectFailureReason>> + Send>>;
 
 /// `open` with a path known as soon as the stream is (a transport that is not a pipe, or a test's).
 pub fn with_path(open: TransportFuture, path: PenPath) -> PathTransportFuture {
@@ -174,18 +186,25 @@ impl PeerTransport for PenServiceTransport {
     }
 
     fn open_direct(&self, target: ServiceTarget) -> DirectTransportFuture {
+        let open = self.open_direct_diagnosed(target);
+        Box::pin(async move { open.await.ok() })
+    }
+
+    fn open_direct_diagnosed(&self, target: ServiceTarget) -> DiagnosedDirectTransportFuture {
         let node = self.node.clone();
         Box::pin(async move {
-            let stream = crate::pen_dial::open_pen_service_direct(
+            let stream = crate::pen_dial::open_pen_service_direct_diagnosed(
                 &node,
                 &target,
                 crate::pen_service::SERVICE,
             )
-            .await
-            .ok()??;
+            .await?;
             let path = stream.path();
-            matches!(*path.borrow(), Some(PenPath::Direct(_)))
-                .then(|| (Box::pin(stream) as PeerIo, path.clone()))
+            if matches!(*path.borrow(), Some(PenPath::Direct(_))) {
+                Ok((Box::pin(stream) as PeerIo, path))
+            } else {
+                Err(DirectFailureReason::NonDirectPath)
+            }
         })
     }
 
