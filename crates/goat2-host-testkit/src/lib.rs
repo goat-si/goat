@@ -174,6 +174,9 @@ pub fn isolate_home() {
                 for name in [OWN_HOME, "HOME", HOME] {
                     std::env::set_var(name, &folder);
                 }
+                // The host asks pnpm for its store folder before a setup script, and a pnpm that keeps its own files in the
+                // home folder first downloads them into an empty one.
+                std::env::set_var("PNPM_STORE_DIR", folder.join("pnpm-store"));
             }
             for name in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
                 std::env::remove_var(name);
