@@ -199,7 +199,11 @@ impl HttpRelay {
         request
     }
     /// Sends one line in the current session, and returns that session with the answer.
-    async fn post(&self, line: &str) -> Result<(reqwest::Response, Option<String>), BridgeError> {
+    async fn post(
+        &self,
+        line: &str,
+        changes: bool,
+    ) -> Result<(reqwest::Response, Option<String>), BridgeError> {
         if crate::endpoint_url::has_unresolved_secret_placeholder(&self.endpoint)
             || crate::endpoint_url::has_unresolved_secret_placeholder(&self.authorization)
         {
@@ -218,6 +222,7 @@ impl HttpRelay {
                 session.as_deref(),
                 version.as_deref(),
             )
+            .timeout(self.effective_request_timeout(line))
             .header("content-type", "application/json")
             .body(line.to_owned());
         let response = if is_subscriptions_listen(line) {
@@ -229,13 +234,12 @@ impl HttpRelay {
                         "Timed out opening SSE stream to GOAT MCP endpoint.",
                     )
                 })?
-                .map_err(|e| transport_error(e, false))?
+                .map_err(|e| transport_error(e, changes))?
         } else {
             builder
-                .timeout(self.effective_request_timeout(line))
                 .send()
                 .await
-                .map_err(|e| transport_error(e, false))?
+                .map_err(|e| transport_error(e, changes))?
         };
         Ok((response, session))
     }
@@ -246,6 +250,7 @@ impl HttpRelay {
         message: &Value,
         line: &str,
         ended: &str,
+        changes: bool,
     ) -> Option<Result<(reqwest::Response, Option<String>), BridgeError>> {
         self.filter_replay_line(message, line)?;
         {
@@ -270,7 +275,7 @@ impl HttpRelay {
         // Re-check after session recovery in case `notifications/cancelled` arrived while
         // the recovery handshake was in flight.
         let replay_line = self.filter_replay_line(message, line)?;
-        let again = self.post(&replay_line).await;
+        let again = self.post(&replay_line, changes).await;
         if let Ok((response, _)) = &again {
             let mut breaker = self.recovery.lock().await;
             if response.status().as_u16() == 404 {
@@ -530,25 +535,19 @@ impl HttpRelay {
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
     {
-        let map_err = |e: BridgeError| {
-            let mapped = if changes && e.kind == ErrorKind::Transport && !e.message.contains("SSE")
-            {
-                unknown_outcome(&e.message)
-            } else {
-                e
-            };
-            End::Source(mapped)
-        };
-        let (mut response, mut session) = self.post(line).await.map_err(map_err)?;
+        let (mut response, mut session) = self.post(line, changes).await.map_err(End::Source)?;
         if response.status().as_u16() == 404
             && let Some(ended) = &session
             && session_recovery::may_repeat(message)
         {
-            if let Some(again) = self.repeat_in_new_session(message, line, ended).await {
+            if let Some(again) = self
+                .repeat_in_new_session(message, line, ended, changes)
+                .await
+            {
                 // Drop any batch entries that were cancelled and filtered out of the replay so
                 // they are not falsely reported as `unknown_outcome`.
                 open.retain(|id| !self.is_request_cancelled(id));
-                (response, session) = again.map_err(map_err)?;
+                (response, session) = again.map_err(End::Source)?;
             } else if open.iter().all(|id| self.is_request_cancelled(id)) && !open.is_empty() {
                 return Err(End::Source(BridgeError::new(
                     ErrorKind::Protocol,

@@ -74,17 +74,11 @@ impl<'a> Upstream<'a> {
         self.dispatch(req).await
     }
 
+    /// Only `GET` opens an upstream MCP Streamable-HTTP SSE notification stream; `POST` RPC calls
+    /// (including mutating `tools/call`) keep their full lifetime and `LostCall` unknown-outcome
+    /// protection even when the caller accepts `text/event-stream`.
     fn is_sse_stream_open(&self) -> bool {
-        if self.method == Method::GET {
-            return true;
-        }
-        self.incoming
-            .get(header::ACCEPT)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|accept| {
-                let lower = accept.to_ascii_lowercase();
-                lower.contains("text/event-stream") && !lower.contains("application/json")
-            })
+        self.method == Method::GET
     }
 
     /// Sends a request [Self::prepare] built.

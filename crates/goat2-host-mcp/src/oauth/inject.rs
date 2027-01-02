@@ -94,8 +94,25 @@ impl McpOAuthBroker {
         approval_values: &Arc<ApprovalValues>,
         session: GatewaySession<'_>,
     ) -> ResolvedExternalMcpBundle {
-        let gateway = self.gateway_servers(settings);
         let scope = self.scope.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let project_overrides = scope
+            .as_deref()
+            .map(|s| s.project_mcp_overrides(session.thread_id))
+            .unwrap_or_default();
+        let effective_settings;
+        let settings_for_gateway = if project_overrides.is_empty() {
+            settings
+        } else {
+            effective_settings = HostSettings {
+                mcp_servers: goat2_contracts::merge_project_mcp_servers(
+                    &settings.mcp_servers,
+                    &project_overrides,
+                ),
+                ..settings.clone()
+            };
+            &effective_settings
+        };
+        let gateway = self.gateway_servers(settings_for_gateway);
         // Fail closed for non-bot threads: `allows()` checks thread vault access, not whether the
         // pending run was started by a person vs. a schedule/webhook (`InputSource::System`), and
         // warm session reuse does not yet split by run origin. Bot identity is pinned to the
@@ -125,9 +142,10 @@ impl McpOAuthBroker {
             now_ms,
         };
         let mut bundle = store
-            .resolve_for_driver_kind_with_gateway_and_caller(
+            .resolve_for_driver_kind_with_project_overrides(
                 driver_kind,
                 settings,
+                &project_overrides,
                 secret_reader,
                 approval_values,
                 &gateway,
@@ -313,6 +331,7 @@ mod secret_ref_caller_tests {
 
     struct ScopeFixture {
         bot: Option<String>,
+        disabled: Option<String>,
     }
 
     impl McpOAuthScope for ScopeFixture {
@@ -322,6 +341,16 @@ mod secret_ref_caller_tests {
 
         fn bot_id(&self, _thread_id: &str) -> Option<String> {
             self.bot.clone()
+        }
+
+        fn project_mcp_overrides(
+            &self,
+            _thread_id: &str,
+        ) -> BTreeMap<String, goat2_contracts::ProjectMcpServerEntry> {
+            self.disabled
+                .iter()
+                .map(|n| (n.clone(), goat2_contracts::ProjectMcpServerEntry::Disabled))
+                .collect()
         }
     }
 
@@ -388,7 +417,10 @@ mod secret_ref_caller_tests {
                 },
             )
             .unwrap();
-        broker.set_scope(Arc::new(ScopeFixture { bot: None }));
+        broker.set_scope(Arc::new(ScopeFixture {
+            bot: None,
+            disabled: None,
+        }));
         let non_bot = broker
             .resolve_session(
                 &store,
@@ -415,6 +447,7 @@ mod secret_ref_caller_tests {
         })));
         broker.set_scope(Arc::new(ScopeFixture {
             bot: Some("bot_alpha".into()),
+            disabled: None,
         }));
         let allowed_bot = broker
             .resolve_session(
@@ -443,6 +476,7 @@ mod secret_ref_caller_tests {
         // Wrong bot id fails closed.
         broker.set_scope(Arc::new(ScopeFixture {
             bot: Some("bot_beta".into()),
+            disabled: None,
         }));
         let denied_bot = broker
             .resolve_session(
@@ -462,5 +496,25 @@ mod secret_ref_caller_tests {
             denied_bot.skipped[0].reason,
             SkipReason::SecretRefUnavailable
         );
+
+        // Project { disabled: true } tombstone suppresses the inherited server even for allowed bot.
+        broker.set_scope(Arc::new(ScopeFixture {
+            bot: Some("bot_alpha".into()),
+            disabled: Some("bound-tool".into()),
+        }));
+        let suppressed = broker
+            .resolve_session(
+                &bot_store,
+                "claudeAgent",
+                &settings.get(),
+                None,
+                &approvals,
+                GatewaySession {
+                    thread_id: "thr_bot_alpha",
+                    mcp_url: "http://127.0.0.1:41234/mcp",
+                },
+            )
+            .await;
+        assert!(suppressed.servers.is_empty() && suppressed.skipped.is_empty());
     }
 }

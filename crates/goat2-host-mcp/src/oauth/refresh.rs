@@ -22,6 +22,9 @@ const REFRESH_SKEW_MS: i64 = 60 * 1000;
 pub(super) const IDLE_EARLY_RENEWAL_LEAD_MS: i64 = 5 * 60 * 1000;
 /// Per-record retry cooldown after a transient failure during background idle early-renewal.
 const EARLY_RENEWAL_TRANSIENT_COOLDOWN: Duration = Duration::from_secs(30);
+/// Per-record retry cooldown when an authorization server rejects early-renewal while keeping the
+/// existing sign-in (`needs_sign_in == false`), preventing a 100 ms wake busy-loop.
+const EARLY_RENEWAL_REJECTED_COOLDOWN: Duration = Duration::from_secs(300);
 /// How often a renewed token is offered to the store, and the first pause between two tries, which then doubles.
 const SAVE_TRIES: u32 = 6;
 const SAVE_PAUSE: Duration = Duration::from_millis(200);
@@ -380,6 +383,7 @@ impl McpOAuthBroker {
         let mut from_session = rec.session();
         let captured_sign_in_epoch = self.sign_in_epoch(&lock_key);
         let captured_revoke_gen = self.server_revoke_generation(&rec.server);
+        let refresh_started_at = tokio::time::Instant::now();
         let mut answer = self.send_refresh(&rec, &refresh_token).await;
         if matches!(answer, RefreshAnswer::UnknownClient)
             && rec.client_kind == McpOAuthClientKind::Dynamic
@@ -413,7 +417,7 @@ impl McpOAuthBroker {
         }
         let tokens = match answer {
             RefreshAnswer::Tokens(tokens) => {
-                self.clear_issuer_backoff(&rec.issuer);
+                self.clear_issuer_backoff_if_before(&rec.issuer, refresh_started_at);
                 tokens
             }
             RefreshAnswer::RateLimited(retry_after) => {
@@ -622,7 +626,15 @@ impl McpOAuthBroker {
                             tokio::time::Instant::now() + EARLY_RENEWAL_TRANSIENT_COOLDOWN,
                         );
                 }
-                Err(TokenFailure::Refused(_) | TokenFailure::AuthModeConflict) => {}
+                Err(TokenFailure::Refused(_) | TokenFailure::AuthModeConflict) => {
+                    self.early_renewal_backoff
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(
+                            storage_key,
+                            tokio::time::Instant::now() + EARLY_RENEWAL_REJECTED_COOLDOWN,
+                        );
+                }
             }
         }
         renewed

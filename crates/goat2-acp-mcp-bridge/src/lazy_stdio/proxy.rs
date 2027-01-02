@@ -176,7 +176,6 @@ impl Proxy {
     }
 
     pub(super) fn reply_package_startup_grace(&mut self, id: Value) {
-        self.grace_replied_ids.insert(id_key(&id));
         let label = self.cfg.server_name.as_deref().unwrap_or("mcp-server");
         let text = format!(
             "MCP server '{label}' is completing its first-run package download in the background. Retry shortly."
@@ -272,10 +271,18 @@ impl Proxy {
 
     fn on_package_startup_grace(&mut self) {
         let mut grace_tool_ids = Vec::new();
+        let pending_init = self.pending_client_init.take();
         if let Some(running) = self.running.as_mut() {
             running.package_grace_deadline = None;
             running.package_grace_sent = true;
-            if let Phase::Starting {
+            if pending_init.is_some() && matches!(running.phase, Phase::Ready) {
+                // Keep the cold first-run child alive in Starting phase until its real initialize
+                // arrives while unblocking the client immediately with a placeholder handshake.
+                running.phase = Phase::Starting {
+                    queue: VecDeque::new(),
+                    queued_bytes: 0,
+                };
+            } else if let Phase::Starting {
                 queue,
                 queued_bytes,
             } = &mut running.phase
@@ -325,9 +332,79 @@ impl Proxy {
                 "data": notice,
             }
         }));
+        if let Some(init_key) = pending_init
+            && let Ok(init_id) = serde_json::from_str::<Value>(&init_key)
+        {
+            self.grace_replied_ids.insert(init_key);
+            let version = protocol_version(self.client_init.as_ref()).unwrap_or("2025-06-18");
+            let grace_init = json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": { "listChanged": true } },
+                "serverInfo": { "name": label, "version": "0.0.0-starting" },
+                "instructions": format!(
+                    "MCP server '{label}' is completing its first-run package download in the background."
+                ),
+            });
+            self.negotiated = Some(grace_init.clone());
+            self.reply_result(init_id, grace_init);
+        }
         for id in grace_tool_ids {
             self.reply_package_startup_grace(id);
         }
+    }
+
+    /// Completes an uncached first-run startup whose `initialize` received a non-blocking grace
+    /// reply once the downloading child finally answers `initialize`.
+    pub(super) async fn on_grace_init_ready(&mut self, msg: Value) {
+        let Some(result) = msg.get("result").filter(|r| r.is_object()).cloned() else {
+            return self
+                .fail_running("The MCP server refused initialize after package download.")
+                .await;
+        };
+        self.negotiated = Some(result.clone());
+        self.cache = Cache {
+            params: self.client_init.clone(),
+            init: Some(result),
+            tools: None,
+        };
+        self.cache.save(self.cfg.cache_path.as_ref());
+        let send_initialized = self.client_initialized;
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        running.handshake_deadline = None;
+        running.package_grace_deadline = None;
+        running.package_grace_sent = false;
+        let generation = running.generation;
+        let queue = match std::mem::replace(&mut running.phase, Phase::Ready) {
+            Phase::Starting { queue, .. } => queue,
+            Phase::Ready => VecDeque::new(),
+        };
+        if send_initialized && !running.initialized_sent {
+            running.initialized_sent = true;
+            self.send_child(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        }
+        for queued in queue {
+            let method = queued
+                .get("method")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let id = queued.get("id").filter(|v| !v.is_null()).cloned();
+            match (method, id) {
+                (Some(method), Some(id)) => self.forward_request(&id, &method, queued),
+                _ => self.send_child(&queued),
+            }
+        }
+        self.send_client(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed"
+        }));
+        self.send_child(&json!({
+            "jsonrpc": "2.0",
+            "id": format!("{PROXY_ID_PREFIX}tools:{generation}"),
+            "method": "tools/list",
+            "params": {},
+        }));
     }
 
     /// Leaves tools with an impossible schema out of one page of the server's list and learns the others.
@@ -633,7 +710,8 @@ mod tests {
              case \"$line\" in\n\
              *'\"method\":\"initialize\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
              printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"fake\",\"version\":\"1\"}}}}}}\\n' \"$id\" ;;\n\
-             *'\"method\":\"notifications/initialized\"'*) printf '{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{{\"level\":\"info\",\"data\":\"warm\"}}}}\\n' ;;\n\
+             *'\"method\":\"tools/list\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"tools\":[{{\"name\":\"echo\",\"inputSchema\":{{\"type\":\"object\"}}}}]}}}}\\n' \"$id\" ;;\n\
              *'\"method\":\"tools/call\"'*) id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); \
              printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ready-ok\"}}],\"isError\":false}}}}\\n' \"$id\" ;;\n\
              esac\ndone\n",
@@ -642,21 +720,14 @@ mod tests {
         std::fs::write(&fake_npx, script).unwrap();
         std::fs::set_permissions(&fake_npx, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let cache = dir.path().join("cache.json");
-        let init_p = json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}});
-        let init_r = json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}});
-        std::fs::write(
-            &cache,
-            json!({"version":2,"initializeParams":init_p,"initializeResult":init_r,"toolsList":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}).to_string(),
-        ).unwrap();
-
+        // True cold first run: NO preloaded cache; initialize blocks on `gate_file` until grace fires.
         let mut cfg = LazyStdioConfig::new(
             fake_npx.into_os_string(),
             vec![OsString::from("-y")],
             std::path::PathBuf::from("/bin/sh"),
         );
         cfg.reaper_args = vec!["-c".into(), "printf R; cat >/dev/null".into()];
-        cfg.cache_path = Some(cache);
+        cfg.cache_path = Some(dir.path().join("cache.json"));
         cfg.start_timeout = Duration::from_secs(15);
         cfg.package_startup_grace = Duration::from_millis(150);
         cfg.server_name = Some("pkg-demo".into());
@@ -673,36 +744,55 @@ mod tests {
         });
 
         let mut lines = BufReader::new(cr).lines();
-        for msg in [
-            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":init_p}),
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{}}}),
-        ] {
-            cw.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
-        }
-        assert_eq!(read_json(&mut lines).await["id"], 1);
+        let init_p = json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}});
+        cw.write_all(
+            format!(
+                "{}\n",
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":init_p})
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
 
-        let (mut saw_notice, mut grace) = (false, None);
+        let (mut saw_notice, mut init_grace) = (false, None);
         for _ in 0..4 {
             let v = read_json(&mut lines).await;
             if v.get("method").and_then(Value::as_str) == Some("notifications/message") {
                 saw_notice = true;
-            } else if v.get("id") == Some(&json!(2)) {
-                grace = Some(v);
+            } else if v.get("id") == Some(&json!(1)) {
+                init_grace = Some(v);
                 break;
             }
         }
-        let g = grace.expect("non-blocking grace reply");
         assert!(
             saw_notice
-                && g["result"]["structuredContent"]["status"] == "starting"
-                && g["result"]["structuredContent"]["nonBlocking"] == true
+                && init_grace.unwrap()["result"]["serverInfo"]["version"] == "0.0.0-starting"
         );
 
+        // During background download: tools/list returns empty immediately, tools/call returns starting grace.
+        for msg in [
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{}}}),
+        ] {
+            cw.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+        }
+        assert_eq!(read_json(&mut lines).await["result"]["tools"], json!([]));
+        let g = read_json(&mut lines).await;
+        assert_eq!(
+            (&g["id"], &g["result"]["structuredContent"]["status"]),
+            (&json!(3), &json!("starting"))
+        );
+
+        // Release fake package download: warm child emits list_changed and serves calls (even reusing id=3).
         std::fs::write(&gate_file, b"ok").unwrap();
-        assert_eq!(read_json(&mut lines).await["params"]["data"], "warm");
-        let next = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{}}});
-        cw.write_all(format!("{next}\n").as_bytes()).await.unwrap();
+        assert_eq!(
+            read_json(&mut lines).await["method"],
+            "notifications/tools/list_changed"
+        );
+        let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{}}});
+        cw.write_all(format!("{call}\n").as_bytes()).await.unwrap();
         let ready = read_json(&mut lines).await;
         assert_eq!(
             (&ready["id"], &ready["result"]["content"][0]["text"]),

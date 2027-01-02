@@ -109,7 +109,9 @@ async fn send_now(
     if configured.has_forbidden_header() {
         return Err(FetchError::ForbiddenHeader);
     }
-    if goat2_contracts::contains_unresolved_secret_placeholder(url) {
+    if configured.has_unresolved_placeholder()
+        || goat2_contracts::contains_unresolved_secret_placeholder(url)
+    {
         return Err(FetchError::Guard(GuardRefusal::Shape));
     }
     let checked = guard.check(url, policy).await.map_err(FetchError::Guard)?;

@@ -426,13 +426,13 @@ impl IssuerBackoffTable {
         if key.is_empty() {
             return None;
         }
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = *entries.get(key)?;
         if now < entry.retry_after {
-            return Some(entry.retry_after.saturating_duration_since(now));
+            Some(entry.retry_after.saturating_duration_since(now))
+        } else {
+            None
         }
-        entries.remove(key);
-        None
     }
 
     /// Records an HTTP 429 from `issuer`, merging with any existing backoff window so callers
@@ -453,7 +453,9 @@ impl IssuerBackoffTable {
             return Duration::ZERO;
         }
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|_, entry| now < entry.retry_after);
+        // Retain consecutive 429 history for a quiet decay window past expiry so repeated 429s
+        // after cooldown escalate exponentially instead of resetting to 2 s.
+        entries.retain(|_, entry| now < entry.retry_after + MAX_FALLBACK_429_BACKOFF);
         let prev = entries.get(key).copied();
         let next_count = prev
             .map(|e| e.consecutive_429s.saturating_add(1))
@@ -494,6 +496,21 @@ impl IssuerBackoffTable {
     pub fn clear(&self, issuer: &str) -> bool {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.remove(Self::key(issuer)).is_some()
+    }
+
+    /// Clears `issuer` backoff only when it was recorded strictly before `started_at`, so a late
+    /// success from an earlier request never wipes a sibling's newer 429 cooldown.
+    pub fn clear_if_recorded_before(&self, issuer: &str, started_at: Instant) -> bool {
+        let key = Self::key(issuer);
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if entries
+            .get(key)
+            .is_some_and(|entry| entry.recorded_at < started_at)
+        {
+            entries.remove(key);
+            return true;
+        }
+        false
     }
 
     /// Clears all tracked issuer backoffs.

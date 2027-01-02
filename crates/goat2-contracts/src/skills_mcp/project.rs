@@ -91,12 +91,21 @@ impl McpServerConfig {
 /// Accepts either a full [`McpServerConfig`] or a bare `{ "disabled": true }` tombstone that
 /// suppresses an inherited global/parent MCP server of the same name without re-specifying its
 /// transport, command, or URL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ProjectMcpServerEntry {
     /// Bare `{ "disabled": true }` tombstone suppressing an inherited server.
     Disabled,
     /// Full stdio or HTTP server definition (which may itself set `enabled: false`/`disabled: true`).
     Server(McpServerConfig),
+}
+
+impl std::fmt::Debug for ProjectMcpServerEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disabled => f.write_str("ProjectMcpServerEntry::Disabled"),
+            Self::Server(_) => f.write_str("ProjectMcpServerEntry::Server(<redacted>)"),
+        }
+    }
 }
 
 impl Serialize for ProjectMcpServerEntry {
@@ -171,8 +180,12 @@ pub fn parse_project_mcp_overrides(
         .as_object()
         .ok_or_else(|| "project MCP overrides must be a JSON object".to_owned())?;
     let map_val = obj.get("mcpServers").unwrap_or(raw);
-    serde_json::from_value::<BTreeMap<String, ProjectMcpServerEntry>>(map_val.clone())
-        .map_err(|e| e.to_string())
+    serde_json::from_value::<BTreeMap<String, ProjectMcpServerEntry>>(map_val.clone()).map_err(
+        |_| {
+            "invalid project MCP overrides: expected map of server configs or { \"disabled\": true } tombstones"
+                .to_owned()
+        },
+    )
 }
 
 #[cfg(test)]

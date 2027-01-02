@@ -39,15 +39,21 @@ pub(super) struct ServerHeaders {
     origin: Option<Origin>,
     headers: HeaderMap,
     has_forbidden: bool,
+    has_unresolved_placeholder: bool,
 }
 
 impl ServerHeaders {
     fn new(server_url: &str, configured: impl IntoIterator<Item = (String, String)>) -> Self {
         let mut headers = HeaderMap::new();
         let mut has_forbidden = false;
+        let mut has_unresolved_placeholder = false;
         for (name, value) in configured {
             if is_forbidden_mcp_http_header(&name) {
                 has_forbidden = true;
+                continue;
+            }
+            if goat2_contracts::contains_unresolved_secret_placeholder(&value) {
+                has_unresolved_placeholder = true;
                 continue;
             }
             if headers.len() >= MAX_HEADERS {
@@ -61,6 +67,7 @@ impl ServerHeaders {
             origin: Url::parse(server_url).ok().map(|url| url.origin()),
             headers,
             has_forbidden,
+            has_unresolved_placeholder,
         }
     }
 
@@ -70,9 +77,15 @@ impl ServerHeaders {
         self.has_forbidden
     }
 
+    /// True when any configured header for this server still contains an unresolved `${...}`
+    /// secret placeholder. OAuth fetches fail closed before dialing.
+    pub(super) fn has_unresolved_placeholder(&self) -> bool {
+        self.has_unresolved_placeholder
+    }
+
     /// What a request to target carries: everything at the server's own scheme, host and port, else nothing.
     pub(super) fn for_target(&self, target: &Url) -> HeaderMap {
-        if self.has_forbidden {
+        if self.has_forbidden || self.has_unresolved_placeholder {
             return HeaderMap::new();
         }
         if self.origin.as_ref() == Some(&target.origin()) {
@@ -154,21 +167,34 @@ impl McpOAuthBroker {
                 origin: Url::parse(url).ok().map(|u| u.origin()),
                 headers: HeaderMap::new(),
                 has_forbidden: true,
+                has_unresolved_placeholder: false,
             };
         }
         let Some(store) = &self.header_values else {
             return ServerHeaders::default();
         };
-        let configured = headers
-            .iter()
-            .filter(|(name, slot)| slot.source == McpSecretSource::Stored && may_go_along(name))
-            .filter_map(
-                |(name, _)| match store.read_secret(server, McpSecretKind::Header, name) {
-                    Ok(Some(StoredMcpSecret::Value { value })) => Some((name.clone(), value)),
-                    _ => None,
-                },
-            );
-        ServerHeaders::new(url, configured)
+        let mut has_unresolved_placeholder = false;
+        let mut configured = Vec::new();
+        for (name, slot) in headers {
+            if slot.source != McpSecretSource::Stored {
+                continue;
+            }
+            if let Ok(Some(StoredMcpSecret::Value { value })) =
+                store.read_secret(server, McpSecretKind::Header, name)
+            {
+                if goat2_contracts::contains_unresolved_secret_placeholder(&value) {
+                    has_unresolved_placeholder = true;
+                } else if may_go_along(name) {
+                    configured.push((name.clone(), value));
+                }
+            }
+        }
+        let mut built = ServerHeaders::new(url, configured);
+        if has_unresolved_placeholder {
+            built.has_unresolved_placeholder = true;
+            built.headers.clear();
+        }
+        built
     }
 }
 

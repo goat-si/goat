@@ -117,6 +117,14 @@ pub trait McpOAuthScope: Send + Sync {
 
     /// Stored consent became stricter, so a running turn may no longer be allowed.
     fn transfer_consent_withdrawn(&self) {}
+
+    /// Project-level MCP server overrides (including `{ "disabled": true }` tombstones) for `thread_id`.
+    fn project_mcp_overrides(
+        &self,
+        _thread_id: &str,
+    ) -> std::collections::BTreeMap<String, goat2_contracts::ProjectMcpServerEntry> {
+        std::collections::BTreeMap::new()
+    }
 }
 
 /// Current time in Unix milliseconds.
@@ -644,6 +652,23 @@ impl McpOAuthBroker {
             svc.issuer_backoff.record_429(issuer, Some(wait));
         }
         wait
+    }
+
+    /// Clears any shared 429 backoff for `issuer` recorded before `started_at` (never wiping a
+    /// sibling server's newer 429 cooldown).
+    pub(crate) fn clear_issuer_backoff_if_before(
+        &self,
+        issuer: &str,
+        started_at: tokio::time::Instant,
+    ) -> bool {
+        let local = self
+            .issuer_backoff
+            .clear_if_recorded_before(issuer, started_at);
+        let shared = self.connectors_service().is_some_and(|svc| {
+            svc.issuer_backoff
+                .clear_if_recorded_before(issuer, started_at)
+        });
+        local || shared
     }
 
     /// Clears shared HTTP 429 backoff for `issuer`.

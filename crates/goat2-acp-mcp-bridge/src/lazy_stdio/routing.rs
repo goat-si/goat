@@ -133,6 +133,13 @@ impl Proxy {
             }
             "ping" if self.running.is_none() => self.reply_result(id, json!({})),
             "tools/list"
+                if self.running.as_ref().is_some_and(|r| {
+                    r.package_grace_sent && matches!(r.phase, Phase::Starting { .. })
+                }) =>
+            {
+                self.reply_result(id, json!({ "tools": [] }));
+            }
+            "tools/list"
                 if self.running.is_none()
                     && !has_cursor(&msg)
                     && self.negotiated.is_some()
@@ -435,7 +442,7 @@ impl Proxy {
                 let key = id_key(&id);
                 if self.grace_replied_ids.remove(&key) {
                     self.inflight.remove(&key);
-                    return;
+                    return self.on_grace_init_ready(msg).await;
                 }
                 let req = self.inflight.remove(&key);
                 if self.pending_client_init.as_deref() == Some(key.as_str()) {
