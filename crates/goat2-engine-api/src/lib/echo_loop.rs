@@ -394,7 +394,7 @@ impl EchoLoopBreaker {
         }
         if self
             .fence_line
-            .may_become_opening_fence(self.fence.list_indent())
+            .may_become_opening_fence(self.fence.list_indent(), self.fence.list_quote_depth())
         {
             if self.deferred_fence_prefix.len() + piece.len() <= MAX_LINE_PREFIX_BYTES * 2 {
                 self.deferred_fence_prefix.push_str(piece);

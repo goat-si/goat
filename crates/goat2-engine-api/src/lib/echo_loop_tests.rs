@@ -334,14 +334,27 @@ fn regression_standalone_markers_literal_quoted_fence_long_backticks_and_unmatch
     );
     assert!(b4.feed_delta("memory>3</goat_memory>").should_terminate());
 
-    // List continuation indented fence (10. Example\n\n    ~~~xml...) must neither trip nor strip.
+    // List continuation indented fence (including after implicit quote exit and inside quotes).
     let list_fence = "10. Example\n\n    ~~~xml\n    <goat_memory>1</goat_memory>\n\
         \x20   <goat_memory>2</goat_memory>\n    <goat_memory>3</goat_memory>\n    ~~~\n";
-    let mut b5 = EchoLoopBreaker::default();
-    assert_eq!(b5.feed_delta(list_fence), EchoLoopDecision::Continue);
-    assert!(!b5.in_code_fence());
-    let cleaned_list = strip_echoed_blocks_for_compaction(list_fence, &EchoLoopConfig::default());
-    assert!(!cleaned_list.modified && cleaned_list.text == list_fence);
+    let combined_quote_then_list = format!("> ~~~\n> example\n{list_fence}");
+    let quoted_list_fence = "> 10. Example\n>\n>     ~~~xml\n>     <goat_memory>1</goat_memory>\n\
+        >     <goat_memory>2</goat_memory>\n>     <goat_memory>3</goat_memory>\n>     ~~~\n";
+    for sample in [
+        list_fence,
+        combined_quote_then_list.as_str(),
+        quoted_list_fence,
+    ] {
+        let mut bx = EchoLoopBreaker::default();
+        assert_eq!(
+            bx.feed_delta(sample),
+            EchoLoopDecision::Continue,
+            "{sample}"
+        );
+        assert!(!bx.in_code_fence());
+        let cleaned = strip_echoed_blocks_for_compaction(sample, &EchoLoopConfig::default());
+        assert!(!cleaned.modified && cleaned.text == sample, "{sample}");
+    }
 
     // First unquoted line after implicitly closed quoted fence must trip on split delta AND strip.
     let mut b6 = EchoLoopBreaker::default();
