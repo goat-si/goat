@@ -7,7 +7,7 @@ import type { DebuggerManagerCallbacks } from "../debuggerPolicy.ts";
 import { DownloadGuardManager, type DownloadChangedListener, type FilenameListener } from "../downloads.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import type { ClockAdapter } from "../nativePort.ts";
-import type { CdpEventFrame, DownloadEventFrame } from "../protocol.ts";
+import type { CdpEventFrame, DownloadEventFrame, HumanResumeFrame } from "../protocol.ts";
 import type { PanelFallbackChromeApi } from "../uiPanelFallback.ts";
 import { UrlGuard } from "../urlGuard.ts";
 import type { VaultPermissionGate } from "../vaultPermissionGate.ts";
@@ -183,6 +183,7 @@ export function makeDebuggerHarness(options: {
   const sent: Array<{ target: ChromeDebuggee; method: string; params?: Record<string, unknown> }> = [];
   const events: string[] = [];
   const frames: CdpEventFrame[] = [];
+  const resumes: HumanResumeFrame[] = [];
   const whenAttachedChanged: Array<[canceled: number[], isReattaching: boolean]> = [];
   const attachSpy = vi.fn(async () => {
     if (options.attachImpl) await options.attachImpl();
@@ -232,6 +233,7 @@ export function makeDebuggerHarness(options: {
       emitCdpEvent: (frame) => { events.push(frame.method); frames.push(frame); },
       emitCdpDetach: () => {},
       emitHumanYield: () => {},
+      emitHumanResume: (frame) => resumes.push(frame),
       emitTabRemoved: () => {},
       onAttachedTabsChanged: () => whenAttachedChanged.push([dbg.getUserCanceledTabIds(), dbg.isReattaching()]),
       ...(options.onCdpNetworkInspect ? { onCdpNetworkInspect: options.onCdpNetworkInspect } : {}),
@@ -240,7 +242,7 @@ export function makeDebuggerHarness(options: {
     options.vaultGate,
   );
 
-  return { dbg, clock, tabs, sent, events, frames, whenAttachedChanged, attachSpy, detachSpy, mitigateSpy, restoreSpy, humanYield, urlGuard };
+  return { dbg, clock, tabs, sent, events, frames, resumes, whenAttachedChanged, attachSpy, detachSpy, mitigateSpy, restoreSpy, humanYield, urlGuard };
 }
 
 /** A download guard with the listeners Chrome would call. download() reports one from its start to the question where it goes. */

@@ -526,7 +526,12 @@ impl Providers {
                             // subsequent probes even when the account state no longer changes.
                             account_scope_changed = true;
                         }
-                        account_select::note_sign_in(&mut state, i, &probe.auth);
+                        let before_sign_in = state.usage_epochs.get(&id).copied().unwrap_or(0);
+                        if account_select::note_sign_in(&mut state, i, &probe.auth)
+                            && before_sign_in == renewed_epoch.unwrap_or(usage_epoch)
+                        {
+                            renewed_epoch = state.usage_epochs.get(&id).copied();
+                        }
                         self.auto_refresh
                             .record_probe(&id, &probe, catalog_cache::now_unix_ms());
                         state.probes.insert(id.clone(), probe);

@@ -443,11 +443,7 @@ pub(super) fn forget_usage(state: &mut State, instance_id: &str) {
         .retain(|(instance, _), _| instance != instance_id);
     state.routed_usage.remove(instance_id);
     state.usage_scopes.remove(instance_id);
-    *state
-        .usage_epochs
-        .entry(instance_id.to_owned())
-        .or_default() += 1;
-    state.health.bump_generation(instance_id);
+    account_select::clear_cooldowns_in(state, instance_id);
 }
 
 /// Who took a reading of an account's limits.

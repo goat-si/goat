@@ -106,7 +106,7 @@ struct DomSettleArgs {
     timeout_ms: Option<ScreenTabDomSettleMs>,
 }
 
-/// The `dom_settle` batch step. A quiet time the page could never reach before the wait ends is refused.
+/// Standalone `tab.domSettle()` and the `dom_settle` batch step. A quiet time the page could never reach before the wait ends is refused.
 pub(super) fn dom_settle_request(
     args: &Value,
     tab_ref: &ScreenTabRef,
@@ -125,8 +125,8 @@ pub(super) fn dom_settle_request(
         })
         .ok_or_else(|| {
             invalid_arg(
-                "dom_settle takes quietMs (20..1000, default 80), noisyCeilingMs (50..5000, default 600) and timeoutMs (50..10000, default 1500), with quietMs at most the other two; nothing was sent.",
-                "Pass { method: 'dom_settle' } for the defaults.",
+                "domSettle takes quietMs (20..1000, default 80), noisyCeilingMs (50..5000, default 600) and timeoutMs (50..10000, default 1500), with quietMs at most the other two; nothing was sent.",
+                "Call tab.domSettle() or pass { method: 'dom_settle' } for the defaults.",
             )
         })?;
     Ok(ScreenTabRequest::DomSettle {

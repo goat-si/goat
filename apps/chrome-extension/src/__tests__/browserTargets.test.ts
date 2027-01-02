@@ -188,18 +188,29 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     ["safari", "17.6", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"],
     ["firefox", "128.0", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:128.0) Gecko/20100101 Firefox/128.0"],
     ["edge", "131.0.0.0", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"],
+    ["edge", "131.0.0.0", "Mozilla/5.0 Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0"],
+    ["opera", "131.0.0.0", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 OPR/114.0.0.0"],
+    ["vivaldi", "131.0.0.0", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Vivaldi/7.0.3495.6"],
+    ["brave", "131.0.0.0", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Brave/1.71.114"],
+    ["arc", "131.0.0.0", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Arc/1.68.0"],
+    ["aside", "160.0.0.0", "Mozilla/5.0 Chrome/160.0.0.0 Safari/537.36 Aside/1.2.0"],
+    ["chromium", "131.0.6778.85", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chromium/131.0.6778.85 Safari/537.36"],
   ])("classifies the %s user agent", (browserFamily, chromeVersion, userAgent) => {
     expect(detectBrowserFamilyAndVersion(userAgent)).toEqual({ browserFamily, chromeVersion });
   });
 
-  it("tells Aside from Chrome by the extension namespaces only Aside has", () => {
-    const userAgent = "Mozilla/5.0 Chrome/160.0.0.0 Safari/537.36";
+  it("distinguishes Brave, Arc, Vivaldi, Opera, Edge, Aside, Chromium, and Chrome via runtime hints and brands", () => {
+    const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36";
+    const check = (nav: Record<string, unknown>, browserFamily: string) => {
+      vi.stubGlobal("navigator", { userAgent: ua, ...nav });
+      try { expect(detectBrowserFamilyAndVersion(ua), browserFamily).toEqual({ browserFamily, chromeVersion: "132.0.0.0" }); } finally { vi.unstubAllGlobals(); }
+    };
+    check({ brave: { isBrave: async () => true } }, "brave");
+    for (const [family, brand] of [["brave", "Brave"], ["arc", "Arc"], ["vivaldi", "Vivaldi"], ["opera", "Opera"], ["edge", "Microsoft Edge"], ["aside", "Aside"], ["chromium", null], ["chrome", "Google Chrome"]] as const)
+      check({ userAgentData: { brands: [{ brand: "Not_A Brand", version: "24" }, { brand: "Chromium", version: "132" }, ...(brand ? [{ brand, version: "132" }] : [])] } }, family);
     vi.stubGlobal("chrome", { ...bareBrowserApi("a".repeat(32)), asideAccount: {} });
-    try {
-      expect(detectBrowserFamilyAndVersion(userAgent)).toEqual({ browserFamily: "aside", chromeVersion: "160.0.0.0" });
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 Chromium/160.0.0.0 Safari/537.36", userAgentData: { brands: [{ brand: "Chromium", version: "160" }] } });
+    try { expect(detectBrowserFamilyAndVersion("Mozilla/5.0 Chromium/160.0.0.0 Safari/537.36")).toEqual({ browserFamily: "aside", chromeVersion: "160.0.0.0" }); } finally { vi.unstubAllGlobals(); }
   });
 
   it("validates extension IDs per browser family", () => {

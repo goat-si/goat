@@ -430,6 +430,7 @@ impl Inner {
                 .or_insert_with(|| ToolCall {
                     name: tool_name.clone(),
                     input: input.clone(),
+                    is_server_tool: false,
                     started: None,
                 });
         }

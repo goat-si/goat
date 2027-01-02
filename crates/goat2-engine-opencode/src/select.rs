@@ -224,6 +224,7 @@ impl Cli {
             .extend(self.spec.env.iter().map(|(k, v)| (k.into(), v.into())));
         command.args.push("--version".into());
         command.cwd.clone_from(&self.version_cwd);
+        crate::runtime::suppress_linux_dbus_autolaunch(&mut command);
         command
     }
 
