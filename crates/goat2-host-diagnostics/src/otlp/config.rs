@@ -1,10 +1,13 @@
 //! Where to export to, from the two environment variables.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use goat2_host_kit::primitives::{hex_nibble, is_loopback_host};
 use reqwest::Url;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue};
+
+use crate::otlp_config::{OtlpConfigError, OtlpExportConfig, OtlpSignals};
 
 /// The collector's base URL, for example `http://127.0.0.1:4318`. `/v1/traces` and `/v1/metrics` are added to it.
 pub const ENDPOINT_ENV: &str = "GOAT2_OTLP_ENDPOINT";
@@ -38,13 +41,15 @@ impl fmt::Display for ConfigError {
     }
 }
 
-/// A checked collector address with its headers.
+/// A checked collector address with its headers, signal toggles, and resource attributes.
 #[derive(Clone)]
 pub struct Config {
     base: String,
     pub(super) headers: HeaderMap,
     /// The collector runs on this machine, so no proxy is asked.
     pub(super) loopback: bool,
+    pub(super) signals: OtlpSignals,
+    pub(super) resource_attributes: BTreeMap<String, String>,
 }
 
 impl fmt::Debug for Config {
@@ -52,6 +57,8 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("loopback", &self.loopback)
             .field("headers", &self.headers.len())
+            .field("signals", &self.signals)
+            .field("resource_attributes", &self.resource_attributes.len())
             .finish_non_exhaustive()
     }
 }
@@ -84,7 +91,40 @@ impl Config {
             base: url.as_str().trim_end_matches('/').to_owned(),
             headers: parse_headers(headers.unwrap_or_default()).ok_or(ConfigError::Headers)?,
             loopback,
+            signals: OtlpSignals::traces_and_metrics(),
+            resource_attributes: BTreeMap::new(),
         }))
+    }
+
+    /// Build a runtime worker config from a strictly-opt-in [`OtlpExportConfig`].
+    /// Returns `Ok(None)` when `cfg.enabled` is `false`.
+    pub fn from_export_config(
+        cfg: &OtlpExportConfig,
+        headers: Option<&str>,
+    ) -> Result<Option<Self>, OtlpConfigError> {
+        let Some(validated) = cfg.resolve()? else {
+            return Ok(None);
+        };
+        if !validated.protocol.is_supported_by_host_worker() {
+            return Err(OtlpConfigError::UnsupportedProtocol(validated.protocol));
+        }
+        let parsed_headers =
+            parse_headers(headers.unwrap_or_default()).ok_or(OtlpConfigError::InvalidHeaders)?;
+        Ok(Some(Self {
+            base: validated.endpoint_url,
+            headers: parsed_headers,
+            loopback: validated.loopback,
+            signals: validated.signals,
+            resource_attributes: validated.resource_attributes,
+        }))
+    }
+
+    pub fn signals(&self) -> OtlpSignals {
+        self.signals
+    }
+
+    pub fn resource_attributes(&self) -> &BTreeMap<String, String> {
+        &self.resource_attributes
     }
 
     pub(super) fn url(&self, signal: &str) -> String {

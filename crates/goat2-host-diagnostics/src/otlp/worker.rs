@@ -68,11 +68,12 @@ impl Worker {
     /// Starts sending on the current runtime. None when no HTTP client can be made, which is logged.
     pub fn spawn(self) -> Option<Running> {
         let (stop, stopping) = watch::channel(false);
-        let sender = Sender::new(self.config, stopping.clone())?;
-        let resource = encode::resource(
+        let resource = encode::resource_with_attributes(
             &goat2_host_kit::build_info::version(),
             &uuid::Uuid::new_v4().to_string(),
+            &self.config.resource_attributes,
         );
+        let sender = Sender::new(self.config, stopping.clone())?;
         let export = Export {
             sender,
             resource,
@@ -142,6 +143,9 @@ impl Export {
 
     async fn send_spans(&mut self) {
         let batch = std::mem::take(&mut self.batch);
+        if !self.sender.config.signals.traces {
+            return;
+        }
         for spans in batch.chunks(BATCH_SPANS) {
             let body = encode::traces(&self.resource, spans);
             if !self.sender.send("traces", &body).await {
@@ -153,6 +157,9 @@ impl Export {
     }
 
     async fn send_metrics(&mut self) {
+        if !self.sender.config.signals.metrics {
+            return;
+        }
         let sample = encode::Sample {
             uptime_secs: self.started.0.elapsed().as_secs(),
             resident_bytes: crate::memtrace::self_rss_bytes(),
