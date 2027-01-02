@@ -58,6 +58,8 @@ async fn only_a_strictly_higher_stable_version_is_offered_and_a_replaced_file_is
     for (tag, state) in [
         ("v1.8.9", "current"),
         ("v1.10.0-rc.1", "current"),
+        // No preview takes such a tag.
+        ("v1.10.0+build.5", "unknown"),
         ("v1.10.0", "available"),
     ] {
         github.publish_app(tag, &app(&tag[1..]), "<p>next</p>");
@@ -155,17 +157,19 @@ async fn github_is_asked_once_for_everybody_and_not_before_it_wants_to_be() {
     assert_eq!(both.0, both.1);
     assert_eq!(asked(&github), 1, "who comes second takes the same answer");
 
-    *github.busy_until_ms.lock().unwrap() = Some(now_ms() + 600_000);
-    for (after, state, requests) in [
-        (COOLDOWN, "unknown", 1),
-        (Duration::from_secs(300), "unknown", 0),
-        (Duration::from_secs(301), "current", 1),
-    ] {
-        tokio::time::advance(after).await;
-        assert_eq!(r.check(forced.clone()).await[0]["state"], state);
-        assert_eq!(asked(&github), requests, "{after:?}");
-        if requests == 0 {
-            *github.busy_until_ms.lock().unwrap() = None;
+    for pause in [600, 8 * 60 * 60] {
+        *github.busy_until_ms.lock().unwrap() = Some(now_ms() + pause * 1_000);
+        for (after, state, requests) in [
+            (COOLDOWN, "unknown", 1),
+            (Duration::from_secs(pause - 5), "unknown", 0),
+            (Duration::from_secs(6), "current", 1),
+        ] {
+            tokio::time::advance(after).await;
+            assert_eq!(r.check(forced.clone()).await[0]["state"], state);
+            assert_eq!(asked(&github), requests, "{pause} {after:?}");
+            if requests == 0 {
+                *github.busy_until_ms.lock().unwrap() = None;
+            }
         }
     }
     *github.busy_until_ms.lock().unwrap() = Some(now_ms());

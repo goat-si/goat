@@ -3,6 +3,7 @@
 import { act, createElement, Fragment } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestDom } from "../test/virtualListLayout.ts";
+import { useAppPages } from "./appPages.ts";
 import { setAppsHttpTransportForTest } from "./appsApi.ts";
 import { AppsCatalog } from "./AppsCatalog.tsx";
 import { AppUpdateLine, CheckAllForUpdates } from "./AppUpdateLine.tsx";
@@ -11,17 +12,6 @@ import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { ReleaseUpdateDialog } from "./ReleaseUpdateDialog.tsx";
 import { ensureUpdatesChecked, marksUpdating, useUpdateChecks } from "./updateChecks.ts";
-
-/** Runs while the open pages store what was done in them last. */
-const whileStoring = vi.hoisted(() => vi.fn());
-vi.mock("./appPages.ts", async (original) => {
-  const real = await original<typeof import("./appPages.ts")>();
-  const storesBeforeChange: typeof real.storesBeforeChange = (...args) => {
-    whileStoring();
-    return real.storesBeforeChange(...args);
-  };
-  return { ...real, storesBeforeChange };
-});
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const { cleanup, render } = createTestDom();
@@ -42,11 +32,17 @@ const preview = { manifest: { ...manifest, version: "1.1.0" }, releaseTag: next.
 
 let answers: Record<string, unknown>;
 let calls: [string, unknown][];
+/** Runs when the open pages of the app begin to store what was done in them last. */
+const whileStoring = vi.fn();
+let stopsWatching = () => {};
 const callsOf = (method: string) => calls.filter(([each]) => each === method).map(([, body]) => body);
 
 beforeEach(async () => {
   calls = [];
   whileStoring.mockReset();
+  stopsWatching = useAppPages.subscribe(({ changing }, before) => {
+    if ((changing.notes ?? 0) > (before.changing.notes ?? 0)) whileStoring();
+  });
   answers = {
     list: { apps: [installed], revision: 1 },
     check_updates: { checkedAtMs: 5, updates: [{ appId: "notes", state: "available", release: next }] },
@@ -64,6 +60,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   cleanup();
+  stopsWatching();
   goatAppsStore.reset();
   setAppsHttpTransportForTest(null);
 });
