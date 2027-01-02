@@ -600,7 +600,7 @@ impl BrowserLiveFramesHub {
                 self.cobrowsing.record_human_input(
                     &thread_id,
                     owner.tab_ref.tab_id.as_str(),
-                    super::cobrowsing::HumanInputEvent::Click,
+                    super::cobrowsing::HumanInputEvent::LocalDesktopOwned,
                 );
             } else if is_agent {
                 self.cobrowsing

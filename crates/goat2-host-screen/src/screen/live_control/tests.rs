@@ -536,7 +536,7 @@ async fn tab_op_locks_prunes_closed_and_released_tabs_without_breaking_serializa
             .await
             .expect("take_control");
         if i % 2 == 0 {
-            table.release_thread_for_connection(hub.clone(), conn, &tid, Some(&tab));
+            table.release_thread_for_connection(hub.clone(), conn, &tid, Some(&tab), false);
         } else {
             let tab_ref = ScreenTabRef {
                 thread_id: ThreadId::new(format!("env:t-prune-{i}")),

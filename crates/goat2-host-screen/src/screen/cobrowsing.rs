@@ -90,6 +90,9 @@ pub enum HumanInputEvent {
         signin_handover: bool,
         checkout_locked: bool,
     },
+    /// Local desktop browser ownership reported via `BrowserTabOwner::Human`. Local desktop's own
+    /// `Input.ts` enforces 10s/20s/3s/60s decay and explicit takeovers, so host decay never fires.
+    LocalDesktopOwned,
 }
 
 /// Whether an agent tab call is read-only/wait (blocks up to 25s while `inUse`) or mutating
@@ -163,6 +166,7 @@ pub struct CobrowsingSnapshot {
     pub pointer_held: bool,
     pub explicit_signin_handover: bool,
     pub checkout_locked: bool,
+    pub local_desktop_owned: bool,
 }
 
 /// Pure, clock-injected turn-less co-browsing FSM for a single browser tab.
@@ -183,6 +187,7 @@ pub struct TabCobrowsingState {
     signin_user_acted: bool,
     signin_fields_clear_since_ms: Option<u64>,
     checkout_locked: bool,
+    local_desktop_owned: bool,
     waiting_agents: usize,
 }
 
@@ -202,6 +207,7 @@ impl TabCobrowsingState {
             pointer_held: self.pointer_held,
             explicit_signin_handover: self.explicit_signin_handover,
             checkout_locked: self.checkout_locked,
+            local_desktop_owned: self.local_desktop_owned,
         }
     }
 
@@ -253,7 +259,7 @@ impl TabCobrowsingState {
             self.decay_until_ms = Some(self.decay_until_ms.map_or(floor, |cur| cur.max(floor)));
             return false;
         }
-        if self.checkout_locked || self.explicit_signin_handover {
+        if self.checkout_locked || self.explicit_signin_handover || self.local_desktop_owned {
             return false;
         }
         if let Some(until) = self.decay_until_ms
@@ -390,6 +396,7 @@ impl TabCobrowsingState {
                 if checkout_locked {
                     self.checkout_locked = true;
                     self.explicit_signin_handover = false;
+                    self.signin_saw_fields = false;
                     self.signin_fields_clear_since_ms = None;
                 } else if signin_handover {
                     self.explicit_signin_handover = true;
@@ -398,6 +405,10 @@ impl TabCobrowsingState {
                     self.signin_fields_clear_since_ms = None;
                 }
                 (DECAY_ACTION_MS, false, false, false)
+            }
+            HumanInputEvent::LocalDesktopOwned => {
+                self.local_desktop_owned = true;
+                (DECAY_ACTION_MS, true, true, true)
             }
             HumanInputEvent::Hover
             | HumanInputEvent::ModifierKeyDown
@@ -417,7 +428,7 @@ impl TabCobrowsingState {
             self.signin_fields_clear_since_ms = None;
         }
 
-        if self.checkout_locked || self.explicit_signin_handover {
+        if self.checkout_locked || self.explicit_signin_handover || self.local_desktop_owned {
             self.decay_until_ms = None;
         } else {
             let effective_decay = if self.has_blocking_open_hold() || self.pointer_held {
@@ -443,6 +454,7 @@ impl TabCobrowsingState {
         let had_hold = self.in_use
             || self.explicit_signin_handover
             || self.checkout_locked
+            || self.local_desktop_owned
             || self.user_dialog_open
             || self.user_file_picker_open
             || self.pointer_held;
@@ -456,13 +468,14 @@ impl TabCobrowsingState {
         self.signin_user_acted = false;
         self.signin_fields_clear_since_ms = None;
         self.checkout_locked = false;
+        self.local_desktop_owned = false;
         had_hold
     }
 
     /// Yields human control ONLY when the tab is not protected by an explicit payment/checkout
     /// lock or an active sign-in handover (used by viewer disconnects and stale Agent owner events).
     pub fn yield_if_not_locked(&mut self) -> bool {
-        if self.checkout_locked || self.explicit_signin_handover {
+        if self.checkout_locked || self.explicit_signin_handover || self.local_desktop_owned {
             return false;
         }
         self.yield_control()
@@ -715,6 +728,18 @@ impl CobrowsingHub {
         snap
     }
 
+    /// Reads the current snapshot WITHOUT ticking decay (used by the decay probe to check for an
+    /// open JS dialog before allowing inactivity auto-return to expire `in_use`).
+    pub fn raw_snapshot(&self, thread_id: &ThreadId, tab_id: &str) -> CobrowsingSnapshot {
+        let Some(slot) = self.existing_slot(thread_id, tab_id) else {
+            return CobrowsingSnapshot::default();
+        };
+        slot.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot()
+    }
+
     pub fn record_human_input(
         &self,
         thread_id: &ThreadId,
@@ -871,42 +896,63 @@ impl CobrowsingHub {
 
     /// Immediately yields human control on every tab owned by `thread_id` (chat-send instant yield).
     pub fn yield_on_user_chat_send(&self, thread_id: &ThreadId) -> usize {
-        let matching: Vec<Arc<TabSlot>> = {
+        self.yield_on_user_chat_send_with_local_tabs(thread_id).0
+    }
+
+    /// Yields human control on every tab owned by `thread_id`, returning `(total_yielded,
+    /// local_desktop_tab_ids)` so the caller dispatches `HumanReleaseControl` ONLY to tabs that
+    /// actually had local desktop human control (never touching untouched headless tabs).
+    pub fn yield_on_user_chat_send_with_local_tabs(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (usize, Vec<String>) {
+        let matching: Vec<(String, Arc<TabSlot>)> = {
             let map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             map.iter()
                 .filter(|((tid, _), _)| tid == thread_id.as_str())
-                .map(|(_, slot)| Arc::clone(slot))
+                .map(|((_, tab_id), slot)| (tab_id.clone(), Arc::clone(slot)))
                 .collect()
         };
         let mut yielded = 0usize;
-        for slot in matching {
-            let (changed, snap) = {
+        let mut local_tabs = Vec::new();
+        for (tab_id, slot) in matching {
+            let (changed, was_local, snap) = {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                let was_local = st.local_desktop_owned;
                 let changed = st.yield_control();
-                (changed, st.snapshot())
+                (changed, was_local, st.snapshot())
             };
             if changed {
                 yielded += 1;
+                if was_local {
+                    local_tabs.push(tab_id);
+                }
                 slot.publish(snap);
             }
         }
-        yielded
+        (yielded, local_tabs)
     }
 
     /// Yields human control on a single tab (explicit release or login/2FA auto-return).
     pub fn yield_tab(&self, thread_id: &ThreadId, tab_id: &str) -> bool {
+        self.yield_tab_returning_local(thread_id, tab_id).0
+    }
+
+    /// Yields human control on a single tab, returning `(changed, was_local_desktop_owned)`.
+    pub fn yield_tab_returning_local(&self, thread_id: &ThreadId, tab_id: &str) -> (bool, bool) {
         let Some(slot) = self.existing_slot(thread_id, tab_id) else {
-            return false;
+            return (false, false);
         };
-        let (changed, snap) = {
+        let (changed, was_local, snap) = {
             let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let was_local = st.local_desktop_owned;
             let changed = st.yield_control();
-            (changed, st.snapshot())
+            (changed, was_local, st.snapshot())
         };
         if changed {
             slot.publish(snap);
         }
-        changed
+        (changed, was_local)
     }
 
     /// Yields human control on a single tab ONLY when it is not protected by an explicit payment

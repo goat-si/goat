@@ -363,9 +363,11 @@ async fn dispatch_step(
                         refusal_step(crate::screen::cobrowsing::CODE_CONTROL_PAUSED),
                     );
                     if let Some(err) = body.get_mut("error").and_then(Value::as_object_mut) {
-                        err.insert("retryable".into(), Value::Bool(true));
+                        err.insert("effectStarted".into(), Value::Bool(true));
+                        err.insert("nothingSent".into(), Value::Bool(false));
+                        err.insert("safety".into(), json!({ "possibleCommit": true }));
                     }
-                    return (body, false);
+                    return (body, true);
                 }
             }
         }

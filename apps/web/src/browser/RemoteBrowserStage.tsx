@@ -190,8 +190,8 @@ export function RemoteBrowserStage({
     draggingRef.current = false;
     activeDragRef.current = null;
     onSafeReleasePointerCapture(ev.currentTarget, prevPointerId);
+    if (!inControl) { tryDispatchPendingPointerUp(onImplicitInput, frame, frame.point(ev.clientX, ev.clientY, true), ev); return; }
     const point = frame.point(ev.clientX, ev.clientY, wasDragging);
-    if (!inControl) { tryDispatchPendingPointerUp(onImplicitInput, frame, point, ev); return; }
     if (!point) return;
     onSendImmediateInput({
       type: "mouse",

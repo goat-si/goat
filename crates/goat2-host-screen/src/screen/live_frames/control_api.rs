@@ -179,21 +179,30 @@ impl BrowserLiveFramesHub {
         thread_id: &ThreadId,
         tab_id: Option<&str>,
     ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
-        Ok(self
-            .control
-            .release_thread_for_connection(Arc::clone(self), conn_id, thread_id, tab_id))
+        Ok(self.control.release_thread_for_connection(
+            Arc::clone(self),
+            conn_id,
+            thread_id,
+            tab_id,
+            false,
+        ))
     }
 
     /// Synchronously clears matching takeover leases held by `conn_id` for `thread_id` (and
-    /// optional `tab_id`) and spawns serialized `HumanReleaseControl` cleanup under `tab_op_lock`.
+    /// optional `tab_id`) on stream/subscription teardown, preserving explicit payment/sign-in locks.
     pub fn release_thread_for_connection(
         self: &Arc<Self>,
         conn_id: u64,
         thread_id: &ThreadId,
         tab_id: Option<&str>,
     ) -> goat2_contracts::LiveViewControlState {
-        self.control
-            .release_thread_for_connection(Arc::clone(self), conn_id, thread_id, tab_id)
+        self.control.release_thread_for_connection(
+            Arc::clone(self),
+            conn_id,
+            thread_id,
+            tab_id,
+            true,
+        )
     }
 
     /// Synchronously clears every takeover lease held by `conn_id` (WS disconnect / revocation)
@@ -206,17 +215,19 @@ impl BrowserLiveFramesHub {
     /// Immediately yields every live-view takeover lease on `thread_id` (e.g., user sent a new
     /// chat message to the owning thread).
     pub fn yield_thread_control(self: &Arc<Self>, thread_id: &ThreadId) {
-        self.cobrowsing.yield_on_user_chat_send(thread_id);
+        let (_, local_tabs) = self
+            .cobrowsing
+            .yield_on_user_chat_send_with_local_tabs(thread_id);
         self.control
-            .yield_thread_control(Arc::clone(self), thread_id);
+            .yield_thread_control(Arc::clone(self), thread_id, &local_tabs);
     }
 
     /// Immediately yields any live-view takeover lease on `(thread_id, tab_id)` (e.g., decay
     /// expiry or login/2FA auto-return).
     pub fn yield_tab_control(self: &Arc<Self>, thread_id: &ThreadId, tab_id: &str) {
-        self.cobrowsing.yield_tab(thread_id, tab_id);
+        let (_, was_local) = self.cobrowsing.yield_tab_returning_local(thread_id, tab_id);
         self.control
-            .yield_tab_control(Arc::clone(self), thread_id, tab_id);
+            .yield_tab_control(Arc::clone(self), thread_id, tab_id, was_local);
     }
 
     /// Dispatches one paired-person interactive browser input event while `conn_id` holds control.

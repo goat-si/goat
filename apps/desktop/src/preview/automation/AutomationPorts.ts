@@ -660,7 +660,7 @@ export function createAutomationPorts(deps: {
             }
             const reservation = threadLedger().reserve(requestId as string, `cdp|${ref.tabId}|${method}|${JSON.stringify(admitted.params)}`);
             if (reservation.kind !== "new") return reservation.kind === "refused" ? reservation.receipt : { result: {}, receipt: reservation.receipt };
-            const guardBlocked = collabGuards.checkMutationAllowed(ref.tabId, { allowDialogAnswer: method === "Page.handleJavaScriptDialog", cdpMethod: method });
+            const guardBlocked = collabGuards.checkMutationAllowed(ref.tabId, { allowDialogAnswer: method === "Page.handleJavaScriptDialog" });
             if (guardBlocked) return threadLedger().settle(requestId as string, guardBlocked) as AutomationRefusal;
             // Until this send settles (and noteHeld ran), a new lease on the tab waits: a press landing late is released first.
             const inFlight = heldInput.beginFlight(ref.tabId); if (tab) { const at = now(); tab.lastEffectAt = at; if (!leaseEffectStarted) { tab.lastEffectStartedAt = at; leaseEffectStarted = true; } }

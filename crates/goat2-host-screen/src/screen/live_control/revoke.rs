@@ -52,6 +52,7 @@ impl LiveControlTable {
         conn_id: u64,
         thread_id: &ThreadId,
         tab_id: Option<&str>,
+        preserve_explicit_locks: bool,
     ) -> LiveViewControlState {
         let mut release_keys: Vec<TabControlKey> = Vec::new();
         let (removed, other_viewer): (Vec<(String, ThreadId)>, bool) = {
@@ -79,8 +80,15 @@ impl LiveControlTable {
                         Some(lease.tab_ref.tab_id.as_str()),
                         false,
                     );
-                    hub.cobrowsing()
-                        .yield_tab(&lease.thread_id, lease.tab_ref.tab_id.as_str());
+                    if preserve_explicit_locks {
+                        hub.cobrowsing().yield_tab_if_not_locked(
+                            &lease.thread_id,
+                            lease.tab_ref.tab_id.as_str(),
+                        );
+                    } else {
+                        hub.cobrowsing()
+                            .yield_tab(&lease.thread_id, lease.tab_ref.tab_id.as_str());
+                    }
                     if lease.ready {
                         queue_pending_release(&mut pending, &mut release_keys, key, &lease);
                     }
@@ -218,6 +226,7 @@ impl LiveControlTable {
         &self,
         hub: Arc<BrowserLiveFramesHub>,
         thread_id: &ThreadId,
+        local_desktop_tabs: &[String],
     ) {
         let mut release_keys: Vec<TabControlKey> = Vec::new();
         let removed: Vec<ControlLease> = {
@@ -244,25 +253,12 @@ impl LiveControlTable {
             self.publish_remote_locked(&leases);
             out
         };
-        let had_remote = !removed.is_empty();
+        let remote_tabs: Vec<String> = removed
+            .iter()
+            .map(|l| l.tab_ref.tab_id.as_str().to_owned())
+            .collect();
         self.notify_revoked_leases(&hub, removed);
-        if !had_remote
-            && let Some(tab_ref) = hub.port().resolve_live_tab(thread_id, None)
-            && let Ok(rt) = tokio::runtime::Handle::try_current()
-        {
-            let hub_rel = Arc::clone(&hub);
-            let tid = thread_id.clone();
-            rt.spawn(async move {
-                let _ = hub_rel
-                    .port()
-                    .send_live_frame(
-                        &tid,
-                        ScreenTabRequest::HumanReleaseControl { tab_ref },
-                        Instant::now() + Duration::from_secs(2),
-                    )
-                    .await;
-            });
-        }
+        self.spawn_local_desktop_releases(&hub, thread_id, local_desktop_tabs, &remote_tabs);
         self.spawn_pending_release_drain(hub, release_keys);
         self.prune_tab_op_locks();
     }
@@ -274,6 +270,7 @@ impl LiveControlTable {
         hub: Arc<BrowserLiveFramesHub>,
         thread_id: &ThreadId,
         tab_id: &str,
+        was_local_desktop: bool,
     ) {
         let bare = crate::screen::supervisor::clean_tab_id(Some(tab_id))
             .unwrap_or_else(|| tab_id.to_owned());
@@ -308,15 +305,59 @@ impl LiveControlTable {
             self.publish_remote_locked(&leases);
             out
         };
-        let had_remote = !removed.is_empty();
+        let remote_tabs: Vec<String> = removed
+            .iter()
+            .map(|l| l.tab_ref.tab_id.as_str().to_owned())
+            .collect();
         self.notify_revoked_leases(&hub, removed);
-        if !had_remote
-            && let Some(tab_ref) = hub.port().resolve_live_tab(thread_id, Some(tab_id))
-            && let Ok(rt) = tokio::runtime::Handle::try_current()
-        {
-            let hub_rel = Arc::clone(&hub);
+        if was_local_desktop {
+            self.spawn_local_desktop_releases(
+                &hub,
+                thread_id,
+                std::slice::from_ref(&bare),
+                &remote_tabs,
+            );
+        }
+        self.spawn_pending_release_drain(hub, release_keys);
+        self.prune_tab_op_locks();
+    }
+
+    fn spawn_local_desktop_releases(
+        &self,
+        hub: &Arc<BrowserLiveFramesHub>,
+        thread_id: &ThreadId,
+        local_tabs: &[String],
+        already_remote_tabs: &[String],
+    ) {
+        if local_tabs.is_empty() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        for local_tab in local_tabs {
+            if already_remote_tabs.iter().any(|r| {
+                r == local_tab
+                    || crate::screen::supervisor::clean_tab_id(Some(r.as_str())).as_deref()
+                        == Some(local_tab.as_str())
+            }) {
+                continue;
+            }
+            let Some(tab_ref) = hub
+                .port()
+                .resolve_live_tab(thread_id, Some(local_tab.as_str()))
+            else {
+                continue;
+            };
+            let key = (
+                thread_id.as_str().to_owned(),
+                tab_ref.tab_id.as_str().to_owned(),
+            );
+            let op_lock = self.tab_op_lock_pub(&key);
+            let hub_rel = Arc::clone(hub);
             let tid = thread_id.clone();
             rt.spawn(async move {
+                let _guard = op_lock.lock().await;
                 let _ = hub_rel
                     .port()
                     .send_live_frame(
@@ -327,8 +368,6 @@ impl LiveControlTable {
                     .await;
             });
         }
-        self.spawn_pending_release_drain(hub, release_keys);
-        self.prune_tab_op_locks();
     }
 
     /// Revokes any active lease on `tab_ref` whose generation is older than the new tab generation

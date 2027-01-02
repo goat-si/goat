@@ -309,7 +309,8 @@ impl LiveControlTable {
                 .port()
                 .resolve_live_tab(&thread_id, Some(tab_id.as_str()))
             {
-                let snap_before = hub.cobrowsing().snapshot(&thread_id, &tab_id);
+                // Use raw_snapshot (no tick) so the dialog probe ALWAYS runs before expiry.
+                let snap_before = hub.cobrowsing().raw_snapshot(&thread_id, &tab_id);
                 if snap_before.in_use {
                     let probe = ScreenTabRequest::Observe {
                         internal: Some(true),
