@@ -966,7 +966,11 @@ remotesTruncated?: Array<RemoteCardsTruncated>,
  * host's or a machine's) or after an answer for the client's cursor (those carry the whole
  * cursor). Omitted when false.
  */
-delta?: boolean, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, push?: PhonePushTarget, environmentId: string, label: string, phoneId: string,
+delta?: boolean,
+/**
+ * Active host boot event-log lineage ID paired with `cursor`. Absent on older hosts.
+ */
+eventLogId?: string, } | { "type": "mesh_hello", hello: MeshHello, machine: MachineRef, } | { "type": "phone_hello", hello: MeshHello, push?: PhonePushTarget, environmentId: string, label: string, phoneId: string,
 /**
  * Pairing trust level assigned by this host. Absent on older hosts (absent-only).
  */
@@ -1049,7 +1053,11 @@ foldedTurns?: Array<FoldedTurnDigest>,
  * Clients can fetch older slices inside `fromSeq..=toSeq` via `history_backfill`.
  * Absent when no gap was introduced (older hosts and clients ignore it).
  */
-replayGap?: ReplayGap, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
+replayGap?: ReplayGap,
+/**
+ * Active host boot event-log lineage ID paired with `cursor`. Absent on older hosts.
+ */
+eventLogId?: string, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
 /**
  * Redacted navigation metadata, present only for an agent-owned tab.
  */

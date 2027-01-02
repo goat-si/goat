@@ -269,6 +269,7 @@ pub fn run(work: &Path, out: &Path) -> Result<bool, String> {
                 include_remote: Some(true),
                 options: None,
                 project_page: None,
+                event_log_id: None,
             })
             .map_err(|e| e.to_string())?,
         ))

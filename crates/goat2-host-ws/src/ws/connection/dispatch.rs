@@ -35,7 +35,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
             }
         }
-        ClientFrame::SubscribeCards { include_remote, sub_id, after, options, project_page } => {
+        ClientFrame::SubscribeCards { include_remote, sub_id, after, options, project_page, event_log_id } => {
             if project_page.is_some() && (after.is_some() || options.as_ref().is_some_and(|o| o.known.is_some())) {
                 error(tx,Some(sub_id),None,"bad_frame","projectPage cannot be combined with after or known");
                 return;
@@ -90,7 +90,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             let handle=tokio::spawn(async move {
                 match zero {
                     Some(zero) => project_pages_rollups::feed(host,tx,id,remote.is_some(),feed,zero).await,
-                    None => cards(host,tx,id,after,remote,Some(feed)).await,
+                    None => cards(host,tx,id,after,event_log_id,remote,Some(feed)).await,
                 }
             });
             let mut sub = Sub::new(handle,None,live);
@@ -158,6 +158,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             include_inherited,
             fold_settled_turns,
             allow_replay_gap,
+            event_log_id,
         } => {
             subs.remove(&sub_id);
             let host=app.host.clone(); let tx=thread_tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
@@ -167,9 +168,9 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             let focus = push_policy.focus((remote_thread::is_remote(&*app.host, machine.as_ref()).then(|| machine.as_ref().map(|m| m.node_id.clone())).flatten(), thread_id.clone()));
             let handle=tokio::spawn(async move {
                 if let Some(machine) = remote_thread::remote_machine(&*host, machine) {
-                    let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited, fold_settled_turns, allow_replay_gap };
+                    let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited, fold_settled_turns, allow_replay_gap, event_log_id };
                     remote_thread::forward(host,tx,machine,frame,Some(resync_rx)).await;
-                } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,prompt_suggestion::Reader::Client).await }
+                } else { thread(host,tx,id,thread_id,after,event_log_id,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,prompt_suggestion::Reader::Client).await }
             }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));
         }
         ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&sub_id); subs.remove(&sub_id); }

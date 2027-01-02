@@ -119,6 +119,7 @@ fn run_in(scenario: &LoadedScenario, base: &Path) -> Result<ObservedTrace, Strin
         after: None,
         options: None,
         project_page: None,
+        event_log_id: None,
     })?;
     if !session.pump(Instant::now() + STEP_TIMEOUT, |s| s.cards_caught_up) {
         return Err("the host never sent cards_caught_up".into());
@@ -198,6 +199,7 @@ fn run_in(scenario: &LoadedScenario, base: &Path) -> Result<ObservedTrace, Strin
                 after: None,
                 options: None,
                 project_page: None,
+                event_log_id: None,
             })?;
             if !session.pump(Instant::now() + STEP_TIMEOUT, |s| s.cards_caught_up) {
                 failure = Some(format!(

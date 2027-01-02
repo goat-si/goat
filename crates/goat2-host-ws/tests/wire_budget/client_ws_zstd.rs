@@ -39,6 +39,7 @@ fn caught_up(
         fold: None,
         folded_turns: folded,
         replay_gap: None,
+        event_log_id: None,
     }
 }
 
