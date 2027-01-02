@@ -218,8 +218,12 @@ pub(super) fn start_maintenance(
     let rt = goat2_host_service::maintenance::HostMaintenanceRuntime::start(
         data_dir.to_path_buf(),
         real,
-        host.watch_active_runs(),
         Arc::new(move || store.cards()),
+        Arc::new(|wt| {
+            goat2_host_worktree::lease::try_lease(wt)
+                .map(|g| Some(Box::new(g) as _))
+                .ok_or_else(|| "worktree lease held by an active run or operation".to_owned())
+        }),
         Arc::new(move |r| {
             if let (Some(d), Ok(v)) = (&gc_diag, serde_json::to_value(&r)) {
                 d.report_disk_gc_json(v);

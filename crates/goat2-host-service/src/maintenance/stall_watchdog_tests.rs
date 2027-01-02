@@ -74,12 +74,21 @@ fn observe_wakeup_detects_stalls_records_attribution_and_bounds_ring() {
     assert_eq!(stall, Some(100));
     expected = next;
 
-    for (lag_ms, ts) in [(420, 4000), (310, 5000)] {
-        let (next, stall) =
-            metrics.observe_wakeup(expected + Duration::from_millis(lag_ms), expected, ts);
-        assert_eq!(stall, Some(lag_ms));
-        expected = next;
-    }
+    // A slow blocking call on a Tokio worker that finishes right before the next tick wakes.
+    metrics.record_completed_site(
+        "actor::serialize_payload",
+        Duration::from_millis(410),
+        expected + Duration::from_millis(410),
+    );
+    let (next, stall) =
+        metrics.observe_wakeup(expected + Duration::from_millis(420), expected, 4000);
+    assert_eq!(stall, Some(420));
+    expected = next;
+
+    let (next, stall) =
+        metrics.observe_wakeup(expected + Duration::from_millis(310), expected, 5000);
+    assert_eq!(stall, Some(310));
+    let _ = next;
 
     let snap = metrics.snapshot();
     assert_eq!(snap.threshold_ms, 100);
@@ -99,7 +108,7 @@ fn observe_wakeup_detects_stalls_records_attribution_and_bounds_ring() {
             StallSample {
                 observed_at_unix_ms: 4000,
                 lag_ms: 420,
-                attribution: fallback_attr.clone(),
+                attribution: Some("actor::serialize_payload(410ms)".to_owned()),
             },
             StallSample {
                 observed_at_unix_ms: 5000,

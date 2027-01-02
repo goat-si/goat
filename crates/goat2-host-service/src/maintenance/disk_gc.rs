@@ -5,16 +5,14 @@
 //! entries older than the per-volume effective TTL. Defaults to dry-run reporting; actual removal
 //! requires explicit `dry_run: false`.
 
+use std::any::Any;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use goat2_host_kit::cancel::CancellationToken;
 use goat2_host_kit::util::now_rfc3339;
 use serde::{Deserialize, Serialize};
-use tokio::task::JoinHandle;
-use tokio::time::MissedTickBehavior;
 
 use super::disk_gc_ops::{
     os_is_file_locked, os_is_pid_alive, remove_candidate_quarantined, run_sanitized_git_has_output,
@@ -158,6 +156,7 @@ pub enum DiskGcOutcome {
     RefusedLivePid,
     RefusedProtectedContent,
     RefusedScanLimitExceeded,
+    RefusedUnsupportedPlatform,
     Failed,
 }
 
@@ -182,6 +181,7 @@ impl DiskGcOutcome {
                 | Self::RefusedLivePid
                 | Self::RefusedProtectedContent
                 | Self::RefusedScanLimitExceeded
+                | Self::RefusedUnsupportedPlatform
         )
     }
 }
@@ -221,8 +221,12 @@ pub struct DiskGcReport {
     pub entries: Vec<DiskGcEntry>,
 }
 
+/// Type-erased exclusive workspace lease guard held across pre-removal checks and unlink.
+pub type WorkspaceLeaseGuard = Box<dyn Any + Send>;
+
 /// Injectable environment seam for deterministic testing of clock, disk free space, git status,
-/// git tracked-file checks, live worktree activity, cancellation, PID liveness, and OS file locks.
+/// git tracked-file checks, exclusive workspace leases, live activity, cancellation, PID liveness,
+/// and OS file locks.
 pub trait DiskGcEnv {
     fn now(&self) -> SystemTime;
     fn free_bytes(&self, path: &Path) -> Option<u64>;
@@ -232,6 +236,15 @@ pub trait DiskGcEnv {
     fn is_file_locked(&self, path: &Path) -> bool;
     fn is_worktree_active(&self, _worktree: &Path) -> bool {
         false
+    }
+    /// Acquire an exclusive workspace lease conflicting with run admission (`try_share`).
+    /// Returns `Ok(Some(guard))` when leased, `Ok(None)` when no lease registry is configured,
+    /// or `Err(reason)` when the workspace is currently held by a run or another maintenance op.
+    fn try_acquire_workspace_lease(
+        &self,
+        _worktree: &Path,
+    ) -> Result<Option<WorkspaceLeaseGuard>, String> {
+        Ok(None)
     }
     fn is_cancelled(&self) -> bool {
         false
@@ -274,116 +287,6 @@ impl DiskGcEnv for SystemDiskGcEnv {
     fn is_file_locked(&self, path: &Path) -> bool {
         os_is_file_locked(path)
     }
-}
-
-/// Cancellable host environment wrapper used by background loops so shutdown stops in-flight
-/// blocking passes and checks live active-worktree state right before quarantine removal.
-pub struct LiveDiskGcEnv {
-    cancel: CancellationToken,
-    is_active: std::sync::Arc<dyn Fn(&Path) -> bool + Send + Sync>,
-}
-
-impl LiveDiskGcEnv {
-    pub fn new(
-        cancel: CancellationToken,
-        is_active: std::sync::Arc<dyn Fn(&Path) -> bool + Send + Sync>,
-    ) -> Self {
-        Self { cancel, is_active }
-    }
-}
-
-impl DiskGcEnv for LiveDiskGcEnv {
-    fn now(&self) -> SystemTime {
-        SystemDiskGcEnv.now()
-    }
-
-    fn free_bytes(&self, path: &Path) -> Option<u64> {
-        SystemDiskGcEnv.free_bytes(path)
-    }
-
-    fn is_git_worktree_dirty(&self, worktree: &Path) -> Result<bool, String> {
-        run_sanitized_git_has_output(
-            worktree,
-            &["status", "--porcelain=v1", "--untracked-files=normal"],
-            &|| self.cancel.is_cancelled(),
-        )
-    }
-
-    fn has_git_tracked_files(&self, worktree: &Path, relative_path: &Path) -> Result<bool, String> {
-        let Some(rel) = relative_path.to_str() else {
-            return Err("non-UTF-8 artifact path cannot be verified with git ls-files".to_owned());
-        };
-        run_sanitized_git_has_output(worktree, &["ls-files", "--", rel], &|| {
-            self.cancel.is_cancelled()
-        })
-    }
-
-    fn is_pid_alive(&self, pid: u32) -> bool {
-        SystemDiskGcEnv.is_pid_alive(pid)
-    }
-
-    fn is_file_locked(&self, path: &Path) -> bool {
-        SystemDiskGcEnv.is_file_locked(path)
-    }
-
-    fn is_worktree_active(&self, worktree: &Path) -> bool {
-        (self.is_active)(worktree)
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
-    }
-}
-
-/// Spawn a cancellable background disk GC loop that builds its pass inputs and executes GC on
-/// Tokio's blocking pool so store reads, filesystem scans, and git checks never stall workers.
-pub fn spawn_disk_gc_loop<B, A, R>(
-    schedule: DiskGcScheduleConfig,
-    cancel: CancellationToken,
-    build_pass: B,
-    is_active: A,
-    mut on_report: R,
-) -> JoinHandle<()>
-where
-    B: Fn() -> (Vec<DiskGcRoot>, DiskGcPolicy) + Send + Sync + 'static,
-    A: Fn(&Path) -> bool + Send + Sync + 'static,
-    R: FnMut(DiskGcReport) + Send + 'static,
-{
-    let build_pass = std::sync::Arc::new(build_pass);
-    let is_active = std::sync::Arc::new(is_active);
-    let interval = schedule.interval.max(MIN_GC_SCHEDULE_INTERVAL);
-    let first_tick = tokio::time::Instant::now() + schedule.initial_delay;
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval_at(first_tick, interval);
-        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => break,
-                _ = ticker.tick() => {
-                    let builder = build_pass.clone();
-                    let pass_env = LiveDiskGcEnv::new(cancel.clone(), is_active.clone());
-                    let pass = tokio::task::spawn_blocking(move || {
-                        if pass_env.is_cancelled() {
-                            return None;
-                        }
-                        let (roots, policy) = builder();
-                        if roots.is_empty() || pass_env.is_cancelled() {
-                            return None;
-                        }
-                        Some(run_disk_gc_with_env(&roots, &policy, &pass_env))
-                    });
-                    match pass.await {
-                        Ok(Some(report)) => on_report(report),
-                        Ok(None) => {}
-                        Err(err) => {
-                            tracing::warn!(%err, "background disk GC pass failed unexpectedly");
-                        }
-                    }
-                }
-            }
-        }
-    })
 }
 
 /// Run a policy-driven worktree/build-artifact disk GC pass using the real host environment.
@@ -559,6 +462,9 @@ impl PassContext<'_> {
             return;
         };
         for child in children {
+            if self.env.is_cancelled() {
+                return;
+            }
             let Ok(meta) = fs::symlink_metadata(&child) else {
                 continue;
             };
@@ -585,6 +491,9 @@ impl PassContext<'_> {
                 };
                 let mut saw_nested_dir = false;
                 for wt in nested {
+                    if self.env.is_cancelled() {
+                        return;
+                    }
                     let Ok(wt_meta) = fs::symlink_metadata(&wt) else {
                         continue;
                     };
@@ -667,6 +576,9 @@ impl PassContext<'_> {
         }
 
         for rel in &self.policy.artifact_relative_paths {
+            if self.env.is_cancelled() {
+                return;
+            }
             let parts = match validate_artifact_relative_path(rel) {
                 Ok(parts) => parts,
                 Err((outcome, reason)) => {
@@ -891,10 +803,25 @@ impl PassContext<'_> {
             return;
         }
 
-        // Re-verify activity, confinement, locks, and git safety right before quarantine removal.
+        // Acquire exclusive workspace lease (conflicting with run admission) BEFORE re-checking
+        // cards, confinement, locks, and git safety, and hold it through quarantine + unlink.
         if self.env.is_cancelled() {
             return;
         }
+        let _workspace_lease = match self.env.try_acquire_workspace_lease(canon_root) {
+            Ok(guard) => guard,
+            Err(reason) => {
+                self.record(
+                    root_kind,
+                    &canon_candidate,
+                    DiskGcOutcome::RefusedActiveWorktree,
+                    format!("exclusive workspace lease unavailable: {reason}"),
+                    0,
+                    age_secs,
+                );
+                return;
+            }
+        };
         if matches_active_worktree(canon_root, &self.active_set)
             || self.env.is_worktree_active(canon_root)
             || self.env.is_worktree_active(&canon_candidate)

@@ -123,6 +123,8 @@ pub struct StallWatchdogMetrics {
     probe_name: &'static str,
     attribution_provider: Option<AttributionProvider>,
     active_sites: Mutex<Vec<&'static str>>,
+    /// Most recent slow async-worker section that finished right before a watchdog wakeup.
+    last_slow_site: Mutex<Option<(Instant, &'static str, u64)>>,
     probe_ticks: AtomicU64,
     stall_count: AtomicU64,
     max_stall_ms: AtomicU64,
@@ -183,6 +185,7 @@ impl StallWatchdogMetrics {
             probe_name: cfg.probe_name,
             attribution_provider,
             active_sites: Mutex::new(Vec::new()),
+            last_slow_site: Mutex::new(None),
             probe_ticks: AtomicU64::new(0),
             stall_count: AtomicU64::new(0),
             max_stall_ms: AtomicU64::new(0),
@@ -207,8 +210,8 @@ impl StallWatchdogMetrics {
         self.last_stall_ms.load(Ordering::Relaxed)
     }
 
-    /// Record an active call-site label for the lifetime of the returned guard so any stall
-    /// observed while it is active carries explicit call-site attribution.
+    /// Record an active async-worker call-site label for the lifetime of the returned guard.
+    /// Only instrument code executing on Tokio worker threads (never `spawn_blocking` tasks).
     pub fn enter_site(self: &Arc<Self>, site: &'static str) -> StallSiteGuard {
         self.active_sites
             .lock()
@@ -218,6 +221,19 @@ impl StallWatchdogMetrics {
             metrics: self.clone(),
             site,
         }
+    }
+
+    /// Record a synchronous section on an async worker thread that exceeded the stall threshold
+    /// and completed before the next watchdog tick, so the ensuing late wakeup attributes it.
+    pub fn record_completed_site(&self, site: &'static str, took: Duration, completed_at: Instant) {
+        if took < self.threshold {
+            return;
+        }
+        *self
+            .last_slow_site
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some((completed_at, site, duration_ms(took)));
     }
 
     /// Observe one interval wakeup at monotonic instant `now` when `expected` was scheduled.
@@ -252,8 +268,26 @@ impl StallWatchdogMetrics {
             .unwrap_or_else(PoisonError::into_inner)
             .last()
             .copied();
+        let recent_completed_site = if active_site.is_none() {
+            let mut slot = self
+                .last_slow_site
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let matched = slot.and_then(|(at, site, ms)| {
+                let within_window =
+                    now.saturating_duration_since(at) <= self.interval.saturating_add(lag);
+                within_window.then(|| format!("{site}({ms}ms)"))
+            });
+            if matched.is_some() {
+                *slot = None;
+            }
+            matched
+        } else {
+            None
+        };
         let attribution = active_site
             .map(str::to_owned)
+            .or(recent_completed_site)
             .or_else(|| {
                 self.attribution_provider
                     .as_ref()

@@ -14,6 +14,8 @@ struct FakeDiskGcEnv {
     tracked_artifacts: BTreeMap<(PathBuf, PathBuf), Result<bool, String>>,
     live_pids: BTreeSet<u32>,
     locked_files: BTreeSet<PathBuf>,
+    leased_worktrees: BTreeSet<PathBuf>,
+    cancelled: bool,
     default_dirty: Result<bool, String>,
 }
 
@@ -27,6 +29,8 @@ impl FakeDiskGcEnv {
             tracked_artifacts: BTreeMap::new(),
             live_pids: BTreeSet::new(),
             locked_files: BTreeSet::new(),
+            leased_worktrees: BTreeSet::new(),
+            cancelled: false,
             default_dirty: Ok(false),
         }
     }
@@ -89,6 +93,22 @@ impl DiskGcEnv for FakeDiskGcEnv {
     fn is_file_locked(&self, path: &Path) -> bool {
         let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.locked_files.contains(&canon)
+    }
+
+    fn try_acquire_workspace_lease(
+        &self,
+        worktree: &Path,
+    ) -> Result<Option<WorkspaceLeaseGuard>, String> {
+        let canon = fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+        if self.leased_worktrees.contains(&canon) {
+            Err("held by active run".to_owned())
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
     }
 }
 
@@ -164,6 +184,7 @@ fn refuses_active_dirty_locked_tracked_nested_git_and_live_pid_worktrees() {
     let tracked_wt = make_worktree_fixture(&wt_root, "wt-tracked", b"7777");
     let nested_git_wt = make_worktree_fixture(&wt_root, "wt-nested-git", b"8888");
     fs::create_dir_all(nested_git_wt.join("target/subrepo/.git")).unwrap();
+    let leased_wt = make_worktree_fixture(&wt_root, "wt-leased", b"9999");
 
     let mut env = FakeDiskGcEnv::stale_clock();
     env.set_dirty(&dirty_wt, Ok(true));
@@ -171,6 +192,8 @@ fn refuses_active_dirty_locked_tracked_nested_git_and_live_pid_worktrees() {
     env.lock_file(&cargo_lock);
     env.live_pids.insert(424242);
     env.set_tracked(&tracked_wt, Path::new("target"), Ok(true));
+    env.leased_worktrees
+        .insert(fs::canonicalize(&leased_wt).unwrap());
 
     let mut policy = base_policy(&home);
     policy.dry_run = false;
@@ -178,7 +201,7 @@ fn refuses_active_dirty_locked_tracked_nested_git_and_live_pid_worktrees() {
 
     let report = run_disk_gc_with_env(&[DiskGcRoot::worktrees(&wt_root)], &policy, &env);
     assert_eq!(report.removed_entries, 0);
-    assert_eq!(report.refused_entries, 8);
+    assert_eq!(report.refused_entries, 9);
 
     let outcome_for = |wt: &Path| {
         let canon = fs::canonicalize(wt).unwrap().display().to_string();
@@ -209,6 +232,10 @@ fn refuses_active_dirty_locked_tracked_nested_git_and_live_pid_worktrees() {
         outcome_for(&nested_git_wt),
         DiskGcOutcome::RefusedProtectedContent
     );
+    assert_eq!(
+        outcome_for(&leased_wt),
+        DiskGcOutcome::RefusedActiveWorktree
+    );
 
     for wt in [
         &active_wt,
@@ -219,6 +246,7 @@ fn refuses_active_dirty_locked_tracked_nested_git_and_live_pid_worktrees() {
         &pid_wt,
         &tracked_wt,
         &nested_git_wt,
+        &leased_wt,
     ] {
         assert!(wt.join("target/debug/app.bin").exists());
     }

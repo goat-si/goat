@@ -4,14 +4,18 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use goat2_contracts::ThreadCard;
 use goat2_host_kit::cancel::CancellationToken;
 use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
 
 use super::disk_gc::{
-    DiskGcPolicy, DiskGcReport, DiskGcRoot, DiskGcScheduleConfig, spawn_disk_gc_loop,
+    DiskGcEnv, DiskGcPolicy, DiskGcReport, DiskGcRoot, DiskGcScheduleConfig,
+    MIN_GC_SCHEDULE_INTERVAL, SystemDiskGcEnv, WorkspaceLeaseGuard, run_disk_gc_with_env,
 };
+use super::disk_gc_ops::run_sanitized_git_has_output;
 use super::disk_gc_safety::{canonicalize_active_set, matches_active_worktree};
 use super::stall_watchdog::{
     StallWatchdog, StallWatchdogConfig, StallWatchdogHandle, StallWatchdogMetrics,
@@ -21,10 +25,142 @@ const DISK_GC_ENABLED_ENV: &str = "GOAT2_DISK_GC_ENABLED";
 /// Opt-in gate for destructive automatic worktree build-cache removal; defaults to dry-run reports.
 const DISK_GC_APPLY_ENV: &str = "GOAT2_DISK_GC_APPLY";
 
+/// Callback acquiring an exclusive workspace lease conflicting with run admission (`try_share`).
+pub type WorkspaceLeaseAcquirer =
+    Arc<dyn Fn(&Path) -> Result<Option<WorkspaceLeaseGuard>, String> + Send + Sync>;
+
+/// Cancellable host environment wrapper used by background loops so shutdown stops in-flight
+/// blocking passes, re-checks live card activity, and acquires exclusive workspace leases.
+pub struct LiveDiskGcEnv {
+    cancel: CancellationToken,
+    is_active: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+    acquire_lease: WorkspaceLeaseAcquirer,
+}
+
+impl LiveDiskGcEnv {
+    pub fn new(
+        cancel: CancellationToken,
+        is_active: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+        acquire_lease: WorkspaceLeaseAcquirer,
+    ) -> Self {
+        Self {
+            cancel,
+            is_active,
+            acquire_lease,
+        }
+    }
+}
+
+impl DiskGcEnv for LiveDiskGcEnv {
+    fn now(&self) -> SystemTime {
+        SystemDiskGcEnv.now()
+    }
+
+    fn free_bytes(&self, path: &Path) -> Option<u64> {
+        SystemDiskGcEnv.free_bytes(path)
+    }
+
+    fn is_git_worktree_dirty(&self, worktree: &Path) -> Result<bool, String> {
+        run_sanitized_git_has_output(
+            worktree,
+            &["status", "--porcelain=v1", "--untracked-files=normal"],
+            &|| self.cancel.is_cancelled(),
+        )
+    }
+
+    fn has_git_tracked_files(&self, worktree: &Path, relative_path: &Path) -> Result<bool, String> {
+        let Some(rel) = relative_path.to_str() else {
+            return Err("non-UTF-8 artifact path cannot be verified with git ls-files".to_owned());
+        };
+        run_sanitized_git_has_output(worktree, &["ls-files", "--", rel], &|| {
+            self.cancel.is_cancelled()
+        })
+    }
+
+    fn is_pid_alive(&self, pid: u32) -> bool {
+        SystemDiskGcEnv.is_pid_alive(pid)
+    }
+
+    fn is_file_locked(&self, path: &Path) -> bool {
+        SystemDiskGcEnv.is_file_locked(path)
+    }
+
+    fn is_worktree_active(&self, worktree: &Path) -> bool {
+        (self.is_active)(worktree)
+    }
+
+    fn try_acquire_workspace_lease(
+        &self,
+        worktree: &Path,
+    ) -> Result<Option<WorkspaceLeaseGuard>, String> {
+        (self.acquire_lease)(worktree)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+}
+
+/// Spawn a cancellable background disk GC loop that builds its pass inputs and executes GC on
+/// Tokio's blocking pool so store reads, filesystem scans, and git checks never stall workers.
+pub fn spawn_disk_gc_loop<B, A, R>(
+    schedule: DiskGcScheduleConfig,
+    cancel: CancellationToken,
+    build_pass: B,
+    is_active: A,
+    acquire_lease: WorkspaceLeaseAcquirer,
+    mut on_report: R,
+) -> JoinHandle<()>
+where
+    B: Fn() -> (Vec<DiskGcRoot>, DiskGcPolicy) + Send + Sync + 'static,
+    A: Fn(&Path) -> bool + Send + Sync + 'static,
+    R: FnMut(DiskGcReport) + Send + 'static,
+{
+    let build_pass = Arc::new(build_pass);
+    let is_active = Arc::new(is_active);
+    let interval = schedule.interval.max(MIN_GC_SCHEDULE_INTERVAL);
+    let first_tick = tokio::time::Instant::now() + schedule.initial_delay;
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval_at(first_tick, interval);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    let builder = build_pass.clone();
+                    let pass_env = LiveDiskGcEnv::new(
+                        cancel.clone(),
+                        is_active.clone(),
+                        acquire_lease.clone(),
+                    );
+                    let pass = tokio::task::spawn_blocking(move || {
+                        if pass_env.is_cancelled() {
+                            return None;
+                        }
+                        let (roots, policy) = builder();
+                        if roots.is_empty() || pass_env.is_cancelled() {
+                            return None;
+                        }
+                        Some(run_disk_gc_with_env(&roots, &policy, &pass_env))
+                    });
+                    match pass.await {
+                        Ok(Some(report)) => on_report(report),
+                        Ok(None) => {}
+                        Err(err) => {
+                            tracing::warn!(%err, "background disk GC pass failed unexpectedly");
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// Running host maintenance tasks (stall watchdog + optional periodic disk GC loop).
 ///
-/// Dropping this handle cancels and aborts any running tasks immediately so fallible startup paths
-/// or unexpected drops never leak background tasks or retain store handles.
+/// Dropping this handle cancels and aborts any running tasks immediately so unexpected drops
+/// never leak background tasks or retain store handles.
 pub struct HostMaintenanceRuntime {
     watchdog: Option<StallWatchdogHandle>,
     disk_gc_cancel: CancellationToken,
@@ -38,32 +174,22 @@ impl HostMaintenanceRuntime {
     pub fn start(
         data_dir: PathBuf,
         enable_disk_gc: bool,
-        active_runs: tokio::sync::watch::Receiver<usize>,
         list_cards: Arc<dyn Fn() -> Vec<ThreadCard> + Send + Sync>,
+        acquire_lease: WorkspaceLeaseAcquirer,
         on_disk_gc: Arc<dyn Fn(DiskGcReport) + Send + Sync>,
     ) -> Self {
-        let watchdog = StallWatchdog::spawn_with_attribution(
-            StallWatchdogConfig::default(),
-            CancellationToken::new(),
-            Some(Arc::new(move || {
-                Some(format!(
-                    "tokio_runtime_worker(active_runs={})",
-                    *active_runs.borrow()
-                ))
-            })),
-        );
+        let watchdog =
+            StallWatchdog::spawn(StallWatchdogConfig::default(), CancellationToken::new());
 
         let disk_gc_cancel = CancellationToken::new();
         let env_enabled = std::env::var(DISK_GC_ENABLED_ENV).as_deref() != Ok("0");
         let disk_gc_task = if enable_disk_gc && env_enabled {
             let dry_run = std::env::var(DISK_GC_APPLY_ENV).as_deref() != Ok("1");
             let live_cards = list_cards.clone();
-            let watchdog_metrics = watchdog.metrics();
             Some(spawn_disk_gc_loop(
                 DiskGcScheduleConfig::default(),
                 disk_gc_cancel.clone(),
                 move || {
-                    let _site = watchdog_metrics.enter_site("maintenance::disk_gc::build_pass");
                     let roots = host_gc_roots(&data_dir);
                     let active_worktrees = active_worktrees_from_cards(&list_cards());
                     let policy = DiskGcPolicy {
@@ -79,6 +205,7 @@ impl HostMaintenanceRuntime {
                         canonicalize_active_set(&active_worktrees_from_cards(&live_cards()));
                     matches_active_worktree(candidate, &active)
                 },
+                acquire_lease,
                 move |report| on_disk_gc(report),
             ))
         } else {
