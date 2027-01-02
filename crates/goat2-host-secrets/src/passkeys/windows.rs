@@ -65,6 +65,12 @@ pub fn decode_windows_transports(mask: u32) -> Vec<String> {
     transports
 }
 
+/// Returns `true` only when running in a non-Session-0 Windows session attached to a visible
+/// interactive window station (never a background service or Session 0 daemon).
+pub fn is_interactive_windows_session(session_id: u32, winsta_visible: bool) -> bool {
+    session_id != 0 && winsta_visible
+}
+
 /// Low-level Windows WebAuthn driver contract enabling deterministic unit tests on every OS
 /// alongside the live `webauthn.dll` implementation on Windows.
 #[async_trait]
@@ -204,8 +210,10 @@ impl PasskeyBackend for PasskeyBackendWindows {
         let driver = self.ready_driver()?;
         let client_data_json =
             build_client_data_json("webauthn.get", &request.challenge_b64url, &request.origin)?;
+        let expected_rp_id = request.rp_id.clone();
         let expected_challenge = request.challenge_b64url.clone();
         let expected_origin = request.origin.clone();
+        let expected_uv = request.user_verification;
         let allow_ids = request.allow_credential_ids_b64url.clone();
         let timeout = Duration::from_millis(
             u64::from(request.timeout_ms).saturating_add(BRIDGE_TIMEOUT_SLACK_MS),
@@ -222,6 +230,11 @@ impl PasskeyBackend for PasskeyBackendWindows {
             &expected_origin,
         )?;
         verify_allowed_credential(&response.credential_id_b64url, &allow_ids)?;
+        verify_assertion_authenticator_data(
+            &response.authenticator_data_b64url,
+            &expected_rp_id,
+            expected_uv,
+        )?;
         Ok(response)
     }
 
@@ -236,8 +249,10 @@ impl PasskeyBackend for PasskeyBackendWindows {
             &request.challenge_b64url,
             &request.origin,
         )?;
+        let expected_rp_id = request.rp_id.clone();
         let expected_challenge = request.challenge_b64url.clone();
         let expected_origin = request.origin.clone();
+        let expected_uv = request.user_verification;
         let timeout = Duration::from_millis(
             u64::from(request.timeout_ms).saturating_add(BRIDGE_TIMEOUT_SLACK_MS),
         );
@@ -251,6 +266,11 @@ impl PasskeyBackend for PasskeyBackendWindows {
             "webauthn.create",
             &expected_challenge,
             &expected_origin,
+        )?;
+        verify_registration_attestation_object(
+            &response.attestation_object_b64url,
+            &expected_rp_id,
+            expected_uv,
         )?;
         Ok(response)
     }

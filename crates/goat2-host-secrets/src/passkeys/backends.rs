@@ -121,6 +121,182 @@ pub(super) fn verify_allowed_credential(
     })
 }
 
+/// Verify W3C WebAuthn `authenticatorData` (`rpIdHash` == SHA-256(`expected_rp_id`), User Presence
+/// bit `0x01`, User Verification bit `0x04` when `Required`, and Attested Credential Data bit
+/// `0x40` for registration).
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub(super) fn verify_authenticator_data_bytes(
+    auth_data: &[u8],
+    expected_rp_id: &str,
+    user_verification: UserVerificationRequirement,
+    require_attested_cred: bool,
+) -> Result<(), PasskeyError> {
+    use sha2::{Digest, Sha256};
+
+    const FLAG_UP: u8 = 0x01;
+    const FLAG_UV: u8 = 0x04;
+    const FLAG_AT: u8 = 0x40;
+
+    if auth_data.len() < 37 {
+        return Err(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        });
+    }
+    let expected_hash = Sha256::digest(expected_rp_id.as_bytes());
+    if auth_data[..32] != expected_hash[..] {
+        return Err(PasskeyError::OriginRpIdMismatch);
+    }
+    let flags = auth_data[32];
+    if (flags & FLAG_UP) == 0 {
+        return Err(PasskeyError::HumanPresenceRequired);
+    }
+    if user_verification == UserVerificationRequirement::Required && (flags & FLAG_UV) == 0 {
+        return Err(PasskeyError::HumanPresenceRequired);
+    }
+    if require_attested_cred && ((flags & FLAG_AT) == 0 || auth_data.len() < 55) {
+        return Err(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        });
+    }
+    Ok(())
+}
+
+/// Decode and validate `authenticator_data_b64url` from an assertion response.
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub(super) fn verify_assertion_authenticator_data(
+    authenticator_data_b64url: &str,
+    expected_rp_id: &str,
+    user_verification: UserVerificationRequirement,
+) -> Result<(), PasskeyError> {
+    let auth_data = URL_SAFE_NO_PAD
+        .decode(authenticator_data_b64url)
+        .map_err(|_| PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    verify_authenticator_data_bytes(&auth_data, expected_rp_id, user_verification, false)
+}
+
+/// Extract the `authData` byte string from a CBOR-encoded WebAuthn `attestationObject` map.
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub(super) fn extract_cbor_attestation_auth_data(cbor: &[u8]) -> Result<&[u8], PasskeyError> {
+    fn invalid() -> PasskeyError {
+        PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        }
+    }
+    fn read_head(buf: &[u8], pos: &mut usize) -> Result<(u8, usize), PasskeyError> {
+        let first = *buf.get(*pos).ok_or_else(invalid)?;
+        *pos += 1;
+        let major = first >> 5;
+        let info = first & 0x1f;
+        let val = match info {
+            0..=23 => info as usize,
+            24 => {
+                let b = *buf.get(*pos).ok_or_else(invalid)?;
+                *pos += 1;
+                b as usize
+            }
+            25 => {
+                let s = buf.get(*pos..*pos + 2).ok_or_else(invalid)?;
+                *pos += 2;
+                u16::from_be_bytes([s[0], s[1]]) as usize
+            }
+            26 => {
+                let s = buf.get(*pos..*pos + 4).ok_or_else(invalid)?;
+                *pos += 4;
+                u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize
+            }
+            27 => {
+                let s = buf.get(*pos..*pos + 8).ok_or_else(invalid)?;
+                *pos += 8;
+                usize::try_from(u64::from_be_bytes([
+                    s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+                ]))
+                .map_err(|_| invalid())?
+            }
+            _ => return Err(invalid()),
+        };
+        Ok((major, val))
+    }
+    fn skip_item(buf: &[u8], pos: &mut usize, depth: usize) -> Result<(), PasskeyError> {
+        if depth > 16 {
+            return Err(invalid());
+        }
+        let (major, len) = read_head(buf, pos)?;
+        match major {
+            0 | 1 | 7 => Ok(()),
+            2 | 3 => {
+                let end = pos.checked_add(len).ok_or_else(invalid)?;
+                if end > buf.len() {
+                    return Err(invalid());
+                }
+                *pos = end;
+                Ok(())
+            }
+            4 => {
+                for _ in 0..len {
+                    skip_item(buf, pos, depth + 1)?;
+                }
+                Ok(())
+            }
+            5 => {
+                for _ in 0..len {
+                    skip_item(buf, pos, depth + 1)?;
+                    skip_item(buf, pos, depth + 1)?;
+                }
+                Ok(())
+            }
+            6 => skip_item(buf, pos, depth + 1),
+            _ => Err(invalid()),
+        }
+    }
+
+    let mut pos = 0;
+    let (major, entries) = read_head(cbor, &mut pos)?;
+    if major != 5 || entries > 32 {
+        return Err(invalid());
+    }
+    for _ in 0..entries {
+        let (k_major, k_len) = read_head(cbor, &mut pos)?;
+        if k_major != 3 {
+            return Err(invalid());
+        }
+        let k_end = pos.checked_add(k_len).ok_or_else(invalid)?;
+        let key = cbor.get(pos..k_end).ok_or_else(invalid)?;
+        pos = k_end;
+        if key == b"authData" {
+            let (v_major, v_len) = read_head(cbor, &mut pos)?;
+            if v_major != 2 {
+                return Err(invalid());
+            }
+            let v_end = pos.checked_add(v_len).ok_or_else(invalid)?;
+            return cbor.get(pos..v_end).ok_or_else(invalid);
+        }
+        skip_item(cbor, &mut pos, 1)?;
+    }
+    Err(invalid())
+}
+
+/// Decode and validate `authenticatorData` inside `attestation_object_b64url` from a registration response.
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub(super) fn verify_registration_attestation_object(
+    attestation_object_b64url: &str,
+    expected_rp_id: &str,
+    user_verification: UserVerificationRequirement,
+) -> Result<(), PasskeyError> {
+    let att_obj = URL_SAFE_NO_PAD
+        .decode(attestation_object_b64url)
+        .map_err(|_| PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let auth_data = extract_cbor_attestation_auth_data(&att_obj)?;
+    verify_authenticator_data_bytes(auth_data, expected_rp_id, user_verification, true)
+}
+
 /// macOS passkey backend backed by an optional [`MacPasskeyBridge`].
 pub struct PasskeyBackendMac {
     bridge: Option<Arc<dyn MacPasskeyBridge>>,

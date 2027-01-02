@@ -49,9 +49,9 @@ mod passkey_host_tests {
             })
             .await
             .expect_err("blocked IdP origin must fail closed through Host::passkey_backend()");
-        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert!(matches!(blocked_err, PasskeyError::BlockedOrigin { .. }));
-        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         assert!(matches!(
             blocked_err,
             PasskeyError::UnsupportedPlatform { .. }

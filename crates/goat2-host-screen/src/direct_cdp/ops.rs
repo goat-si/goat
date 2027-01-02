@@ -212,23 +212,7 @@ pub(crate) async fn dispatch(
     } else {
         core_fut.await
     };
-    if outcome.get("kind").and_then(Value::as_str) == Some("ok")
-        && matches!(
-            op,
-            "click" | "press_key" | "type_text" | "set_value" | "evaluate"
-        )
-        && let Some(signal) = super::webauthn::detect_ceremony(handle).await
-    {
-        match outcome.get_mut("value") {
-            Some(Value::Object(obj)) => {
-                obj.insert("webauthn".into(), signal.to_json());
-            }
-            None | Some(Value::Null) => {
-                outcome["value"] = json!({"sent": true, "webauthn": signal.to_json()});
-            }
-            _ => {}
-        }
-    }
+    super::webauthn::annotate_effecting_outcome(handle, op, &mut outcome).await;
     super::ops_fill::finish(handle, script, &outcome).await;
     outcome
 }

@@ -39,6 +39,7 @@ var dispatch = Document.prototype.dispatchEvent;
 function emit(op, opts) {
   try {
     if (!opts || typeof opts !== "object" || !opts.publicKey || typeof opts.publicKey !== "object") return;
+    if (opts.mediation === "conditional") return;
     var pk = opts.publicKey;
     var rpId = null;
     if (typeof pk.rpId === "string" && pk.rpId.length > 0 && pk.rpId.length <= 253) {
@@ -93,6 +94,11 @@ document.addEventListener("__goat2_webauthn_ceremony__", function(ev) {
 /// or `false` when none has fired.
 pub(crate) const WEBAUTHN_PROBE_FN: &str =
     "(function () { return globalThis.__goat2_webauthn_ceremony__ || false; })";
+
+/// Isolated-world reset invoked on trusted human handoff completion (`human_release_control` /
+/// agent `claim`) so same-document SPA sign-in can resume cleanly.
+pub(crate) const WEBAUTHN_CLEAR_FN: &str =
+    "(function () { globalThis.__goat2_webauthn_ceremony__ = null; return true; })";
 
 /// WebAuthn ceremony kind triggered by a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,18 +158,12 @@ pub(crate) fn canonical_http_origin(raw: &str) -> Option<String> {
     }
 }
 
-/// Validate a candidate RP ID against the canonical origin host so arbitrary/secret strings
-/// supplied by an untrusted page can never leak into handoff metadata.
+/// Validate a candidate RP ID against the shared WebAuthn RP-ID policy (hostname labels, IP,
+/// localhost, and Mozilla PSL) and the canonical origin host so arbitrary or public-suffix
+/// strings supplied by an untrusted page can never leak into handoff metadata.
 fn sanitize_rp_id_for_origin(raw_rp_id: Option<&str>, canonical_origin: &str) -> Option<String> {
     let rp = raw_rp_id?.trim().to_ascii_lowercase();
-    if rp.is_empty()
-        || rp.len() > 253
-        || rp.starts_with('.')
-        || rp.ends_with('.')
-        || !rp
-            .bytes()
-            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.'))
-    {
+    if crate::secrets::passkeys::validate_rp_id(&rp).is_err() {
         return None;
     }
     let parsed = Url::parse(canonical_origin).ok()?;
@@ -416,13 +416,56 @@ pub(crate) async fn detect_ceremony(handle: &TabHandle) -> Option<WebAuthnCeremo
     if state
         .tabs
         .get(&handle.tab_id)
-        .is_some_and(|t| t.doc_generation == doc_generation)
+        .is_none_or(|t| t.doc_generation != doc_generation)
     {
-        state
-            .webauthn
-            .record(&handle.tab_id, doc_generation, signal.clone());
+        return None;
     }
+    state
+        .webauthn
+        .record(&handle.tab_id, doc_generation, signal.clone());
     Some(signal)
+}
+
+/// Clear any latched WebAuthn ceremony state for this tab (both host tracker and isolated-world
+/// observer) when a human releases control or the agent reclaims control after same-document sign-in.
+pub(crate) async fn clear_ceremony(handle: &TabHandle) {
+    {
+        let mut state = handle
+            .browser
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.webauthn.forget(&handle.tab_id);
+    }
+    if handle.external_tab_id.is_none() {
+        let _ =
+            super::ops::race_with_dialog(handle, handle.call_world(WEBAUTHN_CLEAR_FN, &[])).await;
+    }
+}
+
+/// Attach sanitized WebAuthn ceremony metadata to an effecting op's `ok` outcome when the op
+/// triggered a ceremony on the current document (for example clicking a Passkey sign-in button).
+pub(crate) async fn annotate_effecting_outcome(handle: &TabHandle, op: &str, outcome: &mut Value) {
+    if outcome.get("kind").and_then(Value::as_str) != Some("ok")
+        || !matches!(
+            op,
+            "click" | "press_key" | "type_text" | "set_value" | "evaluate"
+        )
+    {
+        return;
+    }
+    let Some(signal) = detect_ceremony(handle).await else {
+        return;
+    };
+    match outcome.get_mut("value") {
+        Some(Value::Object(obj)) => {
+            obj.insert("webauthn".into(), signal.to_json());
+        }
+        None | Some(Value::Null) => {
+            outcome["value"] = json!({"sent": true, "webauthn": signal.to_json()});
+        }
+        _ => {}
+    }
 }
 
 /// Ops that act on or mutate page state and must yield to a human handoff once WebAuthn fired.
@@ -670,5 +713,18 @@ mod tests {
         assert!(!wire.contains("CANARY"));
         assert_eq!(decode_refusal_reason("webauthn_required"), Some(None));
         assert_eq!(decode_refusal_reason("bot_challenge"), None);
+
+        assert!(WEBAUTHN_OBSERVER_MAIN_SCRIPT.contains(r#"opts.mediation === "conditional""#));
+        let psl_sig = WebAuthnCeremonySignal::sanitized(
+            WebAuthnOperation::Assertion,
+            None,
+            Some("https://app.co.uk/login"),
+            Some("co.uk"),
+        )
+        .unwrap();
+        assert_eq!(psl_sig.rp_id, None);
+
+        clear_ceremony(&handle).await;
+        assert!(refusal(&handle, "click", &Map::new()).await.is_none());
     }
 }

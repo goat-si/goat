@@ -122,9 +122,10 @@ pub(super) fn validate_response_b64url(
     Ok(())
 }
 
+/// Validate a WebAuthn Relying Party Identifier (`rp_id`) against hostname, IP, localhost, and PSL rules.
 // discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
 #[allow(clippy::result_large_err)]
-pub(super) fn validate_rp_id(rp_id: &str) -> Result<(), PasskeyError> {
+pub fn validate_rp_id(rp_id: &str) -> Result<(), PasskeyError> {
     if rp_id.is_empty() || rp_id.len() > 253 {
         return Err(PasskeyError::InvalidRequest {
             reason: "rp_id must be a non-empty hostname of at most 253 bytes",

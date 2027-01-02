@@ -678,28 +678,46 @@ pub(crate) async fn claim(handle: &TabHandle, request: &Map<String, Value>) -> V
     } else {
         None
     };
-    handle.with_tab(|t| {
-        if t.live.active || matches!(t.lifecycle_state, super::tab::TabLifecycleState::UserInControl { .. }) {
-            return refused("user_in_control");
-        }
-        let reply = if let Some((page, raw_url, url, title)) = binding {
-            if t.page() != page || t.url != raw_url || request.get("tabRef") != Some(&t.tab_ref()) {
-                return refused("stale_tab_mention");
+    let (reply, reclaimed_from_human) = handle
+        .with_tab(|t| {
+            if t.live.active
+                || matches!(
+                    t.lifecycle_state,
+                    super::tab::TabLifecycleState::UserInControl { .. }
+                )
+            {
+                return (refused("user_in_control"), false);
             }
-            if let Some(popup) = &mut t.popup {
-                popup.adopted = true;
+            let reply = if let Some((page, raw_url, url, title)) = binding {
+                if t.page() != page
+                    || t.url != raw_url
+                    || request.get("tabRef") != Some(&t.tab_ref())
+                {
+                    return (refused("stale_tab_mention"), false);
+                }
+                if let Some(popup) = &mut t.popup {
+                    popup.adopted = true;
+                }
+                json!({"kind": "ok", "tabRef": t.tab_ref(), "value": {"owner": t.thread_key, "url": url, "title": title}})
+            } else {
+                dispatched_ok(
+                    &handle.request_id,
+                    Some(json!({"claimed": true, "controller": "agent"})),
+                )
+            };
+            let was_human = t.controller == Controller::Human;
+            if was_human {
+                t.controller = Controller::Agent;
+                t.needs_fresh_observe = true;
+                t.surface_generation += 1;
             }
-            json!({"kind": "ok", "tabRef": t.tab_ref(), "value": {"owner": t.thread_key, "url": url, "title": title}})
-        } else {
-            dispatched_ok(&handle.request_id, Some(json!({"claimed": true, "controller": "agent"})))
-        };
-        if t.controller == Controller::Human {
-            t.controller = Controller::Agent;
-            t.needs_fresh_observe = true;
-            t.surface_generation += 1;
-        }
-        reply
-    }).unwrap_or_else(|| refused("tab_closed"))
+            (reply, was_human)
+        })
+        .unwrap_or_else(|| (refused("tab_closed"), false));
+    if reclaimed_from_human {
+        super::webauthn::clear_ceremony(handle).await;
+    }
+    reply
 }
 
 /// keep.

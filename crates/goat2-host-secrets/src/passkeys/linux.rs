@@ -1,10 +1,14 @@
 //! Linux Desktop Portal & FIDO2/CTAP2 (`libfido2.so.1`) passkey backend.
 //!
 //! Enforces the same RP-ID, origin, and blocked-host validation as macOS and Windows before
-//! probing or invoking either a user-owned Desktop Portal bridge or a dynamically loaded
-//! `libfido2.so.1` CTAP2 hardware authenticator. Fails closed cleanly on headless hosts.
+//! probing or invoking either a Linux Desktop Credentials Portal over D-Bus or a dynamically
+//! loaded `libfido2.so.1` (>= 1.14) CTAP2 hardware authenticator. Fails closed on headless hosts.
 
 use super::*;
+use zeroize::Zeroizing;
+
+/// Minimum supported `libfido2.so.1` release providing raw authenticator-data accessors.
+pub const MIN_LIBFIDO2_VERSION: &str = "1.14";
 
 /// Transport backing a Linux passkey ceremony.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +87,135 @@ pub fn encode_cbor_attestation_object(
     out
 }
 
-/// Low-level Linux passkey driver contract (Desktop Portal bridge or FIDO2/CTAP2 authenticator).
+/// Apply W3C WebAuthn attestation conveyance preference when building a registration
+/// `attestationObject`. For [`AttestationConveyance::None`], replaces `fmt` with `"none"`, clears
+/// `attStmt` to `{}`, and zeros the 16-byte AAGUID (`auth_data[37..53]`) per WebAuthn §6.5.4.
+pub fn apply_attestation_conveyance(
+    conveyance: AttestationConveyance,
+    fmt: &str,
+    att_stmt_cbor: &[u8],
+    auth_data: &[u8],
+) -> Vec<u8> {
+    match conveyance {
+        AttestationConveyance::None => {
+            let mut sanitized = Zeroizing::new(auth_data.to_vec());
+            if sanitized.len() >= 53 && (sanitized[32] & 0x40) != 0 {
+                sanitized[37..53].fill(0);
+            }
+            encode_cbor_attestation_object("none", &[], sanitized.as_slice())
+        }
+        AttestationConveyance::Indirect | AttestationConveyance::Direct => {
+            let effective_fmt = if fmt.is_empty() { "none" } else { fmt };
+            encode_cbor_attestation_object(effective_fmt, att_stmt_cbor, auth_data)
+        }
+    }
+}
+
+/// Parse a Linux Desktop Credentials Portal JSON assertion payload (`responseJson`) into a
+/// [`PasskeyAssertionResponse`].
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub fn parse_linux_portal_assertion_json(
+    raw_json: &str,
+    fallback_client_data_json: &[u8],
+) -> Result<PasskeyAssertionResponse, PasskeyError> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|_| PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let resp = parsed.get("response").unwrap_or(&parsed);
+    let credential_id = parsed
+        .get("rawId")
+        .or_else(|| parsed.get("id"))
+        .or_else(|| resp.get("credentialId"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let client_data_json_b64url = resp
+        .get("clientDataJSON")
+        .or_else(|| resp.get("clientDataJson"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| URL_SAFE_NO_PAD.encode(fallback_client_data_json));
+    let authenticator_data = resp
+        .get("authenticatorData")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let signature = resp
+        .get("signature")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let user_handle_b64url = resp
+        .get("userHandle")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok(PasskeyAssertionResponse {
+        credential_id_b64url: credential_id.to_owned(),
+        client_data_json_b64url,
+        authenticator_data_b64url: authenticator_data.to_owned(),
+        signature_b64url: signature.to_owned(),
+        user_handle_b64url,
+    })
+}
+
+/// Parse a Linux Desktop Credentials Portal JSON registration payload (`responseJson`) into a
+/// [`PasskeyRegistrationResponse`].
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub fn parse_linux_portal_registration_json(
+    raw_json: &str,
+    fallback_client_data_json: &[u8],
+) -> Result<PasskeyRegistrationResponse, PasskeyError> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|_| PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let resp = parsed.get("response").unwrap_or(&parsed);
+    let credential_id = parsed
+        .get("rawId")
+        .or_else(|| parsed.get("id"))
+        .or_else(|| resp.get("credentialId"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let client_data_json_b64url = resp
+        .get("clientDataJSON")
+        .or_else(|| resp.get("clientDataJson"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| URL_SAFE_NO_PAD.encode(fallback_client_data_json));
+    let attestation_object = resp
+        .get("attestationObject")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let transports = resp
+        .get("transports")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(PasskeyRegistrationResponse {
+        credential_id_b64url: credential_id.to_owned(),
+        client_data_json_b64url,
+        attestation_object_b64url: attestation_object.to_owned(),
+        transports,
+    })
+}
+
+/// Low-level Linux passkey driver contract (Desktop Portal over D-Bus or FIDO2/CTAP2 authenticator).
 #[async_trait]
 pub trait LinuxPasskeyDriver: Send + Sync {
     fn transport(&self) -> LinuxPasskeyTransport;
@@ -107,7 +239,7 @@ pub trait LinuxPasskeyDriver: Send + Sync {
     ) -> Result<PasskeyRegistrationResponse, PasskeyError>;
 }
 
-/// Linux passkey backend backed by Desktop Portal or FIDO2/CTAP2 hardware authenticators.
+/// Linux passkey backend backed by Desktop Portal (D-Bus) or FIDO2/CTAP2 hardware authenticators.
 pub struct PasskeyBackendLinux {
     driver: Option<Arc<dyn LinuxPasskeyDriver>>,
 }
@@ -138,12 +270,10 @@ impl PasskeyBackendLinux {
         }
     }
 
-    /// Construct the system Linux backend (Desktop Portal bridge + `libfido2.so.1` CTAP2).
+    /// Construct the system Linux backend (Desktop Credentials Portal D-Bus + `libfido2.so.1` CTAP2).
     #[cfg(target_os = "linux")]
     pub fn system() -> Self {
-        Self::with_driver(Arc::new(
-            super::linux_fido2::NativeLinuxPasskeyDriver::from_env(),
-        ))
+        Self::with_driver(Arc::new(super::linux_fido2::NativeLinuxPasskeyDriver::new()))
     }
 
     async fn ready_driver(&self) -> Result<&Arc<dyn LinuxPasskeyDriver>, PasskeyError> {
@@ -208,8 +338,10 @@ impl PasskeyBackend for PasskeyBackendLinux {
         let driver = self.ready_driver().await?;
         let client_data_json =
             build_client_data_json("webauthn.get", &request.challenge_b64url, &request.origin)?;
+        let expected_rp_id = request.rp_id.clone();
         let expected_challenge = request.challenge_b64url.clone();
         let expected_origin = request.origin.clone();
+        let expected_uv = request.user_verification;
         let allow_ids = request.allow_credential_ids_b64url.clone();
         let timeout = Duration::from_millis(
             u64::from(request.timeout_ms).saturating_add(BRIDGE_TIMEOUT_SLACK_MS),
@@ -225,6 +357,11 @@ impl PasskeyBackend for PasskeyBackendLinux {
             &expected_origin,
         )?;
         verify_allowed_credential(&response.credential_id_b64url, &allow_ids)?;
+        verify_assertion_authenticator_data(
+            &response.authenticator_data_b64url,
+            &expected_rp_id,
+            expected_uv,
+        )?;
         Ok(response)
     }
 
@@ -239,8 +376,10 @@ impl PasskeyBackend for PasskeyBackendLinux {
             &request.challenge_b64url,
             &request.origin,
         )?;
+        let expected_rp_id = request.rp_id.clone();
         let expected_challenge = request.challenge_b64url.clone();
         let expected_origin = request.origin.clone();
+        let expected_uv = request.user_verification;
         let timeout = Duration::from_millis(
             u64::from(request.timeout_ms).saturating_add(BRIDGE_TIMEOUT_SLACK_MS),
         );
@@ -253,6 +392,11 @@ impl PasskeyBackend for PasskeyBackendLinux {
             "webauthn.create",
             &expected_challenge,
             &expected_origin,
+        )?;
+        verify_registration_attestation_object(
+            &response.attestation_object_b64url,
+            &expected_rp_id,
+            expected_uv,
         )?;
         Ok(response)
     }

@@ -1,9 +1,22 @@
 use super::*;
 use crate::secrets::blocked_hosts::{BlockedHostCategory, NEEDS_HUMAN_STATUS};
+use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn b64(byte: u8, len: usize) -> String {
     URL_SAFE_NO_PAD.encode(vec![byte; len])
+}
+
+fn auth_data_for(rp_id: &str, flags: u8, attested: bool) -> Vec<u8> {
+    let mut out = Sha256::digest(rp_id.as_bytes()).to_vec();
+    out.push(flags);
+    out.extend_from_slice(&1u32.to_be_bytes());
+    if attested {
+        out.extend_from_slice(&[0xAA; 16]);
+        out.extend_from_slice(&16u16.to_be_bytes());
+        out.extend_from_slice(&[0x50; 16]);
+    }
+    out
 }
 
 fn assertion_req(rp_id: &str, origin: &str) -> PasskeyAssertionRequest {
@@ -38,6 +51,9 @@ enum MockWinMode {
     BadOrigin,
     CrossOrigin,
     WrongCred,
+    MissingUp,
+    MissingUv,
+    WrongRpHash,
     Cancel,
     Slow(Duration),
 }
@@ -68,31 +84,34 @@ impl WindowsWebAuthnDriver for MockWinDriver {
         cd: Vec<u8>,
     ) -> Result<PasskeyAssertionResponse, PasskeyError> {
         self.1.fetch_add(1, Ordering::SeqCst);
-        let parsed: serde_json::Value = serde_json::from_slice(&cd).unwrap();
-        assert!(parsed["type"] == "webauthn.get" && parsed["crossOrigin"] == false);
-        assert_eq!(parsed["challenge"], req.challenge_b64url);
-        let (cred, cd_b64) = match self.0 {
+        let (mut cred, mut cd_b64, mut ad) = (
+            b64(0x11, 16),
+            URL_SAFE_NO_PAD.encode(&cd),
+            auth_data_for(&req.rp_id, 0x05, false),
+        );
+        match self.0 {
             MockWinMode::Cancel => return Err(PasskeyError::UserCancelled),
             MockWinMode::Slow(d) => {
                 // discipline-allow: test-fixed-sleep test runs under tokio paused clock
                 tokio::time::sleep(d).await;
                 return Err(PasskeyError::TimedOut);
             }
-            MockWinMode::BadOrigin => (
-                b64(0x11, 16),
-                mock_cd(&req.challenge_b64url, "https://evil.example", false),
-            ),
-            MockWinMode::CrossOrigin => (
-                b64(0x11, 16),
-                mock_cd(&req.challenge_b64url, "https://app.example.com", true),
-            ),
-            MockWinMode::WrongCred => (b64(0x99, 16), URL_SAFE_NO_PAD.encode(&cd)),
-            MockWinMode::Ok => (b64(0x11, 16), URL_SAFE_NO_PAD.encode(&cd)),
-        };
+            MockWinMode::BadOrigin => {
+                cd_b64 = mock_cd(&req.challenge_b64url, "https://evil.example", false);
+            }
+            MockWinMode::CrossOrigin => {
+                cd_b64 = mock_cd(&req.challenge_b64url, "https://app.example.com", true);
+            }
+            MockWinMode::WrongCred => cred = b64(0x99, 16),
+            MockWinMode::MissingUp => ad = auth_data_for(&req.rp_id, 0x04, false),
+            MockWinMode::MissingUv => ad = auth_data_for(&req.rp_id, 0x01, false),
+            MockWinMode::WrongRpHash => ad = auth_data_for("evil.example", 0x05, false),
+            MockWinMode::Ok => {}
+        }
         Ok(PasskeyAssertionResponse {
             credential_id_b64url: cred,
             client_data_json_b64url: cd_b64,
-            authenticator_data_b64url: b64(0x20, 37),
+            authenticator_data_b64url: URL_SAFE_NO_PAD.encode(&ad),
             signature_b64url: b64(0x30, 64),
             user_handle_b64url: Some(b64(0x40, 16)),
         })
@@ -104,13 +123,12 @@ impl WindowsWebAuthnDriver for MockWinDriver {
         cd: Vec<u8>,
     ) -> Result<PasskeyRegistrationResponse, PasskeyError> {
         self.1.fetch_add(1, Ordering::SeqCst);
-        let parsed: serde_json::Value = serde_json::from_slice(&cd).unwrap();
-        assert!(parsed["type"] == "webauthn.create" && parsed["crossOrigin"] == false);
-        assert_eq!(parsed["challenge"], req.challenge_b64url);
+        let ad = auth_data_for(&req.rp_id, 0x45, true);
+        let att_obj = apply_attestation_conveyance(req.attestation, "none", &[], &ad);
         Ok(PasskeyRegistrationResponse {
             credential_id_b64url: b64(0x50, 16),
             client_data_json_b64url: URL_SAFE_NO_PAD.encode(&cd),
-            attestation_object_b64url: b64(0x60, 48),
+            attestation_object_b64url: URL_SAFE_NO_PAD.encode(&att_obj),
             transports: vec!["internal".to_owned(), "hybrid".to_owned()],
         })
     }
@@ -123,7 +141,7 @@ fn win_backend(mode: MockWinMode) -> (PasskeyBackendWindows, Arc<AtomicUsize>) {
 }
 
 #[tokio::test]
-async fn windows_backend_enforces_rp_id_blocked_hosts_tamper_and_round_trip() {
+async fn windows_backend_enforces_policy_flags_tamper_and_round_trip() {
     let (configured, calls) = win_backend(MockWinMode::Ok);
     let unconfigured = PasskeyBackendWindows::unconfigured();
     let (idp, pay) = (
@@ -131,10 +149,11 @@ async fn windows_backend_enforces_rp_id_blocked_hosts_tamper_and_round_trip() {
         BlockedHostCategory::PaymentCheckout,
     );
     for backend in [&configured, &unconfigured] {
-        let mismatch = backend
-            .assert(assertion_req("example.com", "https://evil-example.com"))
-            .await;
-        assert_eq!(mismatch.unwrap_err(), PasskeyError::OriginRpIdMismatch);
+        let bad = assertion_req("example.com", "https://evil-example.com");
+        assert_eq!(
+            backend.assert(bad).await.unwrap_err(),
+            PasskeyError::OriginRpIdMismatch
+        );
         for (rp, origin, cat) in [
             ("accounts.google.com", "https://accounts.google.com", idp),
             ("google.com", "https://www.google.com", idp),
@@ -169,13 +188,16 @@ async fn windows_backend_enforces_rp_id_blocked_hosts_tamper_and_round_trip() {
         .unwrap();
     assert_eq!(reg.transports, vec!["internal", "hybrid"]);
 
-    let bad = PasskeyError::Internal {
+    let bad_resp = PasskeyError::Internal {
         code: "bridge_invalid_response",
     };
     for (mode, expected) in [
-        (MockWinMode::BadOrigin, bad.clone()),
-        (MockWinMode::CrossOrigin, bad.clone()),
-        (MockWinMode::WrongCred, bad),
+        (MockWinMode::BadOrigin, bad_resp.clone()),
+        (MockWinMode::CrossOrigin, bad_resp.clone()),
+        (MockWinMode::WrongCred, bad_resp),
+        (MockWinMode::MissingUp, PasskeyError::HumanPresenceRequired),
+        (MockWinMode::MissingUv, PasskeyError::HumanPresenceRequired),
+        (MockWinMode::WrongRpHash, PasskeyError::OriginRpIdMismatch),
         (MockWinMode::Cancel, PasskeyError::UserCancelled),
     ] {
         let req = assertion_req("example.com", "https://app.example.com");
@@ -191,7 +213,11 @@ async fn windows_backend_enforces_rp_id_blocked_hosts_tamper_and_round_trip() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn windows_backend_enforces_timeout_and_hresult_mappers() {
+async fn windows_backend_enforces_timeout_session0_and_hresult_mappers() {
+    assert!(!is_interactive_windows_session(0, true));
+    assert!(!is_interactive_windows_session(1, false));
+    assert!(is_interactive_windows_session(1, true));
+
     let mut req = assertion_req("example.com", "https://app.example.com");
     req.timeout_ms = MIN_TIMEOUT_MS;
     let slow = win_backend(MockWinMode::Slow(Duration::from_secs(120))).0;

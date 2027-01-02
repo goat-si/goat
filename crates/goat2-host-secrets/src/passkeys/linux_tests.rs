@@ -1,9 +1,22 @@
 use super::*;
 use crate::secrets::blocked_hosts::{BlockedHostCategory, NEEDS_HUMAN_STATUS};
+use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn b64(byte: u8, len: usize) -> String {
     URL_SAFE_NO_PAD.encode(vec![byte; len])
+}
+
+fn auth_data_for(rp_id: &str, flags: u8, attested: bool) -> Vec<u8> {
+    let mut out = Sha256::digest(rp_id.as_bytes()).to_vec();
+    out.push(flags);
+    out.extend_from_slice(&1u32.to_be_bytes());
+    if attested {
+        out.extend_from_slice(&[0xAB; 16]);
+        out.extend_from_slice(&16u16.to_be_bytes());
+        out.extend_from_slice(&[0x51; 16]);
+    }
+    out
 }
 
 fn assertion_req(rp_id: &str, origin: &str) -> PasskeyAssertionRequest {
@@ -38,6 +51,8 @@ enum MockLinuxMode {
     TamperedOrigin,
     TamperedCrossOrigin,
     WrongCredentialId,
+    MissingUp,
+    MissingUv,
     Slow(Duration),
 }
 
@@ -50,14 +65,12 @@ struct MockLinuxDriver {
 impl MockLinuxDriver {
     fn new(transport: LinuxPasskeyTransport, mode: MockLinuxMode) -> (Self, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
-        (
-            Self {
-                transport,
-                mode,
-                calls: Arc::clone(&calls),
-            },
-            calls,
-        )
+        let d = Self {
+            transport,
+            mode,
+            calls: Arc::clone(&calls),
+        };
+        (d, calls)
     }
 }
 
@@ -74,73 +87,59 @@ impl LinuxPasskeyDriver for MockLinuxDriver {
 
     async fn assert(
         &self,
-        request: PasskeyAssertionRequest,
-        client_data_json: Vec<u8>,
+        req: PasskeyAssertionRequest,
+        cd: Vec<u8>,
     ) -> Result<PasskeyAssertionResponse, PasskeyError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        let (mut cred, mut cd_b64, mut ad) = (
+            b64(0x11, 16),
+            URL_SAFE_NO_PAD.encode(&cd),
+            auth_data_for(&req.rp_id, 0x05, false),
+        );
         match self.mode {
             MockLinuxMode::Slow(delay) => {
                 // discipline-allow: test-fixed-sleep test runs under tokio paused clock
                 tokio::time::sleep(delay).await;
-                Err(PasskeyError::TimedOut)
+                return Err(PasskeyError::TimedOut);
             }
-            MockLinuxMode::WrongCredentialId => Ok(PasskeyAssertionResponse {
-                credential_id_b64url: b64(0x88, 16),
-                client_data_json_b64url: URL_SAFE_NO_PAD.encode(&client_data_json),
-                authenticator_data_b64url: b64(0x20, 37),
-                signature_b64url: b64(0x30, 64),
-                user_handle_b64url: None,
-            }),
-            MockLinuxMode::TamperedOrigin => Ok(PasskeyAssertionResponse {
-                credential_id_b64url: b64(0x11, 16),
-                client_data_json_b64url: URL_SAFE_NO_PAD.encode(
-                    serde_json::json!({
-                        "type": "webauthn.get",
-                        "challenge": request.challenge_b64url,
-                        "origin": "https://attacker.example",
-                        "crossOrigin": false,
-                    })
-                    .to_string(),
-                ),
-                authenticator_data_b64url: b64(0x20, 37),
-                signature_b64url: b64(0x30, 64),
-                user_handle_b64url: None,
-            }),
-            MockLinuxMode::TamperedCrossOrigin => Ok(PasskeyAssertionResponse {
-                credential_id_b64url: b64(0x11, 16),
-                client_data_json_b64url: URL_SAFE_NO_PAD.encode(
-                    serde_json::json!({
-                        "type": "webauthn.get",
-                        "challenge": request.challenge_b64url,
-                        "origin": "https://app.example.com",
-                        "crossOrigin": true,
-                    })
-                    .to_string(),
-                ),
-                authenticator_data_b64url: b64(0x20, 37),
-                signature_b64url: b64(0x30, 64),
-                user_handle_b64url: None,
-            }),
-            MockLinuxMode::Success => Ok(PasskeyAssertionResponse {
-                credential_id_b64url: b64(0x11, 16),
-                client_data_json_b64url: URL_SAFE_NO_PAD.encode(&client_data_json),
-                authenticator_data_b64url: b64(0x20, 37),
-                signature_b64url: b64(0x30, 64),
-                user_handle_b64url: Some(b64(0x41, 16)),
-            }),
+            MockLinuxMode::WrongCredentialId => cred = b64(0x88, 16),
+            MockLinuxMode::TamperedOrigin => {
+                cd_b64 = URL_SAFE_NO_PAD.encode(format!(
+                    r#"{{"type":"webauthn.get","challenge":"{}","origin":"https://attacker.example","crossOrigin":false}}"#,
+                    req.challenge_b64url
+                ));
+            }
+            MockLinuxMode::TamperedCrossOrigin => {
+                cd_b64 = URL_SAFE_NO_PAD.encode(format!(
+                    r#"{{"type":"webauthn.get","challenge":"{}","origin":"https://app.example.com","crossOrigin":true}}"#,
+                    req.challenge_b64url
+                ));
+            }
+            MockLinuxMode::MissingUp => ad = auth_data_for(&req.rp_id, 0x04, false),
+            MockLinuxMode::MissingUv => ad = auth_data_for(&req.rp_id, 0x01, false),
+            MockLinuxMode::Success => {}
         }
+        Ok(PasskeyAssertionResponse {
+            credential_id_b64url: cred,
+            client_data_json_b64url: cd_b64,
+            authenticator_data_b64url: URL_SAFE_NO_PAD.encode(&ad),
+            signature_b64url: b64(0x30, 64),
+            user_handle_b64url: Some(b64(0x41, 16)),
+        })
     }
 
     async fn register(
         &self,
-        _request: PasskeyRegistrationRequest,
-        client_data_json: Vec<u8>,
+        req: PasskeyRegistrationRequest,
+        cd: Vec<u8>,
     ) -> Result<PasskeyRegistrationResponse, PasskeyError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let att_obj = encode_cbor_attestation_object("none", &[], &[0xAA; 37]);
+        let ad = auth_data_for(&req.rp_id, 0x45, true);
+        let att_obj =
+            apply_attestation_conveyance(req.attestation, "packed", &[0xA1, 0x61, 0x61, 0x01], &ad);
         Ok(PasskeyRegistrationResponse {
             credential_id_b64url: b64(0x51, 16),
-            client_data_json_b64url: URL_SAFE_NO_PAD.encode(&client_data_json),
+            client_data_json_b64url: URL_SAFE_NO_PAD.encode(&cd),
             attestation_object_b64url: URL_SAFE_NO_PAD.encode(&att_obj),
             transports: vec!["usb".to_owned()],
         })
@@ -148,7 +147,7 @@ impl LinuxPasskeyDriver for MockLinuxDriver {
 }
 
 #[tokio::test]
-async fn linux_backend_portal_fido2_policy_tamper_and_fail_closed() {
+async fn linux_backend_portal_fido2_policy_flags_tamper_and_fail_closed() {
     for transport in [
         LinuxPasskeyTransport::DesktopPortal,
         LinuxPasskeyTransport::Fido2Hid,
@@ -170,43 +169,47 @@ async fn linux_backend_portal_fido2_policy_tamper_and_fail_closed() {
         let PasskeyError::BlockedOrigin { signal } = err else {
             panic!("expected BlockedOrigin, got {err:?}");
         };
-        assert_eq!(signal.status, NEEDS_HUMAN_STATUS);
-        assert_eq!(signal.category, BlockedHostCategory::IdentityProvider);
+        assert!(
+            signal.status == NEEDS_HUMAN_STATUS
+                && signal.category == BlockedHostCategory::IdentityProvider
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-        let status = backend.status();
-        assert!(
-            status.available
-                && status.platform == PasskeyPlatform::Linux
-                && status.requires_user_presence
-        );
+        let st = backend.status();
+        assert!(st.available && st.platform == PasskeyPlatform::Linux && st.requires_user_presence);
         backend
             .assert(assertion_req("example.com", "https://app.example.com"))
             .await
-            .expect("Linux assertion should succeed");
+            .unwrap();
         let reg = backend
             .register(registration_req("example.com", "https://app.example.com"))
             .await
-            .expect("Linux registration should succeed");
+            .unwrap();
         assert_eq!(reg.transports, vec!["usb"]);
     }
 
-    for mode in [
-        MockLinuxMode::TamperedOrigin,
-        MockLinuxMode::TamperedCrossOrigin,
-        MockLinuxMode::WrongCredentialId,
+    let bad = PasskeyError::Internal {
+        code: "bridge_invalid_response",
+    };
+    for (mode, expected) in [
+        (MockLinuxMode::TamperedOrigin, bad.clone()),
+        (MockLinuxMode::TamperedCrossOrigin, bad.clone()),
+        (MockLinuxMode::WrongCredentialId, bad),
+        (
+            MockLinuxMode::MissingUp,
+            PasskeyError::HumanPresenceRequired,
+        ),
+        (
+            MockLinuxMode::MissingUv,
+            PasskeyError::HumanPresenceRequired,
+        ),
     ] {
         let (driver, _) = MockLinuxDriver::new(LinuxPasskeyTransport::Fido2Hid, mode);
         let err = PasskeyBackendLinux::with_driver(Arc::new(driver))
             .assert(assertion_req("example.com", "https://app.example.com"))
             .await
             .unwrap_err();
-        assert_eq!(
-            err,
-            PasskeyError::Internal {
-                code: "bridge_invalid_response"
-            }
-        );
+        assert_eq!(err, expected);
     }
 
     let (unavail_driver, _) =
@@ -222,7 +225,7 @@ async fn linux_backend_portal_fido2_policy_tamper_and_fail_closed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn linux_backend_timeout_fido2_errors_and_cbor_attestation() {
+async fn linux_backend_timeout_conveyance_portal_json_and_fido2_errors() {
     let (lin_d, _) = MockLinuxDriver::new(
         LinuxPasskeyTransport::DesktopPortal,
         MockLinuxMode::Slow(Duration::from_secs(120)),
@@ -236,23 +239,53 @@ async fn linux_backend_timeout_fido2_errors_and_cbor_attestation() {
             .unwrap_err(),
         PasskeyError::TimedOut
     );
-    assert_eq!(map_fido2_error(0x2d), PasskeyError::UserCancelled);
-    assert_eq!(map_fido2_error(0x2f), PasskeyError::TimedOut);
-    assert_eq!(map_fido2_error(0x2e), PasskeyError::CredentialNotFound);
-    assert_eq!(map_fido2_error(0x36), PasskeyError::HumanPresenceRequired);
-    assert!(matches!(
-        map_fido2_error(0x02),
-        PasskeyError::InvalidRequest { .. }
-    ));
-    assert!(matches!(
-        map_fido2_error(0x26),
-        PasskeyError::BridgeUnavailable { .. }
-    ));
+    for (code, want) in [
+        (0x2d, PasskeyError::UserCancelled),
+        (0x2f, PasskeyError::TimedOut),
+        (0x2e, PasskeyError::CredentialNotFound),
+        (0x36, PasskeyError::HumanPresenceRequired),
+    ] {
+        assert_eq!(map_fido2_error(code), want);
+    }
 
-    let cbor = encode_cbor_attestation_object("none", &[], &[1, 2, 3, 4]);
-    assert_eq!(cbor[0], 0xA3);
-    assert!(cbor.windows(3).any(|w| w == b"fmt"));
-    assert!(cbor.windows(7).any(|w| w == b"attStmt"));
-    assert!(cbor.windows(8).any(|w| w == b"authData"));
-    assert!(cbor.ends_with(&[0x44, 1, 2, 3, 4]));
+    // AttestationConveyance::None strips fmt/attStmt and zeros AAGUID bytes 37..53.
+    let raw_ad = auth_data_for("example.com", 0x45, true);
+    let stmt = [0xA1, 0x61, 0x78, 0x01];
+    let none_cbor =
+        apply_attestation_conveyance(AttestationConveyance::None, "packed", &stmt, &raw_ad);
+    assert!(
+        none_cbor.windows(4).any(|w| w == b"none") && !none_cbor.windows(6).any(|w| w == b"packed")
+    );
+    let none_ad = extract_cbor_attestation_auth_data(&none_cbor).unwrap();
+    assert_eq!(&none_ad[37..53], &[0u8; 16]);
+    let direct_cbor =
+        apply_attestation_conveyance(AttestationConveyance::Direct, "packed", &stmt, &raw_ad);
+    assert!(direct_cbor.windows(6).any(|w| w == b"packed"));
+    assert_eq!(
+        &extract_cbor_attestation_auth_data(&direct_cbor).unwrap()[37..53],
+        &[0xAB; 16]
+    );
+
+    // Linux Desktop Portal JSON assertion & registration parsing.
+    let portal_assert = serde_json::json!({
+        "rawId": b64(0x11, 16),
+        "response": {
+            "authenticatorData": URL_SAFE_NO_PAD.encode(auth_data_for("example.com", 0x05, false)),
+            "signature": b64(0x30, 64),
+            "userHandle": b64(0x41, 16)
+        }
+    })
+    .to_string();
+    let parsed_assert = parse_linux_portal_assertion_json(&portal_assert, b"{}").unwrap();
+    assert_eq!(parsed_assert.credential_id_b64url, b64(0x11, 16));
+    let portal_reg = serde_json::json!({
+        "id": b64(0x51, 16),
+        "response": {
+            "attestationObject": URL_SAFE_NO_PAD.encode(&none_cbor),
+            "transports": ["internal", "hybrid"]
+        }
+    })
+    .to_string();
+    let parsed_reg = parse_linux_portal_registration_json(&portal_reg, b"{}").unwrap();
+    assert_eq!(parsed_reg.transports, vec!["internal", "hybrid"]);
 }

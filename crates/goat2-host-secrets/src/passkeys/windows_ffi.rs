@@ -3,16 +3,31 @@
 //! Struct layouts and constants match Windows SDK `um\webauthn.h` API versions 1–7.
 
 use super::windows::{
-    WIN_S_OK, WindowsWebAuthnDriver, decode_windows_transports, map_windows_hresult,
+    WIN_S_OK, WindowsWebAuthnDriver, decode_windows_transports, is_interactive_windows_session,
+    map_windows_hresult,
 };
 use super::*;
 use std::ffi::c_void;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Console::GetConsoleWindow;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetForegroundWindow};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetDesktopWindow, GetForegroundWindow, WSF_VISIBLE,
+};
 use windows_sys::core::GUID;
 use zeroize::Zeroizing;
+
+const CANCEL_PENDING: u8 = 0;
+const CANCEL_IN_FLIGHT: u8 = 1;
+const CANCEL_ABORTED: u8 = 2;
+const CANCEL_DONE: u8 = 3;
 
 const WEBAUTHN_RP_ENTITY_INFORMATION_CURRENT_VERSION: u32 = 1;
 const WEBAUTHN_USER_ENTITY_INFORMATION_CURRENT_VERSION: u32 = 1;
@@ -279,8 +294,43 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
 }
 
+fn is_interactive_desktop() -> bool {
+    let mut session_id: u32 = 0;
+    // SAFETY: `GetCurrentProcessId` and `ProcessIdToSessionId` write into our stack `u32`.
+    let session_ok = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id) != 0 };
+    if !session_ok {
+        return false;
+    }
+    // SAFETY: `GetProcessWindowStation` returns the process's current station handle (do not close).
+    let winsta = unsafe { GetProcessWindowStation() };
+    if winsta.is_null() {
+        return false;
+    }
+    let mut flags = USEROBJECTFLAGS {
+        fInherit: 0,
+        fReserved: 0,
+        dwFlags: 0,
+    };
+    let mut needed: u32 = 0;
+    // SAFETY: `flags` is sized `size_of::<USEROBJECTFLAGS>()` as required by `UOI_FLAGS`.
+    let flags_ok = unsafe {
+        GetUserObjectInformationW(
+            winsta,
+            UOI_FLAGS,
+            (&raw mut flags).cast::<c_void>(),
+            std::mem::size_of::<USEROBJECTFLAGS>() as u32,
+            &mut needed,
+        ) != 0
+    };
+    let visible = flags_ok && (flags.dwFlags & (WSF_VISIBLE as u32)) != 0;
+    is_interactive_windows_session(session_id, visible)
+}
+
 fn resolve_owner_hwnd() -> Option<HWND> {
-    // SAFETY: querying window handles takes no pointers and performs no side effects.
+    if !is_interactive_desktop() {
+        return None;
+    }
+    // SAFETY: querying window handles on an interactive non-Session-0 desktop has no side effects.
     let hwnd = unsafe {
         let fg = GetForegroundWindow();
         if !fg.is_null() {
@@ -313,26 +363,30 @@ fn map_attestation(att: AttestationConveyance) -> u32 {
     }
 }
 
-/// RAII guard cancelling an in-flight `webauthn.dll` ceremony if the async future is dropped
-/// (for example on outer timeout).
+/// Shared cancellation state coordinated across async drop and blocking Win32 invocation.
+/// Prevents both early cancellation (before the native call starts) and orphaned dialogs after timeout.
 struct CancellationGuard {
     api: &'static WebAuthnApi,
     guid: Option<GUID>,
-    completed: bool,
+    state: Arc<AtomicU8>,
 }
 
 impl CancellationGuard {
-    fn arm(api: &'static WebAuthnApi) -> Self {
+    fn arm(api: &'static WebAuthnApi) -> (Self, Arc<AtomicU8>) {
         let mut guid = GUID::from_u128(0);
         let armed = api.get_cancellation_id.is_some_and(|get_id| {
             // SAFETY: `guid` is a valid writable `GUID` struct.
             unsafe { get_id(&mut guid) == WIN_S_OK }
         });
-        Self {
-            api,
-            guid: armed.then_some(guid),
-            completed: false,
-        }
+        let state = Arc::new(AtomicU8::new(CANCEL_PENDING));
+        (
+            Self {
+                api,
+                guid: armed.then_some(guid),
+                state: Arc::clone(&state),
+            },
+            state,
+        )
     }
 
     fn guid(&self) -> Option<GUID> {
@@ -340,22 +394,29 @@ impl CancellationGuard {
     }
 
     fn disarm(&mut self) {
-        self.completed = true;
+        self.state.store(CANCEL_DONE, Ordering::Release);
     }
 }
 
 impl Drop for CancellationGuard {
     fn drop(&mut self) {
-        if !self.completed
+        let prev = self.state.swap(CANCEL_ABORTED, Ordering::AcqRel);
+        if prev == CANCEL_IN_FLIGHT
             && let (Some(cancel), Some(guid)) =
                 (self.api.cancel_current_operation, self.guid.as_ref())
         {
-            // SAFETY: `guid` was initialized by `WebAuthNGetCancellationId`.
+            // SAFETY: `guid` was initialized by `WebAuthNGetCancellationId` and ceremony is in-flight.
             unsafe {
                 let _ = cancel(guid);
             }
         }
     }
+}
+
+fn remaining_timeout_ms(deadline: Instant, requested_ms: u32) -> Option<u32> {
+    let left_ms = deadline.checked_duration_since(Instant::now())?.as_millis();
+    let clamped = u32::try_from(left_ms).unwrap_or(u32::MAX).min(requested_ms);
+    (clamped > 0).then_some(clamped)
 }
 
 struct AssertionPtrGuard {
@@ -453,10 +514,13 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
         let api = self.api.map_err(|detail| PasskeyError::BridgeUnavailable {
             detail: detail.to_owned(),
         })?;
-        let mut cancel_guard = CancellationGuard::arm(api);
+        let (mut cancel_guard, cancel_state) = CancellationGuard::arm(api);
         let cancel_guid = cancel_guard.guid();
+        let deadline = Instant::now() + Duration::from_millis(u64::from(request.timeout_ms));
         let result: Result<PasskeyAssertionResponse, Box<PasskeyError>> =
             tokio::task::spawn_blocking(move || {
+                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
+                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                 let hwnd = resolve_owner_hwnd()
                     .ok_or_else(|| Box::new(PasskeyError::HumanPresenceRequired))?;
                 let rp_id_wide = wide(&request.rp_id);
@@ -498,7 +562,7 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                 let mut guid_storage = cancel_guid.unwrap_or_else(|| GUID::from_u128(0));
                 let options = WebAuthnGetAssertionOptions {
                     dw_version: WEBAUTHN_GET_ASSERT_OPTIONS_V3,
-                    dw_timeout_milliseconds: request.timeout_ms,
+                    dw_timeout_milliseconds: timeout_ms,
                     credential_list: WebAuthnCredentials {
                         c_credentials: cred_entries.len() as u32,
                         p_credentials: if cred_entries.is_empty() {
@@ -523,6 +587,17 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                     },
                 };
 
+                if cancel_state
+                    .compare_exchange(
+                        CANCEL_PENDING,
+                        CANCEL_IN_FLIGHT,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err()
+                {
+                    return Err(Box::new(PasskeyError::TimedOut));
+                }
                 let mut assertion_ptr: *mut WebAuthnAssertion = std::ptr::null_mut();
                 // SAFETY: every pointer in `client_data`, `options`, and `rp_id_wide` remains live for the call.
                 let hr = unsafe {
@@ -534,6 +609,7 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                         &mut assertion_ptr,
                     )
                 };
+                cancel_state.store(CANCEL_DONE, Ordering::Release);
                 let _guard = AssertionPtrGuard {
                     api,
                     ptr: assertion_ptr,
@@ -606,10 +682,13 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
         let api = self.api.map_err(|detail| PasskeyError::BridgeUnavailable {
             detail: detail.to_owned(),
         })?;
-        let mut cancel_guard = CancellationGuard::arm(api);
+        let (mut cancel_guard, cancel_state) = CancellationGuard::arm(api);
         let cancel_guid = cancel_guard.guid();
+        let deadline = Instant::now() + Duration::from_millis(u64::from(request.timeout_ms));
         let result: Result<PasskeyRegistrationResponse, Box<PasskeyError>> =
             tokio::task::spawn_blocking(move || {
+                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
+                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                 let hwnd = resolve_owner_hwnd()
                     .ok_or_else(|| Box::new(PasskeyError::HumanPresenceRequired))?;
                 let rp_id_wide = wide(&request.rp_id);
@@ -684,7 +763,7 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                 let mut guid_storage = cancel_guid.unwrap_or_else(|| GUID::from_u128(0));
                 let options = WebAuthnMakeCredentialOptions {
                     dw_version,
-                    dw_timeout_milliseconds: request.timeout_ms,
+                    dw_timeout_milliseconds: timeout_ms,
                     credential_list: WebAuthnCredentials {
                         c_credentials: 0,
                         p_credentials: std::ptr::null_mut(),
@@ -709,6 +788,17 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                     b_prefer_resident_key: b_prefer_rk,
                 };
 
+                if cancel_state
+                    .compare_exchange(
+                        CANCEL_PENDING,
+                        CANCEL_IN_FLIGHT,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err()
+                {
+                    return Err(Box::new(PasskeyError::TimedOut));
+                }
                 let mut att_ptr: *mut WebAuthnCredentialAttestation = std::ptr::null_mut();
                 // SAFETY: every pointer in `rp_info`, `user_info`, `pub_key_params`, `client_data`, and `options` remains live.
                 let hr = unsafe {
@@ -722,6 +812,7 @@ impl WindowsWebAuthnDriver for NativeWindowsWebAuthnDriver {
                         &mut att_ptr,
                     )
                 };
+                cancel_state.store(CANCEL_DONE, Ordering::Release);
                 let _guard = AttestationPtrGuard { api, ptr: att_ptr };
                 if hr != WIN_S_OK {
                     return Err(Box::new(map_windows_hresult(hr)));

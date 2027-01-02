@@ -1,12 +1,16 @@
-//! Native Linux Desktop Portal bridge & dynamically loaded `libfido2.so.1` CTAP2 driver.
+//! Native Linux Desktop Credentials Portal (D-Bus) & dynamically loaded `libfido2.so.1`
+//! (>= 1.14) CTAP2 passkey driver.
 
 use super::linux::{
-    LinuxPasskeyDriver, LinuxPasskeyTransport, encode_cbor_attestation_object, map_fido2_error,
+    LinuxPasskeyDriver, LinuxPasskeyTransport, MIN_LIBFIDO2_VERSION, apply_attestation_conveyance,
+    map_fido2_error, parse_linux_portal_assertion_json, parse_linux_portal_registration_json,
 };
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 use zeroize::Zeroizing;
 
 const FIDO_OK: c_int = 0;
@@ -15,6 +19,10 @@ const FIDO_OPT_OMIT: c_int = 0;
 const FIDO_OPT_FALSE: c_int = 1;
 const FIDO_OPT_TRUE: c_int = 2;
 const MAX_FIDO2_DEVICES: usize = 8;
+
+const CREDENTIALSD_BUS_NAME: &str = "xyz.iinuwa.credentialsd";
+const CREDENTIALSD_OBJ_PATH: &str = "/xyz/iinuwa/credentialsd/Credentials";
+const CREDENTIALSD_IFACE: &str = "xyz.iinuwa.credentialsd.Credentials1";
 
 #[repr(C)]
 struct FidoDevInfo {
@@ -44,6 +52,7 @@ type FnDevOpen = unsafe extern "C" fn(*mut FidoDev, *const c_char) -> c_int;
 type FnDevClose = unsafe extern "C" fn(*mut FidoDev) -> c_int;
 type FnDevFree = unsafe extern "C" fn(*mut *mut FidoDev);
 type FnDevSetTimeout = unsafe extern "C" fn(*mut FidoDev, c_int) -> c_int;
+type FnDevCancel = unsafe extern "C" fn(*mut FidoDev) -> c_int;
 type FnAssertNew = unsafe extern "C" fn() -> *mut FidoAssert;
 type FnAssertFree = unsafe extern "C" fn(*mut *mut FidoAssert);
 type FnAssertSetCdHash = unsafe extern "C" fn(*mut FidoAssert, *const u8, usize) -> c_int;
@@ -86,7 +95,8 @@ struct LibFido2 {
     dev_open: FnDevOpen,
     dev_close: FnDevClose,
     dev_free: FnDevFree,
-    dev_set_timeout: Option<FnDevSetTimeout>,
+    dev_set_timeout: FnDevSetTimeout,
+    dev_cancel: Option<FnDevCancel>,
     assert_new: FnAssertNew,
     assert_free: FnAssertFree,
     assert_set_cd_hash: FnAssertSetCdHash,
@@ -124,7 +134,7 @@ struct LibFido2 {
 
 // SAFETY: `libfido2.so.1` symbols are immutable after load and kept alive for `'static`.
 unsafe impl Send for LibFido2 {}
-// SAFETY: all device handles are created per ceremony call on a dedicated blocking thread.
+// SAFETY: device handles are created per ceremony on a dedicated blocking thread; cancel is mutex-guarded.
 unsafe impl Sync for LibFido2 {}
 
 static LIBFIDO2: OnceLock<Result<LibFido2, String>> = OnceLock::new();
@@ -135,7 +145,7 @@ fn load_libfido2() -> Result<&'static LibFido2, &'static str> {
             // SAFETY: loading standard SONAME `libfido2.so.1` via system dynamic linker.
             let lib = unsafe { libloading::Library::new("libfido2.so.1") }
                 .map_err(|_| "libfido2.so.1 is not installed".to_owned())?;
-            // SAFETY: symbol names and signatures match libfido2 1.x C ABI (`fido.h`).
+            // SAFETY: symbol names and signatures match libfido2 >= 1.14 C ABI (`fido.h`).
             unsafe {
                 let init: libloading::Symbol<'_, FnFidoInit> = lib
                     .get(b"fido_init\0")
@@ -153,6 +163,24 @@ fn load_libfido2() -> Result<&'static LibFido2, &'static str> {
                     };
                 }
 
+                let min_ver_err = || {
+                    format!(
+                        "libfido2.so.1 >= {MIN_LIBFIDO2_VERSION} is required for raw WebAuthn authenticatorData access"
+                    )
+                };
+                let assert_authdata_raw_ptr = *lib
+                    .get::<FnAssertBytesPtr>(b"fido_assert_authdata_raw_ptr\0")
+                    .map_err(|_| min_ver_err())?;
+                let assert_authdata_raw_len = *lib
+                    .get::<FnAssertBytesLen>(b"fido_assert_authdata_raw_len\0")
+                    .map_err(|_| min_ver_err())?;
+                let cred_authdata_raw_ptr = *lib
+                    .get::<FnCredBytesPtr>(b"fido_cred_authdata_raw_ptr\0")
+                    .map_err(|_| min_ver_err())?;
+                let cred_authdata_raw_len = *lib
+                    .get::<FnCredBytesLen>(b"fido_cred_authdata_raw_len\0")
+                    .map_err(|_| min_ver_err())?;
+
                 Ok(LibFido2 {
                     dev_info_new: sym!(FnDevInfoNew, b"fido_dev_info_new\0"),
                     dev_info_free: sym!(FnDevInfoFree, b"fido_dev_info_free\0"),
@@ -163,8 +191,9 @@ fn load_libfido2() -> Result<&'static LibFido2, &'static str> {
                     dev_open: sym!(FnDevOpen, b"fido_dev_open\0"),
                     dev_close: sym!(FnDevClose, b"fido_dev_close\0"),
                     dev_free: sym!(FnDevFree, b"fido_dev_free\0"),
-                    dev_set_timeout: lib
-                        .get::<FnDevSetTimeout>(b"fido_dev_set_timeout\0")
+                    dev_set_timeout: sym!(FnDevSetTimeout, b"fido_dev_set_timeout\0"),
+                    dev_cancel: lib
+                        .get::<FnDevCancel>(b"fido_dev_cancel\0")
                         .ok()
                         .map(|s| *s),
                     assert_new: sym!(FnAssertNew, b"fido_assert_new\0"),
@@ -181,14 +210,8 @@ fn load_libfido2() -> Result<&'static LibFido2, &'static str> {
                     assert_count: sym!(FnAssertCount, b"fido_assert_count\0"),
                     assert_id_ptr: sym!(FnAssertBytesPtr, b"fido_assert_id_ptr\0"),
                     assert_id_len: sym!(FnAssertBytesLen, b"fido_assert_id_len\0"),
-                    assert_authdata_raw_ptr: sym!(
-                        FnAssertBytesPtr,
-                        b"fido_assert_authdata_raw_ptr\0"
-                    ),
-                    assert_authdata_raw_len: sym!(
-                        FnAssertBytesLen,
-                        b"fido_assert_authdata_raw_len\0"
-                    ),
+                    assert_authdata_raw_ptr,
+                    assert_authdata_raw_len,
                     assert_sig_ptr: sym!(FnAssertBytesPtr, b"fido_assert_sig_ptr\0"),
                     assert_sig_len: sym!(FnAssertBytesLen, b"fido_assert_sig_len\0"),
                     assert_user_id_ptr: sym!(FnAssertBytesPtr, b"fido_assert_user_id_ptr\0"),
@@ -204,8 +227,8 @@ fn load_libfido2() -> Result<&'static LibFido2, &'static str> {
                     dev_make_cred: sym!(FnDevMakeCred, b"fido_dev_make_cred\0"),
                     cred_id_ptr: sym!(FnCredBytesPtr, b"fido_cred_id_ptr\0"),
                     cred_id_len: sym!(FnCredBytesLen, b"fido_cred_id_len\0"),
-                    cred_authdata_raw_ptr: sym!(FnCredBytesPtr, b"fido_cred_authdata_raw_ptr\0"),
-                    cred_authdata_raw_len: sym!(FnCredBytesLen, b"fido_cred_authdata_raw_len\0"),
+                    cred_authdata_raw_ptr,
+                    cred_authdata_raw_len,
                     cred_attstmt_ptr: sym!(FnCredBytesPtr, b"fido_cred_attstmt_ptr\0"),
                     cred_attstmt_len: sym!(FnCredBytesLen, b"fido_cred_attstmt_len\0"),
                     cred_fmt: sym!(FnCredFmt, b"fido_cred_fmt\0"),
@@ -246,16 +269,69 @@ fn first_fido2_device_path(api: &'static LibFido2) -> Option<CString> {
     }
 }
 
+enum FidoCancelState {
+    Pending,
+    InFlight(usize),
+    Cancelled,
+    Done,
+}
+
+/// Synchronizes `fido_dev_cancel` on async timeout drop against `fido_dev_close`/`fido_dev_free`.
+struct FidoCancelGuard {
+    api: &'static LibFido2,
+    state: Arc<Mutex<FidoCancelState>>,
+}
+
+impl FidoCancelGuard {
+    fn arm(api: &'static LibFido2) -> (Self, Arc<Mutex<FidoCancelState>>) {
+        let state = Arc::new(Mutex::new(FidoCancelState::Pending));
+        (
+            Self {
+                api,
+                state: Arc::clone(&state),
+            },
+            state,
+        )
+    }
+
+    fn disarm(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = FidoCancelState::Done;
+    }
+}
+
+impl Drop for FidoCancelGuard {
+    fn drop(&mut self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let FidoCancelState::InFlight(dev_addr) = *guard {
+            *guard = FidoCancelState::Cancelled;
+            if let Some(cancel) = self.api.dev_cancel {
+                // SAFETY: `FidoDevGuard` holds this same mutex before closing/freeing `dev_addr`.
+                unsafe {
+                    let _ = cancel(dev_addr as *mut FidoDev);
+                }
+            }
+        } else if matches!(*guard, FidoCancelState::Pending) {
+            *guard = FidoCancelState::Cancelled;
+        }
+    }
+}
+
 struct FidoDevGuard {
     api: &'static LibFido2,
     dev: *mut FidoDev,
     opened: bool,
+    cancel_state: Arc<Mutex<FidoCancelState>>,
 }
 
 impl Drop for FidoDevGuard {
     fn drop(&mut self) {
+        {
+            let mut guard = self.cancel_state.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = FidoCancelState::Done;
+        }
         if !self.dev.is_null() {
-            // SAFETY: `self.dev` was allocated by `fido_dev_new` and opened iff `self.opened`.
+            // SAFETY: mutex above guarantees no concurrent `fido_dev_cancel` can touch `self.dev`.
             unsafe {
                 if self.opened {
                     let _ = (self.api.dev_close)(self.dev);
@@ -313,6 +389,16 @@ unsafe fn copy_fido_bytes(
     Ok(Zeroizing::new(slice.to_vec()))
 }
 
+fn remaining_timeout_ms(deadline: Instant, requested_ms: u32) -> Option<c_int> {
+    let left_ms = deadline.checked_duration_since(Instant::now())?.as_millis();
+    let clamped = u32::try_from(left_ms).unwrap_or(u32::MAX).min(requested_ms);
+    if clamped == 0 {
+        None
+    } else {
+        c_int::try_from(clamped).ok()
+    }
+}
+
 fn map_uv_opt(uv: UserVerificationRequirement) -> c_int {
     match uv {
         UserVerificationRequirement::Required => FIDO_OPT_TRUE,
@@ -329,18 +415,127 @@ fn map_rk_opt(rk: ResidentKeyRequirement) -> c_int {
     }
 }
 
-/// Live Linux passkey driver: prefers an authenticated Desktop Portal / local session bridge
-/// (`GOAT2_PASSKEY_BRIDGE_SOCKET`), falling back to dynamically loaded `libfido2.so.1` CTAP2
-/// authenticators, and failing closed cleanly when neither is present.
-pub struct NativeLinuxPasskeyDriver {
-    portal_bridge: UnixSocketMacPasskeyBridge,
+fn has_graphical_desktop_session() -> bool {
+    let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+    let has_dbus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty());
+    has_display && has_dbus
 }
 
-impl NativeLinuxPasskeyDriver {
-    pub fn from_env() -> Self {
-        Self {
-            portal_bridge: UnixSocketMacPasskeyBridge::from_env(),
+fn probe_credentialsd_portal_sync() -> bool {
+    if !has_graphical_desktop_session() {
+        return false;
+    }
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return false;
+    };
+    let Ok(reply) = conn.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "NameHasOwner",
+        &(CREDENTIALSD_BUS_NAME,),
+    ) else {
+        return false;
+    };
+    reply.body().deserialize::<bool>().unwrap_or(false)
+}
+
+async fn probe_credentialsd_portal() -> Option<zbus::Connection> {
+    if !has_graphical_desktop_session() {
+        return None;
+    }
+    let conn = tokio::time::timeout(Duration::from_millis(250), zbus::Connection::session())
+        .await
+        .ok()?
+        .ok()?;
+    let reply = tokio::time::timeout(
+        Duration::from_millis(250),
+        conn.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "NameHasOwner",
+            &(CREDENTIALSD_BUS_NAME,),
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let owned: bool = reply.body().deserialize().ok()?;
+    owned.then_some(conn)
+}
+
+fn map_dbus_portal_error(err: &zbus::Error) -> PasskeyError {
+    let lowered = err.to_string().to_ascii_lowercase();
+    if lowered.contains("cancel") || lowered.contains("abort") {
+        PasskeyError::UserCancelled
+    } else if lowered.contains("timeout") || lowered.contains("noreply") {
+        PasskeyError::TimedOut
+    } else if lowered.contains("notfound") || lowered.contains("no credential") {
+        PasskeyError::CredentialNotFound
+    } else if lowered.contains("accessdenied") || lowered.contains("permission") {
+        PasskeyError::HumanPresenceRequired
+    } else {
+        PasskeyError::BridgeUnavailable {
+            detail: "Linux Desktop Credentials Portal request failed".to_owned(),
         }
+    }
+}
+
+async fn invoke_credentialsd_portal(
+    conn: &zbus::Connection,
+    method: &str,
+    request_json: String,
+    origin: &str,
+    rp_id: &str,
+    timeout_ms: u32,
+) -> Result<String, PasskeyError> {
+    let mut opts: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+    opts.insert(
+        "requestJson",
+        zbus::zvariant::Value::from(request_json.as_str()),
+    );
+    opts.insert("origin", zbus::zvariant::Value::from(origin));
+    opts.insert("rpId", zbus::zvariant::Value::from(rp_id));
+    let timeout = Duration::from_millis(u64::from(timeout_ms));
+    let msg = tokio::time::timeout(
+        timeout,
+        conn.call_method(
+            Some(CREDENTIALSD_BUS_NAME),
+            CREDENTIALSD_OBJ_PATH,
+            Some(CREDENTIALSD_IFACE),
+            method,
+            &(("publicKey", opts),),
+        ),
+    )
+    .await
+    .map_err(|_| PasskeyError::TimedOut)?
+    .map_err(|err| map_dbus_portal_error(&err))?;
+
+    let result: HashMap<String, zbus::zvariant::OwnedValue> =
+        msg.body()
+            .deserialize()
+            .map_err(|_| PasskeyError::Internal {
+                code: "bridge_invalid_response",
+            })?;
+    let response_json = result
+        .get("responseJson")
+        .and_then(|v| <&str>::try_from(v).ok())
+        .ok_or(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    Ok(response_json.to_owned())
+}
+
+/// Live Linux passkey driver: prefers the Linux Desktop Credentials Portal over D-Bus
+/// (`xyz.iinuwa.credentialsd.Credentials1`), falling back to dynamically loaded `libfido2.so.1`
+/// (>= 1.14) CTAP2 hardware authenticators, and failing closed cleanly when neither is available.
+pub struct NativeLinuxPasskeyDriver;
+
+impl NativeLinuxPasskeyDriver {
+    pub fn new() -> Self {
+        Self
     }
 
     fn has_fido2_device(&self) -> bool {
@@ -354,7 +549,7 @@ impl NativeLinuxPasskeyDriver {
 #[async_trait]
 impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
     fn transport(&self) -> LinuxPasskeyTransport {
-        if self.portal_bridge.is_ready() {
+        if probe_credentialsd_portal_sync() {
             LinuxPasskeyTransport::DesktopPortal
         } else if self.has_fido2_device() {
             LinuxPasskeyTransport::Fido2Hid
@@ -368,10 +563,10 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
             LinuxPasskeyTransport::DesktopPortal | LinuxPasskeyTransport::Fido2Hid => None,
             LinuxPasskeyTransport::Unavailable => match load_libfido2() {
                 Err(reason) => Some(format!(
-                    "Linux Desktop Portal bridge is not configured and {reason}"
+                    "Linux Desktop Credentials Portal is unavailable and {reason}"
                 )),
                 Ok(_) => Some(
-                    "Linux Desktop Portal bridge is not configured and no FIDO2 security key was found"
+                    "Linux Desktop Credentials Portal is unavailable and no FIDO2 security key was found"
                         .to_owned(),
                 ),
             },
@@ -379,7 +574,7 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
     }
 
     async fn is_ready_async(&self) -> bool {
-        if self.portal_bridge.is_ready_async().await {
+        if probe_credentialsd_portal().await.is_some() {
             return true;
         }
         tokio::task::spawn_blocking(|| {
@@ -397,28 +592,41 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
         request: PasskeyAssertionRequest,
         client_data_json: Vec<u8>,
     ) -> Result<PasskeyAssertionResponse, PasskeyError> {
-        if self.portal_bridge.is_ready_async().await {
-            let wire_req = MacPasskeyBridgeRequest::Assert {
-                version: MAC_PASSKEY_BRIDGE_VERSION,
-                request,
-            };
-            return match self.portal_bridge.invoke(wire_req).await? {
-                MacPasskeyBridgeResponse::Assertion { version, response }
-                    if version == MAC_PASSKEY_BRIDGE_VERSION =>
-                {
-                    Ok(response)
-                }
-                _ => Err(PasskeyError::Internal {
-                    code: "bridge_protocol_mismatch",
-                }),
-            };
+        if let Some(conn) = probe_credentialsd_portal().await {
+            let allow_creds: Vec<serde_json::Value> = request
+                .allow_credential_ids_b64url
+                .iter()
+                .map(|id| serde_json::json!({"type": "public-key", "id": id}))
+                .collect();
+            let req_json = serde_json::json!({
+                "challenge": request.challenge_b64url,
+                "rpId": request.rp_id,
+                "timeout": request.timeout_ms,
+                "userVerification": request.user_verification,
+                "allowCredentials": allow_creds,
+            })
+            .to_string();
+            let resp_json = invoke_credentialsd_portal(
+                &conn,
+                "GetCredential",
+                req_json,
+                &request.origin,
+                &request.rp_id,
+                request.timeout_ms,
+            )
+            .await?;
+            return parse_linux_portal_assertion_json(&resp_json, &client_data_json);
         }
 
         let api = load_libfido2().map_err(|reason| PasskeyError::BridgeUnavailable {
-            detail: format!("Linux Desktop Portal bridge is not configured and {reason}"),
+            detail: format!("Linux Desktop Credentials Portal is unavailable and {reason}"),
         })?;
+        let (cancel_guard, cancel_state) = FidoCancelGuard::arm(api);
+        let deadline = Instant::now() + Duration::from_millis(u64::from(request.timeout_ms));
         let res: Result<PasskeyAssertionResponse, Box<PasskeyError>> =
             tokio::task::spawn_blocking(move || {
+                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
+                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                 let path = first_fido2_device_path(api).ok_or_else(|| {
                     Box::new(PasskeyError::BridgeUnavailable {
                         detail: "no FIDO2 security key was found".to_owned(),
@@ -443,14 +651,16 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
                         api,
                         dev,
                         opened: false,
+                        cancel_state: Arc::clone(&cancel_state),
                     };
                     let rc = (api.dev_open)(dev_guard.dev, path.as_ptr());
                     if rc != FIDO_OK {
                         return Err(Box::new(map_fido2_error(rc)));
                     }
                     dev_guard.opened = true;
-                    if let Some(set_timeout) = api.dev_set_timeout {
-                        let _ = set_timeout(dev_guard.dev, request.timeout_ms as c_int);
+                    let rc = (api.dev_set_timeout)(dev_guard.dev, timeout_ms);
+                    if rc != FIDO_OK {
+                        return Err(Box::new(map_fido2_error(rc)));
                     }
 
                     let assert_ptr = (api.assert_new)();
@@ -488,8 +698,19 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
                         }
                     }
 
+                    {
+                        let mut guard = cancel_state.lock().unwrap_or_else(|e| e.into_inner());
+                        if matches!(*guard, FidoCancelState::Cancelled) {
+                            return Err(Box::new(PasskeyError::TimedOut));
+                        }
+                        *guard = FidoCancelState::InFlight(dev_guard.dev as usize);
+                    }
                     let rc =
                         (api.dev_get_assert)(dev_guard.dev, assert_guard.ptr, std::ptr::null());
+                    {
+                        let mut guard = cancel_state.lock().unwrap_or_else(|e| e.into_inner());
+                        *guard = FidoCancelState::Done;
+                    }
                     if rc != FIDO_OK {
                         return Err(Box::new(map_fido2_error(rc)));
                     }
@@ -533,6 +754,7 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
             .map_err(|_| PasskeyError::Internal {
                 code: "linux_fido2_task_failed",
             })?;
+        cancel_guard.disarm();
         res.map_err(|err| *err)
     }
 
@@ -541,28 +763,48 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
         request: PasskeyRegistrationRequest,
         client_data_json: Vec<u8>,
     ) -> Result<PasskeyRegistrationResponse, PasskeyError> {
-        if self.portal_bridge.is_ready_async().await {
-            let wire_req = MacPasskeyBridgeRequest::Register {
-                version: MAC_PASSKEY_BRIDGE_VERSION,
-                request,
-            };
-            return match self.portal_bridge.invoke(wire_req).await? {
-                MacPasskeyBridgeResponse::Registration { version, response }
-                    if version == MAC_PASSKEY_BRIDGE_VERSION =>
-                {
-                    Ok(response)
-                }
-                _ => Err(PasskeyError::Internal {
-                    code: "bridge_protocol_mismatch",
-                }),
-            };
+        if let Some(conn) = probe_credentialsd_portal().await {
+            let req_json = serde_json::json!({
+                "challenge": request.challenge_b64url,
+                "rp": {"id": request.rp_id, "name": request.rp_name},
+                "user": {
+                    "id": request.user_id_b64url,
+                    "name": request.user_name,
+                    "displayName": request.user_display_name,
+                },
+                "pubKeyCredParams": [
+                    {"type": "public-key", "alg": -7},
+                    {"type": "public-key", "alg": -257},
+                ],
+                "authenticatorSelection": {
+                    "residentKey": request.resident_key,
+                    "userVerification": request.user_verification,
+                },
+                "attestation": request.attestation,
+                "timeout": request.timeout_ms,
+            })
+            .to_string();
+            let resp_json = invoke_credentialsd_portal(
+                &conn,
+                "CreateCredential",
+                req_json,
+                &request.origin,
+                &request.rp_id,
+                request.timeout_ms,
+            )
+            .await?;
+            return parse_linux_portal_registration_json(&resp_json, &client_data_json);
         }
 
         let api = load_libfido2().map_err(|reason| PasskeyError::BridgeUnavailable {
-            detail: format!("Linux Desktop Portal bridge is not configured and {reason}"),
+            detail: format!("Linux Desktop Credentials Portal is unavailable and {reason}"),
         })?;
+        let (cancel_guard, cancel_state) = FidoCancelGuard::arm(api);
+        let deadline = Instant::now() + Duration::from_millis(u64::from(request.timeout_ms));
         let res: Result<PasskeyRegistrationResponse, Box<PasskeyError>> =
             tokio::task::spawn_blocking(move || {
+                let timeout_ms = remaining_timeout_ms(deadline, request.timeout_ms)
+                    .ok_or_else(|| Box::new(PasskeyError::TimedOut))?;
                 let path = first_fido2_device_path(api).ok_or_else(|| {
                     Box::new(PasskeyError::BridgeUnavailable {
                         detail: "no FIDO2 security key was found".to_owned(),
@@ -611,14 +853,16 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
                         api,
                         dev,
                         opened: false,
+                        cancel_state: Arc::clone(&cancel_state),
                     };
                     let rc = (api.dev_open)(dev_guard.dev, path.as_ptr());
                     if rc != FIDO_OK {
                         return Err(Box::new(map_fido2_error(rc)));
                     }
                     dev_guard.opened = true;
-                    if let Some(set_timeout) = api.dev_set_timeout {
-                        let _ = set_timeout(dev_guard.dev, request.timeout_ms as c_int);
+                    let rc = (api.dev_set_timeout)(dev_guard.dev, timeout_ms);
+                    if rc != FIDO_OK {
+                        return Err(Box::new(map_fido2_error(rc)));
                     }
 
                     let cred_ptr = (api.cred_new)();
@@ -648,7 +892,18 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
                         }
                     }
 
+                    {
+                        let mut guard = cancel_state.lock().unwrap_or_else(|e| e.into_inner());
+                        if matches!(*guard, FidoCancelState::Cancelled) {
+                            return Err(Box::new(PasskeyError::TimedOut));
+                        }
+                        *guard = FidoCancelState::InFlight(dev_guard.dev as usize);
+                    }
                     let rc = (api.dev_make_cred)(dev_guard.dev, cred_guard.ptr, std::ptr::null());
+                    {
+                        let mut guard = cancel_state.lock().unwrap_or_else(|e| e.into_inner());
+                        *guard = FidoCancelState::Done;
+                    }
                     if rc != FIDO_OK {
                         return Err(Box::new(map_fido2_error(rc)));
                     }
@@ -676,7 +931,8 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
                     } else {
                         CStr::from_ptr(fmt_raw).to_str().unwrap_or("none")
                     };
-                    let att_obj = Zeroizing::new(encode_cbor_attestation_object(
+                    let att_obj = Zeroizing::new(apply_attestation_conveyance(
+                        request.attestation,
                         fmt_str,
                         attstmt.as_slice(),
                         auth_data.as_slice(),
@@ -693,6 +949,7 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
             .map_err(|_| PasskeyError::Internal {
                 code: "linux_fido2_task_failed",
             })?;
+        cancel_guard.disarm();
         res.map_err(|err| *err)
     }
 }
