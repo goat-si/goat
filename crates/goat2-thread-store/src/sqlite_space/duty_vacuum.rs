@@ -218,6 +218,7 @@ pub fn duty_cycled_incremental_vacuum_with_sleeper(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::sqlite_space::sqlite_db_and_wal_bytes;
 
     #[test]
