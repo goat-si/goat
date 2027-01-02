@@ -17,8 +17,20 @@
 //!   [`AntigravityMidTurnFailure::ContextOverflow`]: a history the model refuses for good ([history]).
 
 pub(crate) mod answer;
+pub mod eof_diagnosis;
 pub(crate) mod history;
+pub mod process_isolation;
 pub(crate) mod service_failures;
+
+pub use eof_diagnosis::{
+    STREAM_EOF_ROTATION_THRESHOLD, StreamEofAction, StreamEofKind, StreamEofTracker,
+    classify_stream_eof_error, has_http_api_error_body, plan_for_stream_eof_action,
+};
+pub use process_isolation::{
+    EXPERIMENTAL_SHARED_PROCESS_ENV, ProcessIsolationMode, SharedProcessDenied,
+    enforce_process_isolation, enforce_process_isolation_with, is_shared_process_opt_in_value,
+    resolve_process_isolation_from_env, resolve_process_isolation_with,
+};
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -43,6 +55,8 @@ pub struct RetiredSessions {
     inner: Arc<Mutex<RetiredSessionSet>>,
     /// The replay ids of messages whose session was retired because it no longer fit.
     overflowed: Arc<Mutex<RetiredSessionSet>>,
+    /// Consecutive pre-model `STREAM_READING_EOF` counts per session.
+    eof_tracker: StreamEofTracker,
 }
 
 #[derive(Default)]
@@ -130,6 +144,52 @@ impl RetiredSessions {
             set.order.retain(|id| id != replay_id);
         }
     }
+
+    /// Diagnose a prompt error against local transcript step state, updating consecutive
+    /// pre-model `STREAM_READING_EOF` counts and retiring `session_id` after 2 consecutive
+    /// pre-model EOFs with no intervening checkpoint.
+    pub fn diagnose_and_record_stream_eof(
+        &self,
+        session_id: &str,
+        error: &PromptError,
+        diagnosis: &crate::agents::antigravity_transcript::TranscriptStepDiagnosis,
+    ) -> StreamEofAction {
+        self.eof_tracker
+            .diagnose_and_record(session_id, error, diagnosis, self)
+    }
+
+    /// Inspect `session_id`'s local transcript under `profile` relative to `baseline` and apply
+    /// the 2-EOF rotation policy. Falls back to an empty step diagnosis when no transcript exists
+    /// yet (pre-model state).
+    pub fn diagnose_and_record_stream_eof_from_profile(
+        &self,
+        profile: &std::path::Path,
+        session_id: &str,
+        baseline: crate::agents::antigravity_transcript::TranscriptBaseline,
+        error: &PromptError,
+    ) -> StreamEofAction {
+        let diagnosis = crate::agents::antigravity_transcript::inspect_session_eof_steps(
+            profile, session_id, baseline,
+        )
+        .unwrap_or_default();
+        self.diagnose_and_record_stream_eof(session_id, error, &diagnosis)
+    }
+
+    /// Record an intervening checkpoint for `session_id`, resetting its pre-model EOF streak.
+    pub fn note_checkpoint(&self, session_id: &str, checkpoint_marker: Option<u64>) {
+        self.eof_tracker
+            .note_checkpoint(session_id, checkpoint_marker);
+    }
+
+    /// Clear any pre-model stream EOF streak for `session_id`.
+    pub fn reset_stream_eof_streak(&self, session_id: &str) {
+        self.eof_tracker.reset(session_id);
+    }
+
+    /// Current consecutive pre-model stream EOF count for `session_id`.
+    pub fn consecutive_pre_model_eofs(&self, session_id: &str) -> u32 {
+        self.eof_tracker.consecutive_count(session_id)
+    }
 }
 
 /// Structured mid-turn failure classes for Antigravity (`agy`).
@@ -137,6 +197,12 @@ impl RetiredSessions {
 pub enum AntigravityMidTurnFailure {
     /// Transient gRPC / HTTP2 / transport stream drop mid-turn.
     TransientTransportDrop { reason: String },
+    /// Two consecutive pre-model `STREAM_READING_EOF` drops with no intervening checkpoint;
+    /// retires the session so the next turn rotates to a fresh `session/new`.
+    RepeatedPreModelStreamEof {
+        consecutive_eofs: u32,
+        reason: String,
+    },
     /// Rate limit / quota exhaustion carrying an optional `quotaResetTimeStamp`.
     QuotaExhausted {
         reset_timestamp: Option<String>,
@@ -268,7 +334,7 @@ pub(crate) fn classify_prompt_error_for(
         });
     }
 
-    if is_transient_transport_drop(&lower, true) {
+    if !eof_diagnosis::has_http_api_error_body(error) && is_transient_transport_drop(&lower, true) {
         let detail = if safe_msg.is_empty() {
             "transport stream interrupted".to_owned()
         } else {
@@ -289,6 +355,36 @@ pub(crate) fn classify_prompt_error_for(
 
     // Last: a limit or a dropped stream leaves the session as it was.
     history::classify(error, replay_id, extra_secrets)
+}
+
+/// Classify an Antigravity `session/prompt` error together with local transcript step state,
+/// applying the stateful 2-EOF rotation policy when the failure is a genuine `STREAM_READING_EOF`.
+pub fn classify_prompt_error_with_eof_diagnosis(
+    session_id: &str,
+    error: &PromptError,
+    diagnosis: &crate::agents::antigravity_transcript::TranscriptStepDiagnosis,
+    retired: &RetiredSessions,
+    replay_id: Option<&str>,
+    extra_secrets: &[String],
+) -> Option<AntigravityRecoveryPlan> {
+    if antigravity_auth::is_sign_in_required(error.code, &error.message) {
+        return None;
+    }
+    let action = retired.diagnose_and_record_stream_eof(session_id, error, diagnosis);
+    if matches!(
+        action,
+        StreamEofAction::NotApplicable {
+            kind: StreamEofKind::HttpErrorQuotingEof
+        }
+    ) {
+        // Respect both error-level and transcript-level HTTP API error vetoes; never fall back
+        // into stateless TransientTransportDrop classification.
+        return None;
+    }
+    if let Some(plan) = plan_for_stream_eof_action(error, action, extra_secrets) {
+        return Some(plan);
+    }
+    classify_prompt_error_for(error, replay_id, extra_secrets)
 }
 
 /// What an Antigravity prompt error says about the account in Antigravity's own words, which the shared
@@ -364,7 +460,9 @@ pub fn classify_stderr_line_with_secrets(line: &str, extra_secrets: &[String]) -
         );
     }
 
-    if is_transient_transport_drop(&lower, false) {
+    if !eof_diagnosis::has_http_api_error_body_text(&safe)
+        && is_transient_transport_drop(&lower, false)
+    {
         return StderrLine::Fail(service_failures::fatal_line_message(&safe, extra_secrets).unwrap_or_else(|| {
             let detail = truncate_chars(&safe, 240);
             format!(
@@ -563,6 +661,7 @@ fn has_http_429_marker(lower: &str) -> bool {
 
 fn is_transient_transport_drop(lower: &str, include_goaway: bool) -> bool {
     const MARKERS: &[&str] = &[
+        "stream_reading_eof",
         "rst_stream",
         "stream closed",
         "stream reset",
