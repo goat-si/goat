@@ -27,6 +27,9 @@ pub struct PeerMuxRequest {
     /// whole digest; otherwise (or a host that predates the field) the digest comes as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_heads_since: Option<LiveHeadsSince>,
+    /// Returning client cursor for remote sessions/terminals that stopped while away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_away_since: Option<u64>,
 }
 
 impl PeerMuxRequest {
@@ -82,6 +85,9 @@ pub struct PeerMuxResponse {
     /// version, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub live_head_deltas: Vec<goat2_mesh::live_heads::LiveHeadDelta>,
+    /// Delta of remote sessions and terminals that stopped while the client was away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_away_delta: Option<crate::pairing_migration::StoppedAwayDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

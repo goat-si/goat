@@ -176,6 +176,13 @@ impl MuxPeerConn {
         self.closed.load(Ordering::SeqCst) || self.req_tx.is_closed()
     }
 
+    pub(super) fn in_flight_count(&self) -> usize {
+        self.pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
+    }
+
     pub(super) fn last_used(&self) -> (std::time::Instant, u64) {
         *self.last_used.lock().unwrap_or_else(|p| p.into_inner())
     }

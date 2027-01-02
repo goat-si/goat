@@ -1,0 +1,809 @@
+//! Serialized SSH ControlMaster opening and `~/.ssh/config` `ConnectTimeout` resolution.
+//!
+//! Concurrent callers racing on the same `ControlPath` serialize through an in-process per-path
+//! lock and (on Unix) an advisory `flock` lockfile beside the socket so only one caller spawns
+//! `ssh -M -N -f`, while waiting callers reuse the live master instead of leaking un-multiplexed
+//! `-N` sshd sessions.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use goat2_engine_api::process::scrub_inherited_env_for_child_tool;
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+
+/// Fallback `ConnectTimeout` when `~/.ssh/config` and `ssh -G` specify none.
+pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
+/// Smallest accepted `ConnectTimeout` in seconds.
+pub const MIN_CONNECT_TIMEOUT_SECS: u64 = 1;
+/// Largest accepted `ConnectTimeout` in seconds.
+pub const MAX_CONNECT_TIMEOUT_SECS: u64 = 300;
+/// macOS `sun_path` including NUL; smaller than Linux (108), safe on both.
+pub const CONTROL_PATH_SUN_BUDGET: usize = 104;
+/// OpenSSH binds `ControlPath` plus `.` and 16 random bytes before rename.
+pub const OPENSSH_TEMP_RESERVE: usize = 17;
+/// OpenSSH `readconf.c` Include recursion ceiling.
+const MAX_INCLUDE_DEPTH: usize = 16;
+/// Config file size ceiling (4 MiB).
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+/// Default `ControlPersist` value for fleet master connections.
+pub const DEFAULT_CONTROL_PERSIST: &str = "60s";
+
+/// Why a ControlMaster open or argv construction was refused or failed.
+#[derive(Debug)]
+pub enum SshControlError {
+    InvalidTarget,
+    InvalidControlPath,
+    ControlPathTooLong,
+    SymlinkRefused,
+    OpenFailed(String),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for SshControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidTarget => f.write_str("ssh control target is not a valid single token"),
+            Self::InvalidControlPath => f.write_str("ssh control path is invalid"),
+            Self::ControlPathTooLong => {
+                f.write_str("ssh control path exceeds unix domain socket budget")
+            }
+            Self::SymlinkRefused => f.write_str("refusing symlink for ssh control socket or lock"),
+            Self::OpenFailed(msg) => write!(f, "ssh control master open failed: {msg}"),
+            Self::Io(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SshControlError {}
+
+impl From<io::Error> for SshControlError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+/// Outcome of [`ControlMasterCoordinator::ensure_master`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MasterOpenOutcome {
+    /// A live master already answered on this `ControlPath` (possibly opened by a racing caller).
+    Reused,
+    /// This caller serialized ahead of peers and opened the ControlMaster.
+    Opened,
+}
+
+/// Whether `path` fits inside `sockaddr_un::sun_path` with OpenSSH's 17-byte rename reserve.
+pub fn control_path_fits(path: &Path) -> bool {
+    let raw = path.as_os_str().to_string_lossy();
+    !raw.is_empty()
+        && !raw.chars().any(char::is_control)
+        && path.as_os_str().len() + OPENSSH_TEMP_RESERVE < CONTROL_PATH_SUN_BUDGET
+}
+
+fn is_safe_ssh_token(value: &str) -> bool {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    value.len() <= 255
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@'))
+        && !matches!(value.chars().last(), Some('.' | '-' | ':' | '@'))
+}
+
+fn is_safe_persist_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 16
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric())
+}
+
+fn clamp_connect_timeout(secs: u64) -> u64 {
+    secs.clamp(MIN_CONNECT_TIMEOUT_SECS, MAX_CONNECT_TIMEOUT_SECS)
+}
+
+fn parse_timeout_value(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let parsed = trimmed.parse::<u64>().ok()?;
+    (parsed > 0).then(|| clamp_connect_timeout(parsed))
+}
+
+/// Parse `connecttimeout <secs>` from `ssh -G <target>` stdout (`None` when absent or `none`).
+pub fn parse_ssh_g_connect_timeout(stdout: &str) -> Option<u64> {
+    for line in stdout.lines() {
+        let Some((key, value)) = line.split_once(' ') else {
+            continue;
+        };
+        if key.eq_ignore_ascii_case("connecttimeout") {
+            return parse_timeout_value(value);
+        }
+    }
+    None
+}
+
+/// Choose the effective `ConnectTimeout` honoring `ssh -G`, `~/.ssh/config`, then fallback.
+pub fn effective_connect_timeout(
+    ssh_g_timeout: Option<u64>,
+    config_timeout: Option<u64>,
+    fallback_secs: u64,
+) -> u64 {
+    ssh_g_timeout
+        .or(config_timeout)
+        .map(clamp_connect_timeout)
+        .unwrap_or_else(|| clamp_connect_timeout(fallback_secs))
+}
+
+/// Resolve `ConnectTimeout` for `host` from `<home>/.ssh/config` (and bounded `Include`s) using
+/// OpenSSH first-match-wins `Host` semantics. Returns `fallback_secs` when unconfigured.
+pub fn resolve_connect_timeout_for_host(home: &Path, host: &str, fallback_secs: u64) -> u64 {
+    parse_ssh_config_connect_timeout(home, host)
+        .unwrap_or_else(|| clamp_connect_timeout(fallback_secs))
+}
+
+/// Parse `<home>/.ssh/config` (and recursive `Include`s) for the first matching `ConnectTimeout`.
+pub fn parse_ssh_config_connect_timeout(home: &Path, host: &str) -> Option<u64> {
+    let ssh_dir = home.join(".ssh");
+    let config_path = ssh_dir.join("config");
+    let mut seen = HashSet::new();
+    let mut state = ConfigWalk {
+        home,
+        ssh_dir: &ssh_dir,
+        target: host,
+        active: true,
+        found: None,
+        seen: &mut seen,
+    };
+    state.visit_file(&config_path, 0);
+    state.found
+}
+
+/// Parse raw SSH config text for `host` using OpenSSH first-match-wins `Host` rules (no includes).
+pub fn parse_ssh_config_str_connect_timeout(text: &str, host: &str) -> Option<u64> {
+    let mut active = true;
+    for line in text.lines() {
+        let Some((keyword, args)) = split_config_line(line) else {
+            continue;
+        };
+        let Some(args) = args else {
+            continue;
+        };
+        match keyword.as_str() {
+            "host" => {
+                active = host_patterns_match(&args, host);
+            }
+            "match" => {
+                active = false;
+            }
+            "connecttimeout" if active => {
+                if let Some(secs) = args.first().and_then(|v| parse_timeout_value(v)) {
+                    return Some(secs);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+struct ConfigWalk<'a> {
+    home: &'a Path,
+    ssh_dir: &'a Path,
+    target: &'a str,
+    active: bool,
+    found: Option<u64>,
+    seen: &'a mut HashSet<PathBuf>,
+}
+
+impl ConfigWalk<'_> {
+    fn visit_file(&mut self, path: &Path, depth: usize) {
+        if self.found.is_some() || depth > MAX_INCLUDE_DEPTH {
+            return;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            return;
+        };
+        if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+            return;
+        }
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !self.seen.insert(canonical.clone()) {
+            return;
+        }
+        let Ok(text) = fs::read_to_string(path) else {
+            return;
+        };
+        for line in text.lines() {
+            if self.found.is_some() {
+                break;
+            }
+            let Some((keyword, args)) = split_config_line(line) else {
+                continue;
+            };
+            let Some(args) = args else {
+                continue;
+            };
+            match keyword.as_str() {
+                "host" => {
+                    self.active = host_patterns_match(&args, self.target);
+                }
+                "match" => {
+                    self.active = false;
+                }
+                "include" if self.active => {
+                    for pattern in args {
+                        for inc in expand_include_paths(&pattern, self.home, self.ssh_dir) {
+                            let saved_active = self.active;
+                            self.active = true;
+                            self.visit_file(&inc, depth + 1);
+                            self.active = saved_active;
+                            if self.found.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                "connecttimeout" if self.active => {
+                    if let Some(secs) = args.first().and_then(|v| parse_timeout_value(v)) {
+                        self.found = Some(secs);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.seen.remove(&canonical);
+    }
+}
+
+fn expand_include_paths(raw: &str, home: &Path, ssh_dir: &Path) -> Vec<PathBuf> {
+    let expanded = if raw == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        let p = PathBuf::from(raw);
+        if p.is_absolute() { p } else { ssh_dir.join(p) }
+    };
+    let raw_str = expanded.to_string_lossy();
+    if !raw_str.contains('*') && !raw_str.contains('?') {
+        return vec![expanded];
+    }
+    let Some(parent) = expanded.parent() else {
+        return Vec::new();
+    };
+    let Some(pat) = expanded.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut matches: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name_str = name.to_str()?;
+            glob_match(pat.as_bytes(), name_str.as_bytes()).then(|| entry.path())
+        })
+        .collect();
+    matches.sort();
+    matches
+}
+
+fn host_patterns_match(patterns: &[String], target: &str) -> bool {
+    let target_lower = target.to_ascii_lowercase();
+    let mut matched_positive = false;
+    for pat in patterns {
+        if let Some(neg) = pat.strip_prefix('!') {
+            if !neg.is_empty()
+                && glob_match(
+                    neg.to_ascii_lowercase().as_bytes(),
+                    target_lower.as_bytes(),
+                )
+            {
+                return false;
+            }
+        } else if glob_match(
+            pat.to_ascii_lowercase().as_bytes(),
+            target_lower.as_bytes(),
+        ) {
+            matched_positive = true;
+        }
+    }
+    matched_positive
+}
+
+fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == b'*' {
+            star = Some(p);
+            mark = t;
+            p += 1;
+        } else if let Some(s) = star {
+            p = s + 1;
+            mark += 1;
+            t = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == b'*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+fn split_config_line(line: &str) -> Option<(String, Option<Vec<String>>)> {
+    let line = line.trim_end_matches([' ', '\t', '\r', '\x0c']);
+    let rest = line.trim_start_matches([' ', '\t', '\r']);
+    let end = rest.find([' ', '\t', '\r', '=']).unwrap_or(rest.len());
+    let keyword = &rest[..end];
+    if keyword.is_empty() || keyword.starts_with('#') {
+        return None;
+    }
+    let mut after = rest[end..].trim_start_matches([' ', '\t', '\r']);
+    if let Some(stripped) = after.strip_prefix('=') {
+        after = stripped.trim_start_matches([' ', '\t', '\r']);
+    }
+    let mut args = Vec::new();
+    let mut token: Option<String> = None;
+    let mut quote: Option<char> = None;
+    let mut chars = after.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        if c == '\\' && matches!(next, Some('"' | '\'' | '\\'))
+            || (c == '\\' && quote.is_none() && next == Some(' '))
+        {
+            token
+                .get_or_insert_with(String::new)
+                .push(next.unwrap_or_default());
+            chars.next();
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else {
+                token.get_or_insert_with(String::new).push(c);
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+            token.get_or_insert_with(String::new);
+        } else if c == ' ' || c == '\t' {
+            if let Some(t) = token.take() {
+                args.push(t);
+            }
+        } else if c == '#' && token.is_none() {
+            break;
+        } else {
+            token.get_or_insert_with(String::new).push(c);
+        }
+    }
+    if quote.is_some() {
+        return Some((keyword.to_ascii_lowercase(), None));
+    }
+    if let Some(t) = token {
+        args.push(t);
+    }
+    Some((keyword.to_ascii_lowercase(), Some(args)))
+}
+
+/// Fixed non-shell argv for opening a multiplexed SSH ControlMaster (`ssh -M -N -f`).
+pub fn control_master_open_args(
+    control_path: &Path,
+    target: &str,
+    connect_timeout_secs: u64,
+    control_persist: Option<&str>,
+) -> Result<Vec<String>, SshControlError> {
+    if !is_safe_ssh_token(target) {
+        return Err(SshControlError::InvalidTarget);
+    }
+    if !control_path_fits(control_path) {
+        return Err(SshControlError::ControlPathTooLong);
+    }
+    let persist = control_persist.unwrap_or(DEFAULT_CONTROL_PERSIST);
+    if !is_safe_persist_token(persist) {
+        return Err(SshControlError::InvalidTarget);
+    }
+    let timeout = clamp_connect_timeout(connect_timeout_secs);
+    Ok(vec![
+        "-M".to_owned(),
+        "-N".to_owned(),
+        "-f".to_owned(),
+        "-o".to_owned(),
+        "BatchMode=yes".to_owned(),
+        "-o".to_owned(),
+        "ControlMaster=auto".to_owned(),
+        "-o".to_owned(),
+        format!("ControlPersist={persist}"),
+        "-o".to_owned(),
+        format!("ConnectTimeout={timeout}"),
+        "-o".to_owned(),
+        "ForwardAgent=no".to_owned(),
+        "-o".to_owned(),
+        "ForwardX11=no".to_owned(),
+        "-o".to_owned(),
+        "ClearAllForwardings=yes".to_owned(),
+        "-o".to_owned(),
+        "PermitLocalCommand=no".to_owned(),
+        "-S".to_owned(),
+        control_path.display().to_string(),
+        "--".to_owned(),
+        target.to_owned(),
+    ])
+}
+
+/// Fixed non-shell argv for probing whether a ControlMaster already serves `control_path`.
+pub fn control_master_check_args(
+    control_path: &Path,
+    target: &str,
+) -> Result<Vec<String>, SshControlError> {
+    if !is_safe_ssh_token(target) {
+        return Err(SshControlError::InvalidTarget);
+    }
+    if !control_path_fits(control_path) {
+        return Err(SshControlError::ControlPathTooLong);
+    }
+    Ok(vec![
+        "-O".to_owned(),
+        "check".to_owned(),
+        "-o".to_owned(),
+        "BatchMode=yes".to_owned(),
+        "-S".to_owned(),
+        control_path.display().to_string(),
+        "--".to_owned(),
+        target.to_owned(),
+    ])
+}
+
+/// Spawn `ssh` with scrubbed host runtime env under the workspace spawn lock.
+pub fn spawn_master_locked(program: &Path, args: &[String]) -> io::Result<Child> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    NoConsoleWindow::no_console_window(&mut cmd);
+    scrub_inherited_env_for_child_tool(&mut cmd);
+    spawn_locked(|| cmd.spawn())
+}
+
+fn is_symlink(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.file_type().is_symlink()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn normalize_control_key(path: &Path) -> PathBuf {
+    let Some(parent) = path.parent() else {
+        return path.to_path_buf();
+    };
+    let Some(name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    match fs::canonicalize(parent) {
+        Ok(real_parent) => real_parent.join(name),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+struct FileLockGuard {
+    #[cfg(unix)]
+    _file: fs::File,
+}
+
+fn acquire_advisory_file_lock(control_path: &Path) -> Result<Option<FileLockGuard>, SshControlError> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let Some(parent) = control_path.parent() else {
+            return Ok(None);
+        };
+        if !parent.is_dir() {
+            return Ok(None);
+        }
+        let mut lock_os = control_path.as_os_str().to_os_string();
+        lock_os.push(".open.lock");
+        let lock_path = PathBuf::from(lock_os);
+        if is_symlink(&lock_path)? {
+            return Err(SshControlError::SymlinkRefused);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&lock_path)?;
+        // SAFETY: `file.as_raw_fd()` is a live open file descriptor owned by `file`.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(SshControlError::Io(io::Error::last_os_error()));
+        }
+        Ok(Some(FileLockGuard { _file: file }))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = control_path;
+        Ok(None)
+    }
+}
+
+/// Serializes concurrent `ssh -M -N -f` master opens per `ControlPath`.
+#[derive(Default)]
+pub struct ControlMasterCoordinator {
+    locks: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>,
+}
+
+impl ControlMasterCoordinator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn path_lock(&self, key: &Path) -> Arc<Mutex<()>> {
+        let mut map = self.locks.lock().unwrap_or_else(|p| p.into_inner());
+        if map.len() > 128 {
+            map.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
+        map.entry(key.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    /// Ensure a live ControlMaster serves `control_path`. Concurrent callers for the same
+    /// `ControlPath` serialize; only one invokes `open_master` while others observe `is_alive`
+    /// and return [`MasterOpenOutcome::Reused`].
+    pub fn ensure_master<FCheck, FOpen>(
+        &self,
+        control_path: &Path,
+        mut is_alive: FCheck,
+        open_master: FOpen,
+    ) -> Result<MasterOpenOutcome, SshControlError>
+    where
+        FCheck: FnMut(&Path) -> bool,
+        FOpen: FnOnce(&Path) -> Result<(), String>,
+    {
+        if control_path.as_os_str().is_empty() {
+            return Err(SshControlError::InvalidControlPath);
+        }
+        if !control_path_fits(control_path) {
+            return Err(SshControlError::ControlPathTooLong);
+        }
+        if is_symlink(control_path)? {
+            return Err(SshControlError::SymlinkRefused);
+        }
+        let key = normalize_control_key(control_path);
+        let path_lock = self.path_lock(&key);
+        let _in_proc_guard = path_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _file_guard = acquire_advisory_file_lock(control_path)?;
+        if is_symlink(control_path)? {
+            return Err(SshControlError::SymlinkRefused);
+        }
+        if is_alive(control_path) {
+            return Ok(MasterOpenOutcome::Reused);
+        }
+        open_master(control_path).map_err(SshControlError::OpenFailed)?;
+        Ok(MasterOpenOutcome::Opened)
+    }
+
+    /// Number of tracked path locks currently retained.
+    pub fn tracked_paths(&self) -> usize {
+        self.locks.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    #[test]
+    fn concurrent_opens_for_same_control_path_serialize_to_single_master_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cm-host-a.sock");
+        let coordinator = Arc::new(ControlMasterCoordinator::new());
+        let alive = Arc::new(AtomicBool::new(false));
+        let opens = Arc::new(AtomicUsize::new(0));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let threads = 8;
+        let barrier = Arc::new(Barrier::new(threads));
+
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let coord = Arc::clone(&coordinator);
+            let path = sock.clone();
+            let alive = Arc::clone(&alive);
+            let opens = Arc::clone(&opens);
+            let in_flight = Arc::clone(&in_flight);
+            let max_in_flight = Arc::clone(&max_in_flight);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                coord.ensure_master(
+                    &path,
+                    |_| alive.load(Ordering::SeqCst),
+                    |p| {
+                        let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_in_flight.fetch_max(cur, Ordering::SeqCst);
+                        opens.fetch_add(1, Ordering::SeqCst);
+                        fs::write(p, b"master").map_err(|e| e.to_string())?;
+                        alive.store(true, Ordering::SeqCst);
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        Ok(())
+                    },
+                )
+            }));
+        }
+
+        let mut opened_count = 0usize;
+        let mut reused_count = 0usize;
+        for handle in handles {
+            match handle.join().unwrap().unwrap() {
+                MasterOpenOutcome::Opened => opened_count += 1,
+                MasterOpenOutcome::Reused => reused_count += 1,
+            }
+        }
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+        assert_eq!(max_in_flight.load(Ordering::SeqCst), 1);
+        assert_eq!(opened_count, 1);
+        assert_eq!(reused_count, threads - 1);
+    }
+
+    #[test]
+    fn distinct_control_paths_open_in_parallel_without_blocking_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_a = dir.path().join("cm-a.sock");
+        let sock_b = dir.path().join("cm-b.sock");
+        let coordinator = Arc::new(ControlMasterCoordinator::new());
+        let both_inside = Arc::new(Barrier::new(2));
+
+        let coord_a = Arc::clone(&coordinator);
+        let b_a = Arc::clone(&both_inside);
+        let h_a = std::thread::spawn(move || {
+            coord_a.ensure_master(
+                &sock_a,
+                |_| false,
+                |_| {
+                    b_a.wait();
+                    Ok(())
+                },
+            )
+        });
+        let coord_b = Arc::clone(&coordinator);
+        let b_b = Arc::clone(&both_inside);
+        let h_b = std::thread::spawn(move || {
+            coord_b.ensure_master(
+                &sock_b,
+                |_| false,
+                |_| {
+                    b_b.wait();
+                    Ok(())
+                },
+            )
+        });
+
+        assert_eq!(h_a.join().unwrap().unwrap(), MasterOpenOutcome::Opened);
+        assert_eq!(h_b.join().unwrap().unwrap(), MasterOpenOutcome::Opened);
+    }
+
+    #[test]
+    fn ssh_config_connect_timeout_follows_first_match_wins_with_includes_and_negation() {
+        let home = tempfile::tempdir().unwrap();
+        let ssh_dir = home.path().join(".ssh");
+        let conf_d = ssh_dir.join("config.d");
+        fs::create_dir_all(&conf_d).unwrap();
+        fs::write(
+            conf_d.join("01-prod.conf"),
+            "Host prod-* !prod-bastion\n  ConnectTimeout=25\n",
+        )
+        .unwrap();
+        fs::write(
+            ssh_dir.join("config"),
+            concat!(
+                "Include config.d/*.conf\n",
+                "Host slow-box\n",
+                "  ConnectTimeout 45\n",
+                "Host prod-bastion\n",
+                "  ConnectTimeout 7\n",
+                "Match exec \"true\"\n",
+                "  ConnectTimeout 99\n",
+                "Host *\n",
+                "  ConnectTimeout 18\n",
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_connect_timeout_for_host(home.path(), "prod-web", DEFAULT_CONNECT_TIMEOUT_SECS),
+            25
+        );
+        assert_eq!(
+            resolve_connect_timeout_for_host(
+                home.path(),
+                "prod-bastion",
+                DEFAULT_CONNECT_TIMEOUT_SECS
+            ),
+            7
+        );
+        assert_eq!(
+            resolve_connect_timeout_for_host(home.path(), "slow-box", DEFAULT_CONNECT_TIMEOUT_SECS),
+            45
+        );
+        assert_eq!(
+            resolve_connect_timeout_for_host(
+                home.path(),
+                "other-box",
+                DEFAULT_CONNECT_TIMEOUT_SECS
+            ),
+            18
+        );
+        assert_eq!(
+            parse_ssh_g_connect_timeout("hostname foo\nconnecttimeout 33\n"),
+            Some(33)
+        );
+        assert_eq!(
+            parse_ssh_g_connect_timeout("connecttimeout none\n"),
+            None
+        );
+        assert_eq!(effective_connect_timeout(Some(33), Some(18), 10), 33);
+        assert_eq!(effective_connect_timeout(None, Some(18), 10), 18);
+        assert_eq!(effective_connect_timeout(None, None, 10), 10);
+    }
+
+    #[test]
+    fn master_args_embed_resolved_connect_timeout_and_refuse_unsafe_targets() {
+        let sock = Path::new("/tmp/cm-1234.sock");
+        let args = control_master_open_args(sock, "goat@fleet-1.example", 25, Some("120s")).unwrap();
+        assert_eq!(&args[..3], ["-M", "-N", "-f"]);
+        assert!(args.iter().any(|a| a == "ConnectTimeout=25"));
+        assert!(args.iter().any(|a| a == "ControlMaster=auto"));
+        assert!(args.iter().any(|a| a == "ControlPersist=120s"));
+        assert_eq!(args.last().map(String::as_str), Some("goat@fleet-1.example"));
+
+        assert!(matches!(
+            control_master_open_args(sock, "-oProxyCommand=id", 10, None),
+            Err(SshControlError::InvalidTarget)
+        ));
+        assert!(matches!(
+            control_master_open_args(sock, "host;rm -rf /", 10, None),
+            Err(SshControlError::InvalidTarget)
+        ));
+        let long_path = PathBuf::from(format!("/tmp/{}", "a".repeat(95)));
+        assert!(matches!(
+            control_master_open_args(&long_path, "fleet-1", 10, None),
+            Err(SshControlError::ControlPathTooLong)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_control_path_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cm-link.sock");
+        std::os::unix::fs::symlink("/etc/passwd", &sock).unwrap();
+        let coordinator = ControlMasterCoordinator::new();
+        assert!(matches!(
+            coordinator.ensure_master(&sock, |_| false, |_| Ok(())),
+            Err(SshControlError::SymlinkRefused)
+        ));
+    }
+}

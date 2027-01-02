@@ -197,6 +197,7 @@ impl PenLinks {
             let Some(node) = self.bindings.forget_device(device) else {
                 return false;
             };
+            self.forget_session_proxy_host(device);
             self.links.remove(device);
             self.forget_live_heads(device);
             self.close_mux_peer(&node);
@@ -244,6 +245,7 @@ impl PenLinks {
             }
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             self.bindings.rebind(device, pen_node, &now);
+            let _ = self.migrate_proxies_after_trust(device, pen_node);
             self.alerts.clear(pen_node);
             self.links.remove(device);
             self.close_mux_peer(pen_node);

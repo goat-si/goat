@@ -618,6 +618,8 @@ async fn linux_systemd_reconciles_go_to_rust() {
             "systemctl --user daemon-reload",
             "systemctl --user reset-failed goat2-pen.service",
             "systemctl --user restart goat2-pen.service",
+            "systemctl --user list-units --all --no-legend --no-pager --plain goat2-*",
+            "systemctl --user reset-failed goat2-pen.service",
         ]
     );
 }

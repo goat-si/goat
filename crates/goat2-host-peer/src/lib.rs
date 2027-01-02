@@ -20,6 +20,7 @@ pub mod hello;
 /// What a window reaches on another machine.
 pub mod machine_surface;
 pub mod overflow;
+pub mod pairing_migration;
 pub mod peer;
 pub mod peer_mux;
 pub mod pen;
