@@ -1,4 +1,4 @@
-//! OS passkey backend trait, native macOS bridge contract, and non-macOS fallback.
+//! OS passkey backend trait, native macOS/Windows/Linux backends, and fail-closed validation.
 //!
 //! Passkey assertions and registrations always require explicit user presence, validate
 //! WebAuthn relying-party/origin scoping strictly, and fail closed against the immutable
@@ -30,14 +30,26 @@ use super::blocked_hosts::{BlockedHostCategory, NEEDS_HUMAN_STATUS};
 use super::redact;
 
 mod backends;
+mod linux;
+#[cfg(target_os = "linux")]
+mod linux_fido2;
 #[cfg(unix)]
 mod unix_bridge;
 mod validate;
+mod windows;
+#[cfg(target_os = "windows")]
+mod windows_ffi;
 
 pub use self::backends::*;
+pub use self::linux::*;
+#[cfg(target_os = "linux")]
+pub use self::linux_fido2::NativeLinuxPasskeyDriver;
 #[cfg(unix)]
 pub use self::unix_bridge::*;
 pub use self::validate::*;
+pub use self::windows::*;
+#[cfg(target_os = "windows")]
+pub use self::windows_ffi::NativeWindowsWebAuthnDriver;
 
 /// Wire protocol version for the native macOS AuthenticationServices passkey bridge.
 pub const MAC_PASSKEY_BRIDGE_VERSION: u32 = 1;
@@ -560,4 +572,8 @@ pub trait MacPasskeyBridge: Send + Sync {
 }
 
 #[cfg(test)]
+mod linux_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod windows_tests;

@@ -131,6 +131,14 @@ pub(super) fn unwrap_tab_outcome_for(
             if reason == "bot_challenge" {
                 return Err((auth_wall::challenge_refusal(), false));
             }
+            if let Some(webauthn_signal) =
+                crate::direct_cdp::webauthn::decode_refusal_reason(&reason)
+            {
+                return Err((
+                    auth_wall::webauthn_refusal(webauthn_signal.as_ref(), None),
+                    false,
+                ));
+            }
             // The desktop scrolled the target into view and then found it still clipped or covered: no click went
             // out, but the scroll did, so the agent hears both (never "nothing was sent").
             if let Some(blocked) = reason

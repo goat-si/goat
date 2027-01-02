@@ -386,7 +386,11 @@ async fn unsupported_backend_fails_closed() {
         );
     }
 
-    assert!(!default_passkey_backend().status().available);
+    let default_status = default_passkey_backend().status();
+    assert_eq!(default_status.platform, PasskeyPlatform::current());
+    assert!(default_status.requires_user_presence);
+    #[cfg(not(target_os = "windows"))]
+    assert!(!default_status.available);
 }
 
 #[test]

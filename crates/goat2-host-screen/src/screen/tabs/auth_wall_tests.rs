@@ -274,3 +274,65 @@ fn typing_and_setting_a_value_may_navigate() {
     assert!([TypeText, SetValue, PressKey].into_iter().all(may_navigate));
     assert!(!may_navigate(Observe));
 }
+
+#[test]
+fn webauthn_ceremony_emits_needs_human_with_origin_metadata_and_zero_credential_leakage() {
+    use crate::direct_cdp::webauthn::{
+        WebAuthnCeremonySignal, WebAuthnOperation, encode_refusal_reason,
+    };
+
+    for (op, op_str) in [
+        (WebAuthnOperation::Assertion, "assertion"),
+        (WebAuthnOperation::Registration, "registration"),
+    ] {
+        let signal = WebAuthnCeremonySignal::sanitized(
+            op,
+            Some("https://evil.example"),
+            Some("https://app.example.com:443/login?token=CANARY_QUERY_SECRET#frag"),
+            Some("example.com"),
+        )
+        .unwrap();
+        let outcome = serde_json::from_value(
+            json!({"kind": "refused", "reason": encode_refusal_reason(&signal)}),
+        )
+        .unwrap();
+        let (body, landed) = relay_send::unwrap_tab_outcome(outcome, true).err().unwrap();
+        assert!(!landed && body["error"]["code"] == "webauthn_required");
+        assert!(body["error"]["needsHuman"] == true && body["error"]["nothingSent"] == true);
+        assert_eq!(body["error"]["detail"]["operation"], op_str);
+        assert_eq!(body["error"]["detail"]["origin"], "https://app.example.com");
+        assert_eq!(body["error"]["detail"]["rpId"], "example.com");
+        assert!(!body.to_string().contains("CANARY") && !body.to_string().contains("evil.example"));
+    }
+
+    let bare =
+        serde_json::from_value(json!({"kind": "refused", "reason": "webauthn_required"})).unwrap();
+    let (bare_body, _) = relay_send::unwrap_tab_outcome(bare, true).err().unwrap();
+    assert!(
+        bare_body["error"]["code"] == "webauthn_required"
+            && bare_body["error"]["needsHuman"] == true
+    );
+
+    let mut reply = json!({
+        "url": "https://app.example.com/signin?session=CANARY_SESSION",
+        "webauthn": {
+            "operation": "assertion",
+            "origin": "https://spoofed.example",
+            "rpId": "example.com",
+            "challenge": "CANARY_CHALLENGE",
+            "credentialId": "CANARY_CRED_ID",
+            "signature": "CANARY_SIGNATURE"
+        }
+    });
+    annotate(TabMethod::Observe, &mut reply);
+    assert!(reply.get("webauthn").is_none());
+    assert_eq!(reply["authWall"]["kind"], "webauthn_required");
+    assert_eq!(reply["authWall"]["needsHuman"], true);
+    assert_eq!(reply["authWall"]["origin"], "https://app.example.com");
+    assert_eq!(reply["authWall"]["rpId"], "example.com");
+    assert!(!reply["authWall"].to_string().contains("CANARY"));
+
+    let mut fetch = json!({"url": "https://app.example.com/api", "webauthn": {"operation": "assertion", "origin": "https://app.example.com"}});
+    annotate(TabMethod::Fetch, &mut fetch);
+    assert!(fetch.get("authWall").is_none());
+}

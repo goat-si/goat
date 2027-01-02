@@ -1,6 +1,125 @@
-//! The macOS bridge backend, the fail-closed unsupported backend and the per-OS default.
+//! Platform passkey backends (macOS, Windows, Linux), shared ceremony helpers, and the per-OS default.
 
 use super::*;
+
+/// Canonicalize a validated WebAuthn origin into `scheme://host[:port]`, omitting default ports
+/// (`443` for `https`, `80` for `http`) and trailing slashes.
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub(super) fn canonicalize_webauthn_origin(origin: &str) -> Result<String, PasskeyError> {
+    let url = Url::parse(origin).map_err(|_| PasskeyError::InvalidRequest {
+        reason: "origin must be a valid URL",
+    })?;
+    let scheme = url.scheme();
+    let Some(Host::Domain(domain)) = url.host() else {
+        return Err(PasskeyError::InvalidRequest {
+            reason: "origin host must be a domain name",
+        });
+    };
+    let host = domain.to_ascii_lowercase();
+    let default_port = match scheme {
+        "https" => Some(443),
+        "http" => Some(80),
+        _ => {
+            return Err(PasskeyError::InvalidRequest {
+                reason: "origin must use http or https",
+            });
+        }
+    };
+    let port = url.port().filter(|p| Some(*p) != default_port);
+    Ok(match port {
+        Some(p) => format!("{scheme}://{host}:{p}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+/// Build UTF-8 W3C WebAuthn `CollectedClientData` JSON for a validated assertion or registration.
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub(super) fn build_client_data_json(
+    ceremony_type: &str,
+    challenge_b64url: &str,
+    origin: &str,
+) -> Result<Vec<u8>, PasskeyError> {
+    let canonical = canonicalize_webauthn_origin(origin)?;
+    serde_json::to_vec(&serde_json::json!({
+        "type": ceremony_type,
+        "challenge": challenge_b64url,
+        "origin": canonical,
+        "crossOrigin": false,
+    }))
+    .map_err(|_| PasskeyError::Internal {
+        code: "client_data_serialize_failed",
+    })
+}
+
+/// Verify that a returned `client_data_json_b64url` matches the requested ceremony type,
+/// challenge, canonical origin, and `crossOrigin: false`.
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub(super) fn verify_client_data_json_b64url(
+    client_data_json_b64url: &str,
+    expected_type: &str,
+    expected_challenge_b64url: &str,
+    expected_origin: &str,
+) -> Result<(), PasskeyError> {
+    let expected_canonical = canonicalize_webauthn_origin(expected_origin)?;
+    let raw = URL_SAFE_NO_PAD
+        .decode(client_data_json_b64url)
+        .map_err(|_| PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|_| PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        })?;
+    let Some(obj) = parsed.as_object() else {
+        return Err(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        });
+    };
+    let actual_type = obj.get("type").and_then(serde_json::Value::as_str);
+    let actual_challenge = obj.get("challenge").and_then(serde_json::Value::as_str);
+    let actual_origin = obj
+        .get("origin")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw_origin| canonicalize_webauthn_origin(raw_origin).ok());
+    let cross_origin_ok = match obj.get("crossOrigin") {
+        None => true,
+        Some(serde_json::Value::Bool(false)) => true,
+        Some(_) => false,
+    };
+    if actual_type != Some(expected_type)
+        || actual_challenge != Some(expected_challenge_b64url)
+        || actual_origin.as_deref() != Some(expected_canonical.as_str())
+        || !cross_origin_ok
+    {
+        return Err(PasskeyError::Internal {
+            code: "bridge_invalid_response",
+        });
+    }
+    Ok(())
+}
+
+/// Verify that an assertion's returned credential identifier belongs to `allow_credential_ids_b64url`
+/// when an explicit allow-list was provided.
+// discipline-allow: suppression-reason PasskeyError is the shared passkey error type across this module.
+#[allow(clippy::result_large_err)]
+pub(super) fn verify_allowed_credential(
+    credential_id_b64url: &str,
+    allow_credential_ids_b64url: &[String],
+) -> Result<(), PasskeyError> {
+    if allow_credential_ids_b64url.is_empty()
+        || allow_credential_ids_b64url
+            .iter()
+            .any(|allowed| allowed == credential_id_b64url)
+    {
+        return Ok(());
+    }
+    Err(PasskeyError::Internal {
+        code: "bridge_invalid_response",
+    })
+}
 
 /// macOS passkey backend backed by an optional [`MacPasskeyBridge`].
 pub struct PasskeyBackendMac {
@@ -224,7 +343,15 @@ pub fn default_passkey_backend() -> Arc<dyn PasskeyBackend> {
             UnixSocketMacPasskeyBridge::from_env(),
         )))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(PasskeyBackendWindows::system())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(PasskeyBackendLinux::system())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Arc::new(UnsupportedPasskeyBackend::for_current_platform())
     }

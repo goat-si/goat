@@ -161,6 +161,9 @@ pub(crate) async fn dispatch(
     if let Some(refusal) = challenge::refusal(handle, op, request).await {
         return refusal;
     }
+    if let Some(refusal) = super::webauthn::refusal(handle, op, request).await {
+        return refusal;
+    }
     // Last, as another document may take over during each wait above.
     if document.is_some() && handle.with_tab(|t| t.doc_generation) != document {
         return refused(super::paint_guard::UNPAINTED_TAB_CODE);
@@ -174,7 +177,7 @@ pub(crate) async fn dispatch(
         op,
         on_heap(|| dispatch_core(handle, op, request, upload_roots)),
     );
-    let outcome = if let Some((session, mut watcher)) = grant_context {
+    let mut outcome = if let Some((session, mut watcher)) = grant_context {
         let revoked_outcome = || {
             if super::outcome::is_effecting(op) {
                 // An effecting op (e.g. `evaluate`) may already have mutated page state before
@@ -209,6 +212,23 @@ pub(crate) async fn dispatch(
     } else {
         core_fut.await
     };
+    if outcome.get("kind").and_then(Value::as_str) == Some("ok")
+        && matches!(
+            op,
+            "click" | "press_key" | "type_text" | "set_value" | "evaluate"
+        )
+        && let Some(signal) = super::webauthn::detect_ceremony(handle).await
+    {
+        match outcome.get_mut("value") {
+            Some(Value::Object(obj)) => {
+                obj.insert("webauthn".into(), signal.to_json());
+            }
+            None | Some(Value::Null) => {
+                outcome["value"] = json!({"sent": true, "webauthn": signal.to_json()});
+            }
+            _ => {}
+        }
+    }
     super::ops_fill::finish(handle, script, &outcome).await;
     outcome
 }
@@ -799,6 +819,9 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         Ok((mut observation, truncated)) => {
             if let Ok(shown) = challenge::visible(handle).await {
                 observation["challenge"] = shown.unwrap_or(Value::Bool(false));
+            }
+            if let Some(signal) = super::webauthn::detect_ceremony(handle).await {
+                observation["webauthn"] = signal.to_json();
             }
             if let Some(final_url) = observation.get("url").and_then(Value::as_str)
                 && let Err(err) = handle

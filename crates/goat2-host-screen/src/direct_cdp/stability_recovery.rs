@@ -82,6 +82,22 @@ async fn configure_reattached_session(
         .call_target(
             &target,
             "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": super::webauthn::WEBAUTHN_OBSERVER_MAIN_SCRIPT}),
+            deadline,
+        )
+        .await;
+    let _ = browser
+        .call_target(
+            &target,
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": super::webauthn::WEBAUTHN_OBSERVER_ISOLATED_SCRIPT, "worldName": WORLD_NAME}),
+            deadline,
+        )
+        .await;
+    let _ = browser
+        .call_target(
+            &target,
+            "Page.addScriptToEvaluateOnNewDocument",
             json!({"source": super::ops_logs::HISTORY_SCRIPT.as_str(), "worldName": WORLD_NAME}),
             deadline,
         )

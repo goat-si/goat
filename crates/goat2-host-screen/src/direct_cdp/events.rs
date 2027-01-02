@@ -336,6 +336,9 @@ pub(super) fn handle_with_target(
                 browser.with_tab(&tab, |t| super::ops_logs::record_browser_message(t, params));
             }
         }
+        "WebAuthn.credentialAsserted" | "WebAuthn.credentialAdded" => {
+            super::webauthn::on_cdp_event(browser, session, &event.method, params);
+        }
         // The tab's console, exceptions and requests (ops_logs.rs, network_record.rs).
         method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
             if method == "Network.webSocketCreated" {

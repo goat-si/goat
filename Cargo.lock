@@ -3302,6 +3302,7 @@ dependencies = [
  "goat2-secret-redaction",
  "hmac 0.12.1",
  "libc",
+ "libloading",
  "rand 0.9.5",
  "rcgen",
  "regex",
