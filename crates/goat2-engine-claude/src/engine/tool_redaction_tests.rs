@@ -102,6 +102,7 @@ pub(super) fn test_inner_with_events(
             auto_memory: crate::auto_memory::Journal::default(),
             cache_misses: VecDeque::new(),
             cache_miss_seen_ids: VecDeque::new(),
+            deferred: handoff_deferral::DeferredPromptContext::default(),
         }),
         events,
         controls: Mutex::new(HashMap::new()),

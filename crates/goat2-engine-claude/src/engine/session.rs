@@ -10,7 +10,7 @@ impl ClaudeSession {
     /// retried here. A reopen this turn needs is checked against the session's own gate.
     pub(super) async fn start_turn_with(
         &self,
-        inputs: Vec<EngineInput>,
+        mut inputs: Vec<EngineInput>,
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
@@ -36,12 +36,40 @@ impl ClaudeSession {
         if let Err(reason) = inner.apply_settings(settings).await {
             return TurnStartResult::Declined { reason };
         }
-        if let Ok(mut state) = inner.state.lock() {
-            state.prompt_effort = CompiledModel::compile(&settings.model_selection).prompt_effort;
-        }
-        let content = match inner.content(&inputs).await {
+        let taken_deferred = match inner.state.lock() {
+            Ok(mut state) => {
+                state.prompt_effort =
+                    CompiledModel::compile(&settings.model_selection).prompt_effort;
+                if handoff_deferral::is_slash_command_inputs(&inputs) {
+                    state.deferred.defer_images_from_inputs(&mut inputs);
+                    None
+                } else {
+                    state.deferred.take_for_turn(&inputs, false)
+                }
+            }
+            Err(_) => {
+                return TurnStartResult::Declined {
+                    reason: "Claude session state is unavailable".into(),
+                };
+            }
+        };
+        let restore_deferred = |taken: Option<handoff_deferral::TakenDeferredContext>| {
+            if let Some(taken) = taken
+                && let Ok(mut state) = inner.state.lock()
+            {
+                taken.restore_into(&mut state.deferred);
+            }
+        };
+        let effective_inputs = match taken_deferred.as_ref() {
+            Some(taken) => taken.apply_to_inputs(&inputs),
+            None => inputs,
+        };
+        let content = match inner.content(&effective_inputs).await {
             Ok(content) => content,
-            Err(reason) => return TurnStartResult::Declined { reason },
+            Err(reason) => {
+                restore_deferred(taken_deferred);
+                return TurnStartResult::Declined { reason };
+            }
         };
         // Claude review R1 P2: a turn that will take a pending wake announces itself and replays
         // the wake before its frame is written, so a refusal there would decline a turn the host
@@ -51,6 +79,7 @@ impl ClaudeSession {
         if let Some(gate) = gate.as_ref() {
             let wake_pending = inner.state.lock().is_ok_and(|state| state.wake.is_some());
             if wake_pending && gate.acquire().await.is_err() {
+                restore_deferred(taken_deferred);
                 return TurnStartResult::Declined {
                     reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
                 };
@@ -63,11 +92,15 @@ impl ClaudeSession {
         let turn_id = crate::session_removal::turn_id_of(&prompt_uuid);
         {
             let Ok(mut state) = inner.state.lock() else {
+                restore_deferred(taken_deferred);
                 return TurnStartResult::Declined {
                     reason: "Claude session state is unavailable".into(),
                 };
             };
             if state.turn.is_some() {
+                if let Some(taken) = taken_deferred {
+                    taken.restore_into(&mut state.deferred);
+                }
                 return TurnStartResult::Declined {
                     reason: "A Claude turn is already running".into(),
                 };
@@ -131,6 +164,9 @@ impl ClaudeSession {
                     state.turn = None;
                     state.auto_memory.cancel_turn(&prompt_uuid);
                 }
+                if let Some(taken) = taken_deferred {
+                    taken.restore_into(&mut state.deferred);
+                }
                 TurnStartResult::Declined {
                     reason: "Claude is not running".into(),
                 }
@@ -141,6 +177,9 @@ impl ClaudeSession {
                     state.turn = None;
                     state.auto_memory.cancel_turn(&prompt_uuid);
                 }
+                if let Some(taken) = taken_deferred {
+                    taken.restore_into(&mut state.deferred);
+                }
                 TurnStartResult::Declined {
                     reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
                 }
@@ -149,6 +188,8 @@ impl ClaudeSession {
                 if ours {
                     state.turn = None;
                 }
+                // Outcome is Unknown: do not re-stage deferred images so they cannot be sent twice
+                // if the write actually reached the CLI.
                 TurnStartResult::Unknown { reason }
             }
         }
@@ -245,7 +286,7 @@ impl EngineSession for ClaudeSession {
     async fn start_continuation(
         &self,
         key: &str,
-        _inputs: Vec<EngineInput>,
+        mut inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
         let inner = &self.inner;
@@ -266,6 +307,9 @@ impl EngineSession for ClaudeSession {
                 reason: "continuation no longer available".into(),
             };
         };
+        // Provider wake-up turns do not write user inputs to stdin; preserve any attached images
+        // so the next ordinary user prompt delivers them instead of dropping them.
+        state.deferred.defer_images_from_inputs(&mut inputs);
         let turn_id = format!("turn:{}", util::uuid());
         state.turn = Some(Turn::new(
             turn_id.clone(),

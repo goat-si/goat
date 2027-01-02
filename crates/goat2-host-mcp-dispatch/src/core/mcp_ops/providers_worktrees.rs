@@ -257,6 +257,7 @@ impl McpSurface {
             delete_branch: args.delete_branch.unwrap_or(false),
             delete_unsaved_branch: args.delete_unsaved_branch.unwrap_or(false),
             cleanup: false,
+            expected_checkout_id: selected.and_then(|facts| facts.entry.checkout_id.clone()),
             // P5-W's host receipt is for the UI's keyed command; MCP settles through its own
             // durable router key (a removal stopped mid-way replays as unknown from that row).
             pending: None,
@@ -307,6 +308,9 @@ impl McpSurface {
                         (ErrorCode::FailedPrecondition, "unsaved_work", m)
                     }
                     RemoveRefusal::InUse(m) => (ErrorCode::Conflict, "in_use", m),
+                    RemoveRefusal::WorktreeChanged(m) => {
+                        (ErrorCode::Conflict, "worktree_changed", m)
+                    }
                     RemoveRefusal::NotAWorktree(m) => (ErrorCode::NotFound, "not_a_worktree", m),
                     RemoveRefusal::Unavailable(m) => (ErrorCode::Unavailable, "not_available", m),
                     RemoveRefusal::DefaultBranch(m) => {

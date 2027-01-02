@@ -268,8 +268,8 @@ pub mod remove_host {
         pub force: bool,
         pub delete_branch: bool,
         pub delete_unsaved_branch: bool,
-        /// Apply cleanup's stricter managed/finished checks again under the removal lease.
         pub cleanup: bool,
+        pub expected_checkout_id: Option<String>,
         /// Set by `host_remove_worktree_keyed`: written right before the folder moves.
         pub pending: Option<PendingReceipt>,
     }

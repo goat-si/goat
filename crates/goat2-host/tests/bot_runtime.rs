@@ -530,7 +530,7 @@ fn set_codex_catalog(fake: &FakeEngine) {
         "auth": { "status": "authenticated", "type": "chatgpt" },
         "models": [
             { "slug": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "isCustom": false, "isDefault": true, "capabilities": null },
-            { "slug": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "isCustom": false, "capabilities": null }
+            { "slug": "gpt-6.4-astra", "name": "GPT-6.4 Astra", "isCustom": false, "capabilities": null }
         ],
         "checkedAt": "2026-11-29T00:00:00Z"
     })).unwrap()));
@@ -541,7 +541,7 @@ async fn the_bot_default_model_follows_the_live_catalog() {
     let t = setup().await;
     let (b, id) = bot(&t);
     assert_eq!(
-        b.default_model_selection.model, "gpt-6-astra",
+        b.default_model_selection.model, "gpt-6.3-astra",
         "v1 DEFAULT_MODEL before any catalog"
     );
     set_codex_catalog(&t.fake);
@@ -550,7 +550,7 @@ async fn the_bot_default_model_follows_the_live_catalog() {
         t.host
             .bots()
             .iter()
-            .any(|x| x.bot_id == b.bot_id && x.default_model_selection.model == "gpt-6.2-astra")
+            .any(|x| x.bot_id == b.bot_id && x.default_model_selection.model == "gpt-6.4-astra")
     })
     .await;
     eventually("bot thread follows", || {
@@ -561,7 +561,7 @@ async fn the_bot_default_model_follows_the_live_catalog() {
             .engine
             .model_selection
             .model
-            == "gpt-6.2-astra"
+            == "gpt-6.4-astra"
     })
     .await;
     // Saved, so the next start begins from the resolved model.
@@ -569,7 +569,7 @@ async fn the_bot_default_model_follows_the_live_catalog() {
         &std::fs::read(t.dir.path().join("bots").join(format!("{}.json", b.bot_id))).unwrap(),
     )
     .unwrap();
-    assert_eq!(saved.default_model_selection.model, "gpt-6.2-astra");
+    assert_eq!(saved.default_model_selection.model, "gpt-6.4-astra");
 }
 
 #[tokio::test]
@@ -2673,7 +2673,7 @@ async fn a_bot_created_after_the_catalog_gets_its_model_resolved() {
         t.host
             .bots()
             .iter()
-            .any(|b| b.bot_id == member && b.default_model_selection.model == "gpt-6.2-astra")
+            .any(|b| b.bot_id == member && b.default_model_selection.model == "gpt-6.4-astra")
     })
     .await;
 }

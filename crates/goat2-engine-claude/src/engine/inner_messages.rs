@@ -82,6 +82,7 @@ impl Inner {
                         }
                         turn.held_text = stitched.or_else(|| Some((id, text.to_string())));
                         turn.saw_text = true;
+                        turn.compaction_failed = false;
                     }
                 }
                 Some("thinking") => {
@@ -825,8 +826,14 @@ impl Inner {
         let usage_limit_emitted = turn.usage_limit_emitted;
         let saw_text = turn.saw_text;
         let stopped = turn.thinking.stopped.clone();
+        let compaction_failed = turn.compaction_failed;
         let refused = turn.refused || names_policy_refusal(message.get("stop_reason"));
         let mut outcome = result_outcome(message, interrupted, usage_limit, billing_failure);
+        if compaction_failed && matches!(outcome, TurnOutcome::Done) {
+            outcome = TurnOutcome::Failed {
+                reason: compaction_taxonomy::AUTO_COMPACT_EXHAUSTED_MESSAGE.to_owned(),
+            };
+        }
         // A failure of the account explains the turn better than the stop reason that came with it. A
         // limit that a retry got over is not one.
         let failed = matches!(outcome, TurnOutcome::Failed { .. });

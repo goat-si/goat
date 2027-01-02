@@ -141,6 +141,8 @@ pub struct InventoryEntry {
     pub dirty_count: Option<u64>,
     /// Commits on no remote-tracking ref; `None` when unknown.
     pub ahead_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,14 +218,10 @@ pub fn fold(p: &Path) -> String {
     }
 }
 
-/// Whether any registered project root equals or sits inside `key`.
+/// Whether any registered project root equals or sits inside `key`, without waking unmounted
+/// external volumes or stopped WSL distributions.
 pub fn contains_project(project_roots: &[PathBuf], key: &Path) -> bool {
-    let key_folded = fold(&real(key));
-    let prefix = format!("{key_folded}{}", std::path::MAIN_SEPARATOR);
-    project_roots.iter().any(|root| {
-        let r = fold(&real(root));
-        r == key_folded || r.starts_with(&prefix)
-    })
+    super::multi_repo_preflight::contains_registered_root(project_roots, key)
 }
 
 /// v1 `WorktreeHolderGuard` path matching: threads whose recorded path, resolved through
@@ -367,12 +365,8 @@ pub async fn facts_of(
     probe: bool,
 ) -> WorktreeFacts {
     let path = cwd.join(&record.path);
-    let key = real(&path);
+    let (key, missing, checkout_id) = super::checkout_id::catalog_entry_probe(&path, main).await;
     let holders = paths.within(&ctx.threads, &key);
-    // Only a folder known to be absent is missing. One that cannot be checked (a parent
-    // without permission; git then also lists it as prunable) keeps its status unread,
-    // so it is kept (review P3). v1 also counted every prunable record as missing.
-    let missing = matches!(path.try_exists(), Ok(false));
     let status = if missing || !probe {
         None
     } else {
@@ -392,15 +386,14 @@ pub async fn facts_of(
         .await
     };
     let ahead = match &record.head {
-        _ if !probe => None,
-        None => None,
-        Some(head) => read(
+        Some(head) if probe => read(
             git,
             repository,
             &["rev-list", "--count", head, "--not", "--remotes"],
         )
         .await
         .and_then(|s| s.trim().parse::<u64>().ok()),
+        _ => None,
     };
     let key_folded = fold(&key);
     WorktreeFacts {
@@ -432,6 +425,7 @@ pub async fn facts_of(
                 .collect(),
             dirty_count: status.as_deref().map(count_status_entries),
             ahead_count: ahead,
+            checkout_id,
         },
         head: record.head.clone(),
         holds_project: project_roots.iter().any(|root| {

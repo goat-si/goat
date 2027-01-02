@@ -614,8 +614,7 @@ pub(super) async fn remove_worktree_command(
         force: force.unwrap_or(false),
         delete_branch: delete_branch.unwrap_or(false),
         delete_unsaved_branch: delete_unsaved_branch.unwrap_or(false),
-        cleanup: false,
-        pending: None,
+        ..Default::default()
     };
     let refuse = |code: Code, reason: &str, message: String| Refused {
         error: CommandError {
@@ -665,14 +664,15 @@ pub(super) async fn remove_worktree_command(
             Err(refuse(Code::FailedPrecondition, "unsaved_work", m))
         }
         Err(RemoveRefusal::InUse(m)) => Err(refuse(Code::Conflict, "in_use", m)),
+        Err(RemoveRefusal::WorktreeChanged(m)) => {
+            Err(refuse(Code::Conflict, "worktree_changed", m))
+        }
         Err(RemoveRefusal::NotAWorktree(m)) => Err(refuse(Code::NotFound, "not_a_worktree", m)),
         Err(RemoveRefusal::Unavailable(m)) => Err(Refused::passing(Reason::NotAvailable, m)),
-        // A GOAT 2 reason (v1 branchBlocker's default-branch refusal), passing.
         Err(RemoveRefusal::DefaultBranch(m)) => {
             Err(refuse(Code::FailedPrecondition, "default_branch", m))
         }
         Err(RemoveRefusal::Unknown(m)) => Err(command_error(Reason::UnknownOutcome, m).into()),
-        // Only an MCP call of the Pool's main bot carries a brain deadline.
         Err(RemoveRefusal::BrainFenced(m)) => {
             Err(refuse(Code::FailedPrecondition, "brain_fenced", m))
         }

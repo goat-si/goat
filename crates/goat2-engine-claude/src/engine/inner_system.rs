@@ -27,45 +27,14 @@ impl Inner {
             "task_started" | "task_progress" | "task_updated" | "task_notification" => {
                 self.on_task(state, subtype, message)
             }
-            "compact_boundary" => {
-                let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
-                    return;
-                };
-                // Its usage and item belong to the active turn: announce the turn first.
-                self.report_turn_started(state);
-                let id = protocol::str_field(message, "uuid").unwrap_or_else(util::uuid);
-                let metadata = message.get("compact_metadata");
-                let before = metadata
-                    .and_then(|m| m.get("pre_tokens"))
-                    .and_then(Value::as_u64);
-                let after = metadata
-                    .and_then(|m| m.get("post_tokens"))
-                    .and_then(Value::as_u64);
-                // v1: a compaction resets the measurement to the compacted size.
-                if let Some(turn) = state.turn.as_mut() {
-                    if let Some((_, usage)) = turn.stream_usage.as_mut() {
-                        *usage = None;
-                    }
-                    turn.last_usage = None;
-                    turn.cache_miss_cause = None;
-                }
-                if let Some(after) = after.filter(|tokens| *tokens > 0) {
-                    self.emit_usage(state, UsageSample::Count(after), None);
-                }
-                let item = self.item(
-                    state,
-                    &turn_id,
-                    &id,
-                    Some(&id),
-                    TurnItemStatus::Completed,
-                    TurnItemBody::Compaction {
-                        driver: Some(DRIVER.to_string()),
-                        summary: None,
-                        before_token_count: before,
-                        after_token_count: after,
-                    },
-                );
-                self.complete(state, &turn_id, item, Some(&id));
+            "status" if compaction_taxonomy::is_status_compaction_frame(message) => {
+                self.on_compaction_system(state, subtype, message);
+            }
+            "compact_boundary"
+            | "compaction_failed"
+            | "auto_compaction_failed"
+            | "auto_compact_failed" => {
+                self.on_compaction_system(state, subtype, message);
             }
             // Claude retries the API for the running turn (v1 ClaudeAdapterV2.ts:7119): the host
             // shows the wait and gives up when its budget runs out.
@@ -137,6 +106,86 @@ impl Inner {
             }
             _ => {}
         }
+    }
+
+    fn on_compaction_system(&self, state: &mut State, subtype: &str, message: &Value) {
+        let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
+            return;
+        };
+        // Its usage and item belong to the active turn: announce the turn first.
+        self.report_turn_started(state);
+        let id = protocol::str_field(message, "uuid").unwrap_or_else(util::uuid);
+        let metadata = message
+            .get("compact_metadata")
+            .or_else(|| message.get("compact_result"));
+        let before = metadata
+            .and_then(|m| m.get("pre_tokens"))
+            .and_then(Value::as_u64);
+        let after = metadata
+            .and_then(|m| m.get("post_tokens"))
+            .and_then(Value::as_u64);
+        if compaction_taxonomy::is_compaction_system_failure(subtype, message) {
+            if let Some(turn) = state.turn.as_mut() {
+                turn.compaction_failed = true;
+            }
+            let summary = compaction_taxonomy::compaction_system_error(message);
+            let item = self.item(
+                state,
+                &turn_id,
+                &id,
+                Some(&id),
+                TurnItemStatus::Failed,
+                TurnItemBody::Compaction {
+                    driver: Some(DRIVER.to_string()),
+                    summary,
+                    before_token_count: before,
+                    after_token_count: after,
+                },
+            );
+            self.complete(state, &turn_id, item, Some(&id));
+            return;
+        }
+        // `SDKStatusMessage` (`subtype == "status"`) with `compact_result: "success"` clears any
+        // prior failure flag without emitting a duplicate compaction item or clobbering token
+        // usage; `compact_boundary` owns the completed compaction item and occupancy reset.
+        if subtype == "status" {
+            if let Some(turn) = state.turn.as_mut() {
+                turn.compaction_failed = false;
+            }
+            return;
+        }
+        // A successful compaction clears any prior compaction failure flag and immediately
+        // invalidates stale pre-`/compact` token occupancy even when `post_tokens` is absent.
+        if let Some(turn) = state.turn.as_mut() {
+            turn.compaction_failed = false;
+            if let Some((_, usage)) = turn.stream_usage.as_mut() {
+                *usage = None;
+            }
+            turn.last_usage = None;
+            turn.cache_miss_cause = None;
+        }
+        if let Some(after) = after.filter(|tokens| *tokens > 0) {
+            self.emit_usage(state, UsageSample::Count(after), None);
+        } else {
+            self.emit_usage(state, UsageSample::Count(0), None);
+            if let Some(turn) = state.turn.as_mut() {
+                turn.last_usage = None;
+            }
+        }
+        let item = self.item(
+            state,
+            &turn_id,
+            &id,
+            Some(&id),
+            TurnItemStatus::Completed,
+            TurnItemBody::Compaction {
+                driver: Some(DRIVER.to_string()),
+                summary: None,
+                before_token_count: before,
+                after_token_count: after,
+            },
+        );
+        self.complete(state, &turn_id, item, Some(&id));
     }
 
     /// v1 applyBackgroundTaskRosterMessage (ClaudeAdapterV2.ts:6350-6440) for the opaque kind

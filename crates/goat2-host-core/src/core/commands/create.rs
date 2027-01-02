@@ -362,7 +362,7 @@ pub fn start_runtime_mode(
     }
 }
 /// v1 `DEFAULT_MODEL` for Codex (`packages/contracts/src/model.ts:126,143`).
-pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-6-astra";
+pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-6.3-astra";
 
 pub fn engine_config(
     selection: &ModelSelection,

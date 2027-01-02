@@ -30,6 +30,8 @@ pub enum RemoveRefusal {
     /// The Pool's main bot (GOAT2_POOL=1): the brain permit of the MCP call ran out before this
     /// step; nothing more was changed.
     BrainFenced(String),
+    /// The live worktree checkout identity changed before or during removal (TOCTOU guard).
+    WorktreeChanged(String),
 }
 
 impl RemoveRefusal {
@@ -48,7 +50,8 @@ impl RemoveRefusal {
             | Self::Conflict(m)
             | Self::DefaultBranch(m)
             | Self::Unknown(m)
-            | Self::BrainFenced(m) => m,
+            | Self::BrainFenced(m)
+            | Self::WorktreeChanged(m) => m,
         }
     }
 }

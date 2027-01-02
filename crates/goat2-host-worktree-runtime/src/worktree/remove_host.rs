@@ -12,12 +12,17 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::{ProjectText, WorktreeRemoval};
 
+use super::checkout_id::{
+    CheckedDeleteRequest, CheckoutId, CheckoutIdProbeError, CheckoutIdProbeKind,
+    WorktreeDeleteRefusal, probe_checkout_id, remove_checked,
+};
 use super::git::{Git, GitOptions};
 use super::inventory::{
     CleanupEntry, CleanupPreview, InventoryError, WorktreeFacts, host_context, scan_one, scan_with,
     sweep_blocker, threads_within, unsaved_work,
 };
-use super::removal::{BRAIN_PERMIT_RAN_OUT, RemovalInput, RemovalOutcome, remove};
+use super::multi_repo_preflight::{MultiRepoDeleteRefusal, preflight_multi_repo_deletion_async};
+use super::removal::{BRAIN_PERMIT_RAN_OUT, RemovalInput, RemovalOutcome};
 
 pub use super::remove_core::*;
 
@@ -187,6 +192,7 @@ pub async fn host_cleanup_sweep(
         let request = RemoveRequest {
             path: Some(entry.path.clone()),
             cleanup: true,
+            expected_checkout_id: fact.entry.checkout_id.clone(),
             ..Default::default()
         };
         match host_remove_worktree(host, &request).await {
@@ -334,6 +340,23 @@ async fn host_remove_worktree_with_path_inner(
             "Refused to remove {shown}: it is, or contains, a GOAT project's folder."
         )));
     }
+    // Preflight only the worktree path this operation removes against registered project roots
+    // off the async worker without waking unmounted external volumes or stopped WSL distributions.
+    if let Err(refusal) = preflight_multi_repo_deletion_async(
+        vec![facts.entry.path.clone()],
+        ctx.project_roots.clone(),
+    )
+    .await
+    {
+        return Err(match refusal {
+            MultiRepoDeleteRefusal::NestedActiveWorktree { reason, .. } => {
+                RemoveRefusal::ProjectFolder(reason)
+            }
+            MultiRepoDeleteRefusal::PreflightTimedOut { .. } => {
+                RemoveRefusal::Unavailable(refusal.to_string())
+            }
+        });
+    }
     if let Some(busy) = facts.entry.threads.iter().find(|t| t.busy) {
         return Err(RemoveRefusal::Busy(format!(
             "Refused to remove {shown}: thread {} ({}) is running or has pending work; interrupt it or wait for it to finish.",
@@ -370,15 +393,40 @@ async fn host_remove_worktree_with_path_inner(
             }
         });
     }
-    if request.cleanup {
-        stop_cleanup_sessions(host, &facts).await?;
-    }
-    #[cfg(test)]
-    test_hooks::run(&facts.entry.path, "after_probe");
+    let expected_checkout_id = match request
+        .expected_checkout_id
+        .as_deref()
+        .map(CheckoutId::new)
+        .or_else(|| {
+            (!facts.entry.main && !facts.entry.missing)
+                .then(|| facts.entry.checkout_id.as_deref().map(CheckoutId::new))
+                .flatten()
+        }) {
+        Some(id) => Some(id),
+        None if !facts.entry.main && !facts.entry.missing => {
+            // If the 500ms catalog probe timed out or was omitted, re-probe with the 3,000ms
+            // delete-verification budget and fail closed rather than skipping TOCTOU checks.
+            match probe_checkout_id(&facts.entry.path, CheckoutIdProbeKind::DeleteVerify).await {
+                Ok(id) => Some(id),
+                Err(CheckoutIdProbeError::NotLinkedWorktree) => None,
+                Err(err) => {
+                    return Err(RemoveRefusal::Unavailable(format!(
+                        "Refused to remove {shown}: could not verify checkout identity ({err})."
+                    )));
+                }
+            }
+        }
+        None => None,
+    };
     let repository = facts.entry.repository.clone();
     let mut recoverable = None;
     let mut retained = false;
     if facts.entry.missing {
+        if request.cleanup {
+            stop_cleanup_sessions(host, &facts).await?;
+        }
+        #[cfg(test)]
+        test_hooks::run(&facts.entry.path, "after_probe");
         brain_holds()?;
         // No folder to snapshot or move: only git's entry goes (v1 removed it the same way).
         super::remove::prune_worktrees(&git, &repository)
@@ -446,11 +494,24 @@ async fn host_remove_worktree_with_path_inner(
             data_dir,
             &facts.entry.repository,
         );
-        match remove(
+        let checked = CheckedDeleteRequest::new(input, expected_checkout_id);
+        let cleanup_hook = request.cleanup;
+        let hook_facts = facts.clone();
+        let outcome = match remove_checked(
             &repo_git,
             host.forge_state().worktree_snapshots(),
-            &input,
+            &checked,
             None,
+            async move || {
+                if cleanup_hook {
+                    stop_cleanup_sessions(host, &hook_facts)
+                        .await
+                        .map_err(|e| e.message().to_owned())?;
+                }
+                #[cfg(test)]
+                test_hooks::run(&hook_facts.entry.path, "after_probe");
+                Ok(())
+            },
             async move || {
                 if let Some(id) = peer_thread {
                     let bound = host
@@ -571,6 +632,21 @@ async fn host_remove_worktree_with_path_inner(
         )
         .await
         {
+            Ok(outcome) => outcome,
+            Err(WorktreeDeleteRefusal::WorktreeChanged { reason, .. }) => {
+                return Err(RemoveRefusal::WorktreeChanged(reason));
+            }
+            Err(WorktreeDeleteRefusal::VerificationTimedOut { reason, .. }) => {
+                return Err(RemoveRefusal::Unavailable(reason));
+            }
+            Err(WorktreeDeleteRefusal::HookFailed(reason)) => {
+                if reason == BRAIN_PERMIT_RAN_OUT {
+                    return Err(RemoveRefusal::BrainFenced(reason));
+                }
+                return Err(RemoveRefusal::Unavailable(reason));
+            }
+        };
+        match outcome {
             // The brain permit ran out during the removal's checks: typed, so its key is released.
             RemovalOutcome::Kept { reason } if reason == BRAIN_PERMIT_RAN_OUT => {
                 return Err(RemoveRefusal::BrainFenced(reason));

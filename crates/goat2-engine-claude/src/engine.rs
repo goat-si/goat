@@ -82,10 +82,12 @@ const BACKGROUND_WORK_BLOCKS_REOPEN: &str = "Claude is still running background 
 
 pub(crate) mod account_files;
 mod cli_facts;
+pub mod compaction_taxonomy;
 mod contained_file;
 mod empty_reply;
 mod factory;
 mod flag_settings;
+pub mod handoff_deferral;
 mod io;
 mod requests;
 mod results;
@@ -264,6 +266,8 @@ struct Turn {
     thinking: thinking_stop::ThinkingWatch,
     /// The content policy ended the newest model message.
     refused: bool,
+    /// Automatic compaction failed during this turn; surface explicitly as context exhaustion.
+    compaction_failed: bool,
 }
 
 /// Whether this CLI reports `command_lifecycle` for prompts (2.1.332 does, right after reading
@@ -327,6 +331,7 @@ impl Turn {
             resumption: Default::default(),
             thinking: Default::default(),
             refused: false,
+            compaction_failed: false,
         }
     }
 }
@@ -426,6 +431,9 @@ struct State {
     /// Bounded recent `message_id`s whose cache-miss diagnostic has already been recorded so
     /// `stream_event(message_start)` + `assistant` snapshots do not double-count.
     cache_miss_seen_ids: VecDeque<String>,
+    /// Pending inline handoff text and missed image attachments deferred past slash commands and
+    /// provider wake-up turns until consumed by an ordinary user prompt.
+    deferred: handoff_deferral::DeferredPromptContext,
 }
 
 struct Inner {
@@ -856,6 +864,7 @@ async fn start_session_parts_with_mode(
             auto_memory: crate::auto_memory::Journal::default(),
             cache_misses: VecDeque::new(),
             cache_miss_seen_ids: VecDeque::new(),
+            deferred: handoff_deferral::DeferredPromptContext::default(),
         }),
         events,
         controls: Mutex::new(HashMap::new()),
@@ -936,3 +945,5 @@ mod workflow_transcript_tests;
 
 #[cfg(test)]
 mod cache_miss_tests;
+#[cfg(test)]
+mod compaction_taxonomy_tests;

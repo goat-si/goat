@@ -38,7 +38,7 @@ use super::inventory::{
     InventoryContext, ThreadPaths, WorktreeFacts, contains_project, host_context, scan_with,
     threads_within,
 };
-use super::removal::{RemovalInput, remove};
+use super::removal::{RemovalInput, RemovalOutcome};
 use super::storage::{Begin, FollowUp, RunOutcome, WhenActive};
 use super::{disk_usage, other_homes};
 
@@ -697,11 +697,47 @@ async fn run_pass_inner(
                 &data_dir,
                 &d.facts.entry.repository,
             );
-            let outcome = remove(
+            let expected_checkout_id = match d
+                .facts
+                .entry
+                .checkout_id
+                .as_deref()
+                .map(goat2_host_worktree::checkout_id::CheckoutId::new)
+            {
+                Some(id) => Some(id),
+                None if !d.facts.entry.main && !d.facts.entry.missing => {
+                    match goat2_host_worktree::checkout_id::probe_checkout_id(
+                        &path,
+                        goat2_host_worktree::checkout_id::CheckoutIdProbeKind::DeleteVerify,
+                    )
+                    .await
+                    {
+                        Ok(id) => Some(id),
+                        Err(
+                            goat2_host_worktree::checkout_id::CheckoutIdProbeError::NotLinkedWorktree,
+                        ) => None,
+                        Err(err) => {
+                            progress.checked(&StorageCleanupOutcome::Kept);
+                            entries.push(sized(entry(
+                                StorageCleanupOutcome::Kept,
+                                format!("could not verify checkout identity: {err}"),
+                            )));
+                            continue;
+                        }
+                    }
+                }
+                None => None,
+            };
+            let checked = goat2_host_worktree::checkout_id::CheckedDeleteRequest::new(
+                input,
+                expected_checkout_id,
+            );
+            let outcome = match goat2_host_worktree::checkout_id::remove_checked(
                 &scoped_git,
                 host.forge_state().worktree_snapshots(),
-                &input,
+                &checked,
                 None,
+                async || Ok(()),
                 async || {
                     if expected_managed
                         .as_ref()
@@ -805,7 +841,13 @@ async fn run_pass_inner(
                     None
                 },
             )
-            .await;
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(refusal) => RemovalOutcome::Kept {
+                    reason: refusal.to_string(),
+                },
+            };
             let e = record_removal_outcome(&data_dir, &d, reason, size, outcome, &mut removed);
             if e.outcome != StorageCleanupOutcome::Removed {
                 // The report lives in memory only; without this line nobody could tell later.

@@ -304,12 +304,11 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 } else {
                     take_queued(fold, &e.input_id)
                 };
-                let is_compact_only = taken.as_ref().is_some_and(|input| {
-                    ordinary_input(
-                        card,
-                        &input.text,
-                        !input.attachments.is_empty() || !input.context_records.is_empty(),
-                    ) == Some(false)
+                let is_deferred_control = taken.as_ref().is_some_and(|input| {
+                    let structured =
+                        !input.attachments.is_empty() || !input.context_records.is_empty();
+                    ordinary_input(card, &input.text, structured) == Some(false)
+                        || (!structured && is_deferred_control_slash_command(&input.text))
                 });
                 note_delivery(card, taken.as_ref(), &e.delivered_as);
                 // An accepted steer is kept until the next run.started: the engine can still
@@ -322,11 +321,11 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 if e.delivered_as != DeliveredAs::Steer && is_active(fold, &e.run_id) {
                     fold.active_run_reached_engine = true;
                     // Clear pending Track B branch carryover only on confirmed delivery of an
-                    // ordinary turn input belonging to this active run (never on bare `/compact`,
-                    // goal-only `RunAccepted`, or declined starts).
+                    // ordinary turn input belonging to this active run (never on control slash
+                    // commands like `/compact` or `/status`, goal-only `RunAccepted`, or declined starts).
                     if e.delivered_as == DeliveredAs::Turn
                         && fold.active_run_input_ids.contains(&e.input_id)
-                        && !is_compact_only
+                        && !is_deferred_control
                         && let Some(bs) = fold.branch_state.as_mut()
                         && bs.pending_carryover.is_some()
                     {

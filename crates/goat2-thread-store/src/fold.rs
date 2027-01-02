@@ -26,6 +26,37 @@ fn iso(at: &str) -> Option<goat2_contracts::IsoDateTime> {
     goat2_contracts::serde_util::is_rfc3339(at).then(|| goat2_contracts::IsoDateTime(at.to_owned()))
 }
 
+/// Known non-prompt control slash commands (e.g. `/compact`, `/clear`, `/status`) whose delivery
+/// must never consume pending branch carryover or provider handoff context. Custom prompt/skill
+/// commands such as `/fix-ui` or `/review` are excluded so they still receive context.
+pub(crate) fn is_deferred_control_slash_command(text: &str) -> bool {
+    const CONTROL_COMMANDS: &[&str] = &[
+        "compact",
+        "clear",
+        "status",
+        "help",
+        "model",
+        "memory",
+        "cost",
+        "context",
+        "usage",
+        "doctor",
+        "config",
+        "permissions",
+        "mcp",
+    ];
+    let Some(first_line) = text.lines().next() else {
+        return false;
+    };
+    let Some(rest) = first_line.strip_prefix('/') else {
+        return false;
+    };
+    let command = rest.split_whitespace().next().unwrap_or("");
+    CONTROL_COMMANDS
+        .iter()
+        .any(|known| command.eq_ignore_ascii_case(known))
+}
+
 // A compact control has no prompt payload. Unknown drivers cannot prove that a slash token
 // was ordinary text, so retain unknown rather than claiming a conversation.
 fn ordinary_input(card: &ThreadCard, text: &str, structured: bool) -> Option<bool> {
