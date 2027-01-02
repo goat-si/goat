@@ -227,22 +227,32 @@ impl PacResolver {
     }
 
     /// Async wrapper running blocking OS PAC evaluation off Tokio's async worker threads, bounded by `eval_timeout`.
+    /// Contention waits for a permit within the deadline and fails open without counting against the latch threshold;
+    /// only actual PAC evaluation timeouts/errors increment the bounded failure counter.
     pub async fn resolve_async(self: &Arc<Self>, target_url: String) -> Vec<ProxyRoute> {
         if self.is_latched_off() {
             return vec![ProxyRoute::Direct];
         }
-        // Bound concurrent blocking PAC calls so stalled OS scripts cannot exhaust the blocking pool.
-        let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
-            self.record_failure(&PacError::Timeout);
+        let deadline = tokio::time::Instant::now() + self.config.eval_timeout;
+        let Ok(Ok(permit)) =
+            tokio::time::timeout_at(deadline, Arc::clone(&self.in_flight).acquire_owned()).await
+        else {
+            // Contention while other PAC evaluations are already running fails open without latching.
             return vec![ProxyRoute::Direct];
         };
+        if self.is_latched_off() {
+            return vec![ProxyRoute::Direct];
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return vec![ProxyRoute::Direct];
+        }
         let this = Arc::clone(self);
-        let timeout = self.config.eval_timeout;
         let eval_task = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            this.evaluator.evaluate(&target_url, timeout)
+            this.evaluator.evaluate(&target_url, remaining)
         });
-        match tokio::time::timeout(timeout, eval_task).await {
+        match tokio::time::timeout_at(deadline, eval_task).await {
             Ok(Ok(Ok(Some(answer)))) => {
                 self.record_success();
                 parse_pac_answer(&answer)
@@ -743,5 +753,56 @@ mod tests {
         assert!(latch_file.exists());
         *release.0.lock().unwrap() = true;
         release.1.notify_all();
+    }
+
+    #[tokio::test]
+    async fn healthy_concurrent_burst_waits_for_capacity_without_latching_off() {
+        struct SynchronizedPac {
+            started: Arc<AtomicUsize>,
+            gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+        }
+        impl PacEvaluator for SynchronizedPac {
+            fn evaluate(&self, _url: &str, _timeout: Duration) -> Result<Option<String>, PacError> {
+                if self.started.fetch_add(1, Ordering::SeqCst) + 1 >= MAX_CONCURRENT_PAC_EVALS {
+                    *self.gate.0.lock().unwrap() = true;
+                    self.gate.1.notify_all();
+                } else {
+                    let mut open = self.gate.0.lock().unwrap();
+                    while !*open {
+                        open = self.gate.1.wait(open).unwrap();
+                    }
+                }
+                Ok(Some("PROXY burst.corp:8080".into()))
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let latch_file = dir.path().join("burst-pac.json");
+        let resolver = Arc::new(PacResolver::new(
+            Arc::new(SynchronizedPac {
+                started: Arc::new(AtomicUsize::new(0)),
+                gate: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+            }),
+            PacLatchConfig {
+                latch_file: Some(latch_file.clone()),
+                failure_threshold: 2,
+                eval_timeout: Duration::from_secs(2),
+            },
+        ));
+        let mut tasks = Vec::new();
+        for i in 0..6 {
+            let r = Arc::clone(&resolver);
+            tasks.push(tokio::spawn(async move {
+                r.resolve_async(format!("https://relay-{i}.example")).await
+            }));
+        }
+        let want = vec![ProxyRoute::Proxy(
+            ProxyEndpoint::parse("http://burst.corp:8080").unwrap(),
+        )];
+        for task in tasks {
+            assert_eq!(task.await.expect("join"), want);
+        }
+        assert!(!resolver.is_latched_off());
+        assert_eq!(resolver.state().consecutive_failures, 0);
+        assert!(!latch_file.exists());
     }
 }

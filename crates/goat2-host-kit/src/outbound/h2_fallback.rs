@@ -6,7 +6,7 @@
 //! via `durable_fs::write_file_atomic`. Subsequent requests build with `.http1_only()`.
 
 use super::tls::{apply_tls_floor, endpoint_key_from_url, shared_tls_log_limiter};
-use crate::durable_fs::write_file_atomic;
+use crate::durable_fs::write_file_atomic_create_dirs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
@@ -410,7 +410,7 @@ fn load_fallback_file(path: &Path) -> Option<H2FallbackFile> {
 fn persist_fallback_file(path: &Path, state: &H2FallbackFile) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    write_file_atomic(path, &bytes)
+    write_file_atomic_create_dirs(path, &bytes)
 }
 
 #[cfg(test)]
@@ -488,7 +488,11 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let store_path = dir.path().join("h2-fallback.json");
+        let store_path = dir
+            .path()
+            .join("nested")
+            .join("state")
+            .join("h2-fallback.json");
         let store = H2FallbackStore::new(Some(store_path.clone()));
         let url = Url::parse(&format!(
             "https://127.0.0.1:{}/v1/data?sig=do-not-persist",

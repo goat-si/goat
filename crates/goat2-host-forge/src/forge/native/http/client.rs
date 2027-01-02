@@ -112,7 +112,7 @@ impl ForgeHttpClient {
             return Err(ForgeHttpError::InvalidRequest);
         }
         let client = |pooled: bool, force_h1: bool| {
-            let mut builder = goat2_host_kit::outbound::hardened_client_builder_for(&parsed, None)
+            let mut builder = goat2_host_kit::outbound::hardened_client_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .referer(false)
