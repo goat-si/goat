@@ -183,25 +183,28 @@ async fn stewardship_is_opt_in_deduplicates_per_cause_and_auto_closes_on_recover
     assert_eq!(second.cards_opened, 0);
     assert_eq!(store.list_briefings(20).unwrap().len(), 3);
 
-    // Recover the failing routine (a completed run lands) and the idle goal (marks Complete).
+    // Recover the failing routine: `recent_runs` is newest-first (index 0 = newest).
     {
         let sched_store = host.scheduled_tasks().store();
         let mut guard = sched_store.lock().unwrap();
         let mut rec = guard.get_task(&task_id).unwrap().unwrap();
         rec.last_run_status = LastRunStatus::Succeeded;
-        rec.recent_runs.push(LastRunRecord {
-            firing_id: "f_ok".into(),
-            run_id: Some("run_ok".into()),
-            thread_id: None,
-            status: "completed".into(),
-            dispatch_status: "accepted".into(),
-            requested_at: "2027-01-03T12:01:00Z".into(),
-            dispatched_at: Some("2027-01-03T12:01:01Z".into()),
-            completed_at: Some("2027-01-03T12:01:05Z".into()),
-            error: None,
-            notification_suppressed: None,
-            nothing_to_do: None,
-        });
+        rec.recent_runs.insert(
+            0,
+            LastRunRecord {
+                firing_id: "f_ok".into(),
+                run_id: Some("run_ok".into()),
+                thread_id: None,
+                status: "completed".into(),
+                dispatch_status: "accepted".into(),
+                requested_at: "2027-01-03T12:01:00Z".into(),
+                dispatched_at: Some("2027-01-03T12:01:01Z".into()),
+                completed_at: Some("2027-01-03T12:01:05Z".into()),
+                error: None,
+                notification_suppressed: None,
+                nothing_to_do: None,
+            },
+        );
         guard.update_task(&rec).unwrap();
     }
     host.append(
@@ -281,5 +284,82 @@ async fn stewardship_holds_cards_during_quiet_hours_and_surfaces_after() {
     let morning_report = run_stewardship_sweep_at(&host, &store, morning_ms).unwrap();
     assert!(!morning_report.deferred_quiet_hours);
     assert_eq!(morning_report.cards_opened, 1);
+    assert_eq!(store.list_briefings(10).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn recent_runs_newest_first_ordering_and_partial_probe_preserve_active_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_stewardship_host(dir.path()).await;
+    let store = ProactiveStore::open(dir.path()).unwrap();
+
+    let task_id = seed_failing_routine(&host, "Ordered Streak", 3);
+    {
+        let sched_store = host.scheduled_tasks().store();
+        let guard = sched_store.lock().unwrap();
+        let mut rec = guard.get_task(&task_id).unwrap().unwrap();
+        // Newest-first: 3 failures followed by an older completion => 3 consecutive failures.
+        rec.recent_runs.push(LastRunRecord {
+            firing_id: "f_old_ok".into(),
+            run_id: Some("run_old_ok".into()),
+            thread_id: None,
+            status: "completed".into(),
+            dispatch_status: "accepted".into(),
+            requested_at: "2027-01-03T08:00:00Z".into(),
+            dispatched_at: None,
+            completed_at: None,
+            error: None,
+            notification_suppressed: None,
+            nothing_to_do: None,
+        });
+        assert_eq!(trailing_routine_failures(&rec), 3);
+        // Inserting a newest completion at index 0 immediately resets consecutive failures to 0.
+        rec.recent_runs.insert(
+            0,
+            LastRunRecord {
+                firing_id: "f_new_ok".into(),
+                run_id: Some("run_new_ok".into()),
+                thread_id: None,
+                status: "completed".into(),
+                dispatch_status: "accepted".into(),
+                requested_at: "2027-01-03T13:00:00Z".into(),
+                dispatched_at: None,
+                completed_at: None,
+                error: None,
+                notification_suppressed: None,
+                nothing_to_do: None,
+            },
+        );
+        assert_eq!(trailing_routine_failures(&rec), 0);
+    }
+
+    // Open a stewardship card, then corrupt a task row in scheduled-tasks.sqlite so strict scan fails.
+    store
+        .set_stewardship_config(
+            &StewardshipConfig {
+                enabled: true,
+                failing_routine_min_consecutive: 3,
+                ..Default::default()
+            },
+            1_000,
+        )
+        .unwrap();
+    let now = DateTime::parse_from_rfc3339("2027-01-03T12:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(run_stewardship_sweep_at(&host, &store, now).unwrap().cards_opened, 1);
+
+    let db_path = dir.path().join(goat2_host_ports::scheduled_tasks::SCHEDULED_TASKS_DB_FILE);
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute(
+        "UPDATE scheduled_tasks SET schedule_json = '{corrupt' WHERE id = ?1",
+        rusqlite::params![task_id],
+    )
+    .unwrap();
+    drop(conn);
+
+    // Partial probe failure MUST NOT falsely auto-close the open owner card.
+    let after_corrupt = run_stewardship_sweep_at(&host, &store, now + 60_000).unwrap();
+    assert_eq!(after_corrupt.cards_auto_closed, 0);
     assert_eq!(store.list_briefings(10).unwrap().len(), 1);
 }

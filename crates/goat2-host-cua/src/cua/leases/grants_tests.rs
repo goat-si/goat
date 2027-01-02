@@ -5,7 +5,7 @@ use super::{AppLeases, AppNeed, ScreenPause};
 use goat2_contracts::ThreadId;
 
 #[test]
-fn wildcard_grant_never_escalates_to_foreground_or_desktop_wide() {
+fn wildcard_grant_never_escalates_to_foreground_desktop_or_unresolved_reads() {
     let mut store = AgentGrantStore::default();
     store
         .grant_persistent("agent-1", "*", GrantAccess::Write, 1_000)
@@ -17,7 +17,7 @@ fn wildcard_grant_never_escalates_to_foreground_or_desktop_wide() {
         "task-1",
         "click",
         &json!({"pid": 42, "window_id": 7}),
-        Some("com.apple.TextEdit"),
+        Some("example.editor.app"),
         GrantAccess::Write,
     );
     assert_eq!(
@@ -27,13 +27,54 @@ fn wildcard_grant_never_escalates_to_foreground_or_desktop_wide() {
         }
     );
 
+    // Genuinely targetless host read is allowed under wildcard Read/Write.
+    let list_apps = GrantCheck::for_tool_call(
+        "agent-1",
+        "task-1",
+        "list_apps",
+        &json!({}),
+        None,
+        GrantAccess::Read,
+    );
+    assert_eq!(
+        store.evaluate(&list_apps),
+        GrantVerdict::Allowed {
+            source: GrantSource::PersistentWildcard
+        }
+    );
+
+    // Negative: app-targeted read with unresolved PID or ephemeral PID NEVER matches wildcard.
+    for unresolved_read in [
+        GrantCheck::for_tool_call(
+            "agent-1",
+            "task-1",
+            "get_window_state",
+            &json!({"pid": 42, "window_id": 7}),
+            None,
+            GrantAccess::Read,
+        ),
+        GrantCheck::for_tool_call(
+            "agent-1",
+            "task-1",
+            "get_window_state",
+            &json!({"pid": 42, "window_id": 7}),
+            Some("pid 42"),
+            GrantAccess::Read,
+        ),
+    ] {
+        assert_eq!(
+            store.evaluate(&unresolved_read),
+            GrantVerdict::EscalationDenied(EscalationReason::WildcardRequiresResolvedApp)
+        );
+    }
+
     // Negative: explicit foreground delivery NEVER escalates via wildcard `*`.
     let fg_click = GrantCheck::for_tool_call(
         "agent-1",
         "task-1",
         "click",
         &json!({"pid": 42, "window_id": 7, "delivery_mode": "foreground"}),
-        Some("com.apple.TextEdit"),
+        Some("example.editor.app"),
         GrantAccess::Write,
     );
     assert_eq!(
@@ -44,7 +85,7 @@ fn wildcard_grant_never_escalates_to_foreground_or_desktop_wide() {
     // Negative: bring_to_front / launch_app / nested foreground flag NEVER escalate.
     for (tool, args) in [
         ("bring_to_front", json!({"pid": 42})),
-        ("launch_app", json!({"bundle_id": "com.apple.TextEdit"})),
+        ("launch_app", json!({"bundle_id": "example.editor.app"})),
         (
             "run_steps",
             json!({
@@ -57,7 +98,7 @@ fn wildcard_grant_never_escalates_to_foreground_or_desktop_wide() {
             json!({
                 "pid": 42,
                 "window_id": 7,
-                "app_scope": {"apps": ["com.apple.TextEdit"], "delivery": "foreground"},
+                "app_scope": {"apps": ["example.editor.app"], "delivery": "foreground"},
                 "steps": [{"tool": "click", "args": {"pid": 42, "window_id": 7}}]
             }),
         ),
@@ -67,7 +108,7 @@ fn wildcard_grant_never_escalates_to_foreground_or_desktop_wide() {
             "task-1",
             tool,
             &args,
-            Some("com.apple.TextEdit"),
+            Some("example.editor.app"),
             GrantAccess::Write,
         );
         assert_eq!(
@@ -91,7 +132,7 @@ fn wildcard_grant_never_escalates_to_foreground_or_desktop_wide() {
         GrantVerdict::EscalationDenied(EscalationReason::WildcardCannotCoverDesktopWide)
     );
 
-    // Negative: unresolved PID-only target NEVER escalates via wildcard.
+    // Negative: unresolved PID-only write target NEVER escalates via wildcard.
     let unresolved = GrantCheck::for_tool_call(
         "agent-1",
         "task-1",
@@ -105,13 +146,13 @@ fn wildcard_grant_never_escalates_to_foreground_or_desktop_wide() {
         GrantVerdict::EscalationDenied(EscalationReason::WildcardRequiresResolvedApp)
     );
 
-    // Negative: excluded app is ALWAYS Excluded even with wildcard write grant.
+    // Negative: excluded app (GOAT's own bundle) is ALWAYS Excluded even with wildcard write grant.
     let excluded = GrantCheck::for_tool_call(
         "agent-1",
         "task-1",
         "click",
         &json!({"pid": 42, "window_id": 7}),
-        Some("com.apple.keychainaccess"),
+        Some("si.goat.desktop"),
         GrantAccess::Write,
     );
     assert_eq!(store.evaluate(&excluded), GrantVerdict::Excluded);
@@ -121,7 +162,7 @@ fn wildcard_grant_never_escalates_to_foreground_or_desktop_wide() {
 fn read_grant_never_escalates_to_write_and_rejects_partial_globs() {
     let mut store = AgentGrantStore::default();
     store
-        .grant_persistent("agent-1", "com.apple.TextEdit", GrantAccess::Read, 10)
+        .grant_persistent("agent-1", "example.editor.app", GrantAccess::Read, 10)
         .unwrap();
 
     let read_check = GrantCheck::for_tool_call(
@@ -129,7 +170,7 @@ fn read_grant_never_escalates_to_write_and_rejects_partial_globs() {
         "task-1",
         "get_window_state",
         &json!({"pid": 7, "window_id": 3}),
-        Some("com.apple.TextEdit"),
+        Some("example.editor.app"),
         GrantAccess::Read,
     );
     assert_eq!(
@@ -144,20 +185,20 @@ fn read_grant_never_escalates_to_write_and_rejects_partial_globs() {
         "task-1",
         "click",
         &json!({"pid": 7, "window_id": 3}),
-        Some("com.apple.TextEdit"),
+        Some("example.editor.app"),
         GrantAccess::Write,
     );
     assert_eq!(store.evaluate(&write_check), GrantVerdict::Ask);
 
     // Partial globs, newlines, ephemeral PIDs, and excluded apps are rejected.
     for bad in [
-        "com.apple.*",
-        "com.apple.TextEdit?",
-        "com.apple.TextEdit\nfoo",
+        "example.editor.*",
+        "example.editor.app?",
+        "example.editor.app\nfoo",
         "pid 123",
         "pid:123",
         "",
-        "  com.apple.TextEdit  ",
+        "  example.editor.app  ",
     ] {
         assert!(
             store
@@ -172,20 +213,19 @@ fn read_grant_never_escalates_to_write_and_rejects_partial_globs() {
 fn per_task_memoization_declined_overrides_allowed_and_persistent_and_stays_in_memory() {
     let mut store = AgentGrantStore::default();
     store
-        .grant_persistent("agent-1", "com.apple.TextEdit", GrantAccess::Write, 1_000)
+        .grant_persistent("agent-1", "example.editor.app", GrantAccess::Write, 1_000)
         .unwrap();
     store
         .memo_mut()
-        .record_allow_in_task("task-1", "com.apple.Notes", GrantAccess::Write)
+        .record_allow_in_task("task-1", "example.notes.app", GrantAccess::Write)
         .unwrap();
 
-    // Allowed in task works for task-1, not task-2.
     let notes_t1 = GrantCheck::for_tool_call(
         "agent-1",
         "task-1",
         "type_text",
         &json!({"pid": 8, "window_id": 2, "text": "hi"}),
-        Some("com.apple.Notes"),
+        Some("example.notes.app"),
         GrantAccess::Write,
     );
     assert_eq!(
@@ -200,56 +240,53 @@ fn per_task_memoization_declined_overrides_allowed_and_persistent_and_stays_in_m
     };
     assert_eq!(store.evaluate(&notes_t2), GrantVerdict::Ask);
 
-    // Declining in task-1 evicts allowed_in_task AND overrides persistent grant for task-1.
     store
         .memo_mut()
-        .record_decline_in_task("task-1", "com.apple.Notes", GrantAccess::Read)
+        .record_decline_in_task("task-1", "example.notes.app", GrantAccess::Read)
         .unwrap();
     store
         .memo_mut()
-        .record_decline_in_task("task-1", "com.apple.TextEdit", GrantAccess::Write)
+        .record_decline_in_task("task-1", "example.editor.app", GrantAccess::Write)
         .unwrap();
 
     assert_eq!(store.evaluate(&notes_t1), GrantVerdict::DeclinedInTask);
     assert_eq!(
         store
             .memo_mut()
-            .record_allow_in_task("task-1", "com.apple.Notes", GrantAccess::Write),
+            .record_allow_in_task("task-1", "example.notes.app", GrantAccess::Write),
         Err(GrantError::DeclinedInTask)
     );
 
-    let textedit_t1 = GrantCheck::for_tool_call(
+    let editor_t1 = GrantCheck::for_tool_call(
         "agent-1",
         "task-1",
         "click",
         &json!({"pid": 7, "window_id": 3}),
-        Some("com.apple.TextEdit"),
+        Some("example.editor.app"),
         GrantAccess::Write,
     );
-    assert_eq!(store.evaluate(&textedit_t1), GrantVerdict::DeclinedInTask);
+    assert_eq!(store.evaluate(&editor_t1), GrantVerdict::DeclinedInTask);
 
-    // Clearing task-1 restores persistent grant evaluation without affecting disk state.
     store.memo_mut().clear_task("task-1");
     assert_eq!(
-        store.evaluate(&textedit_t1),
+        store.evaluate(&editor_t1),
         GrantVerdict::Allowed {
             source: GrantSource::PersistentExact
         }
     );
 
-    // Persistence round-trip stores durable grants only, never task memos, and rejects bad schema.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("agent-grants.json");
     store
         .memo_mut()
-        .record_allow_in_task("task-9", "com.apple.Notes", GrantAccess::Write)
+        .record_allow_in_task("task-9", "example.notes.app", GrantAccess::Write)
         .unwrap();
     store.save_to_path(&path).unwrap();
 
     let reloaded = AgentGrantStore::load_from_path(&path).unwrap();
     assert_eq!(reloaded.memo().allowed_count("task-9"), 0);
     assert_eq!(
-        reloaded.evaluate(&textedit_t1),
+        reloaded.evaluate(&editor_t1),
         GrantVerdict::Allowed {
             source: GrantSource::PersistentExact
         }
@@ -276,7 +313,7 @@ fn admit_with_grants_combines_lease_and_non_escalation_gates() {
         "task-1",
         "bring_to_front",
         &json!({"pid": 7}),
-        Some("com.apple.TextEdit"),
+        Some("example.editor.app"),
         GrantAccess::Write,
     );
     assert_eq!(
@@ -292,11 +329,12 @@ fn admit_with_grants_combines_lease_and_non_escalation_gates() {
         need: AppNeed::App {
             pid: 7,
             window_id: 3,
-            app: Some("com.apple.TextEdit".into()),
+            app: Some("example.editor.app".into()),
         },
         access: GrantAccess::Write,
         foreground_takeover: false,
-        read_app: Some("com.apple.TextEdit"),
+        requires_resolved_app: true,
+        read_app: Some("example.editor.app"),
     };
     assert_eq!(
         admit_with_grants(&pause, &leases, &grants, &ThreadId::new("t1"), &bg, 2_000),

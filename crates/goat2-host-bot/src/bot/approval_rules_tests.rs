@@ -37,17 +37,16 @@ fn permissive_policy() -> LiveApprovalPolicy {
 fn rejects_wildcards_multiline_control_and_generic_cards() {
     let dir = tempfile::tempdir().unwrap();
 
-    // Wildcards and glob tokens are strictly refused in action, target, kind, and qualifiers.
     for wildcard_card in [
-        card("bot_a", "approval", "github.comment", "acme/*", &[]),
-        card("bot_a", "approval", "github.*", "acme/repo", &[]),
-        card("bot_a", "approval", "github.comment", "acme/repo?", &[]),
-        card("bot_a", "approval", "github.comment", "acme/[ab]", &[]),
+        card("bot_a", "approval", "repo.comment", "org/*", &[]),
+        card("bot_a", "approval", "repo.*", "org/project", &[]),
+        card("bot_a", "approval", "repo.comment", "org/project?", &[]),
+        card("bot_a", "approval", "repo.comment", "org/[ab]", &[]),
         card(
             "bot_a",
             "approval",
-            "github.comment",
-            "acme/repo",
+            "repo.comment",
+            "org/project",
             &[("branch", "release-*")],
         ),
     ] {
@@ -61,18 +60,17 @@ fn rejects_wildcards_multiline_control_and_generic_cards() {
         assert!(create_rule_at(dir.path(), wildcard_card, 1_000, None).is_err());
     }
 
-    // Multiline, NUL, and Unicode line/bidi spoof characters are rejected.
     for multiline_card in [
-        card("bot_a", "approval", "github.comment", "acme/repo\nevil", &[]),
-        card("bot_a", "approval", "github.comment", "acme/repo\revil", &[]),
+        card("bot_a", "approval", "repo.comment", "org/project\nevil", &[]),
+        card("bot_a", "approval", "repo.comment", "org/project\revil", &[]),
         card(
             "bot_a",
             "approval",
-            "github.comment",
-            "acme/repo",
+            "repo.comment",
+            "org/project",
             &[("env", "prod\noverride")],
         ),
-        card("bot_a", "approval", "github.comment", "acme/repo\u{202E}x", &[]),
+        card("bot_a", "approval", "repo.comment", "org/project\u{202E}x", &[]),
     ] {
         assert!(
             matches!(
@@ -83,14 +81,13 @@ fn rejects_wildcards_multiline_control_and_generic_cards() {
         );
     }
 
-    // Generic cards and sensitive/reserved request kinds are rejected.
     for generic in [
-        card("bot_a", "approval", "approve", "acme/repo", &[]),
-        card("bot_a", "approval", "github.comment", "all", &[]),
-        card("bot_a", "approval", "github.comment", "default", &[]),
-        card("bot_a", "secret", "vault.read", "stripe-prod", &[]),
-        card("bot_a", "signin", "oauth.login", "github.com", &[]),
-        card("bot_a", "approval", "escalation_abc", "acme/repo", &[]),
+        card("bot_a", "approval", "approve", "org/project", &[]),
+        card("bot_a", "approval", "repo.comment", "all", &[]),
+        card("bot_a", "approval", "repo.comment", "default", &[]),
+        card("bot_a", "secret", "vault.read", "billing-prod", &[]),
+        card("bot_a", "signin", "oauth.login", "auth.example.invalid", &[]),
+        card("bot_a", "approval", "escalation_abc", "org/project", &[]),
     ] {
         assert!(
             validate_identity(&generic).is_err(),
@@ -103,7 +100,7 @@ fn rejects_wildcards_multiline_control_and_generic_cards() {
 fn exact_match_rule_auto_approves_masks_audit_and_auto_pauses_on_always_ask() {
     let dir = tempfile::tempdir().unwrap();
     let bot_id = BotId::from("bot_alpha");
-    let secret_target = "https://alice:s3cr3t-token-99@api.acme.internal/v1/deploy";
+    let secret_target = "https://user:s3cr3t-token-99@api.example.invalid/v1/deploy";
     let exact = card(
         "bot_alpha",
         "approval",
@@ -114,7 +111,6 @@ fn exact_match_rule_auto_approves_masks_audit_and_auto_pauses_on_always_ask() {
     let created = create_rule_at(dir.path(), exact.clone(), 1_000, None).unwrap();
     assert_eq!(created.version, 1);
 
-    // Exact match succeeds and masks the target in audit logs.
     let decision =
         evaluate_pre_dispatch_with_policy(dir.path(), permissive_policy(), &exact, 2_000, None);
     let masked = match decision {
@@ -129,18 +125,16 @@ fn exact_match_rule_auto_approves_masks_audit_and_auto_pauses_on_always_ask() {
         other => panic!("expected AutoApprove, got {other:?}"),
     };
     assert!(!masked.contains("s3cr3t-token-99"));
-    assert!(!masked.contains("api.acme.internal"));
+    assert!(!masked.contains("api.example.invalid"));
     assert!(masked.starts_with("https://***[masked:"));
 
-    // Audit log file on disk never contains the raw target or credentials.
     let raw_audit =
         std::fs::read_to_string(audit::audit_log_path(dir.path(), &bot_id).unwrap()).unwrap();
     assert!(!raw_audit.contains("s3cr3t-token-99"));
-    assert!(!raw_audit.contains("api.acme.internal"));
+    assert!(!raw_audit.contains("api.example.invalid"));
     let entries = read_audit_entries(dir.path(), &bot_id).unwrap();
     assert!(entries.iter().any(|e| e.outcome == RuleAuditOutcome::AutoApproved));
 
-    // Any difference in qualifiers or target fails exact match.
     let different_qualifier = card(
         "bot_alpha",
         "approval",
@@ -159,7 +153,6 @@ fn exact_match_rule_auto_approves_masks_audit_and_auto_pauses_on_always_ask() {
         PreDispatchDecision::Ask(AskReason::NoActiveMatch)
     );
 
-    // Switching live policy to Always-Ask disables matches and durably auto-pauses active rules.
     let always_ask = LiveApprovalPolicy {
         always_ask: true,
         ..permissive_policy()
@@ -169,7 +162,6 @@ fn exact_match_rule_auto_approves_masks_audit_and_auto_pauses_on_always_ask() {
         PreDispatchDecision::Ask(AskReason::PolicyAlwaysAskRulesPaused { paused_count: 1 })
     );
 
-    // Switching policy back does NOT auto-resume paused rules until explicit human resume.
     assert_eq!(
         evaluate_pre_dispatch_with_policy(dir.path(), permissive_policy(), &exact, 4_000, None),
         PreDispatchDecision::Ask(AskReason::NoActiveMatch)
@@ -183,7 +175,6 @@ fn exact_match_rule_auto_approves_masks_audit_and_auto_pauses_on_always_ask() {
         }
     );
 
-    // Explicit human resume restores exact-match approval.
     let resumed =
         set_rule_paused_at(dir.path(), &bot_id, &created.id, false, 5_000, None).unwrap();
     assert_eq!(resumed.status, RuleStatus::Active);
@@ -200,7 +191,6 @@ fn store_fails_closed_on_unknown_schema_or_tampered_fingerprint() {
     let exact = card("bot_beta", "approval", "deploy.staging", "svc-payments", &[]);
     create_rule_at(dir.path(), exact.clone(), 1_000, None).unwrap();
 
-    // Tampered fingerprint on disk causes fail-closed Ask without overwriting file.
     let path = store::store_path(dir.path(), &bot_id).unwrap();
     let mut file: BotApprovalRulesFile =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -211,7 +201,6 @@ fn store_fails_closed_on_unknown_schema_or_tampered_fingerprint() {
         PreDispatchDecision::Ask(AskReason::StoreUnreadable(_))
     ));
 
-    // Newer unknown schema version fails closed.
     let future_json = r#"{"schemaVersion":99,"botId":"bot_beta","rules":[]}"#;
     std::fs::write(&path, future_json).unwrap();
     assert!(matches!(
@@ -222,10 +211,11 @@ fn store_fails_closed_on_unknown_schema_or_tampered_fingerprint() {
 }
 
 #[tokio::test]
-async fn live_host_settings_reread_auto_pauses_rules_when_final_confirm_turns_on() {
+async fn live_policy_transition_to_always_ask_pauses_rules_even_without_card_dispatch() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let mut opts = crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+    let mut opts =
+        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
     opts.bot_runtime = Some(crate::BotService::FACTORY);
     let host = crate::core::Host::open(
         opts,
@@ -246,7 +236,7 @@ async fn live_host_settings_reread_auto_pauses_rules_when_final_confirm_turns_on
         bot_id: bot_id.clone(),
         request_kind: "approval".into(),
         action: "repo.label".into(),
-        target: "acme/goat".into(),
+        target: "org/project".into(),
         qualifiers: BTreeMap::new(),
     };
     let created = create_rule(&host, exact.clone(), 1_000).unwrap();
@@ -255,27 +245,32 @@ async fn live_host_settings_reread_auto_pauses_rules_when_final_confirm_turns_on
         PreDispatchDecision::AutoApprove { .. }
     ));
 
-    // Flip live host settings to Always-Ask (`final_confirm = true`) and verify immediate re-read.
+    // Flip Always-Ask ON, reconcile on transition, then flip back OFF without dispatching any card.
     host.settings_store()
         .update(|s| {
             s.final_confirm = true;
         })
         .unwrap();
-    assert_eq!(
-        evaluate_pre_dispatch(&host, None, &exact, 3_000),
-        PreDispatchDecision::Ask(AskReason::PolicyAlwaysAskRulesPaused { paused_count: 1 })
-    );
-
-    // Also verify bot runtime_mode ApprovalRequired triggers Always-Ask even after settings reset.
+    let paused = reconcile_all_bots_policy(&host, 3_000).unwrap();
+    assert!(paused >= 1);
     host.settings_store()
         .update(|s| {
             s.final_confirm = false;
         })
         .unwrap();
-    resume_rule(&host, &bot_id, &created.id, 4_000).unwrap();
-    let policy = LiveApprovalPolicy {
-        always_ask: is_always_ask_mode(&RuntimeMode::ApprovalRequired),
-        ..read_live_policy(&host, &bot_id, None)
-    };
-    assert!(policy.always_ask);
+
+    // Previously active rule stays durably paused even though policy returned to permissive.
+    assert_eq!(
+        evaluate_pre_dispatch(&host, None, &exact, 4_000),
+        PreDispatchDecision::Ask(AskReason::NoActiveMatch)
+    );
+    let rules = list_rules(&host, &bot_id).unwrap();
+    assert!(matches!(
+        rules.iter().find(|r| r.id == created.id).unwrap().status,
+        RuleStatus::Paused {
+            reason: PauseReason::PolicySwitchedToAlwaysAsk,
+            ..
+        }
+    ));
+    assert!(is_always_ask_mode(&RuntimeMode::ApprovalRequired));
 }

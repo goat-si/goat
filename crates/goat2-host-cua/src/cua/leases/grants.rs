@@ -305,8 +305,37 @@ pub struct GrantCheck<'a> {
     pub need: AppNeed,
     pub access: GrantAccess,
     pub foreground_takeover: bool,
+    /// True when the call targets a specific window/process/app and therefore requires a
+    /// host-resolved, non-ephemeral app key before a wildcard `*` grant may authorize it.
+    pub requires_resolved_app: bool,
     /// Optional host-resolved app identifier for read calls (`AppNeed::None`).
     pub read_app: Option<&'a str>,
+}
+
+const APP_TARGETED_READS: &[&str] = &[
+    "get_window_state",
+    "get_accessibility_tree",
+    "zoom",
+    "wait_for_window_settle",
+];
+
+fn args_name_app_or_window_target(args: &Value) -> bool {
+    let Some(obj) = args.as_object() else {
+        return false;
+    };
+    [
+        "pid",
+        "window_id",
+        "windowId",
+        "target",
+        "app",
+        "bundle_id",
+        "bundleId",
+        "app_id",
+        "appId",
+    ]
+    .iter()
+    .any(|key| obj.contains_key(*key))
 }
 
 fn batch_scope_requests_foreground(tool: &str, args: &Value) -> bool {
@@ -320,8 +349,8 @@ fn batch_scope_requests_foreground(tool: &str, args: &Value) -> bool {
 }
 
 impl<'a> GrantCheck<'a> {
-    /// Derives `need` and `foreground_takeover` directly from `leases::need_for` and
-    /// `leases::requires_foreground` so callers cannot bypass foreground classification.
+    /// Derives `need`, `foreground_takeover`, and `requires_resolved_app` directly from
+    /// `leases::need_for` and `leases::requires_foreground`.
     pub fn for_tool_call(
         agent_id: &'a str,
         task_id: &'a str,
@@ -333,12 +362,16 @@ impl<'a> GrantCheck<'a> {
         let need = need_for(tool, args, host_app);
         let foreground_takeover =
             requires_foreground(tool, args) || batch_scope_requests_foreground(tool, args);
+        let requires_resolved_app = matches!(need, AppNeed::App { .. })
+            || APP_TARGETED_READS.contains(&tool)
+            || args_name_app_or_window_target(args);
         Self {
             agent_id,
             task_id,
             need,
             access,
             foreground_takeover,
+            requires_resolved_app,
             read_app: host_app,
         }
     }
@@ -523,7 +556,9 @@ impl AgentGrantStore {
                 GrantVerdict::Ask
             };
         }
-        if matches!(check.need, AppNeed::App { .. }) && resolved_key.is_none() {
+        if (matches!(check.need, AppNeed::App { .. }) || check.requires_resolved_app)
+            && resolved_key.is_none()
+        {
             return if has_wildcard {
                 GrantVerdict::EscalationDenied(EscalationReason::WildcardRequiresResolvedApp)
             } else {
@@ -547,7 +582,10 @@ impl AgentGrantStore {
         if has_wildcard {
             let wildcard_ok = match &check.need {
                 AppNeed::App { .. } => resolved_key.is_some(),
-                AppNeed::None => check.access == GrantAccess::Read,
+                AppNeed::None => {
+                    check.access == GrantAccess::Read
+                        && (!check.requires_resolved_app || resolved_key.is_some())
+                }
                 AppNeed::Every | AppNeed::Invalid => false,
             };
             if wildcard_ok {

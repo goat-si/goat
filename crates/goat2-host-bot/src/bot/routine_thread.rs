@@ -1,9 +1,11 @@
 //! Single persistent conversation thread mode for routines (L1-P2-02).
 //!
-//! Each scheduled run in an enrolled routine thread rotates to a clean engine session (`resume:
-//! None`), injects concise sanitized memory of the previous run plus owner-verified editable
-//! lasting rules, and prevents untrusted external/assistant text from self-promoting into rules.
+//! Each scheduled run in an enrolled routine thread (or any enabled `fresh_session` routine bound
+//! to that thread) rotates to a clean engine session (`resume: None`), injects concise sanitized
+//! memory of the previous scheduled run plus owner-verified editable lasting rules, and prevents
+//! untrusted external/assistant text from self-promoting into rules.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use goat2_contracts::{
@@ -33,7 +35,7 @@ pub use store::{
 const MAX_RULE_TITLE_CHARS: usize = 120;
 const MAX_RULE_BODY_CHARS: usize = 2_000;
 const MAX_LAST_RUN_SUMMARY_CHARS: usize = 1_500;
-const RECONCILE_SCAN_LINES: usize = 200;
+const LOG_PAGE_SIZE: usize = 200;
 
 /// Lazy-opened routine-thread store handle kept inside `BotState`.
 #[derive(Debug, Default)]
@@ -200,18 +202,30 @@ fn validate_rule_fields(title: &str, body: &str) -> Result<(String, String), Rou
     Ok((title.to_owned(), body.to_owned()))
 }
 
+fn derive_title_from_body(body: &str) -> String {
+    let first_line = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Routine rule");
+    let single_line: String = first_line
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    goat2_contracts::text::clamp_chars(single_line.trim(), MAX_RULE_TITLE_CHARS)
+}
+
 /// Promotes a user instruction from `source_input_id` in `thread_id` into an editable lasting
-/// rule, strictly verifying from the durable thread log that the input was person-composed,
-/// never edited by an agent, and not a scheduled/system/webhook firing.
+/// rule. The rule body is derived verbatim from the verified person-composed `InputAccepted.text`
+/// in the durable thread log (never independent untrusted text); subsequent refinements must use
+/// [edit_lasting_rule].
 pub fn promote_instruction_from_input(
     host: &Host,
     thread_id: &ThreadId,
     source_input_id: &InputId,
-    title: &str,
-    body: &str,
+    title: Option<&str>,
     now_ms: i64,
 ) -> Result<RoutineLastingRule, RoutineThreadError> {
-    let (title, body) = validate_rule_fields(title, body)?;
     let lines = host
         .store()
         .read_after(thread_id, 0)
@@ -253,6 +267,11 @@ pub fn promote_instruction_from_input(
             "modified queued inputs cannot be promoted into lasting rules",
         ));
     }
+    let derived_title = match title {
+        Some(explicit) => explicit.to_owned(),
+        None => derive_title_from_body(&input.text),
+    };
+    let (validated_title, validated_body) = validate_rule_fields(&derived_title, &input.text)?;
     let store = host
         .bot_services()
         .routine_threads
@@ -262,8 +281,8 @@ pub fn promote_instruction_from_input(
         .promote_rule(
             thread_id.as_str(),
             source_input_id.as_str(),
-            &title,
-            &body,
+            &validated_title,
+            &validated_body,
             now_ms,
         )
         .map_err(RoutineThreadError::Storage)
@@ -315,30 +334,123 @@ pub fn remove_lasting_rule(
         .map_err(RoutineThreadError::Storage)
 }
 
-fn batch_has_scheduled_firing(host: &Host, thread: &ThreadId, batch: &[QueuedInput]) -> bool {
-    let system_ids: Vec<&InputId> = batch
-        .iter()
-        .filter(|q| q.source == InputSource::System)
-        .map(|q| &q.input_id)
-        .collect();
-    if system_ids.is_empty() {
+/// Resolves an enrolled single-thread routine record, auto-enrolling threads bound to an enabled
+/// `fresh_session` scheduled routine so live scheduler threads get isolation automatically.
+fn active_enrolled_record(
+    host: &Host,
+    thread: &ThreadId,
+) -> Option<(RoutineThreadStore, RoutineThreadRecord)> {
+    if let Some(store) = host
+        .bot_services()
+        .routine_threads
+        .store_if_initialized(host)
+        && let Ok(Some(record)) = store.get_mode(thread.as_str())
+    {
+        return record.enabled.then_some((store, record));
+    }
+    let bound_task_id = {
+        let sched = host.scheduled_tasks().store();
+        let guard = sched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .list_tasks_by_bound_thread(thread.as_str())
+            .ok()?
+            .into_iter()
+            .find(|t| t.enabled && t.fresh_session)
+            .map(|t| t.id)
+    }?;
+    let store = host.bot_services().routine_threads.store(host).ok()?;
+    let now = goat2_host_kit::primitives::now_ms_i64();
+    let record = store
+        .set_mode(thread.as_str(), &bound_task_id, true, now)
+        .ok()?;
+    Some((store, record))
+}
+
+/// Paginates backwards through the durable thread log until every target `InputId` is resolved
+/// or the start of the log is reached. Returns true if any target input is a scheduled wake.
+fn any_input_is_scheduled_wake(
+    host: &Host,
+    thread: &ThreadId,
+    target_ids: &HashSet<InputId>,
+) -> bool {
+    if target_ids.is_empty() {
         return false;
     }
     let Some(last_seq) = host.store().last_seq(thread) else {
         return false;
     };
-    let Ok((lines, _)) = host
-        .store()
-        .read_page(thread, last_seq + 1, RECONCILE_SCAN_LINES)
-    else {
+    let mut remaining = target_ids.clone();
+    let mut before = last_seq.saturating_add(1);
+    loop {
+        let Ok((lines, has_more)) = host.store().read_page(thread, before, LOG_PAGE_SIZE) else {
+            return false;
+        };
+        let Some(first) = lines.first() else {
+            return false;
+        };
+        before = first.seq;
+        for line in lines.iter().rev() {
+            if let LogEvent::InputAccepted(input) = &line.event
+                && remaining.remove(&input.input_id)
+            {
+                if input.from == InputSource::System
+                    && is_scheduled_wake_id(&input.client_request_id)
+                {
+                    return true;
+                }
+                if remaining.is_empty() {
+                    return false;
+                }
+            }
+        }
+        if !has_more || remaining.is_empty() {
+            return false;
+        }
+    }
+}
+
+fn batch_has_scheduled_firing(host: &Host, thread: &ThreadId, batch: &[QueuedInput]) -> bool {
+    let system_ids: HashSet<InputId> = batch
+        .iter()
+        .filter(|q| q.source == InputSource::System)
+        .map(|q| q.input_id.clone())
+        .collect();
+    any_input_is_scheduled_wake(host, thread, &system_ids)
+}
+
+/// Determines from the durable thread log whether `run` carried a scheduled firing.
+fn run_is_scheduled(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
+    let Some(last_seq) = host.store().last_seq(thread) else {
         return false;
     };
-    lines.iter().any(|line| match &line.event {
-        LogEvent::InputAccepted(input) => {
-            system_ids.contains(&&input.input_id) && is_scheduled_wake_id(&input.client_request_id)
+    let mut before = last_seq.saturating_add(1);
+    let mut run_inputs: Option<HashSet<InputId>> = None;
+    loop {
+        let Ok((lines, has_more)) = host.store().read_page(thread, before, LOG_PAGE_SIZE) else {
+            return false;
+        };
+        let Some(first) = lines.first() else {
+            return false;
+        };
+        before = first.seq;
+        for line in lines.iter().rev() {
+            if let LogEvent::RunStarted(started) = &line.event
+                && &started.run_id == run
+            {
+                run_inputs = Some(started.input_ids.iter().cloned().collect());
+                break;
+            }
         }
-        _ => false,
-    })
+        if run_inputs.is_some() || !has_more {
+            break;
+        }
+    }
+    let Some(ids) = run_inputs else {
+        return false;
+    };
+    any_input_is_scheduled_wake(host, thread, &ids)
 }
 
 /// Hook called by `bot::rotation_due`: rotates to a fresh provider session (`resume: None`)
@@ -349,14 +461,7 @@ pub(crate) fn rotation_due(
     session_ref: Option<&EngineRef>,
 ) -> Option<&'static str> {
     session_ref?;
-    let store = host
-        .bot_services()
-        .routine_threads
-        .store_if_initialized(host)?;
-    let record = store.get_mode(card.id.as_str()).ok().flatten()?;
-    if !record.enabled {
-        return None;
-    }
+    let (_, record) = active_enrolled_record(host, &card.id)?;
     let fold = host.store().fold(&card.id)?;
     if fold.active_run_id.is_some() {
         return None;
@@ -396,76 +501,111 @@ fn escape_headings(text: &str) -> String {
         .join("\n")
 }
 
-/// Reconciles missing last-run summary if the host crashed between `run.finished` and checkpoint.
+/// Reconciles missing last scheduled run summary across `SessionCleared` boundaries if the host
+/// crashed between `run.finished` and the routine-thread checkpoint write.
 fn reconcile_last_run_from_log(
     host: &Host,
     store: &RoutineThreadStore,
     thread: &ThreadId,
     record: &mut RoutineThreadRecord,
 ) {
-    let Some(fold) = host.store().fold(thread) else {
-        return;
-    };
-    let Some(settled) = fold.last_settled_turn_id.as_ref() else {
-        return;
-    };
-    if record.last_run_id.as_deref() == Some(settled.as_str()) {
-        return;
-    }
     let Some(last_seq) = host.store().last_seq(thread) else {
         return;
     };
-    let Ok((lines, _)) = host
-        .store()
-        .read_page(thread, last_seq + 1, RECONCILE_SCAN_LINES)
-    else {
-        return;
-    };
-    let mut found_answer: Option<String> = None;
-    let mut found_outcome = "completed";
-    let mut found_seq: Option<u64> = None;
-    for line in lines.iter().rev() {
-        match &line.event {
-            LogEvent::RunFinished(done) if &done.run_id == settled => {
-                found_seq = Some(line.seq);
-                found_outcome = outcome_str(&done.outcome);
-            }
-            LogEvent::ItemCompleted(item)
-                if &item.run_id == settled && found_answer.is_none() =>
-            {
-                if let goat2_contracts::TurnItemBody::AssistantMessage { text, .. } =
-                    &item.item.body
-                {
-                    found_answer = Some(text.clone());
+    let mut finished_runs: Vec<(RunId, u64, &'static str)> = Vec::new();
+    let mut answers_by_run: HashMap<RunId, String> = HashMap::new();
+    let mut inputs_by_run: HashMap<RunId, Vec<InputId>> = HashMap::new();
+    let mut scheduled_inputs: HashSet<InputId> = HashSet::new();
+
+    let mut before = last_seq.saturating_add(1);
+    let mut pages = 0usize;
+    while pages < 16 {
+        let Ok((lines, has_more)) = host.store().read_page(thread, before, LOG_PAGE_SIZE) else {
+            return;
+        };
+        let Some(first) = lines.first() else {
+            break;
+        };
+        before = first.seq;
+        pages += 1;
+        for line in lines.iter().rev() {
+            match &line.event {
+                LogEvent::RunFinished(done) => {
+                    finished_runs.push((done.run_id.clone(), line.seq, outcome_str(&done.outcome)));
                 }
+                LogEvent::ItemCompleted(item) => {
+                    if let goat2_contracts::TurnItemBody::AssistantMessage { text, .. } =
+                        &item.item.body
+                    {
+                        answers_by_run
+                            .entry(item.run_id.clone())
+                            .or_insert_with(|| text.clone());
+                    }
+                }
+                LogEvent::RunStarted(started) => {
+                    inputs_by_run
+                        .entry(started.run_id.clone())
+                        .or_insert_with(|| started.input_ids.clone());
+                }
+                LogEvent::InputAccepted(input)
+                    if input.from == InputSource::System
+                        && is_scheduled_wake_id(&input.client_request_id) =>
+                {
+                    scheduled_inputs.insert(input.input_id.clone());
+                }
+                _ => {}
             }
-            LogEvent::SessionCleared(_) => break,
-            _ => {}
+        }
+        // Stop early once we have resolved the newest finished scheduled run and its inputs.
+        if let Some((run_id, _, _)) = finished_runs.iter().find(|(rid, _, _)| {
+            inputs_by_run
+                .get(rid)
+                .is_some_and(|ids| ids.iter().any(|id| scheduled_inputs.contains(id)))
+        }) && record.last_run_id.as_deref() == Some(run_id.as_str())
+        {
+            return;
+        }
+        if !has_more {
+            break;
         }
     }
-    if found_seq.is_some() {
-        let silent = found_answer
-            .as_deref()
-            .is_some_and(is_no_reply_placeholder);
-        let summary = found_answer.as_deref().and_then(|t| sanitize_summary(host, t));
-        let now = goat2_host_kit::primitives::now_ms_i64();
-        if store
-            .record_last_run(
-                thread.as_str(),
-                &store::LastRunCheckpoint {
-                    run_id: settled.as_str(),
-                    run_seq: found_seq,
-                    outcome: found_outcome,
-                    summary: summary.as_deref(),
-                    preserve_substantive: silent,
-                    now_ms: now,
-                },
-            )
-            .is_ok()
-            && let Ok(Some(refreshed)) = store.get_mode(thread.as_str())
-        {
-            *record = refreshed;
-        }
+
+    let Some((newest_run, newest_seq, newest_outcome)) = finished_runs.into_iter().find(|(rid, _, _)| {
+        inputs_by_run
+            .get(rid)
+            .is_some_and(|ids| ids.iter().any(|id| scheduled_inputs.contains(id)))
+    }) else {
+        return;
+    };
+    if record.last_run_id.as_deref() == Some(newest_run.as_str()) {
+        return;
+    }
+    if record
+        .last_run_seq
+        .is_some_and(|recorded| recorded >= newest_seq)
+    {
+        return;
+    }
+    let answer = answers_by_run.get(&newest_run).map(String::as_str);
+    let silent = answer.is_some_and(is_no_reply_placeholder);
+    let summary = answer.and_then(|t| sanitize_summary(host, t));
+    let now = goat2_host_kit::primitives::now_ms_i64();
+    if store
+        .record_last_run(
+            thread.as_str(),
+            &store::LastRunCheckpoint {
+                run_id: newest_run.as_str(),
+                run_seq: Some(newest_seq),
+                outcome: newest_outcome,
+                summary: summary.as_deref(),
+                preserve_substantive: silent,
+                now_ms: now,
+            },
+        )
+        .is_ok()
+        && let Ok(Some(refreshed)) = store.get_mode(thread.as_str())
+    {
+        *record = refreshed;
     }
 }
 
@@ -477,19 +617,9 @@ pub(crate) fn frame_turn(
     batch: &[QueuedInput],
     inputs: &mut [EngineInput],
 ) {
-    let Some(store) = host
-        .bot_services()
-        .routine_threads
-        .store_if_initialized(host)
-    else {
+    let Some((store, mut record)) = active_enrolled_record(host, &card.id) else {
         return;
     };
-    let Ok(Some(mut record)) = store.get_mode(card.id.as_str()) else {
-        return;
-    };
-    if !record.enabled {
-        return;
-    }
     let is_scheduled = batch_has_scheduled_firing(host, &card.id, batch);
     if !is_scheduled && record.active_session_rule_revision >= record.rule_revision {
         return;
@@ -536,7 +666,8 @@ pub(crate) fn frame_turn(
     }
 }
 
-/// Hook called by `bot::run_finished`: checkpoints the concise sanitized summary of the run.
+/// Hook called by `bot::run_finished`: checkpoints concise sanitized summary ONLY for scheduled
+/// routine runs (ordinary interactive chat turns in the thread never overwrite routine memory).
 pub(crate) fn run_finished(
     host: &Host,
     thread: &ThreadId,
@@ -544,17 +675,10 @@ pub(crate) fn run_finished(
     outcome: &RunOutcome,
     last_answer: &str,
 ) {
-    let Some(store) = host
-        .bot_services()
-        .routine_threads
-        .store_if_initialized(host)
-    else {
+    let Some((store, _)) = active_enrolled_record(host, thread) else {
         return;
     };
-    let Ok(Some(record)) = store.get_mode(thread.as_str()) else {
-        return;
-    };
-    if !record.enabled {
+    if !run_is_scheduled(host, thread, run) {
         return;
     }
     let silent = *outcome == RunOutcome::Completed && is_no_reply_placeholder(last_answer);

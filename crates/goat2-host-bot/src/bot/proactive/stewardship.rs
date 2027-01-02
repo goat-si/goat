@@ -86,8 +86,9 @@ fn is_restart_interrupted(run: &LastRunRecord) -> bool {
         .is_some_and(|e| e.to_ascii_lowercase().contains(RESTART_INTERRUPTED_SNIPPET))
 }
 
-/// Counts trailing consecutive completed failures for a scheduled routine, ignoring in-flight
-/// runs and host-restart interruption rows.
+/// Counts consecutive recent completed failures for a scheduled routine.
+/// `recent_runs` is stored newest-first (index 0 is newest; see `ScheduleStore::record_dispatch_started`),
+/// so we walk forward from index 0, skipping in-flight runs and host-restart interruption rows.
 pub fn trailing_routine_failures(task: &TaskRecord) -> u32 {
     let mut consecutive = 0u32;
     let runs: Vec<&LastRunRecord> = if !task.recent_runs.is_empty() {
@@ -95,7 +96,7 @@ pub fn trailing_routine_failures(task: &TaskRecord) -> u32 {
     } else {
         task.last_run.iter().collect()
     };
-    for run in runs.iter().rev() {
+    for run in runs.iter() {
         if run.status.eq_ignore_ascii_case("running") || is_restart_interrupted(run) {
             continue;
         }
@@ -115,20 +116,30 @@ pub fn trailing_routine_failures(task: &TaskRecord) -> u32 {
     consecutive
 }
 
+/// Returns `(findings, probe_complete)`. `probe_complete` is true only when every scheduled-task
+/// row decoded cleanly via `list_tasks(None)`; on any corrupt row it falls back to
+/// `list_readable_tasks()` with `probe_complete = false` so active cards are never falsely closed.
 fn probe_failing_routines(
     host: &Host,
     cfg: &StewardshipConfig,
     muted_projects: &[String],
     now_ms: i64,
-) -> Result<Vec<StewardshipFinding>, String> {
-    let tasks = {
+) -> Result<(Vec<StewardshipFinding>, bool), String> {
+    let (tasks, complete) = {
         let store = host.scheduled_tasks().store();
         let guard = store
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .list_readable_tasks()
-            .map_err(|e| format!("read scheduled tasks failed: {e}"))?
+        match guard.list_tasks(None) {
+            Ok(all) => (all, true),
+            Err(strict_err) => {
+                tracing::warn!(%strict_err, "strict scheduled task scan failed; falling back to partial readable scan");
+                let partial = guard
+                    .list_readable_tasks()
+                    .map_err(|e| format!("read scheduled tasks failed: {e}"))?;
+                (partial, false)
+            }
+        }
     };
     let mut out = Vec::new();
     for task in tasks {
@@ -178,7 +189,7 @@ fn probe_failing_routines(
             updated_at_ms: task.last_run_at_ms.unwrap_or(now_ms),
         });
     }
-    Ok(out)
+    Ok((out, complete))
 }
 
 fn probe_stalled_subagents(
@@ -440,9 +451,9 @@ pub fn run_stewardship_sweep_at(
 
     let mut findings = Vec::new();
     let routines_probe_ok = match probe_failing_routines(host, &cfg, muted, now_ms) {
-        Ok(mut rows) => {
+        Ok((mut rows, complete)) => {
             findings.append(&mut rows);
-            true
+            complete
         }
         Err(err) => {
             tracing::warn!(%err, "stewardship routine probe skipped");

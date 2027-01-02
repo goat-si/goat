@@ -4,8 +4,9 @@
 //! generic/sensitive cards). Every pre-dispatch check re-reads live host settings and bot/thread
 //! policy; switching to Always-Ask immediately auto-pauses active rules and logs masked targets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{BotId, RuntimeMode, ThreadId};
@@ -34,10 +35,12 @@ pub use validate::{
     validate_identity,
 };
 
-/// Per-bot synchronization locks stored inside `BotState`.
+/// Per-bot synchronization locks and policy-watcher task stored inside `BotState`.
 #[derive(Debug, Default)]
 pub struct ApprovalRulesState {
     locks: Mutex<HashMap<BotId, Arc<Mutex<()>>>>,
+    watcher_shutdown: Arc<AtomicBool>,
+    watcher_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl ApprovalRulesState {
@@ -52,6 +55,103 @@ impl ApprovalRulesState {
                 .or_insert_with(|| Arc::new(Mutex::new(()))),
         )
     }
+}
+
+/// Starts the live settings watcher that durably auto-pauses active bot approval rules
+/// immediately when host policy switches to Always-Ask (`final_confirm`), even before any card
+/// is evaluated.
+pub fn start(host: &Host) {
+    let state = &host.bot_services().approval_rules;
+    state.watcher_shutdown.store(false, Ordering::Release);
+    let mut guard = state
+        .watcher_task
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.is_some() {
+        return;
+    }
+    let host_clone = host.clone();
+    let shutdown = Arc::clone(&state.watcher_shutdown);
+    let handle = tokio::spawn(async move {
+        let mut rx = host_clone.settings_store().watch();
+        if rx.borrow().final_confirm {
+            let _ = reconcile_all_bots_policy(&host_clone, goat2_host_kit::primitives::now_ms_i64());
+        }
+        while !shutdown.load(Ordering::Acquire) {
+            if rx.changed().await.is_err() {
+                break;
+            }
+            if shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            if rx.borrow().final_confirm {
+                let _ = reconcile_all_bots_policy(
+                    &host_clone,
+                    goat2_host_kit::primitives::now_ms_i64(),
+                );
+            }
+        }
+    });
+    *guard = Some(handle);
+}
+
+/// Stops the live settings watcher on host shutdown.
+pub fn shutdown(host: &Host) {
+    let state = &host.bot_services().approval_rules;
+    state.watcher_shutdown.store(true, Ordering::Release);
+    if let Some(handle) = state
+        .watcher_task
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        handle.abort();
+    }
+}
+
+/// Reconciles live policy for all bots (registered and persisted rule dirs), immediately
+/// auto-pausing active rules for any bot whose live policy is Always-Ask.
+pub fn reconcile_all_bots_policy(host: &Host, now_ms: i64) -> Result<usize, String> {
+    let mut bot_ids: HashSet<BotId> = crate::api::WsHost::bots(host)
+        .into_iter()
+        .map(|b| b.bot_id)
+        .collect();
+    let bots_dir = host.options().data_dir.join("bots");
+    if let Ok(entries) = std::fs::read_dir(&bots_dir) {
+        for entry in entries.flatten() {
+            if entry.path().join("approval-rules.json").is_file()
+                && let Some(name) = entry.file_name().to_str()
+            {
+                let id = BotId::from(name);
+                if validate::is_safe_bot_segment(&id) {
+                    bot_ids.insert(id);
+                }
+            }
+        }
+    }
+    let mut total = 0usize;
+    for bot_id in bot_ids {
+        total += reconcile_policy_for_bot(host, &bot_id, None, now_ms)?;
+    }
+    Ok(total)
+}
+
+/// Re-reads live policy for `bot_id` and durably pauses all active rules if Always-Ask is active.
+pub fn reconcile_policy_for_bot(
+    host: &Host,
+    bot_id: &BotId,
+    thread_id: Option<&ThreadId>,
+    now_ms: i64,
+) -> Result<usize, String> {
+    let lock = host.bot_services().approval_rules.lock_for(bot_id);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let policy = read_live_policy(host, bot_id, thread_id);
+    if !policy.always_ask {
+        return Ok(0);
+    }
+    auto_pause_active_rules_at(&host.options().data_dir, bot_id, now_ms)
 }
 
 /// Live policy read immediately before evaluating a card for auto-approval.
@@ -73,6 +173,7 @@ pub enum AskReason {
     PlanMode,
     PolicyAlwaysAskRulesPaused { paused_count: usize },
     StoreUnreadable(String),
+    AuditWriteFailed(String),
     NoActiveMatch,
 }
 
@@ -403,6 +504,17 @@ pub fn evaluate_pre_dispatch_with_policy(
     now_ms: i64,
     host_redactor: Option<&dyn Fn(&str) -> String>,
 ) -> PreDispatchDecision {
+    if !validate::is_safe_bot_segment(&card.bot_id) {
+        return PreDispatchDecision::Ask(AskReason::InvalidCard(RuleValidationError::InvalidBotId));
+    }
+    if policy.always_ask {
+        return match auto_pause_active_rules_at(data_dir, &card.bot_id, now_ms) {
+            Ok(paused_count) => {
+                PreDispatchDecision::Ask(AskReason::PolicyAlwaysAskRulesPaused { paused_count })
+            }
+            Err(err) => PreDispatchDecision::Ask(AskReason::StoreUnreadable(err)),
+        };
+    }
     let fingerprint = match compute_fingerprint(card) {
         Ok(fp) => fp,
         Err(err) => return PreDispatchDecision::Ask(AskReason::InvalidCard(err)),
@@ -415,10 +527,6 @@ pub fn evaluate_pre_dispatch_with_policy(
     }
     if policy.plan_mode {
         return PreDispatchDecision::Ask(AskReason::PlanMode);
-    }
-    if policy.always_ask {
-        let paused_count = auto_pause_active_rules_at(data_dir, &card.bot_id, now_ms).unwrap_or(0);
-        return PreDispatchDecision::Ask(AskReason::PolicyAlwaysAskRulesPaused { paused_count });
     }
     let mut file = match store::load_rules_file(data_dir, &card.bot_id) {
         Ok(f) => f,
@@ -434,10 +542,12 @@ pub fn evaluate_pre_dispatch_with_policy(
     rule.last_matched_at_ms = Some(now_ms);
     let matched_id = rule.id.clone();
     let matched_version = rule.version;
-    let _ = store::save_rules_file(data_dir, &file);
+    if let Err(err) = store::save_rules_file(data_dir, &file) {
+        return PreDispatchDecision::Ask(AskReason::StoreUnreadable(err));
+    }
 
     let masked_target = mask_target_for_audit(&card.target, host_redactor);
-    let _ = audit::append_audit_entry(
+    if let Err(err) = audit::append_audit_entry(
         data_dir,
         &audit::make_audit_entry(audit::NewRuleAudit {
             bot_id: &card.bot_id,
@@ -450,7 +560,9 @@ pub fn evaluate_pre_dispatch_with_policy(
             detail: None,
             at_ms: now_ms,
         }),
-    );
+    ) {
+        return PreDispatchDecision::Ask(AskReason::AuditWriteFailed(err));
+    }
     PreDispatchDecision::AutoApprove {
         rule_id: matched_id,
         rule_version: matched_version,
