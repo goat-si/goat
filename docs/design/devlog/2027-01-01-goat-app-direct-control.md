@@ -190,13 +190,14 @@ or out of sight, hears "hidden" once its page is closed and "visible" if it goes
 #8321 and Batch #30 passed 19 of 19 with views and GOAT Canvas `600b48e345d`, which is not pinned yet. Three of them are words in an open
 field of Canvas, in a view, when GOAT quits. GOAT Novel stays in an iframe there.
 
-**An app answers while GOAT's window is hidden.** The code that the views share with browser tabs freezes the page of a tab once the
-window is hidden or minimized. A review of the merge asked whether that hits apps, and it did: an agent's next call to the app ended after 15
-seconds with `app_tool_timeout`, where an iframe answered in 98 ms. Pages of apps are no longer frozen or slowed down
-(`staysAwake` in `apps/desktop/src/preview/Manager.ts`). Now the answer takes 81 ms with the window hidden and 98 ms with it minimized. A quit
-hides the window as well, but lost no edit: 4 of 4 were stored before the change and 3 of 3 after it. The price is that an app in a view goes on at full
-speed while nobody sees GOAT's window. By Electron's description one such page also keeps the rest of its window drawing. What that costs in
-power was not measured.
+**An app answers while GOAT's window is hidden.** The code that the views share with browser tabs freezes the page of a tab once the window
+is hidden or minimized. A review of the merge asked whether that hits apps. On Linux it did, hidden: an agent's next call to the app ended
+after 15 seconds with `app_tool_timeout`, where an iframe answered in 98 ms. Pages of apps are no longer frozen or slowed down (`staysAwake`
+in `apps/desktop/src/preview/Manager.ts`). Now the answer takes 81 ms with the window hidden and 98 ms with it minimized. A quit hides the
+window as well, but lost no edit: 4 of 4 were stored before the change and 3 of 3 after it. On a Mac mini Core could not reproduce the fault
+at `b2272e8f5ab`, before the change: 20 of 20 calls were answered in 0.2 to 0.8 s, hidden or minimized, for 1 s and for 100 s. Why it
+differs was not looked into. The price is that an app in a view goes on at full speed while nobody sees GOAT's window. By Electron's
+description one such page also keeps the rest of its window drawing. What that costs in power was not measured.
 
 The same review led to three smaller changes. While an update holds GOAT, the views are hidden and give the keyboard away, because what is
 typed then would be lost. On a Mac, Cmd+Q, H and M work in every page of an app before the app hears them, also in the full tab and while an

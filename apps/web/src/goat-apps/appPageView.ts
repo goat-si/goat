@@ -146,7 +146,8 @@ function focusMoves(slot: HTMLElement) {
   };
 }
 
-const isHeldByUpdate = () => document.documentElement.hasAttribute("inert");
+/** An update covers nothing and holds all of GOAT. A page that is only out of sight needs no picture. */
+const needsPicture = (free: boolean) => !free || document.documentElement.hasAttribute("inert");
 const show = (slot: HTMLElement, picture: string | null) => { slot.style.backgroundImage = picture ? "url(" + picture + ")" : ""; };
 
 export function attachAppPageView(views: AppPageViews, slot: HTMLElement, request: Request, { attachFrame, failed, leftNowhere }: Goat): () => void {
@@ -244,7 +245,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
       focus.move();
       views.tabOn(page, event.backward);
     }
-    if (event.type === "picture" && (!free || isHeldByUpdate())) show(slot, event.picture);
+    if (event.type === "picture" && needsPicture(free)) show(slot, event.picture);
   });
   /** Once the page itself had time to appear over it. */
   const dropPicture = () => setTimeout(() => { if (isFree()) slot.style.backgroundImage = ""; }, 250);
