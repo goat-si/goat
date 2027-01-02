@@ -112,6 +112,9 @@ browser tab gets its place on the page back and an app does not.
 - A call for a tool that the page has not registered yet waits until the page is ten seconds old.
 - After the wait for a page the host looks again who calls and whether the app is still open to them. A page that closes
   before it saw the call is opened once more, with the same checks. A call that the page has seen is never repeated.
+- The call of a run that has ended or is being stopped opens no page, and one that is stopped while the page opens does not
+  reach the app. The agent hears `no_active_run`. A page that was on its way stays. An outside client has no run here and is
+  not judged by this.
 - The host ends the pages of a thread that has been archived or deleted for 90 seconds, in case no window did.
 
 ### Several agents in one document
@@ -144,6 +147,10 @@ stay, and a call with an old revision gets a conflict.
   300 ms and after a second. The picture of a Canvas layer failed there too. Google Chrome 157 and 159 showed the same.
 - These cases had passed in the small headless browser of Playwright, where an app has no process of its own. It proves
   nothing about focus, visibility or frames. Those cases count in the desktop window and in a full Google Chrome.
+- A run that is stopped while its page opens, at `00ecf8fbd6` with only the new steps in
+  `the_owners_bot_reaches_an_app_until_the_owner_closes_it`: the page got the call, and the agent waited for
+  `app_tool_timeout`. At `8856c92e8f`, a call sent after the stop was still passed on and ended the same way. With the
+  fix the page hears nothing, and the agent gets `no_active_run` both times.
 - Results on the final head are in the pull request.
 
 ## Open Gaps
@@ -157,8 +164,9 @@ stay, and a call with an old revision gets a conflict.
 - A press that an agent makes in an app page is a real press for the page. Who builds that has to keep the keyboard with a
   person who types.
 - A page of a host without the second port keeps the focus it takes while it is on screen, as before this work.
-- A run that the person stops while the page for its call opens can still make that call. Who may call is checked again after
-  the wait, whether the run is live is not. Next round.
+- A stop takes back no call that the host has passed on. It may still wait for the next poll of the page, for a tool that the
+  page has not registered yet (until the page is ten seconds old), or for a server or a program that is starting. Such a
+  call, and one that the app already has, goes on.
 - Below 980 pixels the panel is a modal sheet and the page is outside it, as browser tabs are. Screen readers may not
   reach the app there. Not tested.
 - A window that crashed counts as open for ten more seconds. A call in that time ends with a timeout.
