@@ -316,6 +316,7 @@ impl AppAssetStore {
         }
 
         self.check_free_space(0)?;
+        let min_dest_free = self.effective_free_floor();
         publish_held_temp(
             &self.root,
             &app_dir_name,
@@ -325,6 +326,8 @@ impl AppAssetStore {
             ab,
             cd,
             &blob_name,
+            written,
+            min_dest_free,
         )?;
         tmp_guard.disarm();
         cd_held.sync()?;
@@ -754,20 +757,24 @@ impl AppAssetStore {
         })
     }
 
-    fn check_free_space(&self, needed_bytes: u64) -> Result<(), AppAssetError> {
+    fn effective_free_floor(&self) -> u64 {
         if self.limits.min_free_disk_bytes == 0 {
-            return Ok(());
+            return 0;
         }
         let reserved = *self
             .coord
             .snapshot_reserved_bytes
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let required = self
-            .limits
-            .min_free_disk_bytes
-            .saturating_add(reserved)
-            .saturating_add(needed_bytes);
+        self.limits.min_free_disk_bytes.saturating_add(reserved)
+    }
+
+    fn check_free_space(&self, needed_bytes: u64) -> Result<(), AppAssetError> {
+        let floor = self.effective_free_floor();
+        if floor == 0 {
+            return Ok(());
+        }
+        let required = floor.saturating_add(needed_bytes);
         let probe = existing_ancestor(&self.root);
         match disk::available_bytes(&probe) {
             Some(free) if free >= required => Ok(()),

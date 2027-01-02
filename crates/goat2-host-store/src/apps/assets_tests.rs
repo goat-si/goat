@@ -370,19 +370,39 @@ fn refuses_symlinks_at_root_app_dir_shard_and_blob_levels() {
         Err(AppAssetError::SymlinkRefused)
     ));
 
-    // Cross-mount EXDEV fallback stages in destination dir, syncs, and atomically publishes.
+    // Cross-mount EXDEV fallback enforces destination headroom, stages in destination dir, and publishes.
     let src_dir = dir.path().join("exdev-src");
     let dst_dir = dir.path().join("exdev-dst");
     fs::create_dir_all(&src_dir).unwrap();
     fs::create_dir_all(&dst_dir).unwrap();
-    fs::write(src_dir.join("in.tmp"), b"cross-mount-bytes").unwrap();
+    let exdev_bytes = b"cross-mount-bytes";
+    fs::write(src_dir.join("in.tmp"), exdev_bytes).unwrap();
     let src_held = HeldFolder::at(&src_dir).unwrap();
     let dst_held = HeldFolder::at(&dst_dir).unwrap();
-    fs_ops::stage_and_rename_in_dir(&src_held, "in.tmp", &dst_held, "final.blob").unwrap();
-    assert_eq!(
-        fs::read(dst_dir.join("final.blob")).unwrap(),
-        b"cross-mount-bytes"
-    );
+    assert!(matches!(
+        fs_ops::stage_and_rename_in_dir(
+            &dst_dir,
+            &src_held,
+            "in.tmp",
+            &dst_held,
+            "final.blob",
+            exdev_bytes.len() as u64,
+            u64::MAX,
+        ),
+        Err(AppAssetError::DiskSpaceLow)
+    ));
+    assert_eq!(fs::read_dir(&dst_dir).unwrap().count(), 0);
+    fs_ops::stage_and_rename_in_dir(
+        &dst_dir,
+        &src_held,
+        "in.tmp",
+        &dst_held,
+        "final.blob",
+        exdev_bytes.len() as u64,
+        0,
+    )
+    .unwrap();
+    assert_eq!(fs::read(dst_dir.join("final.blob")).unwrap(), exdev_bytes);
     assert!(!src_dir.join("in.tmp").exists());
     assert_eq!(fs::read_dir(&dst_dir).unwrap().count(), 1);
 }

@@ -187,15 +187,23 @@ pub(super) fn publish_held_temp(
     ab: &str,
     cd: &str,
     blob_name: &str,
+    expected_bytes: u64,
+    min_dest_free_bytes: u64,
 ) -> Result<(), AppAssetError> {
     let app_path = root.join(app_dir_name);
     let tmp_path = app_path.join("tmp");
     let cd_path = app_path.join("sha256").join(ab).join(cd);
     match try_renameat_verified(&tmp_path, tmp_held, tmp_name, &cd_path, cd_held, blob_name) {
         Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
-            stage_and_rename_in_dir(tmp_held, tmp_name, cd_held, blob_name)
-        }
+        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => stage_and_rename_in_dir(
+            &cd_path,
+            tmp_held,
+            tmp_name,
+            cd_held,
+            blob_name,
+            expected_bytes,
+            min_dest_free_bytes,
+        ),
         Err(err) => Err(map_open_err(err)),
     }
 }
@@ -263,16 +271,32 @@ fn open_verified_dir_file(path: &Path, expected: &HeldFolder) -> io::Result<File
     Ok(file)
 }
 
-/// Cross-mount (`EXDEV`) publish fallback: stages into a sibling temp inside `cd_held`, sets
-/// read-only permissions, flushes durably, atomically renames over `blob_name`, then unlinks `tmp_name`.
+/// Cross-mount (`EXDEV`) publish fallback: checks destination volume headroom, stages a bounded
+/// copy into a sibling temp inside `cd_held`, sets read-only permissions, flushes durably,
+/// rechecks destination headroom, atomically renames over `blob_name`, then unlinks `tmp_name`.
 #[cfg(unix)]
 pub(super) fn stage_and_rename_in_dir(
+    cd_path: &Path,
     tmp_held: &HeldFolder,
     tmp_name: &str,
     cd_held: &HeldFolder,
     blob_name: &str,
+    expected_bytes: u64,
+    min_dest_free_bytes: u64,
 ) -> Result<(), AppAssetError> {
     use std::os::unix::fs::PermissionsExt as _;
+
+    let check_dest_space = |extra: u64| -> Result<(), AppAssetError> {
+        if min_dest_free_bytes == 0 {
+            return Ok(());
+        }
+        let required = min_dest_free_bytes.saturating_add(extra);
+        match crate::artifacts::disk::available_bytes(cd_path) {
+            Some(free) if free >= required => Ok(()),
+            _ => Err(AppAssetError::DiskSpaceLow),
+        }
+    };
+    check_dest_space(expected_bytes)?;
 
     let stage_name = format!(".stage-{}.tmp", uuid::Uuid::new_v4().simple());
     let mut src = tmp_held
@@ -284,6 +308,7 @@ pub(super) fn stage_and_rename_in_dir(
     let mut stage_guard = HeldTempGuard::new(cd_held, stage_name.clone());
 
     let mut buf = [0u8; 64 * 1024];
+    let mut copied: u64 = 0;
     loop {
         let n = match src.read(&mut buf) {
             Ok(0) => break,
@@ -291,13 +316,26 @@ pub(super) fn stage_and_rename_in_dir(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(AppAssetError::Io(e)),
         };
+        let next = copied.saturating_add(n as u64);
+        if next > expected_bytes {
+            return Err(AppAssetError::Invalid(
+                "staged temp file grew beyond expected size",
+            ));
+        }
         staged.write_all(&buf[..n])?;
+        copied = next;
+    }
+    if copied != expected_bytes {
+        return Err(AppAssetError::Invalid(
+            "staged temp file did not match expected size",
+        ));
     }
     staged.set_permissions(fs::Permissions::from_mode(0o400))?;
     goat2_host_kit::durable_fs::sync_file_durable(&staged)?;
     drop(staged);
     drop(src);
 
+    check_dest_space(0)?;
     cd_held
         .rename_over(OsStr::new(&stage_name), OsStr::new(blob_name))
         .map_err(map_open_err)?;
@@ -317,6 +355,8 @@ pub(super) fn publish_held_temp(
     ab: &str,
     cd: &str,
     blob_name: &str,
+    _expected_bytes: u64,
+    _min_dest_free_bytes: u64,
 ) -> Result<(), AppAssetError> {
     // Caller holds pinned non-FILE_SHARE_DELETE handles on tmp and cd across the rename.
     let app_path = root.join(app_dir_name);
