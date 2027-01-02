@@ -53,6 +53,7 @@ pub mod locked;
 pub mod low_memory_watchdog;
 pub mod media_turn;
 pub mod net;
+pub mod outbound;
 pub mod output_spill;
 pub mod owner_log;
 pub mod remote_audit;

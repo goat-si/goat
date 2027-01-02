@@ -605,6 +605,61 @@ fn a_tapped_field_is_taken_only_where_no_key_can_be() {
     assert_eq!(unfocused_field(&[stayed, moved], "@e3", None), None);
 }
 
+#[test]
+fn ghost_keyboard_summary_with_no_bounds_or_keys_is_not_under_keyboard() {
+    let field_el = el("@e3", "text_view", 26.0, 690.0, 350.0, 56.0);
+    let field = unfocused_field(std::slice::from_ref(&field_el), "@e3", None).unwrap();
+    for summary in [
+        json!({ "visible": true }),
+        json!({ "visible": true, "bounds": null }),
+        json!({ "visible": true, "bounds": null, "omittedKeyCount": 0, "actionKeys": [] }),
+        json!({ "visible": true, "bounds": null, "omitted_key_count": 0 }),
+        json!({ "visible": true, "bounds": { "x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0 }, "omittedKeyCount": 0 }),
+    ] {
+        let detail = json!({ "viewportHeight": 874.0, "keyboardSummary": summary.clone() });
+        let kb = KeyboardView::read(&detail, std::slice::from_ref(&field_el));
+        assert!(
+            !kb.visible,
+            "ghost keyboard {summary} must not mark keyboard visible"
+        );
+        assert_eq!(
+            extract_keyboard_bounds(&detail, Some((402.0, 874.0))),
+            None,
+            "ghost keyboard {summary} must produce no occlusion bounds"
+        );
+        assert!(
+            matches!(
+                refind_field(std::slice::from_ref(&field_el), kb, &field),
+                RefoundField::LookAgain { ref ref_id, .. } if ref_id == "@e3"
+            ),
+            "ghost keyboard {summary} must not classify low field as UnderKeyboard"
+        );
+    }
+
+    let ghost = crate::protocol::KeyboardSummary {
+        visible: true,
+        bounds: None,
+        omitted_key_count: 0,
+        action_keys: Vec::new(),
+    };
+    assert!(ghost.is_ghost());
+    assert!(!ghost.has_on_screen_presence());
+
+    let real = crate::protocol::KeyboardSummary {
+        visible: true,
+        bounds: Some(BoundingBox {
+            x: 0.0,
+            y: 538.0,
+            width: 402.0,
+            height: 336.0,
+        }),
+        omitted_key_count: 0,
+        action_keys: Vec::new(),
+    };
+    assert!(!real.is_ghost());
+    assert!(real.has_on_screen_presence());
+}
+
 /// Two editors in one place are no bubble unless one's text is the other's name.
 #[test]
 fn text_views_that_do_not_mirror_each_other_stay_editable() {

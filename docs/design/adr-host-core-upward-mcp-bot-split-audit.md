@@ -1,5 +1,6 @@
 # Audit tables: host-core upward split of the MCP host halves and the bot services
 
+- **Status:** dated measurement (2026-12-10), taken before the split landed on 2026-12-11; not the current tree.
 - **Base:** `origin/goat2` `e5d3e47385a`; paths are relative to `crates/goat2-host-core/src/`.
 - **Decision and reading guide:** [adr-host-core-upward-mcp-bot-split.md](adr-host-core-upward-mcp-bot-split.md).
 - **Tool:** [adr-host-core-upward-probe.py](adr-host-core-upward-probe.py), run from the repository root on a clean

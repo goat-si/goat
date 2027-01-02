@@ -449,7 +449,9 @@ impl Inner {
                 .get("command_uuid")
                 .and_then(Value::as_str)
                 .is_some_and(|uuid| {
-                    turn.prompt_uuid.as_deref() == Some(uuid) || turn.empty.wrote(uuid)
+                    turn.prompt_uuid.as_deref() == Some(uuid)
+                        || turn.empty.wrote(uuid)
+                        || turn.resumption.wrote(uuid)
                 }),
             "system" => message.get("subtype").and_then(Value::as_str) == Some("init"),
             "assistant" | "stream_event" | "user" | "result" => root,
@@ -547,7 +549,10 @@ impl Inner {
         let echoed = protocol::echoed_prompt_uuids(message);
         if !echoed.is_empty() {
             return !echoed.iter().any(|uuid| {
-                uuid == prompt || turn.empty.wrote(uuid) || turn.steers.contains_key(uuid)
+                uuid == prompt
+                    || turn.empty.wrote(uuid)
+                    || turn.resumption.wrote(uuid)
+                    || turn.steers.contains_key(uuid)
             });
         }
         message
@@ -578,7 +583,7 @@ impl Inner {
                 self.mark_steer(state, uuid, SteerPhase::Consumed)
             }
             "completed" | "cancelled" | "discarded" | "refused"
-                if self.drop_follow_up(state, uuid) => {}
+                if self.drop_resumption(state, uuid) || self.drop_follow_up(state, uuid) => {}
             // v1 (ClaudeAdapterV2.ts:8154-8168): Claude completed this turn's prompt without ever
             // starting a turn for it (a prompt uuid it had recorded before); the turn fails rather
             // than waiting for a result that never comes.

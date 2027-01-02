@@ -71,6 +71,10 @@ import { useOptionalHostRtt } from "../host/HostProvider";
 import { terminalScrollbackSuspendDue } from "~/terminal/terminalIdleSuspend";
 import { registerIdleReclaimer } from "~/lib/idleMemoryReclaim";
 import { type GhosttyColor, type GhosttyTheme } from "~/terminal/ghostty/core";
+import {
+  enforceTerminalThemeContrast,
+  TERMINAL_ANSI_PALETTES,
+} from "~/terminal/terminalThemeContrast";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { isTerminalUrl, resolveTerminalLinkTarget } from "../terminal-links";
 import { useTerminalUrlCard } from "../terminal/useTerminalUrlCard";
@@ -208,50 +212,6 @@ function parseTerminalColor(value: string, fallback: GhosttyColor): GhosttyColor
   };
 }
 
-function hexToGhosttyColor(hex: string): GhosttyColor {
-  const value = Number.parseInt(hex.slice(1), 16);
-  return { r: (value >> 16) & 255, g: (value >> 8) & 255, b: value & 255 };
-}
-
-const TERMINAL_PALETTES = {
-  light: [
-    "#000000",
-    "#cd3131",
-    "#107c10",
-    "#949800",
-    "#0451a5",
-    "#bc05bc",
-    "#0598bc",
-    "#555555",
-    "#666666",
-    "#cd3131",
-    "#14ce14",
-    "#b5ba00",
-    "#0451a5",
-    "#bc05bc",
-    "#0598bc",
-    "#a5a5a5",
-  ].map(hexToGhosttyColor),
-  dark: [
-    "#000000",
-    "#cd3131",
-    "#0dbc79",
-    "#e5e510",
-    "#2472c8",
-    "#bc3fbc",
-    "#11a8cd",
-    "#e5e5e5",
-    "#666666",
-    "#f14c4c",
-    "#23d18b",
-    "#f5f543",
-    "#3b8eea",
-    "#d670d6",
-    "#29b8db",
-    "#e5e5e5",
-  ].map(hexToGhosttyColor),
-};
-
 export function terminalThemeFromApp(mountElement?: HTMLElement | null): GhosttyTheme {
   const drawerSurface =
     mountElement?.closest("[data-thread-terminal-drawer]") ??
@@ -298,7 +258,7 @@ export function terminalThemeFromApp(mountElement?: HTMLElement | null): Ghostty
     "--terminal-selection-background",
     isDark ? "rgba(180, 203, 255, 0.25)" : "rgba(37, 63, 99, 0.2)",
   );
-  return {
+  return enforceTerminalThemeContrast({
     background: parseTerminalColor(
       terminalBackground,
       isDark ? { r: 14, g: 18, b: 24 } : { r: 255, g: 255, b: 255 },
@@ -311,9 +271,9 @@ export function terminalThemeFromApp(mountElement?: HTMLElement | null): Ghostty
       terminalCursor,
       isDark ? { r: 180, g: 203, b: 255 } : { r: 38, g: 56, b: 78 },
     ),
-    palette: TERMINAL_PALETTES[isDark ? "dark" : "light"],
+    palette: TERMINAL_ANSI_PALETTES[isDark ? "dark" : "light"],
     selectionBackground: terminalSelection,
-  };
+  });
 }
 
 function terminalSelectionLineRange(position: { start: { y: number }; end: { y: number } }): {

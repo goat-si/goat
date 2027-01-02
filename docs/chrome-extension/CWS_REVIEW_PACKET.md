@@ -70,7 +70,7 @@ Before promoting to public listing, submit an **Unlisted** build to validate CWS
    ```bash
    pnpm --filter @goat2/chrome-extension test:e2e
    ```
-   Confirm all 5 E2E suites pass with zero failures.
+   Confirm every E2E suite passes.
 3. **Upload archive & listing assets in Chrome Web Store Developer Dashboard**
    - Package: `apps/chrome-extension/dist-cws/goat-browser-bridge.zip`
    - Visibility: **Unlisted** (for pre-review and initial Native Messaging ID pinning)
@@ -129,17 +129,18 @@ Record at `1280x720` or `1440x900` (30 fps) with the extension toolbar popup and
 
 Reviewers can exercise the full extension end-to-end without installing any external service or cloud account by running the bundled local loopback stub host and Chromium E2E harness:
 
-### Automated End-to-End Verification (All 5 Suites)
+### Automated End-to-End Verification (All Suites)
 
 ```bash
 # 1. Build the exact CWS bundle and verify static manifest/CSP/asset rules
 pnpm --filter @goat2/chrome-extension build
 pnpm --filter @goat2/chrome-extension lint:bundle
 
-# 2. Run the automated real-Chromium --load-extension=dist 5-suite verification
-#    (Spawns an isolated scratch Chromium profile, registers a temporary
-#     NativeMessagingHosts/com.goat.browser_bridge.json pointing to the local
-#     Node stdio stub host, serves loopback fixtures on 127.0.0.1, and cleans up.)
+# 2. Run the automated real-Chromium --load-extension=dist verification
+#    (Needs a Rust toolchain. Builds the bridge driver example, spawns an isolated
+#     scratch Chromium profile, registers a temporary
+#     NativeMessagingHosts/com.goat.browser_bridge.json pointing to that driver,
+#     serves loopback fixtures on 127.0.0.1, and cleans up.)
 pnpm --filter @goat2/chrome-extension test:e2e
 ```
 

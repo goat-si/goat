@@ -106,10 +106,10 @@ pub fn validate_bot_id(bot_id: &str) -> Result<(), BotNotesError> {
             reason: "bot_id contains forbidden path separator or traversal sequence".to_owned(),
         });
     }
-    if bot_id.starts_with('.') {
+    if bot_id.starts_with('.') || bot_id.ends_with('.') {
         return Err(BotNotesError::InvalidBotId {
             bot_id: bot_id.to_owned(),
-            reason: "bot_id cannot start with '.'".to_owned(),
+            reason: "bot_id cannot start or end with '.'".to_owned(),
         });
     }
     if !bot_id
@@ -120,6 +120,12 @@ pub fn validate_bot_id(bot_id: &str) -> Result<(), BotNotesError> {
             bot_id: bot_id.to_owned(),
             reason: "bot_id contains invalid characters (allowed: A-Z, a-z, 0-9, '-', '_', '.')"
                 .to_owned(),
+        });
+    }
+    if goat2_memory::paths::is_windows_reserved_stem(bot_id) {
+        return Err(BotNotesError::InvalidBotId {
+            bot_id: bot_id.to_owned(),
+            reason: "bot_id uses a Windows-reserved device name".to_owned(),
         });
     }
     Ok(())
@@ -162,7 +168,7 @@ fn inspect_file_no_follow(path: &Path) -> FileCheck {
     match std::fs::symlink_metadata(path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => FileCheck::Missing,
         Err(_) => FileCheck::Other,
-        Ok(meta) if meta.file_type().is_symlink() => FileCheck::Symlink,
+        Ok(meta) if goat2_memory::paths::is_symlink_or_reparse_point(&meta) => FileCheck::Symlink,
         Ok(meta) if !meta.is_file() => FileCheck::Other,
         Ok(meta) => {
             #[cfg(unix)]
@@ -232,6 +238,14 @@ impl UnifiedBotNotesStore {
     /// Returns the path of the derived SQLite index database.
     pub fn index_db_path(&self) -> &Path {
         &self.index_db_path
+    }
+
+    /// Runs [`Self::maintain`] only when writes landed since the last maintenance pass,
+    /// keeping idle periodic compaction zero-I/O.
+    pub fn maintain_if_dirty(&self, truncate: bool) {
+        if self.writes_since_maintenance.load(AtomicOrdering::Relaxed) > 0 {
+            self.maintain(truncate);
+        }
     }
 
     /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.

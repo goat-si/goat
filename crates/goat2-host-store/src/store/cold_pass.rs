@@ -160,6 +160,21 @@ pub fn run_cold_pass(
             }
         }
     }
+    if !stop() && limits.deadline.is_none_or(|d| Instant::now() < d) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        if let Ok(retention) =
+            store.prune_old_steps(&super::StepRetentionPolicy::default(), now_ms, 8, stop)
+            && retention.steps_pruned > 0
+        {
+            tracing::info!(
+                steps_pruned = retention.steps_pruned,
+                bytes_reclaimed = retention.bytes_reclaimed,
+                "step retention pruned completed idle step rows"
+            );
+        }
+    }
     Ok(totals)
 }
 

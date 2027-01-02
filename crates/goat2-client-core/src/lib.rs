@@ -69,7 +69,7 @@ pub use contracts::{
     DpopPublicKeyJwk, DpopSigner, DpopSignerError, ES256_COMPACT_SIGNATURE_LEN, RpcErrorPayload,
     RpcRequestSpec, RpcResponseEnvelope, SecretStore, SecretStoreError,
 };
-pub use cursor::{ThreadCursor, Utf16Text, utf16_len};
+pub use cursor::{EventLogCursor, ThreadCursor, Utf16Text, utf16_len};
 pub use fleet_projector::{FleetChange, FleetCounts, FleetDeltaProjector, FleetMachineEntry};
 pub use indexes::{
     CardIndexes, CardKey, CardQueryCursor, CardQueryFilter, ChildCard, ChildCardsPage,

@@ -45,6 +45,8 @@ const EDITABLE_AT_POINT_FN: &str = "(function (x, y) { var element = document.el
 pub(crate) struct LiveState {
     /// The person holds the tab: agent ops wait.
     pub(crate) active: bool,
+    /// A person asked for the tab, and waits until then for the running call to end.
+    pub(crate) wanted_until: Option<tokio::time::Instant>,
     /// Frames timed up to then ([cast::now_micros]) may show the tab in a person's hands.
     held_until: u64,
     /// Keys the person pressed and has not let go, by code (or key): (key, code).
@@ -53,6 +55,13 @@ pub(crate) struct LiveState {
     pressed_buttons: BTreeMap<&'static str, (i32, i32)>,
     /// The moving picture of the tab, while somebody watches it.
     pub(crate) cast: Option<cast::CastSlot>,
+}
+
+impl LiveState {
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.wanted_until
+            .is_some_and(|until| tokio::time::Instant::now() < until)
+    }
 }
 
 /// Whether `op` may run while a person holds the tab (tabActions.ts takeover gate).

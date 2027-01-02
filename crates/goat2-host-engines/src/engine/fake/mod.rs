@@ -260,6 +260,8 @@ struct Shared {
     not_resumable: std::collections::HashSet<ThreadId>,
     /// Threads whose sessions report process-bound background work still running.
     background_work: std::collections::HashSet<ThreadId>,
+    /// Threads whose sessions answer keep_detached with an error.
+    ends_detached: std::collections::HashSet<ThreadId>,
     /// How often each thread's sessions were asked is_resumable (the host's idle checks).
     resumable_queries: HashMap<ThreadId, usize>,
     /// When set, answer_request fails with an error naming the key (as the Codex driver does).

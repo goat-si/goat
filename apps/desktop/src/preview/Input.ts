@@ -1,4 +1,5 @@
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
+import { withAppShortcuts } from "./appShortcuts.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
@@ -618,8 +619,9 @@ export const createGuestInput = (deps: {
       } catch {
       }
     };
-    const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
-      // Only local keyboard events hit before-input-event (agent CDP/widget input bypasses it).
+    // A popup has no window of GOAT that could get a forwarded shortcut.
+    const beforeInput = withAppShortcuts(port, (input) => !isAgentInjectingInput(tabId) && holdsKeyboardFocus(wc) && !(wc.hostWebContents && forwardedCommandOf(input)), (event, input) => {
+      // In a tab the keys of an agent do not come here. In a popup those of the debugger do.
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
         const host = wc.hostWebContents;
@@ -641,8 +643,7 @@ export const createGuestInput = (deps: {
           handleHumanInput(rawKey);
         }
       }
-      const imeComposing = isImeComposingInput(input);
-      if (!input.meta && !input.control && imeComposing) return;
+      if (!input.meta && !input.control && isImeComposingInput(input)) return;
       syncMenuShortcuts(wc, input);
       const host = wc.hostWebContents;
       const forwarded =
@@ -666,7 +667,7 @@ export const createGuestInput = (deps: {
         }
         return;
       }
-      if ((!imeComposing || input.meta || input.control) && isPreviewRefreshShortcut(input, hostPlatform)) {
+      if (isPreviewRefreshShortcut(input, hostPlatform)) {
         event.preventDefault();
         try {
           attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => wc.reload());
@@ -674,7 +675,7 @@ export const createGuestInput = (deps: {
         }
         return;
       }
-    };
+    });
     const unhandledShortcut = (event: Electron.IpcMainEvent, input: unknown) => {
       const host = wc.hostWebContents;
       if (event.senderFrame !== wc.mainFrame || !host || host.isDestroyed() || !holdsKeyboardFocus(wc))

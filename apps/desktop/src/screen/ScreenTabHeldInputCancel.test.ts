@@ -2,7 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
-import type { CdpLease } from "../preview/automation/AutomationPort.ts";
+import { cancelRelayRequest, type CdpLease } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
 import { HELD_RELEASE_WAIT_MS } from "../preview/automation/AutomationHeldInput.ts";
 import { serveRequest } from "./ScreenRelay.ts";
@@ -44,6 +44,10 @@ function harness(options?: { readonly hold?: (call: Sent) => Promise<void> | und
   let onSend: ((call: Sent) => void) | null = null;
   const cdpListeners = new Set<(method: string, params: unknown) => void>();
   let runtimeId = "";
+  let dialog = false;
+  const waiters = new Set<() => void>();
+  const setDialog = (open: boolean) => { dialog = open; for (const waiter of [...waiters]) waiter(); };
+  const waitForDialog = (open: boolean) => ({ cancel: () => undefined, promise: new Promise<never>((resolve) => waiters.add(() => { if (dialog === open) resolve(undefined as never); })) });
   const setState = (id: string, state: DesktopPreviewTabState) => {
     states.set(id, state);
     for (const l of [...subs]) l(id, state);
@@ -65,6 +69,8 @@ function harness(options?: { readonly hold?: (call: Sent) => Promise<void> | und
       goBack: async () => undefined,
       goForward: async () => undefined,
       observeSources: async () => observeSources(),
+      hasOpenDialog: () => dialog, waitForDialogOpen: () => waitForDialog(true),
+      waitForDialogClosed: () => waitForDialog(false),
       cdp: async () => ({
         devtoolsOpen: () => false,
         onEvent: (l: (method: string, params: unknown) => void) => (cdpListeners.add(l), () => cdpListeners.delete(l)),
@@ -85,7 +91,7 @@ function harness(options?: { readonly hold?: (call: Sent) => Promise<void> | und
     newPort: () => ports.portFor(THREAD),
     sent,
     onSend: (fn: ((call: Sent) => void) | null) => (onSend = fn),
-    takeOver: () => setState(runtimeId, makeState(runtimeId, "human")),
+    setDialog, takeOver: () => setState(runtimeId, makeState(runtimeId, "human")),
     intercept: () => {
       for (const l of [...cdpListeners]) l("Input.dragIntercepted", { data: { items: [{ mimeType: "text/plain", data: "card", title: "" }], dragOperationsMask: 1 } });
     },
@@ -103,46 +109,59 @@ async function openTab(h: ReturnType<typeof harness>) {
   return opened.tabRef!;
 }
 
-test("takeover between press/release or keyDown/keyUp releases held input and returns unknown", async () => {
-  const h1 = harness();
-  const ref1 = await openTab(h1);
-  h1.onSend((call) => { if (isMouse("mousePressed")(call)) h1.takeOver(); });
-  assert.deepEqual(await serveRequest(h1.port, reqId(2), { op: "click", tabRef: ref1, target: { kind: "point", point: { x: 40, y: 30 } } }, 60_000, () => 0), { kind: "unknown", reason: "lost_channel" });
+test("takeover between press and release lets go of the button and returns unknown", async () => {
+  const h = harness();
+  const ref = await openTab(h);
+  h.onSend((call) => { if (isMouse("mousePressed")(call)) h.takeOver(); });
+  assert.deepEqual(await serveRequest(h.port, reqId(2), { op: "click", tabRef: ref, target: { kind: "point", point: { x: 40, y: 30 } } }, 60_000, () => 0), { kind: "unknown", reason: "lost_channel" });
   await settle();
   assert.deepEqual(
-    h1.sent.slice(h1.sent.findIndex(isMouse("mousePressed")) + 1).filter((c) => c.method.startsWith("Input.")),
+    h.sent.slice(h.sent.findIndex(isMouse("mousePressed")) + 1).filter((c) => c.method.startsWith("Input.")),
     [{ method: "Input.cancelDragging", params: {} }, { method: "Input.dispatchMouseEvent", params: { type: "mouseReleased", x: 40, y: 30, button: "left", buttons: 0, clickCount: 1 } }],
   );
-  h1.destroy();
-
-  const h2 = harness();
-  const ref2 = await openTab(h2);
-  h2.onSend((call) => { if (isKey("keyDown")(call)) h2.takeOver(); });
-  assert.deepEqual(await serveRequest(h2.port, reqId(3), { op: "press_key", tabRef: ref2, key: "a" }, 60_000, () => 0), { kind: "unknown", reason: "lost_channel" });
-  await settle();
-  const ups = h2.sent.filter(isKey("keyUp"));
-  assert.equal(ups.length, 1);
-  assert.equal(ups[0]?.params["code"], "KeyA");
-  h2.destroy();
+  h.destroy();
 });
 
-test("passed deadline mid-click releases button; pre-input takeover refuses user_in_control with zero Input sent", async () => {
-  const h1 = harness();
-  const ref1 = await openTab(h1);
-  let clock = 0;
-  h1.onSend((call) => { if (isMouse("mousePressed")(call)) clock = 120_000; });
-  assert.equal((await serveRequest(h1.port, reqId(4), { op: "click", tabRef: ref1, target: { kind: "point", point: { x: 12, y: 9 } } }, 60_000, () => clock)).kind, "unknown");
-  await settle();
-  assert.ok(h1.sent.some((c) => c.method === "Input.cancelDragging"));
-  assert.deepEqual(h1.sent.filter(isMouse("mouseReleased")).map((c) => c.params), [{ type: "mouseReleased", x: 12, y: 9, button: "left", buttons: 0, clickCount: 1 }]);
-  h1.destroy();
+test("holdMs keeps a key or a button down, until a dialog, a stop or a takeover ends it", { timeout: 8_000 }, async () => {
+  const h = harness();
+  const tabRef = await openTab(h);
+  const at = new Map<string, number>();
+  let n = 2, stopped = false;
+  for (const [op, down, up] of [["click", isMouse("mousePressed"), isMouse("mouseReleased")], ["press_key", isKey("keyDown"), isKey("keyUp")]] as const) {
+    const serve = (holdMs: number) => serveRequest(h.port, reqId(++n), { op, tabRef, target: { kind: "point", point: { x: 4, y: 3 } }, key: "a", holdMs }, 20_000, () => (stopped ? Infinity : 0));
+    const releases = () => h.sent.filter(up).length;
+    h.onSend((call) => at.set(up(call) ? "up" : down(call) ? "down" : "", performance.now()));
+    assert.equal((await serve(120)).kind, "ok");
+    assert.ok(at.get("up")! - at.get("down")! >= 110, op);
+    for (const holdMs of [0, 10_001, 1.5]) assert.deepEqual(await serve(holdMs), { kind: "refused", reason: "params_not_allowed" });
+    const endedBy = (end: () => void) => {
+      h.sent.length = 0;
+      h.onSend((call) => { if (down(call)) setImmediate(end); });
+      return serve(9_000);
+    };
+    assert.equal((await endedBy(() => h.setDialog(true))).kind, "ok");
+    assert.equal(releases(), 0, "the page takes no input behind the dialog");
+    h.setDialog(false);
+    await settle();
+    assert.equal(releases(), 1);
+    assert.equal((await endedBy(() => { stopped = true; cancelRelayRequest(reqId(n)); })).kind, op === "click" ? "unknown" : "ok");
+    assert.equal(releases(), 1);
+    stopped = false;
+    if (op === "press_key") {
+      assert.deepEqual(await endedBy(h.takeOver), { kind: "unknown", reason: "lost_channel" });
+      assert.deepEqual(h.sent.filter(up).map((c) => c.params["code"]), ["KeyA"]);
+    }
+  }
+  h.destroy();
+});
 
-  const h2 = harness();
-  const ref2 = await openTab(h2);
-  h2.onSend((call) => { if (call.method === "Emulation.setFocusEmulationEnabled") h2.takeOver(); });
-  assert.deepEqual(await serveRequest(h2.port, reqId(7), { op: "click", tabRef: ref2, target: { kind: "point", point: { x: 5, y: 6 } } }, 60_000, () => 0), { kind: "refused", reason: "user_in_control" });
-  assert.equal(h2.sent.filter((c) => c.method.startsWith("Input.")).length, 0);
-  h2.destroy();
+test("a takeover before the input refuses user_in_control with zero Input sent", async () => {
+  const h = harness();
+  const ref = await openTab(h);
+  h.onSend((call) => { if (call.method === "Emulation.setFocusEmulationEnabled") h.takeOver(); });
+  assert.deepEqual(await serveRequest(h.port, reqId(7), { op: "click", tabRef: ref, target: { kind: "point", point: { x: 5, y: 6 } } }, 60_000, () => 0), { kind: "refused", reason: "user_in_control" });
+  assert.equal(h.sent.filter((c) => c.method.startsWith("Input.")).length, 0);
+  h.destroy();
 });
 
 test("intercepted HTML5 drop consumes press without reset, while takeover before drop cancels drag", async () => {

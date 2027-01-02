@@ -1,5 +1,7 @@
 # 3-Way Catchup Audit (`t3code` ↔ GOAT 1 ↔ GOAT 2)
 
+> **Status 2027-01-02:** historical record of 2026-12-04. Paths and states below are from that date; open work is in the [backlog](../../backlog/README.md).
+>
 > **As of**: 2026-12-04 · **Scope**: Commit-level source audit of `pingdotgg/t3code` (MIT) and `goat-si/goat` (`dev` = GOAT 1, `goat2` = GOAT 2).
 > **Related**: [`README.md`](./README.md) · [`pr-triage.md`](./pr-triage.md) · [`P0.md`](./P0.md) · [`issue-ledger.md`](./issue-ledger.md)
 

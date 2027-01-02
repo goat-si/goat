@@ -92,7 +92,11 @@ async fn lane_d_project_dream_never_becomes_a_global_rule() {
                 Err(MemoryError::NotFound { .. })
             ));
         }
-        let mut file = OpenOptions::new().append(true).open(&shard).unwrap();
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&shard)
+            .unwrap();
         writeln!(file, "## 11:00 UTC · thread:t2\n<!-- e:example02 src:user observed:2026-12-12 scope:shared -->\n- The project switched from npm to pnpm.").unwrap();
         drop(file);
         let next = service

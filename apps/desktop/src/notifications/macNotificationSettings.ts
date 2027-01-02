@@ -1,5 +1,5 @@
 // UNUserNotificationCenter reports the calling process's settings. Read them in main without prompting.
-import { join } from "node:path";
+import { nativeAddon, type NativeAddonDeps } from "../app/nativeAddon.ts";
 
 export interface MacNotificationReading {
   readonly authorization: number;
@@ -10,20 +10,11 @@ export interface MacNotificationReading {
 }
 export type ReadMacNotifications = () => Promise<MacNotificationReading | null>;
 
-export interface MacNotificationReaderDeps {
-  readonly isPackaged: boolean;
-  readonly resourcesPath: string;
-  readonly load?: (path: string) => unknown;
+export interface MacNotificationReaderDeps extends NativeAddonDeps {
   readonly timeoutMs?: number;
 }
 
 const READ_TIMEOUT_MS = 5_000;
-
-function loadAddon(path: string): unknown {
-  const target: { exports: unknown } = { exports: {} };
-  process.dlopen(target, path);
-  return target.exports;
-}
 
 function parseReading(raw: unknown): MacNotificationReading | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -40,7 +31,7 @@ export function createMacNotificationReader(d: MacNotificationReaderDeps): ReadM
     if (!d.isPackaged) return null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      addon ??= (d.load ?? loadAddon)(join(d.resourcesPath, "bin", "goat2-notification-status.node"));
+      addon ??= nativeAddon(d, "notification-status");
       const { read } = addon as { read?: unknown };
       if (typeof read !== "function") return null;
       const late = new Promise<null>((resolve) => {

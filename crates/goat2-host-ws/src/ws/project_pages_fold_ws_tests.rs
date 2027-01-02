@@ -336,6 +336,7 @@ impl Steps {
                         .unwrap(),
                 ),
                 cursor: None,
+                event_log_id: None,
                 bots: HashSet::new(),
                 policy: None,
                 held: Default::default(),

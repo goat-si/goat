@@ -1,6 +1,6 @@
 # GOAT 2 mobile release pipeline
 
-This pipeline has two permanent native identities. Every run starts in dry-run mode and every publish step is behind a protected GitHub Environment. The Android and iOS workflows are started by hand and are separate from the desktop `goat2-release.yml`.
+This pipeline has two permanent native identities. Every run is a dry run unless you turn that off, and every publish step is behind a protected GitHub Environment. As of 2027-01-02 it has not published a release: the Android releases so far, `goat2-mobile-android-v*` and `goat2-native-android-v0.1.0-beta.*`, were not made by it. The Android and iOS workflows are started by hand and are separate from the desktop `goat2-release.yml`.
 
 | Channel | iOS | Android | Distribution |
 |---|---|---|---|
@@ -109,7 +109,7 @@ People who sign up at https://trygoat.ai/android/ are on a closed track of their
 
 ## Required GitHub Environments and secrets
 
-An owner creates these environments. Until they exist every run, dry runs included, stops in `resolve_source`. Each one needs required reviewers, self-review prevention and a deployment rule for the branch `goat2` and no other rule. The gate checks all three. The reviewer is what protects the secrets: `goat2` has no branch protection, so everyone who can push to this repository could change these workflows. Look at the workflow files of the commit before approving.
+An owner creates these environments. Until they exist with these rules every run, dry runs included, stops in `resolve_source`. Each one needs required reviewers, self-review prevention and a deployment rule for the branch `goat2` and no other rule. The gate checks all three. The reviewer is what protects the secrets: `goat2` has no branch protection, so everyone who can push to this repository could change these workflows. Look at the workflow files of the commit before approving.
 
 ### `goat2-ios-release`
 

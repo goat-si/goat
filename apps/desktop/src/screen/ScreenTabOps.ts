@@ -30,6 +30,7 @@ import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./Sc
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { noteFieldWrite, refuseIfHumanEdited, type FieldNode } from "./ScreenTabHumanEdits.ts";
 import { serveSetValueOp } from "./ScreenTabSetValue.ts";
+import { clickAt, failStep, pressKey, readHold, sendEffectStep, type StepState } from "./ScreenTabInputSteps.ts";
 import { serveSelectOp, serveTextOp, type WithInput } from "./ScreenTabSharedOps.ts";
 import { resolveVerifyNode, serveWaitForOp } from "./ScreenTabWait.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
@@ -114,20 +115,6 @@ export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ
 
 const DEFAULT_WAIT_FOR_TIMEOUT_MS = 15_000;
 const SCROLL_WHEEL_TIMEOUT_MS = 1_500;
-interface StepState {
-  effectStarted: boolean;
-  /** An effect step went to the lease (it may be in flight with no answer yet). */
-  attempted?: boolean;
-  recheckFocus?: () => Promise<boolean>;
-  keyboardStarted?: boolean;
-  keyDown?: boolean;
-  readonly deadline: number;
-  readonly now: () => number;
-}
-
-const failStep = (state: StepState, reason: string): ScreenTabOutcome =>
-  state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : refused(reason);
-
 /** null is not a number of steps. */
 const parseDragSteps = (raw: unknown): number | null | undefined =>
   raw === undefined || (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= MAX_DRAG_POINTS) ? raw : null;
@@ -178,38 +165,6 @@ async function settleScroll(port: AutomationPort & { settleFrame?(ref: AgentTabR
   if (remaining <= 0) return;
   if (port.settleFrame) await raceWithTimeout(port.settleFrame(tab, node.frameId), Math.min(100, remaining));
   else await new Promise((resolve) => setTimeout(resolve, Math.min(16, remaining)));
-}
-
-async function sendEffectStep(
-  lease: CdpLease,
-  method: string,
-  params: Record<string, unknown>,
-  requestId: string,
-  state: StepState,
-): Promise<{ readonly receipt: AutomationReceipt } | ScreenTabOutcome> {
-  const release = params["type"] === "keyUp";
-  if (release && !state.keyDown) return failStep(state, "focus_mismatch");
-  if (!release && state.now() >= state.deadline) return failStep(state, "expired");
-  // The probe can use the last of the budget. Only releasing a key we sent may follow expiry.
-  if (state.recheckFocus && !release) {
-    if (!(await state.recheckFocus())) return state.keyboardStarted ? failStep(state, "focus_mismatch") : refused("focus_mismatch");
-    if (state.now() >= state.deadline) return failStep(state, "expired");
-    state.keyboardStarted = true;
-  }
-  if (method === "Input.dispatchKeyEvent") state.keyDown = params["type"] !== "keyUp";
-  state.attempted = true;
-  const answer = await lease.send(method, params, requestId);
-  if (isRefusal(answer)) return failStep(state, answer.reason);
-  if (!answer.receipt) return failStep(state, "unavailable");
-  if (answer.receipt.kind === "dispatched") {
-    state.effectStarted = true;
-    return { receipt: answer.receipt };
-  }
-  if (answer.receipt.kind === "unknown") {
-    state.effectStarted = true;
-    return receiptToOutcome(answer.receipt);
-  }
-  return failStep(state, answer.receipt.reason);
 }
 
 const typeInto = async (lease: CdpLease, steps: StepState, id: string, text: string, inputKind: string | ScreenTabOutcome) => typeof inputKind !== "string" ? inputKind : dispatchRichTextSteps({
@@ -298,31 +253,6 @@ async function caretToEnd(port: AutomationPort, tabRef: AgentTabRef, node: Field
 const leasedInput = (port: AutomationPort, tabRef: AgentTabRef, id: string, steps: StepState, needsField = false): WithInput => (work) => withLease(port, tabRef, (lease) =>
   work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node, needsField), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) }));
 
-async function clickAt(
-  lease: CdpLease,
-  point: { readonly x: number; readonly y: number },
-  opts: { readonly button: "left" | "right"; readonly count: number; readonly modifiers: number; readonly id: string; readonly stepPrefix?: string },
-  state: StepState,
-): Promise<ScreenTabOutcome> {
-  const prefix = opts.stepPrefix ?? "";
-  const mouse = (type: string, id: string, clickCount?: number) => sendEffectStep(lease, "Input.dispatchMouseEvent", {
-    type, x: point.x, y: point.y, modifiers: opts.modifiers,
-    ...(clickCount === undefined ? {} : { button: opts.button, clickCount }),
-  }, id, state);
-  const move = await mouse("mouseMoved", stepRequestId(opts.id, `${prefix}m`));
-  if ("kind" in move) return move;
-  let primaryReceipt: AutomationReceipt | undefined;
-  for (let clickIndex = 1; clickIndex <= opts.count; clickIndex += 1) {
-    const pressId = prefix === "" && clickIndex === 1 ? opts.id : stepRequestId(opts.id, `${prefix}p${clickIndex}`);
-    const pressed = await mouse("mousePressed", pressId, clickIndex);
-    if ("kind" in pressed) return pressed;
-    if (clickIndex === 1) primaryReceipt = pressed.receipt;
-    const released = await mouse("mouseReleased", stepRequestId(opts.id, `${prefix}r${clickIndex}`), clickIndex);
-    if ("kind" in released) return released;
-  }
-  return primaryReceipt ? receiptToOutcome(primaryReceipt) : failStep(state, "unavailable");
-}
-
 function afterWitness(before: Awaited<ReturnType<typeof captureActionSnapshot>>) {
   return before?.witness !== undefined ? { witnessSince: before.witness, phase: "after" as const } : {};
 }
@@ -372,6 +302,8 @@ export async function serveExtendedTabOp(input: {
       ) {
         return refused("params_not_allowed");
       }
+      const hold = readHold(request, deadline, now);
+      if ("kind" in hold) return hold;
       const waitUntil = targetWaitEnd(timeoutMs, deadline, now);
       let preResolvedNode: { readonly backendNodeId: number; readonly frameId?: string } | undefined;
       if (typeof checked === "boolean") {
@@ -410,7 +342,7 @@ export async function serveExtendedTabOp(input: {
         if ("kind" in pt) return pt;
         // A layer that disappeared while we waited is not evidence of the click.
         before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
-        return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
+        return clickAt(lease, pt, { button, count: count as number, modifiers, id, holdMs: hold.ms }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {
         return settleCheckedClick({
@@ -502,6 +434,8 @@ export async function serveExtendedTabOp(input: {
       if (typeof key !== "string" || key.length === 0 || key.length > 64 || modifiers === null || (rawTarget !== undefined && !target)) {
         return refused("params_not_allowed");
       }
+      const hold = readHold(request, deadline, now);
+      if ("kind" in hold) return hold;
       const desc = keyDescriptor(key, modifiers);
       // The lease refuses these as well, but only after the click.
       if (isClipboardShortcut({ ...desc, windowsVirtualKeyCode: desc.vk, modifiers })) return refused("params_not_allowed");
@@ -517,23 +451,7 @@ export async function serveExtendedTabOp(input: {
         if (clicked.kind !== "ok") return clicked;
         // What the click changed is not evidence of the key.
         before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...verifyOpts, settleMs: target ? POST_ACTION_SETTLE_MS : 0 });
-        const command = editingCommand(key, modifiers);
-        const keyParams = {
-          key: desc.key,
-          modifiers,
-          ...(desc.code !== undefined ? { code: desc.code } : {}),
-          ...(desc.vk !== undefined ? { windowsVirtualKeyCode: desc.vk, nativeVirtualKeyCode: desc.vk } : {}),
-        };
-        const downParams = {
-          ...keyParams,
-          ...(command ? { type: "rawKeyDown", commands: [command] } : { type: "keyDown" }),
-          ...(desc.text !== undefined ? { text: desc.text, unmodifiedText: desc.text } : {}),
-        };
-        const down = await sendEffectStep(lease, "Input.dispatchKeyEvent", downParams, id, steps);
-        if ("kind" in down) return down;
-        const up = await sendEffectStep(lease, "Input.dispatchKeyEvent", { ...keyParams, type: "keyUp" }, stepRequestId(id, "up"), steps);
-        if ("kind" in up) return up;
-        return receiptToOutcome(down.receipt);
+        return pressKey(lease, desc, { command: editingCommand(key, modifiers), modifiers, id, holdMs: hold.ms }, steps);
       });
       return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "press_key", outcome, hadDialogBefore, before, verifyOpts });
     }

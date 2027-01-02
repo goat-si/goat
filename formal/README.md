@@ -17,8 +17,8 @@
    each, and both must refuse exactly that line.
 
 The production crates do not call the kernels yet. Until they do, a proof here says nothing about a change made only there.
-The devlog entry lists the source of each rule and the deliberate differences:
-[2026-12-24-state-kernels-formal-verification.md](../docs/design/devlog/2026-12-24-state-kernels-formal-verification.md).
+The devlog entry, now only in the repository history, lists the source of each rule and the deliberate differences:
+[2026-12-24-state-kernels-formal-verification.md](https://github.com/goat-si/goat/blob/886e6ac55bfb308d9daa9fe62964a26100849167/docs/design/devlog/2026-12-24-state-kernels-formal-verification.md).
 
 ## Run it
 

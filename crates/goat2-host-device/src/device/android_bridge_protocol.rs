@@ -101,6 +101,22 @@ pub enum BridgeCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hold_ms: Option<u64>,
     },
+    Pinch {
+        center_x: f64,
+        center_y: f64,
+        scale: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        span_pt: Option<f64>,
+        duration_ms: u64,
+    },
+    Rotate {
+        center_x: f64,
+        center_y: f64,
+        angle_radians: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius_pt: Option<f64>,
+        duration_ms: u64,
+    },
     Type {
         text: BridgeText,
         #[serde(default)]
@@ -163,6 +179,8 @@ impl BridgeCommand {
             self,
             Self::Tap { .. }
                 | Self::Swipe { .. }
+                | Self::Pinch { .. }
+                | Self::Rotate { .. }
                 | Self::Type { .. }
                 | Self::Press { .. }
                 | Self::OpenApp { .. }

@@ -65,8 +65,8 @@ class BridgeLinkSupervisor(
                 policy.onNetworkChanged()
             }
             mutable.value = LinkState.CONNECTING
-            val dialedOn = network.value.defaultHandle
-            val end = connect(target)
+            val dialed = network.value.current
+            val end = connect(target, dialed)
             if (end == LinkEnd.REFUSED) {
                 onRefused()
                 mutable.value = LinkState.NEEDS_PAIRING
@@ -76,14 +76,29 @@ class BridgeLinkSupervisor(
             val wait = policy.onEnded()
             mutable.value = if (end == LinkEnd.NOT_VERIFIED) LinkState.NOT_VERIFIED else LinkState.WAITING
             delay(ReconnectPolicy.MIN_MS)
-            val changed = withTimeoutOrNull((wait - ReconnectPolicy.MIN_MS).coerceAtLeast(1)) {
-                network.first { it.isOnline && it.defaultHandle != dialedOn }
+            val remainingMs = (wait - ReconnectPolicy.MIN_MS).coerceAtLeast(1)
+            val changed = if (target.isLoopback) {
+                // Loopback port forwarding is ungated by Android network state.
+                delay(remainingMs)
+                null
+            } else {
+                var lastSeen = dialed
+                withTimeoutOrNull(remainingMs) {
+                    network.first { state ->
+                        val promotedToValidated = lastSeen?.handle == state.defaultHandle &&
+                            lastSeen?.isValidated == false &&
+                            state.current?.isValidated == true
+                        val trigger = state.isOnline && (shouldRebind(dialed, state) || promotedToValidated)
+                        lastSeen = state.current
+                        trigger
+                    }
+                }
             }
             if (changed != null) policy.onNetworkChanged()
         }
     }
 
-    private suspend fun connect(target: PairingLink): LinkEnd {
+    private suspend fun connect(target: PairingLink, dialed: NetworkSnapshot?): LinkEnd {
         val end = CompletableDeferred<LinkEnd>()
         val lock = Any()
         val dial = currentCoroutineContext().job
@@ -108,15 +123,20 @@ class BridgeLinkSupervisor(
                 end.complete(reason)
             }
         }
-        val dialedOn = network.value.defaultHandle
         // A dial that cannot even start is a failed dial. It must not end the app.
         val link = runCatching { transport.open(target, deviceId(), listener) }.getOrNull() ?: return LinkEnd.LOST
         try {
             return coroutineScope {
                 val watcher = launch {
                     if (target.isLoopback) return@launch
-                    // The socket stays on the old network and would only fail after a ping timeout.
-                    network.first { it.defaultHandle != dialedOn }
+                    // The socket stays on the old network/IP/DNS and would only fail after a ping timeout.
+                    network.first {
+                        shouldRebind(
+                            dialed,
+                            it,
+                            allowValidationPromotion = synchronized(lock) { session == null },
+                        )
+                    }
                     end.complete(LinkEnd.LOST)
                 }
                 end.await().also { watcher.cancel() }
@@ -130,6 +150,20 @@ class BridgeLinkSupervisor(
             }
             link.close()
         }
+    }
+
+    private fun shouldRebind(
+        from: NetworkSnapshot?,
+        to: NetworkState,
+        allowValidationPromotion: Boolean = true,
+    ): Boolean {
+        if (from?.handle != to.defaultHandle) return true
+        val next = to.current ?: return false
+        if (from.routeKey == next.routeKey) return false
+        if (allowValidationPromotion && !from.isValidated && next.isValidated) return true
+        return from.interfaceName != next.interfaceName ||
+            from.addresses.sorted() != next.addresses.sorted() ||
+            from.dnsServers.sorted() != next.dnsServers.sorted()
     }
 }
 

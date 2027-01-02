@@ -170,18 +170,18 @@ pub(crate) async fn dial_socket(
         u.push_str(&format!("?{CHANNEL_PARAM}={CHANNEL_CONTROL}"));
     }
     let mut headers = Vec::new();
-    let dial_fn = match &target {
+    let (dial_fn, allow_proxy) = match &target {
         Target::Relay => {
             if can_send_entitlement(&u)
                 && let Some(tok) = opts.entitlement()
             {
                 headers.push(("Authorization".to_owned(), format!("Bearer {tok}")));
             }
-            None
+            (None, true)
         }
-        Target::Direct(d) => d.as_ref(),
+        Target::Direct(d) => (d.as_ref(), false),
     };
-    let ws = dial_ws(env, &u, &headers, dial_fn, RELAY_READ_LIMIT).await?;
+    let ws = dial_ws(env, &u, &headers, dial_fn, allow_proxy, RELAY_READ_LIMIT).await?;
     let label = match target {
         Target::Relay => relay_url.to_owned(),
         Target::Direct(_) => crate::direct::DIRECT_LABEL.to_owned(),

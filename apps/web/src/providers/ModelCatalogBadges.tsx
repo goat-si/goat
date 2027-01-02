@@ -7,6 +7,7 @@ import {
   summarizeModelCapabilities,
 } from "@goat2/client";
 import type { ProviderLoginState } from "@goat2/contracts-rs";
+import { HintTooltip } from "../HintTooltip.tsx";
 import { useWebT, type webT } from "../i18n/index.ts";
 import { FAINT, MUTED, text } from "./ui.tsx";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
@@ -112,24 +113,43 @@ export function ProviderLoginBadge({ entry }: { entry: ServerProviderEntry }) {
 }
 
 /**
- * Calm borderless capability cues on a model row: uniform 12px tabular-nums context window
- * always visible as plain muted text (zero boxes), plus quiet hover-revealed modality text.
+ * Calm borderless capability cues on a model row: uniform 12px tabular-nums context window and
+ * lifecycle warning always visible as plain text (zero boxes), plus hover-revealed modality and
+ * capability details.
  */
 export function ModelCapabilityPills({ model }: { model: ServerProviderModel }) {
   const t = useWebT();
   const caps = summarizeModelCapabilities(model);
-  const modalities: Array<{ key: string; label: string }> = [];
-  if (caps.hasVideo) {
-    modalities.push({ key: "vid", label: t("providers.modelCap.video") });
-  } else if (caps.hasImage) {
-    modalities.push({ key: "img", label: t("providers.modelCap.image") });
+  const details: Array<{ key: string; label: string }> = [];
+  if (caps.hasImage) details.push({ key: "img", label: t("providers.modelCap.image") });
+  if (caps.hasVideo) details.push({ key: "vid", label: t("providers.modelCap.video") });
+  if (caps.hasAudio) details.push({ key: "aud", label: t("providers.modelCap.audio") });
+  if (caps.hasPdf) details.push({ key: "pdf", label: t("providers.modelCap.pdf") });
+  if (caps.hasReasoning) details.push({ key: "reasoning", label: t("providers.modelCap.reasoning") });
+  if (caps.hasFast) details.push({ key: "fast", label: t("providers.modelCap.fast") });
+  if (caps.hasWebSearch) details.push({ key: "web", label: t("providers.modelCap.webSearch") });
+  if (caps.hasMultiAgent) details.push({ key: "multi-agent", label: t("providers.modelCap.multiAgent") });
+  if (caps.maxOutputLabel) {
+    details.push({ key: "out", label: t("providers.modelCap.maxOutput", { tokens: caps.maxOutputLabel }) });
   }
-  if (caps.hasPdf) {
-    modalities.push({ key: "pdf", label: t("providers.modelCap.pdf") });
-  }
-  if (!caps.contextLabel && modalities.length === 0) return null;
+  const hasLifecycle = caps.isRetiring || caps.upgradeTargetSlug !== null;
+  if (!caps.contextLabel && details.length === 0 && !hasLifecycle) return null;
   const { color: _capColor, ...capTextStyle } = text(12, FAINT);
   const { color: _ctxColor, ...ctxTextStyle } = text(12, FAINT, 500);
+  const lifecycleHint = caps.isRetiring
+    ? caps.upgradeTargetSlug
+      ? t("providers.modelCap.retiringUpgradeHint", { target: caps.upgradeTargetSlug })
+      : t("providers.modelCap.retiringHint")
+    : caps.upgradeTargetSlug
+      ? t("providers.modelCap.upgradeHint", { target: caps.upgradeTargetSlug })
+      : undefined;
+  const contextHint =
+    caps.contextLabel && caps.maxOutputLabel
+      ? t("providers.modelCap.contextAndOutputHint", {
+          context: caps.contextLabel,
+          output: caps.maxOutputLabel,
+        })
+      : undefined;
   return (
     <span
       data-model-capabilities=""
@@ -140,7 +160,7 @@ export function ModelCapabilityPills({ model }: { model: ServerProviderModel }) 
         gap: 6,
       }}
     >
-      {modalities.length > 0 ? (
+      {details.length > 0 ? (
         <span
           data-model-cap-modalities=""
           style={{
@@ -149,10 +169,10 @@ export function ModelCapabilityPills({ model }: { model: ServerProviderModel }) 
             gap: 4,
           }}
         >
-          {modalities.map((mod) => (
+          {details.map((item) => (
             <span
-              key={mod.key}
-              data-model-cap={mod.key}
+              key={item.key}
+              data-model-cap={item.key}
               style={{
                 ...capTextStyle,
                 fontVariantNumeric: "tabular-nums",
@@ -160,23 +180,41 @@ export function ModelCapabilityPills({ model }: { model: ServerProviderModel }) 
                 whiteSpace: "nowrap",
               }}
             >
-              {mod.label}
+              {item.label}
             </span>
           ))}
         </span>
       ) : null}
+      {hasLifecycle ? (
+        <HintTooltip label={lifecycleHint} describe>
+          <span
+            data-model-cap={caps.isRetiring ? "retiring" : "upgrade"}
+            data-upgrade-target={caps.upgradeTargetSlug ?? undefined}
+            style={{
+              ...text(12, caps.isRetiring ? "var(--signal-needs)" : FAINT, 500),
+              fontVariantNumeric: "tabular-nums",
+              lineHeight: "16px",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {caps.isRetiring ? t("providers.modelCap.retiring") : t("providers.modelCap.upgrade")}
+          </span>
+        </HintTooltip>
+      ) : null}
       {caps.contextLabel ? (
-        <span
-          data-model-cap="ctx"
-          style={{
-            ...ctxTextStyle,
-            fontVariantNumeric: "tabular-nums",
-            lineHeight: "16px",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {caps.contextLabel}
-        </span>
+        <HintTooltip label={contextHint} describe>
+          <span
+            data-model-cap="ctx"
+            style={{
+              ...ctxTextStyle,
+              fontVariantNumeric: "tabular-nums",
+              lineHeight: "16px",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {caps.contextLabel}
+          </span>
+        </HintTooltip>
       ) : null}
     </span>
   );

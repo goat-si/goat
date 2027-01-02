@@ -455,6 +455,7 @@ async fn wait_stable(fake: &Fake, stable_ms: u64, timeout_ms: u64) -> CommandRec
     let wait = PhoneCommand::WaitStable {
         stable_ms,
         timeout_ms,
+        ignore: Default::default(),
     };
     fake.adapter.act(CommandTarget::new(DEVICE), wait).await
 }

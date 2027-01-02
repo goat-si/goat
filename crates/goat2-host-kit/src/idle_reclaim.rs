@@ -8,9 +8,10 @@
 //! an engine with process-bound background work (background commands, async subagents, a held
 //! wake turn, which die with the process however long they run) are kept.
 //!
-//! The host's actor applies the verdict; this module only decides, so the rules are tested here
-//! without a host.
+//! The host's actor applies the verdict; this module decides, so the rules are tested here
+//! without a host. What must outlive a stop is moved out of its way first ([spare_detached]).
 
+use goat2_engine_api::EngineSession;
 use std::time::Duration;
 
 /// How long an idle, resumable engine is kept after its last run.
@@ -231,6 +232,39 @@ pub fn idle_verdict_for_driver(
             IdleVerdict::CheckAgainIn(left.min(base.unfocused))
         }
         other => other,
+    }
+}
+
+/// A reclaim ends the engine with what descends from it. What its commands left running on their own stays
+/// (goat-si/goat#8154), so that is moved out of the way first ([EngineSession::keep_detached]). If some of it cannot, the
+/// engine stays as well.
+pub async fn spare_detached(
+    verdict: IdleVerdict,
+    session: &dyn EngineSession,
+    ttl: IdleTtl,
+) -> IdleVerdict {
+    if verdict != IdleVerdict::Reclaim {
+        return verdict;
+    }
+    match session.keep_detached().await {
+        // This took a moment. Work that the engine began by itself meanwhile keeps it.
+        Ok(_) if session.background_work_now().await => IdleVerdict::CheckAgainIn(ttl.unfocused),
+        Ok(None) => verdict,
+        Ok(Some(scope)) => {
+            let scope = scope.unit();
+            tracing::info!(
+                scope,
+                "an idle agent is stopped, what its commands left running stays"
+            );
+            verdict
+        }
+        Err(why) => {
+            tracing::warn!(
+                why,
+                "an idle agent stays, or its stop would end what its commands left running"
+            );
+            IdleVerdict::CheckAgainIn(ttl.focused)
+        }
     }
 }
 

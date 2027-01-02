@@ -508,7 +508,10 @@ async fn dispatch_step(
     .await
     {
         Ok(reply) => reply,
-        Err(err) => {
+        Err(mut err) => {
+            if method == TabMethod::DomSettle {
+                explain_settle_refusal(&mut err.0);
+            }
             if added_override
                 && !err.1
                 && let Some((_, tab)) = target.as_ref()

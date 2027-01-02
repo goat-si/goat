@@ -86,6 +86,7 @@ pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'s
         "target_covered" => Some("target_covered"),
         "target_disabled" => Some("target_disabled"),
         "target_obscured_by_ime" => Some("target_obscured_by_ime"),
+        "keyboard_occludes_target" => Some("keyboard_occludes_target"),
         "stale_observation" => Some("stale_observation"),
         "stale_snapshot" => Some("stale_snapshot"),
         "element_not_found" => Some("element_not_found"),
@@ -279,6 +280,7 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "scroll_max_swipes_reached" => "scroll_max_swipes_reached",
         "scroll_at_edge" => "scroll_at_edge",
         "scroll_keyboard_occludes_surface" => "scroll_keyboard_occludes_surface",
+        "keyboard_occludes_target" => "keyboard_occludes_target",
         "driver_not_sent" => "driver_not_sent",
         "input_gesture_cancelled" => "input_gesture_cancelled",
         "target_not_visible" => "target_not_visible",
@@ -380,6 +382,9 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         ),
         "scroll_keyboard_occludes_surface" => Some(
             "The on-screen keyboard covers the scrollable surface; nothing was sent. Dismiss the keyboard, call phone.observe(), and retry scrolling.",
+        ),
+        "keyboard_occludes_target" => Some(
+            "The target element remains covered by the on-screen keyboard after scrolling stalled. Dismiss the keyboard, call phone.observe(), and retry scrolling.",
         ),
         "dex_not_bundled" => Some(
             "Repair the phone sidecar installation to restore the missing observation helper, then retry phone.observe().",

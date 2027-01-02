@@ -713,12 +713,12 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
             .exists()
     );
 
-    // Linux: 9 browsers + Flatpak/Snap doctor hints.
+    // Linux: 11 browsers + Flatpak/Snap doctor hints.
     std::fs::create_dir_all(xdg.join("google-chrome")).expect("linux chrome");
     std::fs::create_dir_all(home.join(".var/app/com.google.Chrome")).expect("flatpak");
     std::fs::create_dir_all(home.join("snap/chromium")).expect("snap");
     let linux_env = env_for(TargetOs::Linux);
-    assert_eq!(linux_env.browser_targets(BridgeChannel::Stable).len(), 9);
+    assert_eq!(linux_env.browser_targets(BridgeChannel::Stable).len(), 11);
     let linux_doc = doctor(&linux_env, BridgeChannel::Stable);
     assert!(
         linux_doc
@@ -733,9 +733,9 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
             .any(|d| d.name == "linux_snap_sandbox")
     );
 
-    // Windows: 4 HKCU targets + stable LOCALAPPDATA path.
+    // Windows: 10 HKCU targets + stable LOCALAPPDATA path.
     let win_targets = env_for(TargetOs::Windows).browser_targets(BridgeChannel::Stable);
-    assert_eq!(win_targets.len(), 4);
+    assert_eq!(win_targets.len(), 10);
     assert!(win_targets.iter().all(|t| {
         t.windows_registry_key
             .as_deref()
@@ -851,8 +851,8 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
     // chunked responses simultaneously — would corrupt framing if read_frame_async weren't cancel-safe.
     let mut rpc_tasks = Vec::new();
     for i in 0..3 {
-        let h = handle.clone();
-        let pk = profile_key.clone();
+        let (h, pk) = (handle.clone(), profile_key.clone());
+        h.record_bridge_tab_url(&pk, 100 + i, "https://example.test/");
         rpc_tasks.push(tokio::spawn(async move {
             let arg = "X".repeat(900_000);
             h.send_cdp_call(

@@ -431,6 +431,7 @@ where
             ..Default::default()
         }),
         project_page: None,
+        event_log_id: None,
     };
     let text = serde_json::to_string(&subscribe).map_err(|_| LinkError::Refused)?;
     if ask.compressed {

@@ -282,6 +282,47 @@ pub struct ThreadCursor {
     pub seq: u64,
 }
 
+/// Persisted `(sequence, eventLogId)` resume cursor for backup-restore-safe WS and HTTP snapshot
+/// resumption.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventLogCursor {
+    pub sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_log_id: Option<String>,
+}
+
+impl EventLogCursor {
+    pub fn new(sequence: u64, event_log_id: Option<String>) -> Self {
+        let event_log_id = event_log_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        Self {
+            sequence,
+            event_log_id,
+        }
+    }
+
+    /// Encode query parameters (`resumeFrom` and optional `eventLogId`) for HTTP snapshot resume.
+    pub fn to_http_query_params(&self) -> Vec<(&'static str, String)> {
+        let mut params = vec![("resumeFrom", self.sequence.to_string())];
+        if let Some(id) = self.event_log_id.as_deref() {
+            params.push(("eventLogId", id.to_owned()));
+        }
+        params
+    }
+
+    /// Attach `eventLogId` to a WS subscribe JSON frame object when present.
+    pub fn apply_to_subscribe_object(&self, obj: &mut serde_json::Map<String, serde_json::Value>) {
+        if let Some(id) = self.event_log_id.as_deref() {
+            obj.insert(
+                "eventLogId".to_owned(),
+                serde_json::Value::String(id.to_owned()),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +374,43 @@ mod tests {
         assert!(t.keep_tail(3));
         assert_eq!((t.base(), t.as_str()), (3, "bc"));
         assert!(!t.keep_tail(3));
+    }
+
+    #[test]
+    fn cards_event_log_cursor_persists_across_reconnect_and_clears_on_reset() {
+        use crate::rpc::{RpcMultiplexer as Mux, StreamTopic};
+        let (mut m, id) = (Mux::with_defaults(), "0123456789abcdef");
+        let q = EventLogCursor::new(12, Some(id.into())).to_http_query_params();
+        assert_eq!(q, [("resumeFrom", "12".into()), ("eventLogId", id.into())]);
+        let a1 = m.attach_socket("e", "s1").unwrap().attachment_epoch;
+        let st = StreamTopic {
+            environment_id: "e".into(),
+            topic: "subscribe_cards".into(),
+            cursor: None,
+        };
+        let sub = m.subscribe("sc", "s1", a1, st, None).unwrap();
+        let cid = sub.subscription_id.unwrap();
+        let cu = format!(
+            r#"{{"type":"cards_caught_up","subId":"{cid}","cursor":{{"epoch":"e1","cardSeq":12}},"eventLogId":"{id}"}}"#
+        );
+        m.handle_ingress_frame("e", "s1", a1, &cu).unwrap();
+        m.on_socket_closed("e", "s1", a1, None).unwrap();
+        let re = |m: &mut Mux, s, a| {
+            let mut v = m.replay_subscriptions_for_environment("e", s, a).unwrap();
+            v.pop().unwrap()
+        };
+        let a2 = m.attach_socket("e", "s2").unwrap().attachment_epoch;
+        let f = re(&mut m, "s2", a2);
+        let v: serde_json::Value = serde_json::from_str(&f.payload_json).unwrap();
+        assert_eq!(v["eventLogId"], id);
+        assert_eq!(v["after"]["cardSeq"], 12);
+        let c2 = f.subscription_id.unwrap();
+        let rs = format!(r#"{{"type":"cards_reset","subId":"{c2}","reason":"epoch_changed"}}"#);
+        m.handle_ingress_frame("e", "s2", a2, &rs).unwrap();
+        m.on_socket_closed("e", "s2", a2, None).unwrap();
+        let a3 = m.attach_socket("e", "s3").unwrap().attachment_epoch;
+        let f2 = re(&mut m, "s3", a3);
+        let v2: serde_json::Value = serde_json::from_str(&f2.payload_json).unwrap();
+        assert!(v2["after"].is_null() && v2.get("eventLogId").is_none());
     }
 }

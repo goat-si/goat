@@ -1,7 +1,6 @@
 # P3-G live forge checks (owner / lane G relay)
 
-Run these on a machine with GitHub credentials after the corresponding P3-G slice has merged. The
-Linux implementation lane has no GitHub token; its fake-provider and process tests do not prove
+Run these on a machine with GitHub credentials. The fake-provider and process tests do not prove
 these live behaviours. Use a disposable repository and branch. Record the GOAT 2 commit, forge host,
 CLI versions and PR URL with each result. Never paste a credential or a credential-bearing URL into
 the report.
