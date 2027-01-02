@@ -41,7 +41,8 @@ export function isCheckable({ manifest, source }: InstalledGoatApp): boolean {
   return source.kind === "github_release" || officialEntry(manifest.id) !== undefined;
 }
 
-const sourceKey = ({ bundleId, source }: InstalledGoatApp) =>
+/** What exactly is installed, and from where. */
+export const sourceKey = ({ bundleId, source }: InstalledGoatApp) =>
   JSON.stringify([source.kind, source.repoUrl?.toLowerCase(), source.commitSha, source.releaseTag, source.assetSha256, bundleId]);
 
 export function updateCheckOf(app: InstalledGoatApp, { results }: UpdateChecksState): Result | undefined {

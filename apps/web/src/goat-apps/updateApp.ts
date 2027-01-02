@@ -7,7 +7,7 @@ import { isComparedWith, needsConsent, type AppUpdateDiff } from "./appUpdateDif
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { previewReleaseApp, type ReleasePreview } from "./releaseApi.ts";
 import type { CatalogEntry, GoatAppRelease, InstalledGoatApp } from "./types.ts";
-import { marksUpdating, useUpdateChecks, type AppUpdateTarget } from "./updateChecks.ts";
+import { marksUpdating, sourceKey, useUpdateChecks, type AppUpdateTarget } from "./updateChecks.ts";
 import { askForUpdateConsent } from "./updateConsent.ts";
 
 /** Null: the person stays with the version there is. */
@@ -56,19 +56,25 @@ async function offeredRelease(appId: string, repoUrl: string, { tag, assetName, 
   return goatAppsStore.refused({ ok: false, code: "release_changed", message: webT("goatApps.update.releaseChanged") });
 }
 
+/** Somebody chose another version since the person saw this one. */
+function refusesOther() {
+  void goatAppsStore.refresh();
+  return goatAppsStore.refused({ ok: false, code: "app_changed", message: webT("goatApps.update.releaseChanged") } as const);
+}
+
 /** Takes an app to another version, which loads its open pages again. */
 export function updateApp(app: InstalledGoatApp, to: AppUpdateTarget): Promise<Updated> {
   const { id } = app.manifest;
   return alone(id, async (isSameHost) => {
-    if (to.kind === "commit_sha") return changesPages(app, isSameHost, () => goatAppsStore.updateSha(id, to.commitSha, true));
+    if (to.kind === "commit_sha") return changesPages(app, isSameHost, async () => {
+      const now = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === id);
+      return now && sourceKey(now) === sourceKey(app) ? goatAppsStore.updateSha(id, to.commitSha, true) : refusesOther();
+    });
     const preview = await offeredRelease(id, app.source.repoUrl ?? "", to);
     if (!preview.ok) return preview;
     const { value } = preview;
     if (!value.updateDiff) return goatAppsStore.refused({ ok: false, code: "release_changed", message: webT("goatApps.update.releaseChanged") });
-    if (!isComparedWith(app, value.updateDiff)) {
-      void goatAppsStore.refresh();
-      return goatAppsStore.refused({ ok: false, code: "app_changed", message: webT("goatApps.update.releaseChanged") });
-    }
+    if (!isComparedWith(app, value.updateDiff)) return refusesOther();
     return takes(app, value.updateDiff, isSameHost, () => goatAppsStore.updateRelease(id, value));
   });
 }

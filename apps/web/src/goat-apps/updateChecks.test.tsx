@@ -11,6 +11,7 @@ import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { ReleaseUpdateDialog } from "./ReleaseUpdateDialog.tsx";
+import { updateApp } from "./updateApp.ts";
 import { ensureUpdatesChecked, marksUpdating, useUpdateChecks } from "./updateChecks.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -298,4 +299,16 @@ it("replaces no version that somebody chose while the host downloaded the update
     await press("Update", page);
     expect(callsOf("update_release")).toHaveLength(updates);
   }
+});
+
+it("moves no version to another commit that somebody chose while the question was open", async () => {
+  const app = { ...installed, source: { kind: "github", repoUrl, commitSha: "a".repeat(40) } } as const;
+  const target = { kind: "commit_sha", commitSha: "b".repeat(40) } as const;
+  answers.update_sha = { app: { ...app, revision: 9 } };
+  goatAppsStore.show({ ...app, revision: 2 });
+  whileStoring.mockImplementationOnce(() => goatAppsStore.show({ ...app, source: { ...app.source, repoUrl: "https://github.com/somebody/notes" }, revision: 3 }));
+  expect(await updateApp(app, target)).toMatchObject({ ok: false, code: "app_changed" });
+  goatAppsStore.show({ ...app, revision: 4 });
+  await updateApp(app, target);
+  expect(callsOf("update_sha")).toEqual([{ appId: "notes", commitSha: target.commitSha }]);
 });

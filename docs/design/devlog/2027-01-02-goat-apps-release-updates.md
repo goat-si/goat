@@ -74,6 +74,8 @@ Baseline `1775cca9437` (2027-01-02). GOAT 1 has no apps, so there is no v1 behav
   pending after an update turned it off. The update dialog names it.
 - The quiet check is asked for while the Apps page renders, and a microtask runs it once. A page that stays open and
   never renders again does not ask by itself. The ceilings for effects and intervals leave no room for a timer.
+- `update_sha` takes no comparison. Another window that chooses a version within the same moment as an agreed update to a
+  commit, before this window hears of it, can still lose that choice.
 - GitHub answers 404 for a private repository that the account of this machine cannot read. GOAT then says that there is no
   release, and asks again after six hours or when the person does.
 - For the account of this machine the shared GitHub client shortens a pause to five minutes before the apps hear of it.
@@ -102,6 +104,10 @@ page that did not load again after its program was allowed, and a consent that c
 
 A fourth review, of `7dba8fd1a7c5`, found one P1, fixed: a version that somebody chose while the host downloaded the offer
 was compared as if the person had seen it.
+
+A fifth review, of `ec20893c9dd5`, found one P1 in updates to another commit: a question that stayed open could move a
+version that another window had chosen meanwhile. The window now looks again at what is installed right before it asks the
+host. What is left is the gap above.
 
 Against a scratch host with the published Canvas release, in Light and Dark:
 
