@@ -54,12 +54,12 @@ real fence is still missing.
 
 | Branch | Scope | Tip |
 |---|---|---|
-| `fix/setup-scripts-leave-pnpm-alone` | all of it | code `32bb729450b` on goat2 `17b3db99982`, 2027-01-02 |
+| `fix/setup-scripts-leave-pnpm-alone` | all of it | code `32bb729450b` and the test list `0c14254460f`, on goat2 `17b3db99982`, 2027-01-02 |
 | `fix/setup-script-waits-for-pnpm` | the other way, a question with a time limit, not used | `357c6c0ed27`, 2027-01-02 |
 
 ## Verification Proofs
 
-All at `32bb729450b`, observed on 2027-01-02.
+All at `32bb729450b` unless another commit is named, observed on 2027-01-02.
 
 - macOS 27.0 and Ubuntu 24.04. `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` for goat2-host-worktree,
   goat2-host-projects, goat2-host-testkit and goat2-host gave 0 findings, and so did clippy with `--lib` for the first two.
@@ -73,6 +73,9 @@ All at `32bb729450b`, observed on 2027-01-02.
   `a_setup_script_runs_behind_the_fence_with_its_output_in_order`, `a_changed_repository_script_is_refused_before_the_launcher_starts`
   and `a_script_that_is_stopped_while_the_launcher_waits_never_runs_on`.
 - The first script in an empty home folder started after 11.0 s and 272 MB before, and after 18 ms and 1 MB now.
+- `cargo test --locked -p goat2-host --test vault_fence_starts` on macOS 27.0 passes at `0c14254460f`. This test lists every file that
+  starts a program. `setup_script.rs` was still on the list, so the first merge train with this branch (#8433) failed. At
+  `21f7abcdad5` the test fails with that one finding.
 - Every row of the table was tried again without GOAT's folder. `pnpm add` and `pnpm install` worked in all of them.
 - Review in three rounds by one independent reviewer, by reading. The second failed on the import above. The third passed.
 - NOT RUN: `vault_fence_commands` on Linux, because the machine at hand does not let the launcher make a user namespace.
