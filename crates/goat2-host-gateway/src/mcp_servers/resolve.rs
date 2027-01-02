@@ -544,52 +544,47 @@ impl McpServerStore {
 }
 
 #[cfg(test)]
-mod project_override_tests {
-    use super::*;
-    use goat2_contracts::ProjectMcpServerEntry;
-    use goat2_host_storage::SettingsStore;
-    use std::collections::BTreeSet;
-
-    #[tokio::test]
-    async fn project_disabled_tombstone_suppresses_inherited_and_placeholders_skip() {
-        let dir = tempfile::tempdir().unwrap();
-        let settings = SettingsStore::open(dir.path());
-        let store = McpServerStore::open(dir.path()).unwrap();
-        let mk = |u: &str| McpServerConfig::Http {
-            enabled: true,
-            url: u.into(),
-            headers: BTreeMap::new(),
-        };
-        settings
-            .update(|s| {
-                s.mcp_servers
-                    .insert("inherited".into(), mk("http://127.0.0.1:9999/mcp"));
-                s.mcp_servers
-                    .insert("bad-url".into(), mk("http://127.0.0.1:9999/${TOKEN}/mcp"));
-            })
-            .unwrap();
-        let ov = BTreeMap::from([("inherited".into(), ProjectMcpServerEntry::Disabled)]);
-        let av = Arc::new(ApprovalValues::default());
-        let b = store
-            .resolve_for_driver_kind_with_project_overrides(
-                "codex",
-                &settings.get(),
-                &ov,
-                None,
-                &av,
-                &BTreeSet::new(),
-                &ResolveCallerContext::default(),
-            )
-            .await;
-        assert!(
-            b.servers
-                .iter()
-                .all(|s| s.name != "inherited" && s.name != "bad-url")
-        );
-        assert!(
-            b.skipped
-                .iter()
-                .any(|s| s.name == "bad-url" && s.reason == SkipReason::InvalidConfig)
-        );
-    }
+#[tokio::test]
+async fn project_disabled_tombstone_suppresses_inherited_and_placeholders_skip() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = goat2_host_storage::SettingsStore::open(dir.path());
+    let store = McpServerStore::open(dir.path()).unwrap();
+    let mk = |u: &str| McpServerConfig::Http {
+        enabled: true,
+        url: u.into(),
+        headers: BTreeMap::new(),
+    };
+    settings
+        .update(|s| {
+            s.mcp_servers
+                .insert("inherited".into(), mk("http://127.0.0.1:9999/mcp"));
+            s.mcp_servers
+                .insert("bad-url".into(), mk("http://127.0.0.1:9999/${TOKEN}/mcp"));
+        })
+        .unwrap();
+    let ov = BTreeMap::from([(
+        "inherited".into(),
+        goat2_contracts::ProjectMcpServerEntry::Disabled,
+    )]);
+    let b = store
+        .resolve_for_driver_kind_with_project_overrides(
+            "codex",
+            &settings.get(),
+            &ov,
+            None,
+            &Arc::new(ApprovalValues::default()),
+            &Default::default(),
+            &ResolveCallerContext::default(),
+        )
+        .await;
+    assert!(
+        b.servers
+            .iter()
+            .all(|s| s.name != "inherited" && s.name != "bad-url")
+    );
+    assert!(
+        b.skipped
+            .iter()
+            .any(|s| s.name == "bad-url" && s.reason == SkipReason::InvalidConfig)
+    );
 }
