@@ -165,7 +165,7 @@
   "goatApps.update.limited": "GitHub no acepta más solicitudes por ahora. Inténtalo más tarde.",
   "goatApps.update.noRelease": "GitHub no tiene ninguna versión de esta app.",
   "goatApps.update.notStored": "{name} no ha podido guardar el último cambio. La actualización vuelve a cargar la app y ese cambio se pierde. ¿Continuar?",
-  "goatApps.update.reconsentNotice": "La actualización amplió permisos ({permissions}) y se desactivaron hasta nueva aprobación.",
+  "goatApps.update.reconsentNotice": "Pendiente de tu aprobación: {permissions}. Actívalos en Permisos si la app puede tenerlos.",
   "goatApps.update.releaseChanged": "La versión cambió después de la comprobación. Vuelve a buscar actualizaciones.",
   "goatApps.update.unsaved": "{name} tiene texto que aún no se ha guardado, por ejemplo en un campo de texto que sigue abierto. La actualización vuelve a cargar la app y ese texto se pierde. ¿Continuar?",
   "goatApps.update.updating": "Actualizando..."

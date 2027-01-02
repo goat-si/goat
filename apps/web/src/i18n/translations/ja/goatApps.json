@@ -165,7 +165,7 @@
   "goatApps.update.limited": "GitHub は現在これ以上のリクエストを受け付けていません。しばらくしてからお試しください。",
   "goatApps.update.noRelease": "GitHub にこのアプリのリリースがありません。",
   "goatApps.update.notStored": "{name}は最後の変更を保存できませんでした。更新するとアプリが再読み込みされ、その変更は失われます。続けますか？",
-  "goatApps.update.reconsentNotice": "更新により権限({permissions})が拡大されたため、再承認されるまでオフにリセットされました。",
+  "goatApps.update.reconsentNotice": "承認待ちの権限: {permissions}。許可する場合は「権限」でオンにしてください。",
   "goatApps.update.releaseChanged": "確認後にリリースが変わりました。もう一度アップデートを確認してください。",
   "goatApps.update.unsaved": "{name}に、まだ保存されていないテキストがあります（開いたままのテキスト欄など）。更新するとアプリが再読み込みされ、そのテキストは失われます。続けますか？",
   "goatApps.update.updating": "更新中..."

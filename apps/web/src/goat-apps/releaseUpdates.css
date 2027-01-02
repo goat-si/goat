@@ -56,9 +56,9 @@
   margin: 2px 0 0;
   overflow-wrap: anywhere;
 }
-.goat-app-import-digest {
+.goat-app-import-wide {
   grid-column: 1 / -1;
 }
-.goat-app-import-digest dd {
+.goat-app-import-wide dd {
   overflow-wrap: anywhere;
 }

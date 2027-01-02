@@ -6,6 +6,7 @@ import { AppUpdateLine, CheckForUpdatesButton } from "./AppUpdateLine.tsx";
 import { SidebarPin } from "./appPins.tsx";
 import { AppKindIcon, DockPanelIcon, FullTabIcon, GitBranchIcon, PublishUpIcon, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
+import { grantNames } from "./grantNames.ts";
 import { isValidCommitSha, type InstalledGoatApp } from "./types.ts";
 
 export interface InstalledAppCardProps {
@@ -79,7 +80,7 @@ export function InstalledAppCard(props: InstalledAppCardProps) {
             </div>
             {pending.length > 0 && (
               <div className="goat-app-inline-error" role="status" data-reconsent-notice="">
-                {t("goatApps.update.reconsentNotice", { permissions: pending.join(", ") })}
+                {t("goatApps.update.reconsentNotice", { permissions: grantNames(t, pending) })}
               </div>
             )}
             <AppUpdateLine app={app} />

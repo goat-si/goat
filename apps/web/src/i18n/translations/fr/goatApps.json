@@ -165,7 +165,7 @@
   "goatApps.update.limited": "GitHub n’accepte plus de requêtes pour le moment. Réessayez plus tard.",
   "goatApps.update.noRelease": "GitHub n’a aucune version publiée de cette app.",
   "goatApps.update.notStored": "{name} n’a pas pu enregistrer la dernière modification. La mise à jour recharge l’app, et cette modification est perdue. Continuer ?",
-  "goatApps.update.reconsentNotice": "La mise à jour a élargi des permissions ({permissions}), désactivées en attente de réapprobation.",
+  "goatApps.update.reconsentNotice": "En attente de votre accord : {permissions}. Activez-les dans Permissions si l’app peut en disposer.",
   "goatApps.update.releaseChanged": "La version a changé après la vérification. Recherchez de nouveau les mises à jour.",
   "goatApps.update.unsaved": "{name} contient du texte qui n’est pas encore enregistré, par exemple dans un champ de texte encore ouvert. La mise à jour recharge l’app, et ce texte est perdu. Continuer ?",
   "goatApps.update.updating": "Mise à jour..."

@@ -165,7 +165,7 @@
   "goatApps.update.limited": "O GitHub não aceita mais solicitações por enquanto. Tente mais tarde.",
   "goatApps.update.noRelease": "O GitHub não tem nenhuma versão deste app.",
   "goatApps.update.notStored": "{name} não conseguiu salvar a última alteração. A atualização recarrega o app e essa alteração é perdida. Continuar?",
-  "goatApps.update.reconsentNotice": "A atualização ampliou permissões ({permissions}) e elas foram desativadas até nova aprovação.",
+  "goatApps.update.reconsentNotice": "Aguardando sua aprovação: {permissions}. Ative em Permissões se o app puder tê-los.",
   "goatApps.update.releaseChanged": "A versão mudou depois da verificação. Busque atualizações de novo.",
   "goatApps.update.unsaved": "{name} tem texto que ainda não foi salvo, por exemplo em um campo de texto que continua aberto. A atualização recarrega o app e esse texto é perdido. Continuar?",
   "goatApps.update.updating": "Atualizando..."

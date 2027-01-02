@@ -165,7 +165,7 @@
   "goatApps.update.limited": "GitHub 暂时不再接受请求。请稍后再试。",
   "goatApps.update.noRelease": "GitHub 上没有此应用的发布版本。",
   "goatApps.update.notStored": "{name} 未能保存最后一次更改。更新会重新加载该应用，该更改将会丢失。要继续吗？",
-  "goatApps.update.reconsentNotice": "更新请求了更高权限 ({permissions})，已重置为关闭直至重新批准。",
+  "goatApps.update.reconsentNotice": "等待你批准：{permissions}。如果允许，请在“权限”中开启。",
   "goatApps.update.releaseChanged": "检查之后发布版本发生了变化。请重新检查更新。",
   "goatApps.update.unsaved": "{name} 中有尚未保存的文字，例如仍处于打开状态的文本框中的文字。更新会重新加载该应用，这些文字将会丢失。要继续吗？",
   "goatApps.update.updating": "正在更新..."

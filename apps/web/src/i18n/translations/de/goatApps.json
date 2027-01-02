@@ -165,7 +165,7 @@
   "goatApps.update.limited": "GitHub nimmt im Moment keine weiteren Anfragen an. Versuche es später noch einmal.",
   "goatApps.update.noRelease": "GitHub hat kein Release dieser App.",
   "goatApps.update.notStored": "{name} konnte die letzte Änderung nicht speichern. Beim Aktualisieren wird die App neu geladen, und diese Änderung geht verloren. Fortfahren?",
-  "goatApps.update.reconsentNotice": "Update hat erweiterte Berechtigungen ({permissions}) angefordert und bis zur erneuten Freigabe deaktiviert.",
+  "goatApps.update.reconsentNotice": "Wartet auf deine Zustimmung: {permissions}. Schalte sie unter „Berechtigungen“ ein, wenn die App sie haben darf.",
   "goatApps.update.releaseChanged": "Das Release hat sich nach der Prüfung geändert. Suche noch einmal nach Updates.",
   "goatApps.update.unsaved": "{name} enthält Text, der noch nicht gespeichert ist, zum Beispiel in einem noch geöffneten Textfeld. Beim Aktualisieren wird die App neu geladen, und dieser Text geht verloren. Fortfahren?",
   "goatApps.update.updating": "Wird aktualisiert..."

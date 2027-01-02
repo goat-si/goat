@@ -165,7 +165,7 @@
   "goatApps.update.limited": "GitHub takes no more requests for now. Try again later.",
   "goatApps.update.noRelease": "GitHub has no release of this app.",
   "goatApps.update.notStored": "{name} could not save its last change. The update loads the app again, and that change is lost. Continue?",
-  "goatApps.update.reconsentNotice": "Update requested wider permissions ({permissions}). They were reset to OFF until you re-approve them.",
+  "goatApps.update.reconsentNotice": "Waiting for your approval: {permissions}. Turn them on in Permissions if the app may have them.",
   "goatApps.update.releaseChanged": "The release changed after GOAT checked it. Check for updates again.",
   "goatApps.update.unsaved": "{name} has text that is not saved yet, for example in a text field that is still open. The update loads the app again, and that text is lost. Continue?",
   "goatApps.update.updating": "Updating..."

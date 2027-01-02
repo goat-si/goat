@@ -191,7 +191,7 @@ function ImportPreview({ preview, sidecarConsent, setSidecarConsent, installing 
         </span>
       </div>
       <p className="goat-app-preview-desc">{preview.manifest.description}</p>
-      {"updateDiff" in preview && preview.updateDiff ? (
+      {"updateDiff" in preview && preview.updateDiff && preview.updateDiff.fromVersion !== preview.updateDiff.toVersion ? (
         <p className="goat-app-preview-desc" data-preview-replaces="">
           {t("goatApps.import.replaces", { from: preview.updateDiff.fromVersion, to: preview.updateDiff.toVersion })}
         </p>
@@ -217,7 +217,7 @@ function ImportPreview({ preview, sidecarConsent, setSidecarConsent, installing 
           <dt>{t("goatApps.import.capabilities")}</dt>
           <dd data-preview-permissions="">{requested.join(" · ")}</dd>
         </div>
-        <div>
+        <div className="goat-app-import-wide">
           <dt>{t("goatApps.import.tools")}</dt>
           <dd className="goat-app-mono" data-preview-tools="">
             {preview.manifest.mcp.tools.length > 0
@@ -226,13 +226,13 @@ function ImportPreview({ preview, sidecarConsent, setSidecarConsent, installing 
           </dd>
         </div>
         {"assetSha256" in preview ? (
-          <div className="goat-app-import-digest">
+          <div className="goat-app-import-wide">
             <dt>{t("goatApps.import.releaseDigest")}</dt>
             <dd className="goat-app-mono" data-preview-digest="">{preview.assetSha256}</dd>
           </div>
         ) : null}
         {preview.bundleId ? (
-          <div>
+          <div className="goat-app-import-wide">
             <dt>{t("goatApps.import.bundleId")}</dt>
             <dd className="goat-app-mono" data-preview-bundle-id="">
               {preview.bundleId}
@@ -387,13 +387,13 @@ async function takePreview(preview: Preview, acceptSidecarConsent: boolean) {
   const { id } = preview.manifest;
   const diff = "updateDiff" in preview ? preview.updateDiff : undefined;
   const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === id);
-  const isUpdate = diff !== undefined && app !== undefined && app.bundleId !== preview.bundleId;
   const take = async () => {
-    if (!isUpdate || !("assetSha256" in preview)) {
-      return goatAppsStore.install({ ...preview, acceptSidecarConsent, ...(isUpdate && { updateDiffId: diff.id }) }, undefined, isUpdate);
+    if (!diff || !app || !("assetSha256" in preview)) {
+      return goatAppsStore.install({ ...preview, acceptSidecarConsent, ...(diff && { updateDiffId: diff.id }) }, undefined, diff !== undefined);
     }
     const updated = await goatAppsStore.updateRelease(id, preview);
     return updated.ok && acceptSidecarConsent ? goatAppsStore.approveSidecarConsent(id, preview.bundleId, true) : updated;
   };
-  return isUpdate ? updateFromPreview(app, diff, take) : take();
+  // The same code again changes no open page.
+  return diff && app && app.bundleId !== preview.bundleId ? updateFromPreview(app, diff, take) : take();
 }

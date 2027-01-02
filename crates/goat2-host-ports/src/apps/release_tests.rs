@@ -6,6 +6,7 @@ use goat2_contracts::goat_app::GoatAppSource;
 use goat2_host_assets::app_bundle::archive::{release_zip, repository_zip};
 use goat2_host_forge::host::{GitHubRelease, GitHubReleaseAsset};
 use goat2_host_kit::primitives::sha256_hex;
+use goat2_host_store::apps::storage_id;
 
 use super::super::manage::tests::{Rig, SHA_1, folder, hub, web_app};
 use super::super::source::{AppRelease, AppSource, LatestRelease, NoLatest};
@@ -329,6 +330,8 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
     let (r, github) = rig();
     let by_commit = json!({"repoUrl": REPO, "commitSha": SHA_1});
     r.rpc("install_github", by_commit).await.unwrap();
+    let (kv, stored) = (r.hub.store.kv(), storage_id("goat-canvas"));
+    kv.set(&stored, "doc", "a drawing").unwrap();
     let mut wider = app("1.10.0");
     wider["permissions"]["composerChip"] = json!(true);
     wider["mcp"]["tools"][0]["description"] = json!("Read them all");
@@ -382,6 +385,7 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
     let updated = r.rpc("update_release", stale).await.unwrap();
     assert_eq!(updated["app"]["source"], preview["source"]);
     assert_eq!(updated["app"]["permissions"]["localAgent"], false);
+    assert_eq!(kv.get(&stored, "doc").unwrap().unwrap(), "a drawing");
     assert_eq!(
         updated["app"]["notGranted"],
         json!(["composerChip", "localAgent", "bots", "externalAcp"])

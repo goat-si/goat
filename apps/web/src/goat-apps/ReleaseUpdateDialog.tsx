@@ -7,10 +7,9 @@ import { Button } from "../components/ui/button";
 import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
 import type { AppUpdateDiff } from "./appUpdateDiff.ts";
+import { grantNames } from "./grantNames.ts";
 import { useUpdateConsent } from "./updateConsent.ts";
 import "./releaseUpdates.css";
-
-const PERMISSIONS = ["storage", "composerChip", "network", "localAgent", "bots", "externalAcp"] as const;
 
 function Change({ kind, title, count, children }: { readonly kind: string; readonly title: string; readonly count?: number | undefined; readonly children: ReactNode }) {
   return (
@@ -23,17 +22,13 @@ function Change({ kind, title, count, children }: { readonly kind: string; reado
 
 function Changes({ diff }: { readonly diff: AppUpdateDiff }) {
   const t = useWebT();
-  const named = (grants: readonly string[]) => grants.map((grant) => {
-    const known = PERMISSIONS.find((each) => each === grant);
-    return known ? t(`goatApps.permissions.${known}.label`) : grant === "sidecar" ? t("goatApps.update.dialog.program") : grant;
-  }).join(", ");
   const lists = [
     ["addedTools", diff.addedTools], ["changedTools", diff.changedTools], ["removedTools", diff.removedTools], ["origins", diff.addedNetworkOrigins],
   ] as const;
   return (
     <dl className="goat-app-update-diff">
-      {diff.pausedGrants.length > 0 ? <Change kind="paused" title={t("goatApps.update.dialog.paused")}>{named(diff.pausedGrants)}</Change> : null}
-      {diff.addedPermissions.length > 0 ? <Change kind="permissions" title={t("goatApps.update.dialog.permissions")}>{named(diff.addedPermissions)}</Change> : null}
+      {diff.pausedGrants.length > 0 ? <Change kind="paused" title={t("goatApps.update.dialog.paused")}>{grantNames(t, diff.pausedGrants)}</Change> : null}
+      {diff.addedPermissions.length > 0 ? <Change kind="permissions" title={t("goatApps.update.dialog.permissions")}>{grantNames(t, diff.addedPermissions)}</Change> : null}
       {diff.sidecarChanged ? <Change kind="program" title={t("goatApps.update.dialog.program")}>{t("goatApps.update.dialog.programChanged")}</Change> : null}
       {lists.map(([kind, items]) => items.length > 0 ? (
         <Change key={kind} kind={kind} title={t(`goatApps.update.dialog.${kind}`)} count={items.length}>
