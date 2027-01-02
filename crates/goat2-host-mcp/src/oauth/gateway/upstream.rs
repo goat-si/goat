@@ -458,35 +458,26 @@ mod tests {
         routing::get,
     };
     use goat2_contracts::McpOAuthState;
-    use std::{
-        collections::BTreeMap,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-        time::Duration,
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
     };
+    use std::{collections::BTreeMap, time::Duration};
 
     #[tokio::test]
     async fn sse_connect_deadline_separates_stream_open_timeout_from_403_step_up() {
         let hang = Arc::new(AtomicBool::new(true));
-        let hang_srv = hang.clone();
+        let h = hang.clone();
+        let hdr = r#"Bearer error="insufficient_scope", scope="mcp:stream""#;
         let up = Router::new().route(
             "/mcp",
             get(move || {
-                let h = hang_srv.clone();
+                let h = h.clone();
                 async move {
                     if h.load(Ordering::SeqCst) {
                         futures_util::future::pending::<()>().await;
                     }
-                    (
-                        StatusCode::FORBIDDEN,
-                        [(
-                            header::WWW_AUTHENTICATE,
-                            r#"Bearer error="insufficient_scope", scope="mcp:stream""#,
-                        )],
-                    )
-                        .into_response()
+                    (StatusCode::FORBIDDEN, [(header::WWW_AUTHENTICATE, hdr)]).into_response()
                 }
             }),
         );
@@ -499,12 +490,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (broker, settings, _) = seed_broker(dir.path(), &up_base, &["fake"]);
         broker.set_sse_connect_deadline(Duration::from_millis(120));
-        let tok = broker.mint_gateway_token(
-            "thr-sse",
-            "fake",
-            &format!("{up_base}/mcp"),
-            &BTreeMap::new(),
-        );
+        let tok =
+            broker.mint_gateway_token("thr", "fake", &format!("{up_base}/mcp"), &BTreeMap::new());
         let gw_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gw_addr = gw_l.local_addr().unwrap();
         let router = gateway_router(broker.clone());

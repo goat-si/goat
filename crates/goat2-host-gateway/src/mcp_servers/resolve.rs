@@ -542,3 +542,72 @@ impl McpServerStore {
         Ok((resolved, approval_candidates))
     }
 }
+
+#[cfg(test)]
+mod project_override_tests {
+    use super::*;
+    use goat2_contracts::{McpSecretInput, McpServerInput, ProjectMcpServerEntry};
+    use goat2_host_storage::SettingsStore;
+    use std::collections::BTreeSet;
+
+    #[tokio::test]
+    async fn project_disabled_tombstone_suppresses_inherited_and_placeholders_skip() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::open(dir.path());
+        let store = McpServerStore::open(dir.path()).unwrap();
+        let bad = McpServerInput::Http {
+            enabled: true,
+            url: "http://127.0.0.1:9999/mcp".into(),
+            headers: BTreeMap::from([(
+                "Authorization".into(),
+                McpSecretInput::Value {
+                    value: "Bearer ${ENV_TOKEN}".into(),
+                },
+            )]),
+        };
+        assert!(store.upsert(&settings, "bad-hdr", bad).is_err());
+        settings
+            .update(|s| {
+                s.mcp_servers.insert(
+                    "inherited".into(),
+                    McpServerConfig::Http {
+                        enabled: true,
+                        url: "http://127.0.0.1:9999/mcp".into(),
+                        headers: BTreeMap::new(),
+                    },
+                );
+                s.mcp_servers.insert(
+                    "bad-url".into(),
+                    McpServerConfig::Http {
+                        enabled: true,
+                        url: "http://127.0.0.1:9999/${TOKEN}/mcp".into(),
+                        headers: BTreeMap::new(),
+                    },
+                );
+            })
+            .unwrap();
+        let bundle = store
+            .resolve_for_driver_kind_with_project_overrides(
+                "codex",
+                &settings.get(),
+                &BTreeMap::from([("inherited".into(), ProjectMcpServerEntry::Disabled)]),
+                None,
+                &Arc::new(ApprovalValues::default()),
+                &BTreeSet::new(),
+                &ResolveCallerContext::default(),
+            )
+            .await;
+        assert!(
+            bundle
+                .servers
+                .iter()
+                .all(|s| s.name != "inherited" && s.name != "bad-url")
+        );
+        assert!(
+            bundle
+                .skipped
+                .iter()
+                .any(|s| s.name == "bad-url" && s.reason == SkipReason::InvalidConfig)
+        );
+    }
+}

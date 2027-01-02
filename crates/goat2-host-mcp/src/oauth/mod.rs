@@ -756,25 +756,20 @@ impl RecordExt for goat2_host_secrets::mcp_oauth_store::McpOAuthRecord {
 }
 
 #[cfg(test)]
-mod placeholder_and_tombstone_tests {
+mod placeholder_tests {
     use super::{gateway_router, refresh::tests::seed_broker};
     use goat2_contracts::{
-        McpOAuthErrorCode, McpOAuthLoginRequest, McpSecretInput, McpSecretSlot, McpServerConfig,
-        McpServerInput, ProjectMcpServerEntry,
-    };
-    use goat2_host_gateway::{
-        approval_values::ApprovalValues,
-        mcp_servers::{McpServerStore, ResolveCallerContext, SkipReason},
+        McpOAuthErrorCode, McpOAuthLoginRequest, McpSecretSlot, McpServerConfig,
     };
     use serde_json::json;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
 
     #[tokio::test]
-    async fn unresolved_secret_placeholders_never_dial_and_tombstones_suppress_inherited() {
+    async fn unresolved_secret_placeholders_never_dial_http_mcp_servers() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let accepts = Arc::new(AtomicUsize::new(0));
@@ -788,7 +783,7 @@ mod placeholder_and_tombstone_tests {
         let dir = tempfile::tempdir().unwrap();
         let base = format!("http://{addr}");
         let bad_url = format!("{base}/${{MCP_TOKEN}}/mcp");
-        let (broker, settings, _) = seed_broker(dir.path(), &base, &["inherited"]);
+        let (broker, settings, _) = seed_broker(dir.path(), &base, &[]);
         settings
             .update(|s| {
                 s.mcp_servers.insert(
@@ -857,42 +852,6 @@ mod placeholder_and_tombstone_tests {
                 body.contains("mcp_gateway_unresolved_placeholder") && !body.contains("SECRET")
             );
         }
-
-        let store = McpServerStore::open(dir.path()).unwrap();
-        let bad_in = McpServerInput::Http {
-            enabled: true,
-            url: format!("{base}/mcp"),
-            headers: BTreeMap::from([(
-                "Authorization".into(),
-                McpSecretInput::Value {
-                    value: "Bearer ${ENV_TOKEN}".into(),
-                },
-            )]),
-        };
-        assert!(store.upsert(&settings, "bad-input", bad_in).is_err());
-        let bundle = store
-            .resolve_for_driver_kind_with_project_overrides(
-                "codex",
-                &settings.get(),
-                &BTreeMap::from([("inherited".into(), ProjectMcpServerEntry::Disabled)]),
-                None,
-                &Arc::new(ApprovalValues::default()),
-                &BTreeSet::new(),
-                &ResolveCallerContext::default(),
-            )
-            .await;
-        assert!(
-            bundle
-                .servers
-                .iter()
-                .all(|s| s.name != "inherited" && s.name != "bad-url")
-        );
-        assert!(
-            bundle
-                .skipped
-                .iter()
-                .any(|s| s.name == "bad-url" && s.reason == SkipReason::InvalidConfig)
-        );
         assert_eq!(accepts.load(Ordering::SeqCst), 0);
         srv.abort();
     }
