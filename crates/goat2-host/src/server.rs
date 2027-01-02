@@ -5,12 +5,10 @@
 //! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
 //! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
-#[cfg(test)]
-use std::net::SocketAddr;
-#[cfg(test)]
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(test)]
+use std::{net::SocketAddr, path::Path};
 
 use axum::Router;
 use axum::routing::get;
@@ -42,6 +40,7 @@ use goat2_host_kit::data_dir::prepare_data_dir_for_storage;
 use goat2_host_kit::owner_log::append_owner_generation;
 pub use goat2_host_kit::owner_log::{OWNER_LOG, OwnerGeneration, last_owner_generation};
 use goat2_host_projects::vault_fence;
+use goat2_host_service::maintenance::{HostMaintenanceRuntime, start_host};
 
 /// The owner tag recorded in the owner log (v1 `serverOwnerTag`).
 pub fn owner_tag(owner: HostOwner, owner_id: Option<&str>) -> String {
@@ -122,6 +121,7 @@ pub struct Running {
     /// Restart recovery (`Host::start`) and the search catch-up, after the listener answers.
     recovery: tokio::task::JoinHandle<()>,
     ticker: tokio::task::JoinHandle<()>,
+    maintenance: HostMaintenanceRuntime,
     keep_awake_stop: tokio::sync::watch::Sender<bool>,
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
@@ -166,6 +166,7 @@ impl Running {
         futures_util::future::OptionFuture::from(self.cua.as_ref().map(|e| e.shutdown())).await;
         self.server.abort();
         self.ticker.abort();
+        self.maintenance.shutdown().await;
         // The listener lives in the server task: wait until it is dropped, so the port is free
         // when shutdown returns.
         let _ = self.server.await;
@@ -866,6 +867,7 @@ async fn start_inner(
     );
 
     Ok(Running {
+        maintenance: start_host(&data_dir, real_engine, host.store(), host.diagnostics()),
         host,
         ready: Ready {
             ws_url: format!("ws://127.0.0.1:{port}/ws"),
