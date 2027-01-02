@@ -383,7 +383,27 @@ pub const GOAT_EXCLUDED_EXECUTABLES: &[&str] = &[
     "goat2-pen.exe",
 ];
 
-/// Protected OS security/authentication prompts, credential vaults, and password managers.
+/// macOS script-execution and automation hosts excluded from computer use so agents cannot
+/// bypass shell sandboxing via GUI script runners.
+pub const SCRIPT_RUNNER_BUNDLE_IDS: &[&str] = &[
+    "com.apple.automator",
+    "com.apple.scripteditor2",
+    "com.apple.shortcuts",
+];
+
+pub const SCRIPT_RUNNER_EXCLUDED_DETAIL: &str = "script_runner_app_excluded";
+pub const SCRIPT_RUNNER_EXCLUDED_MESSAGE: &str = "macOS script-execution and automation apps (Script Editor, Automator, Shortcuts) are excluded from computer use.";
+pub const SCRIPT_RUNNER_EXCLUDED_NEXT_STEP: &str = "Use sandboxed shell tools for scripting or automation, or ask the person to run the script, workflow, or shortcut directly.";
+
+/// Whether `id` (any case, surrounding space ignored) is an excluded macOS script-runner or
+/// automation host bundle identifier.
+pub fn is_script_runner_bundle(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    SCRIPT_RUNNER_BUNDLE_IDS.contains(&lower.as_str())
+}
+
+/// Protected OS security/authentication prompts, credential vaults, password managers, and macOS
+/// script-execution/automation hosts.
 /// Synchronized with `private_mode::DEFAULT_EXCLUDED_MASK_BUNDLES` and Swift `HelperSafety.swift`.
 pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
     "com.1password.1password",
@@ -391,6 +411,7 @@ pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
     "com.agilebits.onepassword7",
     "com.apple.authkitui",
     "com.apple.authorizationhost",
+    "com.apple.automator",
     "com.apple.coreauthd",
     "com.apple.coreauthentication",
     "com.apple.ctkahp",
@@ -404,8 +425,10 @@ pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
     "com.apple.screentimesettingsagent",
     "com.apple.screentimeviewservice",
     "com.apple.screentimewidgetapplication",
+    "com.apple.scripteditor2",
     "com.apple.security.authorizationhost",
     "com.apple.securityagent",
+    "com.apple.shortcuts",
     "com.apple.systempreferences",
     "com.apple.tccd",
     "com.apple.usernotificationcenter",
@@ -469,6 +492,7 @@ pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "com.agilebits.onepassword7",
     "com.apple.authkitui",
     "com.apple.authorizationhost",
+    "com.apple.automator",
     "com.apple.coreauthd",
     "com.apple.coreauthentication",
     "com.apple.ctkahp",
@@ -482,8 +506,10 @@ pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "com.apple.screentimesettingsagent",
     "com.apple.screentimeviewservice",
     "com.apple.screentimewidgetapplication",
+    "com.apple.scripteditor2",
     "com.apple.security.authorizationhost",
     "com.apple.securityagent",
+    "com.apple.shortcuts",
     "com.apple.systempreferences",
     "com.apple.tccd",
     "com.apple.usernotificationcenter",

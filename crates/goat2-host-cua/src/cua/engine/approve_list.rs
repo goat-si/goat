@@ -19,11 +19,7 @@ impl CuaAppEngine {
             ));
         }
         if crate::cua::approvals::is_excluded(app) {
-            return Err(not_sent(
-                "app_excluded",
-                "GOAT never controls this app.",
-                "Do this step another way, or ask the person to do it.",
-            ));
+            return Err(app_excluded_error(Some(app)));
         }
         // Pen 2 callers already passed the owner's `remoteLiveAccess.desktop` check and their
         // local Plan gate. Their identity bypasses this host's conversation approvals and
@@ -140,11 +136,7 @@ impl CuaAppEngine {
                 ));
             }
             AppVerdict::Excluded => {
-                return Err(not_sent(
-                    "app_excluded",
-                    "GOAT never controls this app.",
-                    "Do this step another way, or ask the person to do it.",
-                ));
+                return Err(app_excluded_error(Some(app)));
             }
             AppVerdict::Ask => {}
         }

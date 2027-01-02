@@ -11,6 +11,12 @@ pub(in crate::cua::engine) fn privacy_refusal(
         CapturePrivacyVerdict::Allowed => None,
         CapturePrivacyVerdict::Refused {
             code: "appNotApproved",
+            reason,
+        } if reason == crate::cua::manifest::SCRIPT_RUNNER_EXCLUDED_DETAIL => {
+            Some(("app_excluded", script_runner_excluded_error()))
+        }
+        CapturePrivacyVerdict::Refused {
+            code: "appNotApproved",
             ..
         } => Some((
             "app_excluded",

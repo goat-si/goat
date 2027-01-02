@@ -222,7 +222,18 @@ fn excluded_apps_and_changed_keys_always_need_a_tap() {
     assert!(needs_tap(&cua));
     // Any card naming an app computer use and phone use exclude (or treat as sensitive on any OS),
     // without the app field.
-    for app in ["com.1password.1password", "1password.exe", "bitwarden.exe"] {
+    for app in [
+        "com.1password.1password",
+        "1password.exe",
+        "bitwarden.exe",
+        "com.apple.scripteditor2",
+        "com.apple.ScriptEditor2",
+        "com.apple.automator",
+        "com.apple.Automator",
+        "com.apple.shortcuts",
+        "com.apple.Shortcuts",
+        "com.apple.shortcuts.",
+    ] {
         assert!(
             needs_tap(&with_context(
                 engine_approval("req_ex", Some("run_1"), "Open the app?"),
@@ -231,6 +242,18 @@ fn excluded_apps_and_changed_keys_always_need_a_tap() {
             "{app}"
         );
     }
+    assert_eq!(
+        typed(
+            "yes",
+            &engine_approval(
+                "req_plain_shortcuts",
+                Some("run_1"),
+                "Update keyboard shortcuts in workspace config"
+            ),
+            false
+        ),
+        Ok(RequestOutcome::Accept)
+    );
     // SSH host keys (first-time or changed) and changed machine identities.
     for (id, summary, context) in [
         (

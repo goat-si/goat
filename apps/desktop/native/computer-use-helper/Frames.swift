@@ -476,7 +476,10 @@ final class FrameCapture {
         bundleId: targetBundleId,
         extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
     {
-      throw HelperError(code: "appNotApproved", message: "Window is excluded from capture.")
+      throw HelperError(
+        code: "appNotApproved",
+        message: HelperSafety.excludedAppRefusalMessage(
+          bundleId: targetBundleId, defaultMessage: "Window is excluded from capture."))
     }
     if let sessionRefusal = HelperSafety.frameSessionRefusal(sessionInfo: currentSessionInfo()) {
       throw HelperError(code: sessionRefusal, message: "Session state refuses capture.")
@@ -517,7 +520,13 @@ final class FrameCapture {
         windowTitle: window.title,
         privateModeEnabled: privateMode)
       {
-        return fail(refusal, "Window refused for ephemeral capture.")
+        return fail(
+          refusal,
+          refusal == "appNotApproved"
+            ? HelperSafety.excludedAppRefusalMessage(
+              bundleId: owner.bundleIdentifier,
+              defaultMessage: "Window refused for ephemeral capture.")
+            : "Window refused for ephemeral capture.")
       }
       self.captureImage(window, maxWidth: maxWidth) { image in
         guard let image else {
@@ -542,7 +551,13 @@ final class FrameCapture {
             sessionInfo: sessionNow,
             isOwnedByHost: { ownerPid in self.goatOwns(pid: ownerPid, bundleId: nil) })
           {
-            return fail(postRefusal, "Window changed during capture.")
+            return fail(
+              postRefusal,
+              postRefusal == "appNotApproved"
+                ? HelperSafety.excludedAppRefusalMessage(
+                  bundleId: owner.bundleIdentifier,
+                  defaultMessage: "Window changed during capture.")
+                : "Window changed during capture.")
           }
           boundsAfter = (list?.first?[kCGWindowBounds as String] as? NSDictionary)
             .flatMap { CGRect(dictionaryRepresentation: $0) }

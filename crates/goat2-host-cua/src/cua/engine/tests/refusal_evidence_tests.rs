@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio These tests cover CUA engine and window_stack production paths under sibling modules.
 #[cfg(unix)]
 #[tokio::test]
 async fn unknown_driver_refusal_passes_through_while_tier1_hard_blocks_and_batch_preflight_rejects_atomically()
@@ -648,4 +649,44 @@ async fn cua_n1_mutation_on_ghost_window_stays_fail_closed_and_attaches_candidat
             .window_id,
         7
     );
+}
+
+#[tokio::test]
+async fn macos_script_runner_apps_are_refused_for_observation_focus_and_input() {
+    use crate::cua::desktop::window_stack::{DeliveryMode, DesktopTargetSafetyOutcome, LiveWindowRecord, WindowStackTarget, check_desktop_target_safe};
+    use crate::cua::manifest::SCRIPT_RUNNER_EXCLUDED_DETAIL;
+    let check_refusal = |err: &AppError, label: &str| {
+        assert_eq!((err.code(), err.effect(), err.detail().map(|d| d.as_str())), ("app_excluded", Effect::NotSent, Some(SCRIPT_RUNNER_EXCLUDED_DETAIL)), "{label}");
+        let next = err.next_step().unwrap_or("");
+        assert!(next.contains("sandboxed shell") && next.contains("directly"), "{label}: {next:?}");
+    };
+    for (idx, bundle_id) in ["com.apple.scripteditor2", "com.apple.ScriptEditor2", "com.apple.automator", "com.apple.Automator", "com.apple.shortcuts", "com.apple.Shortcuts"].iter().enumerate() {
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let (pid, window_id, target_id) = (700 + idx as i64, 70 + idx as u64, format!("t-runner-{idx}"));
+        let binding = AppBinding { pid, window_id };
+        let target_ref = json!({"id": target_id, "kind": "app", "environmentId": "e", "runId": "r", "turnId": "turn-1", "generation": 1});
+        let thread = ctx(None, None).thread;
+        {
+            let mut inner = engine.inner.lock().await;
+            inner.bindings.insert((thread.clone(), pid as u64, window_id), ((*bundle_id).to_owned(), Some((*bundle_id).to_owned())));
+            let mut bw = BoundWindow::new(target_ref.clone(), pid as u64, window_id, (*bundle_id).to_owned());
+            bw.bundle_id = Some((*bundle_id).to_owned());
+            bw.connection_generation = 1;
+            inner.bound.insert((thread.clone(), target_id.clone()), bw);
+        }
+        check_refusal(&engine.call(ctx(None, None), AppMethod::LaunchApp, json!({"bundle_id": bundle_id})).await.unwrap_err(), bundle_id);
+        for (method, args) in [(AppMethod::GetWindowState, json!({})), (AppMethod::Screenshot, json!({})), (AppMethod::BringToFront, json!({})), (AppMethod::Click, json!({"x": 10, "y": 10})), (AppMethod::TypeText, json!({"text": "do shell script"})), (AppMethod::PressKey, json!({"key": "Return"}))] {
+            check_refusal(&engine.call(ctx(Some(binding), Some(target_ref.clone())), method, args).await.unwrap_err(), bundle_id);
+        }
+        check_refusal(&engine.read_structured_text_via_helper(pid as u32, Some(bundle_id)).await.unwrap_err(), bundle_id);
+        check_refusal(&engine.refresh_menubar_shortcuts(&thread, &target_id).await.unwrap_err(), bundle_id);
+        assert!(desk.asked.lock().unwrap().is_empty(), "excluded script runner {bundle_id} must never open an approval card");
+        let win = LiveWindowRecord { window_id, pid: pid as u32, bundle_id: Some((*bundle_id).to_owned()), title: Some("Untitled".into()), title_readable: true, bounds: crate::cua::desktop::frames::Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }, layer: 0, z_order: 0, is_on_screen: true, alpha: 1.0, is_host_owned: false, is_goat_overlay: false };
+        let target = WindowStackTarget { pid: pid as u32, window_id, bundle_id: Some((*bundle_id).to_owned()), private_mode_enabled: false, secure_input_active: false, helper_verifies_private_titles: true, overlay_pid: None, target_pid_alive: true };
+        match check_desktop_target_safe(&target, DeliveryMode::CoordinateOrForeground, &[win], &[(100.0, 100.0)], &[]) {
+            DesktopTargetSafetyOutcome::Unsafe(r) => assert!(r.code == "app_excluded" && r.detail == SCRIPT_RUNNER_EXCLUDED_DETAIL && r.next_step.contains("sandboxed shell") && r.next_step.contains("directly")),
+            other => panic!("expected Unsafe refusal for {bundle_id}, got {other:?}"),
+        }
+    }
 }

@@ -1,4 +1,4 @@
-// discipline-allow: test-bloat-ratio These tests cover manifest.rs, whose production lines count under another path.
+// discipline-allow: test-bloat-ratio These tests cover manifest.rs and HelperSafety.swift sync under sibling paths.
 use super::*;
 /// Tools the pinned driver still offers and later drivers dropped. GOAT sends none, so it names none, and the driver
 /// refuses what its manifest does not name.
@@ -319,7 +319,25 @@ fn matches_v1_typescript_on_a_real_listing() {
             AdmittedApp::Window { .. } => panic!("a listing admits apps only"),
         })
         .collect();
-    assert_eq!(ours, v1_admitted);
+    let expected_admitted: Vec<String> = v1_admitted
+        .iter()
+        .filter(|id| !is_script_runner_bundle(id))
+        .cloned()
+        .collect();
+    assert_eq!(ours, expected_admitted);
+    let newly_excluded: Vec<&str> = v1_admitted
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !ours.iter().any(|o| o == id))
+        .collect();
+    assert_eq!(
+        newly_excluded,
+        [
+            "com.apple.Automator",
+            "com.apple.ScriptEditor2",
+            "com.apple.shortcuts"
+        ]
+    );
 
     // v1's default tool list, read from its manifest: the port writes it byte for byte.
     let full = v1["fullManifest"].as_str().unwrap();
@@ -334,7 +352,12 @@ fn matches_v1_typescript_on_a_real_listing() {
                 .unwrap()
         })
         .collect();
-    assert_eq!(capability_manifest(&admitted, Some(&v1_tools)), full);
+    let v1_apps: Vec<AdmittedApp> = v1_admitted
+        .iter()
+        .cloned()
+        .map(admitted_app_from_id)
+        .collect();
+    assert_eq!(capability_manifest(&v1_apps, Some(&v1_tools)), full);
     // Ours adds what driver 0.69 brought and drops, as excluded, what GOAT 2 never sends.
     let allowed: BTreeSet<&str> = ALLOWED_TOOLS.iter().copied().collect();
     let v1_set: BTreeSet<&str> = v1_tools.iter().copied().collect();
@@ -757,5 +780,57 @@ fn password_manager_aliases_are_excluded() {
         "com.example.dashlane2",
     ] {
         assert!(!is_protected_bundle(id), "{id}");
+    }
+}
+
+#[test]
+fn macos_script_runner_apps_are_excluded_without_narrower_rules() {
+    for id in [
+        "com.apple.scripteditor2",
+        "com.apple.ScriptEditor2",
+        "com.apple.automator",
+        "com.apple.Automator",
+        "com.apple.shortcuts",
+        "com.apple.Shortcuts",
+    ] {
+        assert!(
+            is_script_runner_bundle(id) && is_protected_bundle(id),
+            "{id}"
+        );
+        assert!(
+            is_excluded_application_on(id, false)
+                && is_excluded_application_on(id, true)
+                && is_sensitive_application(id),
+            "{id}"
+        );
+        assert!(
+            EXCLUDED_BUNDLE_IDS.contains(&id.to_ascii_lowercase().as_str())
+                && PROTECTED_BUNDLE_IDS.contains(&id.to_ascii_lowercase().as_str()),
+            "{id}"
+        );
+    }
+    let app = |b: &str| ListedApp {
+        bundle_id: Some(b.into()),
+        ..ListedApp::default()
+    };
+    let apps = [
+        app("com.apple.ScriptEditor2"),
+        app("com.apple.Automator"),
+        app("com.apple.shortcuts"),
+        app("com.apple.TextEdit"),
+    ];
+    assert_eq!(
+        admitted_applications(&apps, &[], false),
+        vec![AdmittedApp::BundleId("com.apple.TextEdit".into())]
+    );
+    assert_eq!(
+        requestable_apps(&apps, &[], false),
+        vec!["com.apple.TextEdit"]
+    );
+    for safe in ["shortcuts", "Keyboard Shortcuts", "com.apple.TextEdit"] {
+        assert!(
+            !is_script_runner_bundle(safe) && !is_excluded_application_on(safe, false),
+            "{safe}"
+        );
     }
 }
