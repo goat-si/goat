@@ -168,7 +168,10 @@ describe("the pages of apps", () => {
     const debuggee = debuggerThatMarksInput({ id: now.page.id, getType: () => "window", debugger: { sendCommand: (method: string) => { if (method === "Input.dispatchKeyEvent") key("keyDown"), key("keyUp"); else press("mouseDown"); return Promise.resolve(); } } as unknown as Electron.Debugger });
     const sent = [debuggee.sendCommand("Input.dispatchKeyEvent"), debuggee.sendCommand("Input.dispatchMouseEvent")];
     assert.deepEqual(acts, [], "all of this is the agent's");
-    key("keyUp", "Meta"), press("mouseMove");
+    press("mouseMove");
+    for (const name of ["Meta", "Shift"]) key("keyDown", name), key("keyUp", name);
+    for (const type of ["keyDown", "keyUp"]) now.page.emit("before-input-event", {}, { type, key: "h", code: "KeyH", meta: true });
+    assert.deepEqual(acts, [], "they go to another program, or hide GOAT");
     key("keyDown"), press("mouseDown");
     assert.deepEqual(acts, ["pointer", "key", "pointer"]);
     key("keyUp");
