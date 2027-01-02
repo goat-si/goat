@@ -178,6 +178,7 @@ describe("linked personal browser SSRF & self-origin defense", () => {
     expect(runDomProbe(normalDoc, overlayEl)).toEqual({
       isGoatControlUi: false,
       marker: null,
+      matchedInEmbeddedFrame: false,
       frameUrls: [],
       locationHref: "http://localhost:3000/app",
       incomplete: false,
@@ -473,5 +474,112 @@ describe("linked personal browser SSRF & self-origin defense", () => {
     await expect(shotHarness.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({
       code: "stale_generation",
     });
+
+    // Mixed-frame regression: a verified same-origin child frame MUST NOT satisfy an inaccessible cross-origin iframe.
+    const mixedFrames = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://host-app.corp/")]]),
+      selfOriginProbePassThrough: true,
+      sendCommandImpl: async (_target, method, params) => {
+        if (method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: "main", url: "https://host-app.corp/", securityOrigin: "https://host-app.corp" },
+              childFrames: [{ frame: { id: "same-origin-child", url: "https://host-app.corp/sub", securityOrigin: "https://host-app.corp" } }],
+            },
+          };
+        }
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate" && String(params?.["expression"] ?? "").includes("__goat2SelfOriginDomProbe")) {
+          return {
+            result: {
+              value: {
+                isGoatControlUi: false,
+                marker: null,
+                matchedInEmbeddedFrame: false,
+                frameUrls: ["https://unknown-embed.corp/"],
+                locationHref: "https://host-app.corp/",
+                incomplete: false,
+                crossOriginFrames: 1,
+              },
+            },
+          };
+        }
+        return {};
+      },
+    });
+    await expect(mixedFrames.dbg.attachTab(10)).rejects.toMatchObject({ code: "blocked_host", nothingSent: true });
+
+    // Nested OOPIF reconciliation: parent -> child-1 -> child-2 succeeds when all sessions are admitted,
+    // and fails closed when child-2's session is missing.
+    let admitGrandchild = false;
+    const nestedOopif = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://host-app.corp/")]]),
+      selfOriginProbePassThrough: true,
+      sendCommandImpl: async (target, method, params) => {
+        if (method === "Page.getFrameTree") {
+          if (!target.sessionId) {
+            return {
+              frameTree: {
+                frame: { id: "main", url: "https://host-app.corp/", securityOrigin: "https://host-app.corp" },
+                childFrames: admitGrandchild ? [{ frame: { id: "oo-1", url: "https://a.corp/", securityOrigin: "https://a.corp" } }] : [],
+              },
+            };
+          }
+          if (target.sessionId === "sess-1") {
+            return {
+              frameTree: {
+                frame: { id: "oo-1", url: "https://a.corp/", securityOrigin: "https://a.corp" },
+                childFrames: [{ frame: { id: "oo-2", url: "https://b.corp/", securityOrigin: "https://b.corp" } }],
+              },
+            };
+          }
+          return { frameTree: { frame: { id: "oo-2", url: "https://b.corp/", securityOrigin: "https://b.corp" } } };
+        }
+        if (method === "Page.createIsolatedWorld") {
+          const fid = params?.["frameId"];
+          if ((!target.sessionId && fid === "oo-1") || (target.sessionId === "sess-1" && fid === "oo-2")) {
+            throw new Error("OOPIF frame owned by child session");
+          }
+          return { executionContextId: 1 };
+        }
+        if (method === "Runtime.evaluate" && String(params?.["expression"] ?? "").includes("__goat2SelfOriginDomProbe")) {
+          return {
+            result: {
+              value: {
+                isGoatControlUi: false,
+                marker: null,
+                matchedInEmbeddedFrame: false,
+                frameUrls: [],
+                locationHref: target.sessionId === "sess-2" ? "https://b.corp/" : target.sessionId === "sess-1" ? "https://a.corp/" : "https://host-app.corp/",
+                incomplete: false,
+                crossOriginFrames: target.sessionId === "sess-2" ? 0 : admitGrandchild ? 1 : 0,
+              },
+            },
+          };
+        }
+        return { data: "ok" };
+      },
+    });
+    await nestedOopif.dbg.attachTab(10);
+    admitGrandchild = true;
+    nestedOopif.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "sess-1",
+      targetInfo: { type: "iframe", url: "https://a.corp/" },
+    });
+    // Without sess-2, oo-2 is unverified -> fails closed even on ordinary parent commands!
+    await expect(nestedOopif.dbg.sendCommand(10, "DOM.getDocument")).rejects.toMatchObject({ code: "blocked_host", nothingSent: true });
+    // Reattach with BOTH sess-1 and sess-2 admitted -> global 1-to-1 reconciliation succeeds!
+    admitGrandchild = false;
+    await nestedOopif.dbg.attachTab(10);
+    admitGrandchild = true;
+    nestedOopif.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "sess-1",
+      targetInfo: { type: "iframe", url: "https://a.corp/" },
+    });
+    nestedOopif.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "sess-2",
+      targetInfo: { type: "iframe", url: "https://b.corp/" },
+    });
+    await expect(nestedOopif.dbg.sendCommand(10, "DOM.getDocument")).resolves.toEqual({ data: "ok" });
   });
 });

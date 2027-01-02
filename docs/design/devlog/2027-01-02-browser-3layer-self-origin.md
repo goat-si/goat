@@ -56,6 +56,11 @@
   - P1 #4: Post-dispatch rejections after `dispatch_cdp_call` returns `Ok(value)` now return `nothing_sent: false` with zero automatic replay.
   - P2/P3: Embedded-frame DOM marker refusals taint the tab without promoting the parent origin to `custom_self_origins`; `Page.navigatedWithinDocument` checks `frameId == main_frame_id`; added 5s probe deadline (`withProbeDeadline`); scrubbed test comments (`urlGuardSsrf.test.ts`, `egress_tests.rs`).
 
+- **Round 3 (`thr_c627b36024e615ce1841facf89641b5d`, `gpt-6.3-astra`, reviewed `7cc8f5ac51`)**: Verdict `BLOCKED` (0 P0, 2 partial in-scope P1s: #1 cross-origin frame counting & #3 bootstrap `session_id`/empty URL). Addressed both plus P2 attribution:
+  - P1 #1: `selfOriginDomGuard.ts` separates same-origin child frames from cross-origin child frames (`securityOrigin` comparison), probes all admitted `runtime.childSessions` across attach and parent commands, and reconciles `unverifiedChildFrameIds` 1-to-1 globally AFTER probing parent + all child sessions (including nested OOPIFs); added mixed-frame and nested OOPIF regression tests.
+  - P1 #3: `broker_allowlist.rs` + `broker_scope.rs` pass `session_id` into `ingest_bootstrap_response`, reject empty/unparseable URLs via `verified_bridge_url`, restrict parent identity updates to top-level `Page.getFrameTree` and top-level `type == "page"` `Target.getTargetInfo`, while still tainting the tab on blocked child responses.
+  - P2 attribution: `selfOriginDomGuard.ts` marks `matchedInEmbeddedFrame` and includes `[origin=...]` on embedded-frame DOM marker refusals; `broker_allowlist.rs` registers only the extracted child origin hint on embedded refusals without poisoning the parent origin.
+
 ## Verification Proofs
 - `pnpm --filter @goat2/chrome-extension test`: PASS (17/17 files, 197/197 tests)
 - `pnpm --filter @goat2/chrome-extension typecheck`: PASS (`tsc --noEmit`, 0 errors)

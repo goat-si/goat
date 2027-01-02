@@ -16,9 +16,9 @@ use crate::direct_cdp::{egress, scripts};
 mod scope;
 use scope::{
     BRIDGE_SCOPES, MAX_CUSTOM_SELF_ORIGINS, check_bridge_url_with_custom,
-    frame_tree_has_blocked_url, is_bootstrap_or_cleanup_method, is_lifecycle_event,
-    matches_custom_self_origins, normalize_bridge_origin, scan_cdp_params_for_blocked_url,
-    snapshot_custom_self_origins,
+    extract_embedded_origin_hint, frame_tree_has_blocked_url, is_bootstrap_or_cleanup_method,
+    is_lifecycle_event, matches_custom_self_origins, normalize_bridge_origin,
+    scan_cdp_params_for_blocked_url, snapshot_custom_self_origins, verified_bridge_url,
 };
 
 /// Negotiated when the extension holds its own copies of the page scripts.
@@ -116,13 +116,18 @@ fn ingest_bootstrap_response(
     inner: &BrokerInner,
     profile_key: &str,
     tab_id: i64,
+    session_id: Option<&str>,
     method: &str,
     value: &Value,
 ) {
+    let is_top_level = session_id.is_none();
     if method == "Page.getFrameTree" {
         let tree = &value["frameTree"];
-        let root_url = tree["frame"]["url"].as_str();
-        let root_id = tree["frame"]["id"].as_str();
+        let root_url = verified_bridge_url(tree["frame"]["url"].as_str());
+        let root_id = tree["frame"]["id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
         if let Ok(mut reg) = BRIDGE_SCOPES.lock() {
             let state = reg.entry_mut(&inner.epoch);
             let tainted = frame_tree_has_blocked_url(&state.custom_self_origins, tree, 0);
@@ -130,28 +135,36 @@ fn ingest_bootstrap_response(
                 .tab_scopes
                 .entry((profile_key.to_owned(), tab_id))
                 .or_default();
-            if let Some(id) = root_id {
-                scope.main_frame_id = Some(id.to_owned());
-            }
-            if let Some(url) = root_url {
-                scope.main_url = Some(url.to_owned());
-                scope.main_origin = normalize_bridge_origin(url);
+            // Only verified top-level Page.getFrameTree replies may seed or update parent identity.
+            if is_top_level {
+                if let Some(id) = root_id {
+                    scope.main_frame_id = Some(id.to_owned());
+                }
+                if let Some(url) = root_url {
+                    scope.main_url = Some(url.to_owned());
+                    scope.main_origin = normalize_bridge_origin(url);
+                }
             }
             if tainted {
                 scope.self_origin_tainted = true;
             }
         }
     } else if method == "Target.getTargetInfo"
-        && let Some(url) = value["targetInfo"]["url"].as_str()
+        && let Some(raw_url) = value["targetInfo"]["url"].as_str()
         && let Ok(mut reg) = BRIDGE_SCOPES.lock()
     {
         let state = reg.entry_mut(&inner.epoch);
-        let blocked = check_bridge_url_with_custom(&state.custom_self_origins, url).is_some();
+        let blocked = check_bridge_url_with_custom(&state.custom_self_origins, raw_url).is_some();
+        let is_page = value["targetInfo"]["type"].as_str() == Some("page");
         let scope = state
             .tab_scopes
             .entry((profile_key.to_owned(), tab_id))
             .or_default();
-        if scope.main_url.is_none() {
+        if is_top_level
+            && is_page
+            && scope.main_url.is_none()
+            && let Some(url) = verified_bridge_url(Some(raw_url))
+        {
             scope.main_url = Some(url.to_owned());
             scope.main_origin = normalize_bridge_origin(url);
         }
@@ -205,9 +218,9 @@ pub(super) fn follow_navigation(
             let is_known_main = msg["sessionId"].is_null()
                 && frame_id.is_some()
                 && scope.main_frame_id.as_deref() == frame_id;
-            if is_known_main {
-                scope.main_url = Some(url.to_owned());
-                scope.main_origin = normalize_bridge_origin(url);
+            if is_known_main && let Some(verified) = verified_bridge_url(Some(url)) {
+                scope.main_url = Some(verified.to_owned());
+                scope.main_origin = normalize_bridge_origin(verified);
             }
             if blocked {
                 scope.self_origin_tainted = true;
@@ -231,9 +244,14 @@ pub(super) fn follow_navigation(
             .entry((profile_key.to_owned(), tab_id))
             .or_default();
         if is_main_frame {
-            scope.main_frame_id = frame["id"].as_str().map(str::to_owned);
-            scope.main_url = frame_url.map(str::to_owned);
-            scope.main_origin = frame_url.and_then(normalize_bridge_origin);
+            scope.main_frame_id = frame["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
+            let verified = verified_bridge_url(frame_url);
+            scope.main_url = verified.map(str::to_owned);
+            scope.main_origin = verified.and_then(normalize_bridge_origin);
             scope.self_origin_tainted = frame_blocked;
         } else if frame_blocked {
             // A child iframe navigating to GOAT's own control UI or metadata taints the tab
@@ -454,9 +472,13 @@ fn poison_tab_self_origin_from_extension_refusal(
             .entry((profile_key.to_owned(), tab_id))
             .or_default();
         scope.self_origin_tainted = true;
-        // Only promote the tab's main origin when the main document itself matched a DOM marker.
-        if main_marker
-            && let Some(origin) = scope.main_origin.clone().or(known_origin)
+        // Main-frame marker promotes the tab's origin; embedded-frame marker promotes only the child origin hint.
+        let origin_to_register = if main_marker {
+            scope.main_origin.clone().or(known_origin)
+        } else {
+            extract_embedded_origin_hint(message).and_then(normalize_bridge_origin)
+        };
+        if let Some(origin) = origin_to_register
             && let Some(parsed) = egress::parse_self_origin_entry(&origin)
             && !state.custom_self_origins.contains(&parsed)
             && state.custom_self_origins.len() < MAX_CUSTOM_SELF_ORIGINS
@@ -517,7 +539,7 @@ impl ChromeBridgeBrokerHandle {
                 .tab_scopes
                 .entry((profile_key.to_owned(), tab_id))
                 .or_default();
-            scope.main_url = Some(url.to_owned());
+            scope.main_url = verified_bridge_url(Some(url)).map(str::to_owned);
             scope.main_origin = normalize_bridge_origin(url);
             scope.self_origin_tainted = blocked;
         }
@@ -576,7 +598,14 @@ impl ChromeBridgeBrokerHandle {
                     return Err(err);
                 }
                 Ok(value) => {
-                    ingest_bootstrap_response(&self.inner, profile_key, tab_id, method, &value);
+                    ingest_bootstrap_response(
+                        &self.inner,
+                        profile_key,
+                        tab_id,
+                        session_id,
+                        method,
+                        &value,
+                    );
                     verify_bridge_scope_with_sent(
                         &self.inner,
                         profile_key,
@@ -601,7 +630,14 @@ impl ChromeBridgeBrokerHandle {
             .await;
         match result {
             Ok(value) => {
-                ingest_bootstrap_response(&self.inner, profile_key, tab_id, method, &value);
+                ingest_bootstrap_response(
+                    &self.inner,
+                    profile_key,
+                    tab_id,
+                    session_id,
+                    method,
+                    &value,
+                );
                 verify_bridge_scope_with_sent(
                     &self.inner,
                     profile_key,
@@ -829,10 +865,42 @@ mod tests {
         assert!(!may_emit(&handle.inner, pk, 99, "Page.screencastFrame"));
         assert!(!may_emit(&handle.inner, pk, 99, "Log.entryAdded"));
         assert!(may_emit(&handle.inner, pk, 99, "Page.frameNavigated"));
+        // Child session or empty-URL Page.getFrameTree MUST NOT seed parent scope; top-level does.
         ingest_bootstrap_response(
             &handle.inner,
             pk,
             99,
+            Some("child-sess-1"),
+            "Page.getFrameTree",
+            &json!({ "frameTree": { "frame": { "id": "child99", "url": "http://10.0.0.9/child" } } }),
+        );
+        assert_eq!(
+            handle
+                .check_bridge_scope(pk, 99, "Runtime.evaluate", &json!({}))
+                .expect_err("child Page.getFrameTree must not seed parent scope")
+                .wire_code(),
+            "blocked_host"
+        );
+        ingest_bootstrap_response(
+            &handle.inner,
+            pk,
+            99,
+            None,
+            "Page.getFrameTree",
+            &json!({ "frameTree": { "frame": { "id": "main99", "url": "" } } }),
+        );
+        assert_eq!(
+            handle
+                .check_bridge_scope(pk, 99, "Runtime.evaluate", &json!({}))
+                .expect_err("empty URL must not seed verified scope")
+                .wire_code(),
+            "blocked_host"
+        );
+        ingest_bootstrap_response(
+            &handle.inner,
+            pk,
+            99,
+            None,
             "Page.getFrameTree",
             &json!({ "frameTree": { "frame": { "id": "main99", "url": "http://10.0.0.9/app" } } }),
         );
@@ -841,17 +909,34 @@ mod tests {
                 .check_bridge_scope(pk, 99, "Runtime.evaluate", &json!({}))
                 .is_ok()
         );
-        // Same-document subframe event does not overwrite parent URL.
+        // Blocked child session Page.getFrameTree still taints the tab without overwriting parent URL.
+        ingest_bootstrap_response(
+            &handle.inner,
+            pk,
+            99,
+            Some("child-sess-2"),
+            "Page.getFrameTree",
+            &json!({ "frameTree": { "frame": { "id": "evil", "url": "https://app.trygoat.ai/embed" } } }),
+        );
+        assert_eq!(
+            handle
+                .check_bridge_scope(pk, 99, "Runtime.evaluate", &json!({}))
+                .expect_err("blocked child Page.getFrameTree must taint tab")
+                .wire_code(),
+            "blocked_host"
+        );
+        // Same-document subframe event does not overwrite parent URL on a clean tab.
+        handle.record_bridge_tab_url(pk, 98, "http://10.0.0.9/app");
         follow_navigation(
             &handle.inner,
             &docs,
             pk,
-            99,
-            &json!({ "method": "Page.navigatedWithinDocument", "params": { "frameId": "sub99", "url": "http://10.0.0.9/sub" } }),
+            98,
+            &json!({ "method": "Page.navigatedWithinDocument", "params": { "frameId": "sub98", "url": "http://10.0.0.9/sub" } }),
         );
-        assert!(may_emit(&handle.inner, pk, 99, "Page.screencastFrame"));
+        assert!(may_emit(&handle.inner, pk, 98, "Page.screencastFrame"));
 
-        // 6. Post-dispatch rejection sets nothing_sent = false; embedded-frame marker does not promote parent origin.
+        // 6. Post-dispatch rejection sets nothing_sent = false; embedded-frame marker promotes child origin only.
         handle.record_bridge_tab_url(pk, 42, "https://clean-parent.corp/page");
         poison_tab_self_origin_from_extension_refusal(
             &handle.inner,
@@ -860,12 +945,13 @@ mod tests {
             &ChromeBridgeError::Remote {
                 code: "blocked_host".to_owned(),
                 cdp_code: None,
-                message: "Self-origin protection blocked access: GOAT control UI detected in embedded frame via DOM marker.".to_owned(),
+                message: "Self-origin protection blocked access: GOAT control UI detected in embedded frame via DOM marker ([data-goat2-composer]) [origin=https://embedded-goat.corp/ui].".to_owned(),
                 nothing_sent: true,
                 next_step: None,
             },
         );
         assert!(!handle.is_self_control_url("https://clean-parent.corp/other"));
+        assert!(handle.is_self_control_url("https://embedded-goat.corp/other"));
         let post_err = verify_bridge_scope_with_sent(
             &handle.inner,
             pk,

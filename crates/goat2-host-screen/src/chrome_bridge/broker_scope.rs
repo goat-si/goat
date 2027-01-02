@@ -144,6 +144,27 @@ pub(super) fn is_lifecycle_event(method: &str) -> bool {
     )
 }
 
+/// Returns `Some(trimmed)` only for a non-empty parseable URL eligible to establish tab scope.
+pub(super) fn verified_bridge_url(raw: Option<&str>) -> Option<&str> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("about:blank") || normalize_bridge_origin(trimmed).is_some() {
+        return Some(trimmed);
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    matches!(parsed.scheme(), "file").then_some(trimmed)
+}
+
+/// Extracts an embedded-frame origin tag (`[origin=...]`) from a Layer 2 embedded refusal message.
+pub(super) fn extract_embedded_origin_hint(message: &str) -> Option<&str> {
+    let (_, after) = message.split_once("[origin=")?;
+    let (origin, _) = after.split_once(']')?;
+    let trimmed = origin.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 /// Normalizes any `http(s)` or `ws(s)` URL (including user-reachable localhost/RFC1918/VPN sites)
 /// to its canonical `scheme://host[:port]` origin string.
 pub(super) fn normalize_bridge_origin(raw: &str) -> Option<String> {
