@@ -32,7 +32,7 @@ pub struct ValidatedYouTubeUrl {
     pub video_id: String,
     pub canonical_url: String,
     pub form: YouTubeUrlForm,
-    pub mime_type: &'static str,
+    pub mime_type: String,
 }
 
 /// Typed validation errors for candidate YouTube URLs.
@@ -199,7 +199,7 @@ pub struct YouTubeMultimodalPassThrough {
     pub video_id: String,
     pub canonical_url: String,
     pub source_form: YouTubeUrlForm,
-    pub mime_type: &'static str,
+    pub mime_type: String,
     pub route: MultimodalRouteKind,
     pub requires_download: bool,
 }
@@ -251,8 +251,9 @@ impl YouTubeMultimodalError {
     }
 }
 
-/// True when `raw` carries a URL scheme (other than `git://` or Windows drive letters) that must
-/// be routed through YouTube URL validation instead of local filesystem lookup.
+/// True when `raw` carries a multi-character URL scheme (excluding `git://`, UNC paths, and
+/// single-letter Windows drive prefixes such as `C://...`) that should be routed through YouTube
+/// URL validation on multimodal entry points instead of local filesystem lookup.
 pub fn is_youtube_candidate(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -263,13 +264,29 @@ pub fn is_youtube_candidate(raw: &str) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("javascript:") || lower.starts_with("data:") {
-        return true;
-    }
     let Some((scheme, _)) = lower.split_once("://") else {
         return false;
     };
-    is_rfc3986_scheme(scheme) && scheme != "git"
+    scheme.len() >= 2 && is_rfc3986_scheme(scheme) && scheme != "git"
+}
+
+/// True only when `raw` is an `http://` or `https://` URL targeting an allowed YouTube host.
+/// Used by local workspace file readers so ordinary local paths (such as `C://...`,
+/// `data:export.csv`, or unrelated `https://example.com/...`) keep their existing behavior.
+pub fn is_youtube_host_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    matches!(
+        parsed.host_str().map(str::to_ascii_lowercase).as_deref(),
+        Some(
+            "youtu.be" | "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com"
+        )
+    )
 }
 
 fn is_rfc3986_scheme(scheme: &str) -> bool {
@@ -282,13 +299,14 @@ fn is_rfc3986_scheme(scheme: &str) -> bool {
 }
 
 fn raw_authority_has_userinfo(raw: &str) -> bool {
-    let Some((_, after_scheme)) = raw.split_once("://") else {
+    let Some((_, after_colon)) = raw.split_once(':') else {
         return false;
     };
-    let authority_end = after_scheme
+    let after_slashes = after_colon.trim_start_matches('/');
+    let authority_end = after_slashes
         .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    after_scheme[..authority_end].contains('@')
+        .unwrap_or(after_slashes.len());
+    after_slashes[..authority_end].contains('@')
 }
 
 fn is_private_or_local_domain(host: &str) -> bool {
@@ -442,7 +460,7 @@ pub fn validate_youtube_url(raw: &str) -> Result<ValidatedYouTubeUrl, YouTubeUrl
         canonical_url: format!("https://www.youtube.com/watch?v={video_id}"),
         video_id,
         form,
-        mime_type: YOUTUBE_MULTIMODAL_MIME,
+        mime_type: YOUTUBE_MULTIMODAL_MIME.to_owned(),
     })
 }
 

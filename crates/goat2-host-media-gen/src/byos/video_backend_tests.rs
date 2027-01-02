@@ -144,6 +144,57 @@ fn registry_validates_specs_and_advertises_structured_capabilities() {
         .expect("duplicate backend rejected");
     assert_eq!(dup.code(), "invalid_params");
 
+    // Colliding with a built-in BYOK model ID must also be rejected cleanly.
+    static COLLIDING_PROFILE: ModelProfile = ModelProfile {
+        provider: "colliding_video_cli",
+        model_id: "veo-3.1-generate-001",
+        display_name: "Colliding Video CLI",
+        ..CUSTOM_VIDEO_PROFILE
+    };
+    static COLLIDING_SPEC: ByosVideoBackendSpec = ByosVideoBackendSpec {
+        provider: "colliding_video_cli",
+        display_name: "Colliding Video CLI",
+        route_detail: "colliding CLI",
+        login_hint: "Run login.",
+        install_hint: "Install CLI.",
+        default_duration_seconds: 8,
+        max_exec_timeout_secs: 60,
+        max_output_bytes: MEDIA_GENERATED_VIDEO_MAX_BYTES,
+        caps_multi_frame_resolution: false,
+        profile: &COLLIDING_PROFILE,
+    };
+    struct CollidingBackend;
+    #[async_trait]
+    impl ByosVideoBackend for CollidingBackend {
+        fn spec(&self) -> &'static ByosVideoBackendSpec {
+            &COLLIDING_SPEC
+        }
+        async fn probe(
+            &self,
+            _runner: &dyn ByosCliRunner,
+            _data_dir: &Path,
+            _runtime: &ByosRuntime,
+        ) -> MediaCliAuthState {
+            MediaCliAuthState::SignedIn
+        }
+        async fn run_video(
+            &self,
+            _req: &ValidatedVideoRequest,
+            _inputs: ByosVideoExecutionInputs<'_>,
+            _runner: &dyn ByosCliRunner,
+            _data_dir: &Path,
+            _runtime: &ByosRuntime,
+            _download_policy: DownloadPolicy,
+        ) -> Result<ProviderMediaOutput, MediaGenError> {
+            Err(MediaGenError::Provider("unused".into()))
+        }
+    }
+    let collision = ByosVideoRegistry::default()
+        .with_backend(Arc::new(CollidingBackend))
+        .err()
+        .expect("BYOK model ID collision rejected");
+    assert_eq!(collision.code(), "invalid_params");
+
     let registry = ByosVideoRegistry::default()
         .with_backend(Arc::new(FakeCustomVideoBackend {
             auth: MediaCliAuthState::SignedIn,
@@ -572,11 +623,30 @@ async fn bounded_execution_rejects_oversized_output_and_isolated_probe_timeouts(
             _runtime: &ByosRuntime,
             _download_policy: DownloadPolicy,
         ) -> Result<ProviderMediaOutput, MediaGenError> {
-            Err(MediaGenError::Provider("unused".into()))
+            std::future::pending::<Result<ProviderMediaOutput, MediaGenError>>().await
         }
     }
 
     tokio::time::pause();
+    let timeout_err = execute_byos_video_backend(
+        &HungProbeVideoBackend,
+        &req,
+        ByosVideoExecutionInputs {
+            first_frame: None,
+            last_frame: None,
+            keyframes: &[],
+            references: &[],
+            source_video: None,
+        },
+        &EmptyCliRunner,
+        Path::new("/tmp"),
+        &ByosRuntime::disabled_for_tests(),
+        DownloadPolicy::strict(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(timeout_err.code(), "upstream_timeout");
+
     let registry = ByosVideoRegistry::default()
         .with_backend(Arc::new(FakeCustomVideoBackend {
             auth: MediaCliAuthState::SignedIn,

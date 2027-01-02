@@ -21,7 +21,7 @@ use crate::byos::grok_cli::GROK_CLI_PROVIDER;
 use crate::byos::grok_cli_video::{self, GROK_CLI_VIDEO_DEFAULT_DURATION, GROK_CLI_VIDEO_PROFILE};
 use crate::byos::grok_launch::{self, GrokCliLaunch};
 use crate::byos::probe::ByosRuntime;
-use crate::capabilities::{MediaKindSpec, ModelProfile, to_byos_wire_capability};
+use crate::capabilities::{MediaKindSpec, ModelProfile, find_model, to_byos_wire_capability};
 use crate::download::DownloadPolicy;
 use crate::error::MediaGenError;
 use crate::inputs::AdmittedMediaInput;
@@ -115,7 +115,8 @@ pub static GROK_CLI_VIDEO_BACKEND_SPEC: ByosVideoBackendSpec = ByosVideoBackendS
     login_hint: "Run `grok login` to use grok_cli.",
     install_hint: "Install the `grok` CLI and ensure it is on PATH.",
     default_duration_seconds: GROK_CLI_VIDEO_DEFAULT_DURATION,
-    max_exec_timeout_secs: 420,
+    // Covers model lookup + 420s CLI generation + 120s signed-URL download budget.
+    max_exec_timeout_secs: 550,
     max_output_bytes: MEDIA_GENERATED_VIDEO_MAX_BYTES,
     caps_multi_frame_resolution: true,
     profile: &GROK_CLI_VIDEO_PROFILE,
@@ -587,7 +588,9 @@ impl ByosVideoRegistry {
                 spec.provider
             )));
         }
-        if self.find_by_model(spec.profile.model_id).is_some() {
+        if self.find_by_model(spec.profile.model_id).is_some()
+            || find_model(spec.profile.model_id).is_some()
+        {
             return Err(MediaGenError::InvalidRequest(format!(
                 "BYOS video backend model '{}' is already registered.",
                 spec.profile.model_id

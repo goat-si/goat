@@ -44,7 +44,6 @@ fn find_byos_backend_by_model(
         .find(|spec| spec.profile.model_id.eq_ignore_ascii_case(model_id))
 }
 
-#[allow(clippy::too_many_arguments)] // reason: resolves explicit provider, explicit model, and auto routing against BYOK and BYOS video backends
 fn resolve_video_profile(
     args: &MediaGenerateVideoArgs,
     has_secret: &impl Fn(&str) -> bool,
@@ -262,7 +261,6 @@ pub fn validate_generate_video_live_with_circuit(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // reason: validates video request against secrets, live CLI auth, prefs, circuits and registered BYOS video backends
 pub fn validate_generate_video_with_backends(
     args: &MediaGenerateVideoArgs,
     policy: &SavePathPolicy,

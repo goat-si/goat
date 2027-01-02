@@ -113,7 +113,8 @@ pub fn read(
 
 use crate::assets::youtube::{
     FileSliceOptions, MultimodalRouteKind, YouTubeMultimodalError, YouTubeMultimodalPassThrough,
-    is_youtube_candidate, resolve_youtube_multimodal_passthrough, validate_youtube_url,
+    is_youtube_candidate, is_youtube_host_http_url, resolve_youtube_multimodal_passthrough,
+    validate_youtube_url,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,7 +183,7 @@ pub fn read_with_scope(
     if git_uri::is_git_uri(requested) {
         return git_uri::read(cwd, requested, range, internal, escaped_budget);
     }
-    if is_youtube_candidate(requested) {
+    if is_youtube_host_http_url(requested) {
         validate_youtube_url(requested).map_err(|_| FileFailure::InvalidYouTubeUrl)?;
         if range.is_some() {
             return Err(FileFailure::YouTubeSliceOptionsUnsupported);

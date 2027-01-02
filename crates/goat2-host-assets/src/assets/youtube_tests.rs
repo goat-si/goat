@@ -107,6 +107,14 @@ fn rejects_spoofed_credentialed_non_http_ssrf_and_playlist_only_urls() {
             "youtube_url_credentials_not_allowed",
         ),
         (
+            "https:@youtube.com/watch?v=dQw4w9WgXcQ",
+            "youtube_url_credentials_not_allowed",
+        ),
+        (
+            "https:///@youtube.com/watch?v=dQw4w9WgXcQ",
+            "youtube_url_credentials_not_allowed",
+        ),
+        (
             "https://youtube.com@evil.com/watch?v=dQw4w9WgXcQ",
             "youtube_url_credentials_not_allowed",
         ),
@@ -238,6 +246,31 @@ fn rejects_file_only_slice_options_and_routes_compatible_passthrough() {
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     );
     assert!(!ok.requires_download);
+    let roundtrip: YouTubeMultimodalPassThrough =
+        serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
+    assert_eq!(roundtrip, ok);
+
+    // Local paths and non-YouTube names must not be captured as YouTube URLs.
+    for local_path in [
+        "C://Users/x/a.txt",
+        "C:\\Users\\x\\a.txt",
+        "C:/Users/x/a.txt",
+        "\\\\srv\\share\\file.txt",
+        "~/notes.md",
+        "data:export.csv",
+        "javascript:notes.md",
+        "docs/data:export.csv",
+    ] {
+        assert!(
+            !is_youtube_candidate(local_path),
+            "local path: {local_path}"
+        );
+        assert!(
+            !is_youtube_host_http_url(local_path),
+            "local path host check: {local_path}"
+        );
+    }
+    assert!(!is_youtube_host_http_url("https://example.com/a"));
 
     let slice_cases = [
         (
@@ -360,6 +393,39 @@ fn rejects_file_only_slice_options_and_routes_compatible_passthrough() {
         text_route_range,
         FileFailure::YouTubeSliceOptionsUnsupported
     );
+
+    // Local POSIX filenames containing `data:`/`javascript:` still open cleanly via read_with_scope.
+    #[cfg(unix)]
+    {
+        std::fs::write(dir.path().join("data:export.csv"), "a,b\n1,2\n").unwrap();
+        std::fs::write(dir.path().join("javascript:notes.md"), "hello\n").unwrap();
+        let csv =
+            file_io::read_with_scope(cwd, "data:export.csv", false, None, None, None, 1024 * 1024)
+                .expect("workspace file named data:export.csv remains readable");
+        assert_eq!(csv.contents, "a,b\n1,2\n");
+        let notes = file_io::read_with_scope(
+            cwd,
+            "javascript:notes.md",
+            false,
+            None,
+            None,
+            None,
+            1024 * 1024,
+        )
+        .expect("workspace file named javascript:notes.md remains readable");
+        assert_eq!(notes.contents, "hello\n");
+        let missing_non_yt = file_io::read_with_scope(
+            cwd,
+            "https://example.com/a",
+            true,
+            None,
+            None,
+            None,
+            1024 * 1024,
+        )
+        .expect("non-YouTube URL with allow_missing keeps existing missing behavior");
+        assert_eq!(missing_non_yt.exists, Some(false));
+    }
 
     // Narrow AssetService::resolve_multimodal_url wiring.
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
