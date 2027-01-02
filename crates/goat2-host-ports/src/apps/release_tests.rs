@@ -14,11 +14,14 @@ use super::super::*;
 const REPO: &str = "https://github.com/goat-si/canvas";
 const ZIP: &str = "goat-canvas-v1.1.0.zip";
 
+/// The bytes of each file of a release.
+type Files = HashMap<String, Vec<u8>>;
+
 /// GitHub with the releases of one repository, which an author can change at any time.
 #[derive(Default)]
 struct Releases {
     /// The newest one is the last.
-    listed: Mutex<Vec<(GitHubRelease, HashMap<String, Vec<u8>>)>>,
+    listed: Mutex<Vec<(GitHubRelease, Files)>>,
     downloads: Mutex<Vec<String>>,
 }
 
