@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 
 /// Local `bekko-embedding-v1-a8m` ONNX embedder managing artifact verification (model, tokenizer,
@@ -17,6 +19,7 @@ pub struct BekkoOnnxEmbedder {
     pub(super) state: MemorySemanticState,
     pub(super) last_error: Option<String>,
     pub(super) ram_bytes: u64,
+    shutting_down: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for BekkoOnnxEmbedder {
@@ -46,6 +49,7 @@ impl BekkoOnnxEmbedder {
             state: MemorySemanticState::NotDownloaded,
             last_error: None,
             ram_bytes: 0,
+            shutting_down: Arc::default(),
         };
         embedder.refresh_status();
         embedder
@@ -64,6 +68,7 @@ impl BekkoOnnxEmbedder {
             state: MemorySemanticState::NotDownloaded,
             last_error: None,
             ram_bytes: 0,
+            shutting_down: Arc::default(),
         };
         embedder.refresh_status();
         embedder
@@ -85,9 +90,16 @@ impl BekkoOnnxEmbedder {
             state: MemorySemanticState::NotDownloaded,
             last_error: None,
             ram_bytes: 0,
+            shutting_down: Arc::default(),
         };
         embedder.inspect(false);
         embedder
+    }
+
+    /// Once `flag` is set, [Self::prewarm] gives up while it checks the model file, so it starts no load.
+    pub fn with_shutdown_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.shutting_down = flag;
+        self
     }
 
     /// Creates a new Bekko embedder wired to [`default_onnx_backend`] when the `semantic-onnx`
@@ -209,7 +221,7 @@ impl BekkoOnnxEmbedder {
         }
 
         if verify {
-            let actual_sha = match hash_file_sha256(&model_path) {
+            let actual_sha = match hash_file_sha256(&model_path, &self.shutting_down) {
                 Ok(actual_sha) => actual_sha,
                 Err(err) => {
                     self.ram_bytes = 0;
@@ -360,11 +372,14 @@ impl Embedder for BekkoOnnxEmbedder {
     }
 }
 
-pub(super) fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
+fn hash_file_sha256(path: &Path, shutting_down: &AtomicBool) -> std::io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
+        if shutting_down.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("the host is shutting down"));
+        }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;

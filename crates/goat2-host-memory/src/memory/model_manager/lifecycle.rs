@@ -258,8 +258,8 @@ impl BekkoModelManager {
         } else {
             embedder.prewarm().inspect(|()| self.touch_used())
         };
-        // Turned off before the lock or during the load.
-        if !self.is_enabled() {
+        // Turned off before the lock or during the load, or the host ends.
+        if !self.is_enabled() || self.shutting_down.load(Ordering::SeqCst) {
             return self.unload_locked(embedder);
         }
         self.loaded.store(result.is_ok(), Ordering::SeqCst);
@@ -296,6 +296,17 @@ impl BekkoModelManager {
         let status = self.unload_locked(&mut self.lock_embedder());
         goat2_host_kit::heap::release_free_heap();
         status
+    }
+
+    /// For a host that ends. It waits for nobody who uses the model: the helper ends when its input
+    /// closes, and without a helper a load goes on until the process ends. Nothing is loaded afterwards,
+    /// except by a load that has checked the model file already.
+    pub fn shut_down(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        self.cancel_download();
+        if let Ok(mut embedder) = self.embedder.try_lock() {
+            self.unload_locked(&mut embedder);
+        }
     }
 
     /// Return true on unload after `idle_unload_after` since last embedding, regardless of

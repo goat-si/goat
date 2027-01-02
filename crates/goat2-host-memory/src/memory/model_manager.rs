@@ -61,6 +61,8 @@ pub struct BekkoModelManager {
     backend: Mutex<Option<Arc<dyn BekkoInferenceBackend>>>,
     /// `ReadyWarm` requires an attached backend and loaded, verified artifacts.
     embedder: Mutex<BekkoOnnxEmbedder>,
+    /// Set by [Self::shut_down] and never taken back.
+    shutting_down: Arc<AtomicBool>,
     /// Searches waiting in [`Self::with_ready_embedder_within`]; other users yield to them briefly.
     search_waiters: AtomicUsize,
     /// Optional host memory-pressure probe wired from `pressure::Monitor` / `watch::Receiver`.
@@ -72,17 +74,20 @@ pub struct BekkoModelManager {
     pressure_unload_in_flight: AtomicBool,
 }
 
-fn build_embedder_config(
+fn build_embedder(
     model_dir: &Path,
     manifest: &BekkoModelManifest,
     enabled: bool,
-) -> BekkoOnnxConfig {
-    BekkoOnnxConfig {
+    backend: Option<Arc<dyn BekkoInferenceBackend>>,
+    shutting_down: &Arc<AtomicBool>,
+) -> BekkoOnnxEmbedder {
+    let config = BekkoOnnxConfig {
         model_dir: model_dir.to_path_buf(),
         expected_sha256: manifest_onnx_sha256(manifest),
         enabled,
         model_id: manifest.model_id.clone(),
-    }
+    };
+    BekkoOnnxEmbedder::unverified(config, backend).with_shutdown_flag(Arc::clone(shutting_down))
 }
 
 impl BekkoModelManager {
@@ -152,7 +157,8 @@ impl BekkoModelManager {
         let (status_tx, _) = watch::channel(initial_status);
         let (cancel_tx, _) = watch::channel(false);
 
-        let embedder_config = build_embedder_config(&model_dir, &manifest, enabled);
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let embedder = build_embedder(&model_dir, &manifest, enabled, None, &shutting_down);
         Arc::new(Self {
             model_dir,
             manifest,
@@ -172,7 +178,8 @@ impl BekkoModelManager {
             status_tx,
             vector_build_lock: Mutex::new(()),
             backend: Mutex::new(None),
-            embedder: Mutex::new(BekkoOnnxEmbedder::unverified(embedder_config, None)),
+            embedder: Mutex::new(embedder),
+            shutting_down,
             search_waiters: AtomicUsize::new(0),
             memory_pressure_probe: Mutex::new(None),
             pressure_suppress_until: Mutex::new(None),
@@ -184,12 +191,26 @@ impl BekkoModelManager {
     /// search uses Exact and FTS5.
     pub fn set_inference_backend(&self, backend: Arc<dyn BekkoInferenceBackend>) {
         *self.backend.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&backend));
-        let config = build_embedder_config(&self.model_dir, &self.manifest, self.is_enabled());
+        let embedder = self.build_embedder(self.is_enabled(), Some(backend));
         let mut guard = self.lock_embedder();
         if self.loaded.load(Ordering::SeqCst) {
             self.unload_locked(&mut guard);
         }
-        *guard = BekkoOnnxEmbedder::unverified(config, Some(backend));
+        *guard = embedder;
+    }
+
+    fn build_embedder(
+        &self,
+        enabled: bool,
+        backend: Option<Arc<dyn BekkoInferenceBackend>>,
+    ) -> BekkoOnnxEmbedder {
+        build_embedder(
+            &self.model_dir,
+            &self.manifest,
+            enabled,
+            backend,
+            &self.shutting_down,
+        )
     }
 
     fn lock_embedder(&self) -> std::sync::MutexGuard<'_, BekkoOnnxEmbedder> {
@@ -284,8 +305,7 @@ impl BekkoModelManager {
             .clone();
         let mut embedder = self.lock_embedder();
         if !embedder.config().enabled {
-            let config = build_embedder_config(&self.model_dir, &self.manifest, true);
-            *embedder = BekkoOnnxEmbedder::unverified(config, backend);
+            *embedder = self.build_embedder(true, backend);
         }
         let installed = self.is_installed_on_disk();
         self.update_status(|st| {

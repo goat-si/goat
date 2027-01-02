@@ -156,6 +156,39 @@ fn an_unload_during_a_load_leaves_nothing_counted_as_loaded() {
     assert_eq!(warm.state, MemorySemanticState::ReadyWarm);
 }
 
+/// A quit that waited for a slow load could come to the limit after which the host is killed.
+#[test]
+fn a_host_that_ends_does_not_wait_for_a_load_and_starts_none() {
+    let f = fixture();
+    let load = f.start_load();
+    f.mgr.shut_down();
+    assert!(
+        f.mgr.embedder.try_lock().is_err(),
+        "the end waited for the load"
+    );
+    f.permit.send(()).unwrap();
+    load.join().unwrap();
+    f.assert_unloaded(MemorySemanticState::ReadyUnloaded);
+
+    let f = fixture();
+    f.warm();
+    f.mgr.shut_down();
+    f.assert_unloaded(MemorySemanticState::ReadyUnloaded);
+    f.permit.send(()).unwrap();
+    f.mgr.prewarm();
+    // Both calls make a new embedder, the second one because the first was made while search was off.
+    f.mgr.set_enabled(false);
+    f.mgr
+        .set_inference_backend(Arc::clone(&f.backend) as Arc<dyn BekkoInferenceBackend>);
+    f.mgr.set_enabled(true);
+    f.mgr.prewarm();
+    f.mgr
+        .set_inference_backend(Arc::clone(&f.backend) as Arc<dyn BekkoInferenceBackend>);
+    f.mgr.prewarm();
+    assert!(f.load_started.try_recv().is_err(), "a load after the end");
+    f.assert_unloaded(MemorySemanticState::ReadyUnloaded);
+}
+
 #[test]
 fn memory_pressure_during_a_load_unloads_the_model_after_it() {
     let f = fixture();

@@ -4,7 +4,8 @@
 //! ([`super::embed_worker`], normally `goat2-host --memory-embed-worker`: the same binary, so installers
 //! ship nothing new). The worker starts only when the model manager loads the model, serves every
 //! embedding while it stays warm, and is stopped and reaped when the manager unloads it (idle, disable,
-//! shutdown). All ONNX Runtime memory lives in the worker, so it returns to the OS when the worker exits.
+//! shutdown). One that is busy when the host ends exits by itself, because its input closes. All ONNX
+//! Runtime memory lives in the worker, so it returns to the OS when the worker exits.
 //!
 //! Every exchange is bounded: the worker must say hello within [`HelperConfig::startup_timeout`] before
 //! any request deadline starts, and each request (its pipe write included, done on a writer thread) must

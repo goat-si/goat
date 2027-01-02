@@ -322,7 +322,8 @@ impl MemoryService {
         }
     }
 
-    /// Cleanly shuts down background memory workers (watcher, dream scheduler, extractor, model).
+    /// Shuts down the background memory workers (watcher, dream scheduler, extractor) and the model,
+    /// unless somebody uses that one ([BekkoModelManager::shut_down]).
     pub fn shutdown(&self) {
         if let Some(w) = self
             .watcher
@@ -354,8 +355,7 @@ impl MemoryService {
         }
         self.rebuild_cancel.store(true, Ordering::SeqCst);
         self.outside_edits.fetch_add(1, Ordering::SeqCst);
-        self.model_manager.cancel_download();
-        let _ = self.model_manager.unload();
+        self.model_manager.shut_down();
     }
 
     /// Starts the 500ms-debounced status broadcaster and periodic GC background tasks.
