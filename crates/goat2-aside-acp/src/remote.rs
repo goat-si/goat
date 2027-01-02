@@ -23,8 +23,8 @@ use tokio_tungstenite::tungstenite::http::{HeaderValue, header::AUTHORIZATION};
 use url::Url;
 
 use crate::catalog::{
-    AsideCatalog, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD, SPEED_STANDARD,
-    SessionSelection, split_provider_model,
+    AsideCatalog, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD, SessionSelection,
+    split_provider_model,
 };
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
@@ -893,11 +893,10 @@ pub fn build_remote_model_selection(selection: &SessionSelection) -> Option<Valu
     } else {
         selection.effort.as_str()
     };
-    let speed = if selection.speed.eq_ignore_ascii_case("default") || selection.speed.is_empty() {
-        SPEED_STANDARD
-    } else {
-        selection.speed.as_str()
-    };
+    let speed = goat2_engine_api::service_tier_policy::pinned_aside_speed(
+        &selection.model,
+        &selection.speed,
+    );
     Some(json!({
         "provider": provider,
         "modelId": model_id,

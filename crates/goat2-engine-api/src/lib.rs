@@ -39,6 +39,7 @@ pub mod pinned_spawn;
 pub mod private_fs;
 pub mod process;
 pub mod retired_switch;
+pub mod service_tier_policy;
 pub mod spawn_guard;
 pub mod tagged_section;
 pub mod terminal_text;

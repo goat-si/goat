@@ -136,6 +136,7 @@ fn sanitize_probe(mut probe: ProviderProbeResult) -> ProviderProbeResult {
                 }
             }
         }
+        goat2_engine_api::service_tier_policy::filter_provider_model_auto(model, false);
     }
     if let Some(commands) = probe.slash_commands.as_mut() {
         for command in commands {

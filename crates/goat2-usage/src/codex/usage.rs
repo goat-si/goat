@@ -155,7 +155,12 @@ impl RateLimitSnapshot {
     }
 }
 
-/// v1 mergeCodexRateLimits.
+/// Merge a sparse rolling `account/rateLimits/updated` snapshot onto `previous`.
+///
+/// Per the Codex v2 wire contract, rolling updates are sparse: omitted fields AND explicit `null`
+/// fields (including `spendControlReached: null`) mean unavailable and never clear a previously
+/// observed value. Model-specific limits (`limitId` other than `"codex"`) never replace the main
+/// allowance.
 pub fn merge(
     previous: Option<RateLimitSnapshot>,
     update: RateLimitSnapshot,
@@ -163,34 +168,59 @@ pub fn merge(
     if !update.is_main() {
         return previous;
     }
+    Some(merge_bucket(previous, update))
+}
+
+/// Sparse rolling merge for any single rate-limit bucket (main or per-`limitId`).
+/// Never clears previously observed non-null fields when the update carries `null` or omits them.
+pub fn merge_bucket(
+    previous: Option<RateLimitSnapshot>,
+    update: RateLimitSnapshot,
+) -> RateLimitSnapshot {
     let Some(mut merged) = previous else {
-        return Some(update);
+        return update;
     };
-    if update.limit_id.is_some() {
+    if matches!(update.limit_id, Some(Some(_))) {
         merged.limit_id = update.limit_id;
     }
-    if update.plan_type.is_some() {
+    if matches!(update.plan_type, Some(Some(_))) {
         merged.plan_type = update.plan_type;
     }
-    if update.primary.is_some() {
+    if matches!(update.primary, Some(Some(_))) {
         merged.primary = update.primary;
     }
-    if update.secondary.is_some() {
+    if matches!(update.secondary, Some(Some(_))) {
         merged.secondary = update.secondary;
     }
-    if update.individual_limit.is_some() {
+    if matches!(update.individual_limit, Some(Some(_))) {
         merged.individual_limit = update.individual_limit;
     }
-    if update.credits.is_some() {
+    if matches!(update.credits, Some(Some(_))) {
         merged.credits = update.credits;
     }
-    if update.rate_limit_reached_type.is_some() {
+    if matches!(update.rate_limit_reached_type, Some(Some(_))) {
         merged.rate_limit_reached_type = update.rate_limit_reached_type;
     }
     if matches!(update.spend_control_reached, Some(Some(_))) {
         merged.spend_control_reached = update.spend_control_reached;
     }
-    Some(merged)
+    merged
+}
+
+/// Select the main (`"codex"` or legacy) snapshot from a [RateLimitsRead], merging any non-null
+/// metadata from legacy `rateLimits` when `rateLimitsByLimitId["codex"]` omits it.
+fn select_main_from_read(read: &RateLimitsRead) -> Option<RateLimitSnapshot> {
+    let by_id = read
+        .rate_limits_by_limit_id
+        .as_ref()
+        .and_then(|map| map.get("codex"))
+        .cloned();
+    match (by_id, read.rate_limits.clone()) {
+        (Some(codex), Some(legacy)) if legacy.is_main() => Some(merge_bucket(Some(legacy), codex)),
+        (Some(codex), _) => Some(codex),
+        (None, Some(legacy)) => Some(legacy),
+        (None, None) => None,
+    }
 }
 
 fn clamp_percent(value: f64) -> f64 {
@@ -392,10 +422,7 @@ pub fn snapshot_from_read<I: Clone>(
     read: RateLimitsRead,
     now_ms: i64,
 ) -> ProviderUsageSnapshot<I> {
-    let snapshot = read
-        .rate_limits_by_limit_id
-        .and_then(|mut by_id| by_id.remove("codex"))
-        .or(read.rate_limits);
+    let snapshot = select_main_from_read(&read);
     let main = snapshot.and_then(|snap| merge(None, snap));
     let mut windows = main.as_ref().map(windows).unwrap_or_default();
     apply_ordinary_usage(&mut windows, read.ordinary_usage_allowed);
@@ -445,10 +472,13 @@ struct Handed {
 #[derive(Debug, Default)]
 pub struct AccountUsage {
     merged: Option<RateLimitSnapshot>,
+    /// Multi-bucket view keyed by `limitId` (from `rateLimitsByLimitId` and rolling updates).
+    by_limit_id: std::collections::HashMap<String, RateLimitSnapshot>,
     account_id: Option<String>,
     /// Bumped by every notification: a read answered after one is older than it.
     generation: u64,
-    /// From the last read; a notification after it makes it old.
+    /// Authoritative `ordinaryUsageAllowed` from `account/rateLimits/read`.
+    /// `None` means unavailable; never inferred from percentages or reset times.
     ordinary_usage_allowed: Option<bool>,
     reset_credits: Option<ProviderResetCredits>,
     sent: Option<Handed>,
@@ -462,11 +492,33 @@ impl AccountUsage {
         self.generation
     }
 
+    /// Strict backend `ordinaryUsageAllowed` (`None` = unavailable; never inferred).
+    pub fn ordinary_usage_allowed(&self) -> Option<bool> {
+        self.ordinary_usage_allowed
+    }
+
+    /// Whether the backend explicitly confirmed ordinary included usage is allowed.
+    /// Never inferred from percentages or elapsed reset times.
+    pub fn is_ordinary_usage_allowed(&self) -> bool {
+        self.ordinary_usage_allowed == Some(true)
+    }
+
+    /// Read a per-`limitId` bucket observed via `rateLimitsByLimitId` or rolling updates.
+    pub fn bucket(&self, limit_id: &str) -> Option<&RateLimitSnapshot> {
+        self.by_limit_id.get(limit_id)
+    }
+
+    /// All per-`limitId` buckets observed so far.
+    pub fn buckets(&self) -> &std::collections::HashMap<String, RateLimitSnapshot> {
+        &self.by_limit_id
+    }
+
     /// Drop any buffered sign-in limits (used when a session resolves to a non-OpenAI route so
     /// pre-route ChatGPT backend readings cannot leak into the routed endpoint's limits).
     pub fn clear(&mut self) {
         self.generation += 1;
         self.merged = None;
+        self.by_limit_id.clear();
         self.account_id = None;
         self.ordinary_usage_allowed = None;
         self.reset_credits = None;
@@ -474,11 +526,44 @@ impl AccountUsage {
         self.sent_at_ms = None;
     }
 
-    /// account/rateLimits/updated.
+    /// account/rateLimits/updated (sparse rolling update).
+    ///
+    /// Never clears previously observed fields on `null`, and never infers recovery of a
+    /// previously denied `ordinaryUsageAllowed == Some(false)` from rolling percentages or resets.
     pub fn on_update(&mut self, update: RateLimitSnapshot) {
         self.generation += 1;
-        self.ordinary_usage_allowed = None;
+        // A rolling update never carries `ordinaryUsageAllowed`. If the backend previously said
+        // `Some(true)`, clear it to `None` (unavailable) so a newly exhausted window is not masked;
+        // if the backend previously said `Some(false)`, preserve `Some(false)` until an explicit
+        // `account/rateLimits/read` confirms `Some(true)`.
+        if self.ordinary_usage_allowed == Some(true) {
+            self.ordinary_usage_allowed = None;
+        }
+        if let Some(limit_id) = update
+            .limit()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+        {
+            let prev = self.by_limit_id.remove(&limit_id);
+            self.by_limit_id
+                .insert(limit_id, merge_bucket(prev, update.clone()));
+        }
         self.merged = merge(self.merged.take(), update);
+    }
+
+    /// Apply multi-bucket rolling updates when `rateLimitsByLimitId` accompanies an update.
+    pub fn on_update_buckets(
+        &mut self,
+        by_limit_id: std::collections::HashMap<String, RateLimitSnapshot>,
+    ) {
+        for (limit_id, snapshot) in by_limit_id {
+            let prev = self.by_limit_id.remove(&limit_id);
+            let merged = merge_bucket(prev, snapshot);
+            if limit_id == "codex" {
+                self.merged = merge(self.merged.take(), merged.clone());
+            }
+            self.by_limit_id.insert(limit_id, merged);
+        }
     }
 
     /// account/rateLimits/updated from a custom/routed endpoint (never attaches the local
@@ -492,7 +577,7 @@ impl AccountUsage {
     /// (v1 readUsageLimitReset).
     pub fn on_read(&mut self, generation: u64, read: RateLimitsRead) {
         if read.account_id.is_some() {
-            self.account_id = read.account_id;
+            self.account_id = read.account_id.clone();
         }
         self.reset_credits = read
             .rate_limit_reset_credits
@@ -501,15 +586,27 @@ impl AccountUsage {
         if generation != self.generation {
             return;
         }
-        self.ordinary_usage_allowed = read.ordinary_usage_allowed;
-        let Some(snapshot) = read
-            .rate_limits_by_limit_id
-            .and_then(|mut by_id| by_id.remove("codex"))
-            .or(read.rate_limits)
-        else {
+        // Honor `ordinaryUsageAllowed` strictly: `None` means unavailable and never infers recovery
+        // from percentages or reset times. Only explicit `Some(true)` clears a prior `Some(false)`.
+        match read.ordinary_usage_allowed {
+            Some(allowed) => self.ordinary_usage_allowed = Some(allowed),
+            None => {
+                if self.ordinary_usage_allowed != Some(false) {
+                    self.ordinary_usage_allowed = None;
+                }
+            }
+        }
+        if let Some(buckets) = &read.rate_limits_by_limit_id {
+            for (limit_id, snapshot) in buckets {
+                self.by_limit_id.insert(limit_id.clone(), snapshot.clone());
+            }
+        }
+        let Some(snapshot) = select_main_from_read(&read) else {
             return;
         };
-        self.merged = merge(self.merged.take(), snapshot);
+        // Authoritative read replaces main snapshot fields so cleared caps/flags recover cleanly,
+        // whereas sparse `account/rateLimits/updated` notifications never clear prior state.
+        self.merged = Some(snapshot);
     }
 
     /// The snapshot to hand the host after an observation at `now_ms`: at once when its windows
@@ -558,7 +655,8 @@ impl AccountUsage {
     /// An exhausted window without a reset makes the whole reset unknown, so a resume never
     /// fires at one window's reset while another is still spent.
     pub fn usage_limit_reset_at(&self, now_ms: i64) -> Option<String> {
-        let windows = self.merged.as_ref().map(windows)?;
+        let mut windows = self.merged.as_ref().map(windows)?;
+        apply_ordinary_usage(&mut windows, self.ordinary_usage_allowed);
         let mut latest: Option<(i64, String)> = None;
         for w in windows
             .into_iter()
@@ -739,4 +837,83 @@ pub fn parse_token_usage(value: &Value) -> Option<ThreadTokenUsageSnapshot> {
         compacts_automatically: None,
         cost: None,
     })
+}
+
+#[cfg(test)]
+mod rate_limit_sync_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rate_limits_by_limit_id_sparse_nulls_and_strict_ordinary_usage_allowed() {
+        let read: RateLimitsRead = serde_json::from_value(json!({
+            "accountId": "acct-1",
+            "ordinaryUsageAllowed": false,
+            "rateLimits": {
+                "limitId": "codex",
+                "planType": "pro",
+                "primary": {"usedPercent": 92.0, "resetsAt": 1_900_003_600},
+                "credits": {"hasCredits": true, "unlimited": false, "balance": "10.00"},
+                "spendControlReached": true
+            },
+            "rateLimitsByLimitId": {
+                "codex": {"limitId": "codex", "primary": {"usedPercent": 95.0, "resetsAt": 1_900_003_600}},
+                "gpt-6.3-astra": {"limitId": "gpt-6.3-astra", "primary": {"usedPercent": 40.0, "resetsAt": 1_900_007_200}}
+            }
+        }))
+        .unwrap();
+
+        let mut usage = AccountUsage::default();
+        let gen1 = usage.generation();
+        usage.on_read(gen1, read);
+        assert_eq!(usage.ordinary_usage_allowed(), Some(false));
+        assert!(!usage.is_ordinary_usage_allowed());
+        assert!(usage.bucket("gpt-6.3-astra").is_some());
+        let snap = usage
+            .changed(&"codex".to_owned(), 1_900_000_000_000)
+            .unwrap();
+        assert_eq!(snap.windows[0].used_percent, 95.0);
+        assert_eq!(snap.windows[0].exhausted, Some(true));
+        assert_eq!(snap.credits.as_ref().map(|c| c.has_credits), Some(false));
+
+        let sparse: RateLimitSnapshot = serde_json::from_value(json!({
+            "limitId": "codex",
+            "primary": {"usedPercent": 10.0, "resetsAt": 1_800_000_000},
+            "planType": null,
+            "credits": null,
+            "spendControlReached": null,
+            "rateLimitReachedType": null
+        }))
+        .unwrap();
+        usage.on_update(sparse);
+        assert_eq!(usage.ordinary_usage_allowed(), Some(false));
+        let after_sparse = usage
+            .changed(&"codex".to_owned(), 1_900_000_001_000)
+            .unwrap();
+        assert_eq!(after_sparse.windows[0].exhausted, Some(true));
+        assert!(!after_sparse.credits.unwrap().spendable());
+
+        let gen2 = usage.generation();
+        usage.on_read(
+            gen2,
+            serde_json::from_value(json!({
+                "ordinaryUsageAllowed": null,
+                "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 0.0}}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(usage.ordinary_usage_allowed(), Some(false));
+
+        let gen3 = usage.generation();
+        usage.on_read(
+            gen3,
+            serde_json::from_value(json!({
+                "ordinaryUsageAllowed": true,
+                "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 100.0}}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(usage.ordinary_usage_allowed(), Some(true));
+        assert!(usage.is_ordinary_usage_allowed());
+    }
 }

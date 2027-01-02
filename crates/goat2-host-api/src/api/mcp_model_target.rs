@@ -86,11 +86,17 @@ impl ThreadModelSelectionPatch {
             (false, Some(updates)) => (!updates.is_empty()).then_some(updates),
             (false, None) => None,
         };
-        Ok(ModelSelection {
+        let resolved = ModelSelection {
             instance_id: next_instance,
             model: next_model,
             options,
-        })
+        };
+        if goat2_engine_api::service_tier_policy::validate_model_selection(&resolved).is_err() {
+            return Err(
+                "The selected model does not allow priority, fast, or ultrafast service tiers (service_tier_policy_denied).",
+            );
+        }
+        Ok(resolved)
     }
 }
 
@@ -194,6 +200,23 @@ impl<'de> Deserialize<'de> for TaskCreateTarget {
                 "task.create target takes providerInstanceId or driver, not both, e.g. {TASK_TARGET_EXAMPLE}"
             )));
         }
+        if let (Some(model), Some(opts)) = (wire.model.as_deref(), wire.options.as_ref()) {
+            let list: Vec<ProviderOptionSelection> = match opts {
+                ThreadStartMcpOptions::List(list) => list.clone(),
+                ThreadStartMcpOptions::Map(map) => map
+                    .iter()
+                    .map(|(id, value)| ProviderOptionSelection {
+                        id: id.clone(),
+                        value: value.clone(),
+                    })
+                    .collect(),
+            };
+            if let Err(err) =
+                goat2_engine_api::service_tier_policy::validate_model_options(model, &list)
+            {
+                return Err(de::Error::custom(err.to_string()));
+            }
+        }
         Ok(Self {
             host: wire.host,
             provider_instance_id,
@@ -279,6 +302,11 @@ pub(super) fn read_launch_model_selection<'de, D: Deserializer<'de>>(
         (Some(_), None, None) => return refuse("with an instanceId is missing field `model`"),
         (None, None, None) => return refuse("needs instanceId, driver or model"),
         _ => {}
+    }
+    if let (Some(model), Some(opts)) = (wire.model.as_deref(), wire.options.as_deref())
+        && let Err(err) = goat2_engine_api::service_tier_policy::validate_model_options(model, opts)
+    {
+        return Err(de::Error::custom(err.to_string()));
     }
     Ok(Some(LaunchModelSelection {
         instance_id: instance.map(ProviderInstanceId::new),
@@ -515,5 +543,30 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn mcp_targets_reject_disallowed_service_tier_for_guarded_model_fail_closed() {
+        for bad in [
+            json!({"providerInstanceId": "codex", "model": "openai/GPT-6.3-Astra", "options": [{"id": "serviceTier", "value": "priority"}]}),
+            json!({"providerInstanceId": "codex", "model": "gpt-6.3-astra", "options": {"fastMode": true}}),
+        ] {
+            assert!(serde_json::from_value::<TaskCreateTarget>(bad).is_err());
+        }
+        assert!(
+            launch(json!({
+                "instanceId": "aside", "model": "openai-codex/gpt-6.3-astra",
+                "options": [{"id": "speed", "value": "ultrafast"}]
+            }))
+            .is_err()
+        );
+        let current = ModelSelection {
+            instance_id: ProviderInstanceId::new("codex"),
+            model: "gpt-6.3-astra".into(),
+            options: None,
+        };
+        let patch: ThreadModelSelectionPatch =
+            serde_json::from_value(json!({"options": {"serviceTier": "fast"}})).unwrap();
+        assert!(patch.resolve_against(&current).is_err());
     }
 }

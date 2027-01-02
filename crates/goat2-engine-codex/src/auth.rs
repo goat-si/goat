@@ -84,6 +84,10 @@ pub struct AuthFlows {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     /// Instances whose credentials Codex refused on a turn (shared with the sessions).
     pub(crate) rejected: Arc<Rejections>,
+    /// Grant epochs & pending gateway OAuth login tracker (revoked on logout, preserved on same-grant refresh).
+    pub(crate) grants: Arc<crate::auth_hygiene::GrantCoordinator>,
+    /// Active gateway OAuth Codex processes keyed by instance id so cancel/logout reach the exact live flow.
+    gateway_sessions: tokio::sync::Mutex<HashMap<String, Codex>>,
 }
 
 /// Schedule proactive refresh before token expiry can interrupt a turn.
@@ -818,6 +822,8 @@ impl Codex {
             std::env::temp_dir(),
             layout.as_ref(),
         );
+        // Never capture auth helper stderr so failing command-based auth scripts cannot leak secrets.
+        launch.stderr_null = true;
         fence::set(&mut launch, options, Some(target), Purpose::Helper)?;
         Ok((launch, effective))
     }

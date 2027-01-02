@@ -9,6 +9,11 @@ pub(super) struct AudioCache {
 }
 
 impl AudioCache {
+    pub(super) fn clear(&mut self) {
+        self.audio_input_support.clear();
+        self.audio_warm_in_flight.clear();
+    }
+
     fn sync(&mut self, current: Option<u64>) {
         if current != self.audio_cache_ticket {
             self.audio_input_support.clear();
