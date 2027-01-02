@@ -686,7 +686,7 @@ impl McpOAuthBroker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::oauth) mod tests {
     use std::collections::{BTreeMap, HashMap};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -786,7 +786,7 @@ mod tests {
         s
     }
 
-    fn seed_broker(
+    pub(in crate::oauth) fn seed_broker(
         dir: &std::path::Path,
         base: &str,
         servers: &[&str],

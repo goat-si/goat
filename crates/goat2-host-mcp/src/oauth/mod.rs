@@ -757,47 +757,40 @@ impl RecordExt for goat2_host_secrets::mcp_oauth_store::McpOAuthRecord {
 
 #[cfg(test)]
 mod placeholder_and_tombstone_tests {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
+    use super::{gateway_router, refresh::tests::seed_broker};
     use goat2_contracts::{
         McpOAuthErrorCode, McpOAuthLoginRequest, McpSecretInput, McpSecretSlot, McpServerConfig,
         McpServerInput, ProjectMcpServerEntry,
     };
-    use goat2_host_gateway::approval_values::ApprovalValues;
-    use goat2_host_gateway::mcp_servers::{McpServerStore, ResolveCallerContext, SkipReason};
-    use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
-    use goat2_host_storage::SettingsStore;
+    use goat2_host_gateway::{
+        approval_values::ApprovalValues,
+        mcp_servers::{McpServerStore, ResolveCallerContext, SkipReason},
+    };
     use serde_json::json;
-
-    use super::{McpOAuthBroker, NetGuard, gateway_router};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     #[tokio::test]
     async fn unresolved_secret_placeholders_never_dial_and_tombstones_suppress_inherited() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let accepts = Arc::new(AtomicUsize::new(0));
-        let accepts_srv = accepts.clone();
+        let acc = accepts.clone();
         let srv = tokio::spawn(async move {
             while listener.accept().await.is_ok() {
-                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                acc.fetch_add(1, Ordering::SeqCst);
             }
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let settings = Arc::new(SettingsStore::open(dir.path()));
-        let bad_url = format!("http://{addr}/${{MCP_TOKEN}}/mcp");
+        let base = format!("http://{addr}");
+        let bad_url = format!("{base}/${{MCP_TOKEN}}/mcp");
+        let (broker, settings, _) = seed_broker(dir.path(), &base, &["inherited"]);
         settings
             .update(|s| {
-                s.mcp_servers.insert(
-                    "inherited".into(),
-                    McpServerConfig::Http {
-                        enabled: true,
-                        url: format!("http://{addr}/mcp"),
-                        headers: BTreeMap::new(),
-                    },
-                );
                 s.mcp_servers.insert(
                     "bad-url".into(),
                     McpServerConfig::Http {
@@ -810,7 +803,7 @@ mod placeholder_and_tombstone_tests {
                     "bad-hdr".into(),
                     McpServerConfig::Http {
                         enabled: true,
-                        url: format!("http://{addr}/mcp"),
+                        url: format!("{base}/mcp"),
                         headers: BTreeMap::from([(
                             "Authorization".into(),
                             McpSecretSlot::default(),
@@ -819,34 +812,29 @@ mod placeholder_and_tombstone_tests {
                 );
             })
             .unwrap();
-        let broker = Arc::new(McpOAuthBroker::new(
-            McpOAuthTokenStore::open(dir.path()).unwrap(),
-            settings.clone(),
-            NetGuard::system(),
-        ));
 
-        let login_err = broker
-            .begin_login(
-                McpOAuthLoginRequest {
-                    server: "bad-url".into(),
-                    account_id: None,
-                    account_label: None,
-                    client_id: None,
-                    scopes: None,
-                    return_to_mobile_app: false,
-                    mobile_scheme: None,
-                },
-                "http://127.0.0.1:8080/cb",
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(login_err, McpOAuthErrorCode::InvalidRequest);
+        let req = McpOAuthLoginRequest {
+            server: "bad-url".into(),
+            account_id: None,
+            account_label: None,
+            client_id: None,
+            scopes: None,
+            return_to_mobile_app: false,
+            mobile_scheme: None,
+        };
+        assert_eq!(
+            broker
+                .begin_login(req, "http://127.0.0.1:8080/cb")
+                .await
+                .unwrap_err(),
+            McpOAuthErrorCode::InvalidRequest
+        );
 
         let g_url = broker.mint_gateway_token("thr", "bad-url", &bad_url, &BTreeMap::new());
         let g_hdr = broker.mint_gateway_token(
             "thr",
             "bad-hdr",
-            &format!("http://{addr}/mcp"),
+            &format!("{base}/mcp"),
             &BTreeMap::from([("Authorization".into(), "Bearer ${API_SECRET}".into())]),
         );
         let gw = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -859,7 +847,7 @@ mod placeholder_and_tombstone_tests {
             let resp = reqwest::Client::new()
                 .post(format!("http://{gw_addr}/mcp/gateway/{name}"))
                 .header("authorization", format!("Bearer {tok}"))
-                .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+                .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
                 .send()
                 .await
                 .unwrap();
@@ -871,24 +859,17 @@ mod placeholder_and_tombstone_tests {
         }
 
         let store = McpServerStore::open(dir.path()).unwrap();
-        assert!(
-            store
-                .upsert(
-                    &settings,
-                    "bad-input",
-                    McpServerInput::Http {
-                        enabled: true,
-                        url: format!("http://{addr}/mcp"),
-                        headers: BTreeMap::from([(
-                            "Authorization".into(),
-                            McpSecretInput::Value {
-                                value: "Bearer ${ENV_TOKEN}".into(),
-                            },
-                        )]),
-                    },
-                )
-                .is_err()
-        );
+        let bad_in = McpServerInput::Http {
+            enabled: true,
+            url: format!("{base}/mcp"),
+            headers: BTreeMap::from([(
+                "Authorization".into(),
+                McpSecretInput::Value {
+                    value: "Bearer ${ENV_TOKEN}".into(),
+                },
+            )]),
+        };
+        assert!(store.upsert(&settings, "bad-input", bad_in).is_err());
         let bundle = store
             .resolve_for_driver_kind_with_project_overrides(
                 "codex",

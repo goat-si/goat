@@ -493,3 +493,29 @@ pub fn run_reaper(grace: Duration) -> i32 {
     unsafe { libc::killpg(pid, libc::SIGKILL) };
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_runner_detection_and_eight_second_default_grace() {
+        assert_eq!(DEFAULT_PACKAGE_STARTUP_GRACE, Duration::from_secs(8));
+        assert!(is_package_runner_launcher(
+            OsStr::new("npx"),
+            &[OsString::from("-y"), OsString::from("@mcp/srv")]
+        ));
+        assert!(is_package_runner_launcher(
+            OsStr::new("/usr/local/bin/uvx"),
+            &[OsString::from("mcp-server-fetch")]
+        ));
+        assert!(is_package_runner_launcher(
+            OsStr::new("uv"),
+            &[OsString::from("tool"), OsString::from("run")]
+        ));
+        assert!(!is_package_runner_launcher(
+            OsStr::new("node"),
+            &[OsString::from("server.js")]
+        ));
+    }
+}

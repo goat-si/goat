@@ -607,34 +607,20 @@ impl Proxy {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        DEFAULT_PACKAGE_STARTUP_GRACE, LazyStdioConfig, is_package_runner_launcher, run_with_io,
-    };
+    use super::super::{LazyStdioConfig, run_with_io};
     use serde_json::{Value, json};
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    #[test]
-    fn package_runner_detection_and_eight_second_default_grace() {
-        assert_eq!(DEFAULT_PACKAGE_STARTUP_GRACE, Duration::from_secs(8));
-        assert!(is_package_runner_launcher(
-            OsStr::new("npx"),
-            &[OsString::from("-y"), OsString::from("@mcp/srv")]
-        ));
-        assert!(is_package_runner_launcher(
-            OsStr::new("/usr/local/bin/uvx"),
-            &[OsString::from("mcp-server-fetch")]
-        ));
-        assert!(is_package_runner_launcher(
-            OsStr::new("uv"),
-            &[OsString::from("tool"), OsString::from("run")]
-        ));
-        assert!(!is_package_runner_launcher(
-            OsStr::new("node"),
-            &[OsString::from("server.js")]
-        ));
+    async fn read_json(lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+        let s = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&s).unwrap()
     }
 
     #[tokio::test]
@@ -656,11 +642,11 @@ mod tests {
         std::fs::set_permissions(&fake_npx, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let cache = dir.path().join("cache.json");
-        let init_params = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}});
-        let init_result = json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}});
+        let init_p = json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}});
+        let init_r = json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}});
         std::fs::write(
             &cache,
-            json!({"version": 2, "initializeParams": init_params, "initializeResult": init_result, "toolsList": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}}).to_string(),
+            json!({"version":2,"initializeParams":init_p,"initializeResult":init_r,"toolsList":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}).to_string(),
         ).unwrap();
 
         let mut cfg = LazyStdioConfig::new(fake_npx.into_os_string(), vec![OsString::from("-y")]);
@@ -670,48 +656,29 @@ mod tests {
         cfg.server_name = Some("pkg-demo".into());
         cfg.events_spool = Some(dir.path().join("events.jsonl"));
 
-        let (mut client_w, proxy_r) = tokio::io::duplex(64 * 1024);
-        let (proxy_w, client_r) = tokio::io::duplex(64 * 1024);
+        let (mut cw, pr) = tokio::io::duplex(64 * 1024);
+        let (pw, cr) = tokio::io::duplex(64 * 1024);
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            let _ = run_with_io(cfg, proxy_r, proxy_w, async {
+            let _ = run_with_io(cfg, pr, pw, async {
                 let _ = stop_rx.await;
             })
             .await;
         });
 
-        let mut lines = BufReader::new(client_r).lines();
+        let mut lines = BufReader::new(cr).lines();
         for msg in [
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init_params}),
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "echo", "arguments": {}}}),
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":init_p}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{}}}),
         ] {
-            client_w
-                .write_all(format!("{msg}\n").as_bytes())
-                .await
-                .unwrap();
+            cw.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
         }
-        let init_msg: Value = serde_json::from_str(
-            &tokio::time::timeout(Duration::from_secs(5), lines.next_line())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(init_msg["id"], 1);
+        assert_eq!(read_json(&mut lines).await["id"], 1);
 
-        let mut saw_notice = false;
-        let mut grace: Option<Value> = None;
+        let (mut saw_notice, mut grace) = (false, None);
         for _ in 0..4 {
-            let v: Value = serde_json::from_str(
-                &tokio::time::timeout(Duration::from_secs(5), lines.next_line())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap(),
-            )
-            .unwrap();
+            let v = read_json(&mut lines).await;
             if v.get("method").and_then(Value::as_str) == Some("notifications/message") {
                 saw_notice = true;
             } else if v.get("id") == Some(&json!(2)) {
@@ -719,35 +686,24 @@ mod tests {
                 break;
             }
         }
-        let grace = grace.expect("non-blocking grace reply");
+        let g = grace.expect("non-blocking grace reply");
         assert!(
             saw_notice
-                && grace["result"]["structuredContent"]["status"] == "starting"
-                && grace["result"]["structuredContent"]["nonBlocking"] == true
+                && g["result"]["structuredContent"]["status"] == "starting"
+                && g["result"]["structuredContent"]["nonBlocking"] == true
         );
 
-        // Release fake package download and queue a follow-up call; the warm child serves it directly.
         std::fs::write(&gate_file, b"ok").unwrap();
-        let next = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {}}});
-        client_w
-            .write_all(format!("{next}\n").as_bytes())
-            .await
-            .unwrap();
-        let ready: Value = serde_json::from_str(
-            &tokio::time::timeout(Duration::from_secs(10), lines.next_line())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
+        let next = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{}}});
+        cw.write_all(format!("{next}\n").as_bytes()).await.unwrap();
+        let ready = read_json(&mut lines).await;
         assert_eq!(
             (&ready["id"], &ready["result"]["content"][0]["text"]),
             (&json!(3), &json!("ready-ok"))
         );
 
         let _ = stop_tx.send(());
-        drop(client_w);
+        drop(cw);
         let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     }
 }
