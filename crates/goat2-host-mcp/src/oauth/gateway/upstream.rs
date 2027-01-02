@@ -75,7 +75,7 @@ impl<'a> Upstream<'a> {
     }
 
     fn is_sse_stream_open(&self) -> bool {
-        if self.method == &Method::GET {
+        if self.method == Method::GET {
             return true;
         }
         self.incoming

@@ -135,6 +135,7 @@ impl McpServerStore {
 
     /// Resolves external MCP servers after applying project-level overrides (including bare
     /// `{ "disabled": true }` tombstones that suppress inherited servers).
+    #[allow(clippy::too_many_arguments)] // -- mirrors resolve_for_driver_kind_with_gateway_and_caller plus project overrides
     pub async fn resolve_for_driver_kind_with_project_overrides(
         &self,
         driver_kind: &str,

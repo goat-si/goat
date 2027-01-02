@@ -591,7 +591,8 @@ mod tests {
         use serde_json::json;
         use std::sync::{Arc, Mutex};
 
-        let dcr: Arc<Mutex<(u16, String, Option<String>)>> = Arc::new(Mutex::new((
+        type DcrReply = Arc<Mutex<(u16, String, Option<String>)>>;
+        let dcr: DcrReply = Arc::new(Mutex::new((
             403,
             r#"{"error":"access_denied"}"#.into(),
             None,
@@ -611,7 +612,7 @@ mod tests {
                 let b = b3.lock().unwrap().clone();
                 Json(json!({"issuer": b, "authorization_endpoint": format!("{b}/authorize"), "token_endpoint": format!("{b}/token"), "registration_endpoint": format!("{b}/register"), "code_challenge_methods_supported": ["S256"]}))
             }))
-            .route("/register", post(|State(d): State<Arc<Mutex<(u16, String, Option<String>)>>>| async move {
+            .route("/register", post(|State(d): State<DcrReply>| async move {
                 let (code, body, ra) = d.lock().unwrap().clone();
                 let mut r = (StatusCode::from_u16(code).unwrap(), body).into_response();
                 if let Some(ra) = ra {

@@ -515,6 +515,7 @@ impl McpOAuthBroker {
 
     /// Stores a renewed record. The old refresh token may be spent, so after any error the store is asked again: another
     /// process can hold it or its key, and a full disk or a file another program has open can be free a moment later.
+    #[cfg(test)]
     pub(super) async fn save_renewed(&self, rec: &McpOAuthRecord) -> Result<(), TokenFailure> {
         let (mut tries, mut pause) = (1, SAVE_PAUSE);
         loop {
