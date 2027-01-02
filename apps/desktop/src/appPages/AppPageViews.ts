@@ -29,7 +29,6 @@ interface Page extends PersonPage {
   readonly contentsId: number;
   readonly request: AppPageRequest;
   readonly shell: string;
-  shown: boolean;
   lease: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -43,7 +42,7 @@ export interface AppPageViewsDeps {
   readonly windowOf: (contents: WebContents) => BrowserWindow | null;
   readonly trustedInvoke: (event: { readonly sender: WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   /** Makes what lets an agent work in the pages. */
-  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor" | "passShortcut">;
+  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor" | "subscribeStateChanges" | "passShortcut">;
   readonly log: (line: string) => void;
 }
 
@@ -77,11 +76,12 @@ function passShortcuts({ guest, view: { webContents } }: Page, agents: Pick<Prev
   });
 }
 
-/** A page has the zoom of GOAT's window. The code for agents has to know it of a page that they can reach. */
+/** A page has the zoom of GOAT's window. The code for agents has to know it of a page that they can reach. It sets nothing that
+    it knows already, also when another page of an app changed the zoom that they all share. */
 function zoomAs({ tabId, view: { webContents } }: Page, zoom: number, forAgents: (tabId: string, zoom: number) => Promise<void>) {
   if (Math.abs(webContents.getZoomFactor() - zoom) <= 0.001) return;
-  if (tabId === null) webContents.setZoomFactor(zoom);
-  else void forAgents(tabId, zoom);
+  webContents.setZoomFactor(zoom);
+  if (tabId !== null) void forAgents(tabId, zoom);
 }
 
 /** From where the focus is to the next place of that document, as the person's own Tab goes. */
@@ -182,7 +182,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     const taken = await page.view.webContents.capturePage(undefined, { stayHidden: true }).catch(() => null);
     if (!page.shown) tell(page, { page: page.request.page, type: "picture", picture: taken && !taken.isEmpty() ? taken.toDataURL() : null });
   };
-  const { bind, stepStarts } = pagesForAgents({ agents, pages, windowOf: deps.windowOf, tell: (page, type) => tell(page, { page: page.request.page, type }), failed });
+  const { bind, stepStarts, isWithPerson } = pagesForAgents({ agents, pages, windowOf: deps.windowOf, tell: (page, type) => tell(page, { page: page.request.page, type }), failed });
   const finish = (page: Page, finishing: boolean) => {
     page.finishing = finishing;
     bind(page);
@@ -222,13 +222,13 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     const url = appAddress(request.app);
     const mask = addressMask([shellOrigin + "/app-page", new URL(request.url).origin + "/"], url);
     const guest = appPageContents(contents, { owner, url, title: request.name, mask });
-    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, finishing: false, isAgents: false, hasPerson: false, tabbedAt: 0, lease: undefined };
+    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, finishing: false, isAgents: false, tabbedAt: 0, lease: undefined };
     pages.set(key, page);
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
     // Into GOAT or another page. The keyboard stays in the page while another program is in front.
     const hasLeft = () => owner.isDestroyed() || owner.isFocused() || [...pages.values()].some((other) => other !== page && other.owner === owner && other.view.webContents.isFocused());
-    watchPerson(page, hasLeft, () => tell(page, { page: request.page, type: "personActs" }));
+    watchPerson(page, { hasLeft, isKept: () => isWithPerson(page), overtakes: () => tell(page, { page: request.page, type: "personActs" }) });
     passShortcuts(page, agents);
     endWithWindow(owner);
     returns.watch(owner, win);

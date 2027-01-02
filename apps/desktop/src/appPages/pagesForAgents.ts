@@ -14,15 +14,13 @@ export interface AgentPage {
   finishing: boolean;
   /** An agent acted there, and the person has not since. */
   isAgents: boolean;
-  /** The person acts there now, or their cursor stands in a text. Agents are kept out. */
-  hasPerson: boolean;
 }
 
 /** The longest that a page counts as busy with one step of an agent, which can wait 20 seconds for its target alone. */
 const STEP_MS = 60_000;
 
 export function pagesForAgents<Page extends AgentPage>({ agents, pages, windowOf, tell, failed }: {
-  readonly agents: Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab">;
+  readonly agents: Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor" | "subscribeStateChanges">;
   readonly pages: ReadonlyMap<string, Page>;
   readonly windowOf: (contents: WebContents) => BrowserWindow | null;
   readonly tell: (page: Page, type: "stepStarts" | "stepEnds") => void;
@@ -30,6 +28,9 @@ export function pagesForAgents<Page extends AgentPage>({ agents, pages, windowOf
 }) {
   const byTab = new Map<string, Page>();
   let agentWindow: BrowserWindow | undefined;
+  /** The tabs that the person has now. Every step of an agent is refused there. */
+  const ofPerson = new Set<string>();
+  agents.subscribeStateChanges((tabId, { controller }) => void (controller === "human" ? ofPerson.add(tabId) : ofPerson.delete(tabId)));
   /** Two windows can show one thread. Its agent works in the page that opened last and goes on. */
   const bindLatest = async (tabId: string): Promise<void> => {
     const ofTab = [...pages.values()].filter((each) => each.tabId === tabId && each.loaded);
@@ -38,6 +39,7 @@ export function pagesForAgents<Page extends AgentPage>({ agents, pages, windowOf
     if (bound === page) return;
     if (bound) {
       byTab.delete(tabId);
+      ofPerson.delete(tabId);
       await agents.closeTab(tabId).catch(failed("letting go of a page"));
       return bindLatest(tabId);
     }
@@ -46,10 +48,19 @@ export function pagesForAgents<Page extends AgentPage>({ agents, pages, windowOf
     byTab.set(tabId, page);
     if (win !== agentWindow) agents.setMainWindow(win);
     agentWindow = win;
-    await agents.createTab(tabId, { zoomFactor: page.owner.getZoomFactor() }).then(() => agents.registerWebview(tabId, page.guest.id)).catch(failed("opening a page for agents"));
+    try {
+      await agents.createTab(tabId);
+      // All pages of apps have one zoom, as pages of one site have. A rounded one would be seen in the page on screen.
+      await agents.setZoomFactor(tabId, page.owner.getZoomFactor(), "exact");
+      await agents.registerWebview(tabId, page.guest.id);
+    } catch (error) {
+      failed("opening a page for agents")(error);
+    }
   };
   let binding = Promise.resolve();
+  const isWithPerson = ({ tabId }: Page) => tabId !== null && ofPerson.has(tabId);
   return {
+    isWithPerson,
     /** After a page opened, ended or changed. One after the other, or the tab of one page could close that of the next. */
     bind: ({ tabId }: Page): void => {
       if (tabId !== null) binding = binding.then(() => bindLatest(tabId)).catch(failed("finding the page for agents"));
@@ -58,8 +69,8 @@ export function pagesForAgents<Page extends AgentPage>({ agents, pages, windowOf
         what a script sets. */
     stepStarts: (thread: string, id: string): (() => void) | undefined => {
       const page = byTab.get(runtimeTabIdFor(thread, id) ?? "");
-      // A step beside the person is refused. Counted as one, it would make what they type meanwhile the agent's.
-      if (!page || page.hasPerson) return undefined;
+      // A step that is refused is none. Counted as one, it would make what the person types meanwhile the agent's.
+      if (!page || isWithPerson(page)) return undefined;
       page.isAgents = true;
       tell(page, "stepStarts");
       let isOver = false;

@@ -32,7 +32,7 @@ class Contents extends EventEmitter {
   focus = mock.fn(() => { this.focused = true; });
   zoom = 1;
   getZoomFactor = () => this.zoom;
-  setZoomFactor = () => {};
+  setZoomFactor = (to: number) => { this.zoom = to; };
   setWebRTCIPHandlingPolicy = () => {};
   openWindow: (() => unknown) | undefined;
   setWindowOpenHandler = (handler: () => unknown) => { this.openWindow = handler; };
@@ -51,7 +51,7 @@ async function setup() {
   owner.focused = true;
   const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; if (!on) page.focused = false; }, setBounds: mock.fn() };
   const win = Object.assign(new EventEmitter(), { isFocused: () => win.focused as boolean, focused: true, contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } });
-  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), passShortcut: mock.fn(), setZoomFactor: mock.fn(async (_tab: string, _zoom: number, _steps?: string) => {}) };
+  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), subscribeStateChanges: mock.fn((_listener: (tabId: string, state: { controller: string }) => void) => () => {}), passShortcut: mock.fn(), setZoomFactor: mock.fn(async (_tab: string, _zoom: number, _steps?: string) => {}) };
   const { stepStarts } = createAppPageViews({
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
@@ -191,8 +191,14 @@ describe("the pages of apps", () => {
       }
       return acts.mock.callCount();
     };
+    // As the code for agents answers to what the person does.
+    const controlled = (controller: string) => now.manage.subscribeStateChanges.mock.calls[0]!.arguments[0](JSON.stringify(["goat2-local", "thr_1", null, "app:notes"]), { controller });
     now.owner.focused = false;
     now.page.emit("before-mouse-event", {}, { type: "mouseDown" });
+    controlled("human");
+    answer = async () => false;
+    assert.equal(await later(), 0, "the app opens its text a moment after the press");
+    answer = async () => true;
     assert.equal(await later(), 2, "they think");
     now.win.focused = false;
     assert.equal(await later(), 2, "they look something up in another program");
@@ -202,17 +208,28 @@ describe("the pages of apps", () => {
     now.page.emit("focus");
     assert.equal(await later(), 2, "a dialog gave them the keyboard back");
     assert.equal(now.stepStarts("goat2-local:thr_1", "app:notes"), undefined, "a step that is refused beside them is none");
+    // A notice covers the page for a moment.
+    now.place(false);
+    now.page.emit("focus");
     t.mock.timers.tick(FORGOTTEN_MS);
     assert.equal(await later(), 0, "nobody was there for a long time");
     now.page.emit("before-input-event", {}, { type: "keyUp", key: "한" });
     assert.equal(await later(), 2, "and they type again");
     answer = async () => false;
+    controlled("none");
     assert.equal(await later(), 0, "their press closed the text");
     now.page.emit("before-mouse-event", {}, { type: "mouseDown" });
     assert.equal(await later(), 0, "the press alone holds nobody");
     answer = () => new Promise(() => {});
     now.page.emit("before-mouse-event", {}, { type: "mouseDown" });
     assert.equal(await later(), 1, "a busy page has not answered yet");
+    answer = async () => false;
+    for (let n = 0; n < 4; n += 1) await later();
+    assert.equal(await later(), 0, "one that never answers is asked again");
+    now.page.emit("focus");
+    now.stepStarts("goat2-local:thr_1", "app:notes")!();
+    answer = async () => true;
+    assert.equal(await later(), 0, "an agent's own cursor does not keep it out");
     now.owner.focused = true;
     await later();
     now.stepStarts("goat2-local:thr_1", "app:notes")!();
@@ -264,6 +281,7 @@ describe("the pages of apps", () => {
     now.owner.zoom = 1.2;
     now.place(true);
     assert.deepEqual(now.manage.setZoomFactor.mock.calls.at(-1)!.arguments.slice(1), [1.2, "exact"]);
+    assert.equal(now.page.zoom, 1.2, "also when another page changed it behind the back of the code for agents");
   });
 
   it("give the keyboard back to GOAT when it needs it, and not for a passing notice", async () => {

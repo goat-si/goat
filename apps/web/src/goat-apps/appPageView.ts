@@ -265,9 +265,10 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     moves.note();
     if (free || (!asked && isOpening())) place();
   }, SAY_AGAIN_MS, { onShow: () => {
-    // Nobody knows when it moved while the window was hidden.
+    // Nobody knows when it moved while the window was hidden. What opened meanwhile has it now, and wants the keyboard.
     moves.forget();
-    if (free) place();
+    if (document.activeElement?.closest(POPUP)) place(true);
+    else if (free) place();
   } });
   // Main hears nothing when the process of the app dies. Its bridge closes with it.
   const stopScheme = watchScheme(slot, (dark) => views.scheme(page, dark));
