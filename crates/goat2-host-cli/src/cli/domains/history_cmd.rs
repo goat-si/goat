@@ -13,7 +13,7 @@ use goat2_thread_store::{IndexOutcome, Store, StoreError, StoreOptions};
 use serde_json::{Value, json};
 
 use crate::cli::CliOutcome;
-use crate::cli::args::{DoctorCommand, ImportCommand};
+use crate::cli::args::{DoctorAudit, DoctorCommand, ImportCommand};
 use crate::cli::client::HostClient;
 
 /// The host answers an import once every GOAT 1 thread is read and installed.
@@ -26,8 +26,22 @@ const HOST_RUNNING: &str = "GOAT 2 is running on this data folder: quit it and r
 pub async fn execute_doctor(data_dir: &Path, command: &DoctorCommand) -> CliOutcome {
     match command {
         DoctorCommand::Check => super::doctor_check::execute(data_dir).await,
+        DoctorCommand::Audit {
+            audit: DoctorAudit::Prompt,
+            cwd,
+        } => {
+            super::prompt_audit_cmd::execute(
+                data_dir,
+                cwd.as_deref(),
+                super::prompt_audit_cmd::PromptAuditRunMode::Audit,
+            )
+            .await
+        }
         DoctorCommand::Audit { audit, cwd } => {
             super::doctor_check::audits::execute(data_dir, *audit, cwd.as_deref()).await
+        }
+        DoctorCommand::PromptAudit { cwd, mode } => {
+            super::prompt_audit_cmd::execute(data_dir, cwd.as_deref(), (*mode).into()).await
         }
         DoctorCommand::ReindexThreads => {
             let dir = data_dir.to_path_buf();

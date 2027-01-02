@@ -10,6 +10,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{Area, Check, Status};
 
+pub mod cleanup;
+pub mod stale;
+
+pub use cleanup::{
+    CleanupLineChange, CleanupReport, FileCleanupPlan, PlannedCleanup, SkippedFinding,
+    apply_cleanup, plan_cleanup,
+};
+pub use stale::{AuditTarget, StaleFinding, StaleKind, audit_workspace_files};
+
 /// One file larger than this, or a chain of them, is worth a look. It is also what Codex reads of a project's
 /// AGENTS.md files unless its config says otherwise.
 pub const LARGE_FILES_BYTES: u64 = 32 * 1024;
@@ -130,6 +139,8 @@ pub struct PromptFootprint {
     pub skills: Vec<SkillGroup>,
     pub largest_skills: Vec<LargeSkill>,
     pub skills_off: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_findings: Vec<StaleFinding>,
 }
 
 impl PromptFootprint {
@@ -187,7 +198,14 @@ impl PromptFootprint {
                 })
                 .collect(),
             skills_off,
+            stale_findings: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_stale_findings(mut self, stale_findings: Vec<StaleFinding>) -> Self {
+        self.stale_findings = stale_findings;
+        self
     }
 
     pub fn checks(&self) -> Vec<Check> {
@@ -210,6 +228,7 @@ impl PromptFootprint {
             ));
         }
         checks.extend(self.large_files());
+        checks.extend(self.stale_checks());
         let on: usize = self.skills.iter().map(|group| group.count).sum();
         if on > 0 {
             let groups: Vec<String> = self
@@ -281,6 +300,21 @@ impl PromptFootprint {
         checks
     }
 
+    fn stale_checks(&self) -> Vec<Check> {
+        self.stale_findings
+            .iter()
+            .map(|finding| {
+                Check::new(
+                    Area::Prompt,
+                    finding.kind.check_id(),
+                    Status::Warn,
+                    format!("{}:{}: {}", finding.file, finding.line, finding.detail),
+                )
+                .fix(finding.suggested_fix.clone())
+            })
+            .collect()
+    }
+
     /// The files and the largest skills for a person, below the report.
     pub fn details(&self) -> String {
         let mut lines = vec![format!("Instruction files in {}", self.cwd)];
@@ -300,6 +334,26 @@ impl PromptFootprint {
             lines.push("Longest skill names and descriptions".to_owned());
             for skill in &self.largest_skills {
                 lines.push(format!("  {:>9}  {}", size(skill.bytes), skill.name));
+            }
+        }
+        if !self.stale_findings.is_empty() {
+            lines.push(String::new());
+            lines.push("Stale instruction lines".to_owned());
+            for finding in &self.stale_findings {
+                lines.push(format!(
+                    "  {}:{}  [{}] {}",
+                    finding.file,
+                    finding.line,
+                    finding.kind.label(),
+                    finding.detail
+                ));
+            }
+            if self.stale_findings.iter().any(|f| f.auto_removable) {
+                lines.push(String::new());
+                lines.push(
+                    "Preview safe cleanup with `goat2 doctor prompt-audit --dry-run` or apply with `--apply`."
+                        .to_owned(),
+                );
             }
         }
         lines.join("\n")

@@ -14,6 +14,7 @@ pub mod doctor_storage;
 pub mod history_cmd;
 pub mod mcp_cmd;
 pub mod pr_cmd;
+pub mod prompt_audit_cmd;
 pub mod provider_cmd;
 #[cfg(test)]
 mod provider_cmd_tests;
