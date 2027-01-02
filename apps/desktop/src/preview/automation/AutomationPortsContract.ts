@@ -111,6 +111,16 @@ export interface AutomationTabSource {
   getPopup?(popupTabId: string): ManagedPopupTabRecord | undefined;
   adoptPopup?(popupTabId: string): boolean;
   zoomControl?(runtimeTabId: string): { getZoomFactor(): number; setZoomFactor(factor: number): void } | null;
+  exportTabState?(
+    runtimeTabId: string,
+    consent: import("../StateHandoff.ts").BrowserStateConsentScope,
+  ): Promise<import("../StateHandoff.ts").BrowserStatePayload>;
+  importTabState?(
+    runtimeTabId: string,
+    consent: import("../StateHandoff.ts").BrowserStateConsentScope,
+    payload: import("../StateHandoff.ts").BrowserStatePayload,
+    beforeStorageNavigate?: () => Promise<string | undefined>,
+  ): Promise<import("../StateHandoff.ts").BrowserStateImportReceipt>;
 }
 
 export function parseThreadKey(threadKey: string): { readonly environmentId: string; readonly threadId: string } | null {

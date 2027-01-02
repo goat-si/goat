@@ -58,6 +58,79 @@ impl TabPort for RoutingTabPort {
         self.builtin.take_last_fill_diagnostics(thread, tab_id)
     }
 
+    fn state_consents(
+        &self,
+    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
+        Some(&self.state_consents)
+    }
+
+    fn register_state_handoff_consent(
+        &self,
+        thread: &ThreadId,
+        op: crate::direct_cdp::state_handoff::StateHandoffOp,
+        origins: &[String],
+        include_cookies: bool,
+        include_storage: bool,
+        ttl_ms: u64,
+        consent_id: Option<&str>,
+    ) -> Result<
+        crate::direct_cdp::state_handoff::StateHandoffConsent,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        RoutingTabPort::register_state_handoff_consent(
+            self,
+            thread,
+            op,
+            origins,
+            include_cookies,
+            include_storage,
+            ttl_ms,
+            consent_id,
+        )
+    }
+
+    fn revoke_state_handoff_consent(&self, consent_id: &str) -> bool {
+        RoutingTabPort::revoke_state_handoff_consent(self, consent_id)
+    }
+
+    async fn export_browser_state_handle(
+        &self,
+        thread: &ThreadId,
+        tab_id: &str,
+        consent_id: &str,
+        deadline: Instant,
+    ) -> Result<
+        crate::screen::state_handoff::OpaqueStateExportReceipt,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        RoutingTabPort::export_browser_state_handle(self, thread, tab_id, consent_id, deadline)
+            .await
+    }
+
+    async fn import_browser_state_handle(
+        &self,
+        thread: &ThreadId,
+        tab_id: &str,
+        consent_id: &str,
+        source: crate::screen::state_handoff::BrowserStateImportSource,
+        navigate_url: Option<&str>,
+        deadline: Instant,
+    ) -> Result<
+        crate::direct_cdp::state_handoff::StateHandoffReceipt,
+        crate::screen::state_handoff::BrowserStateHandoffError,
+    > {
+        RoutingTabPort::import_browser_state_handle(
+            self,
+            thread,
+            tab_id,
+            consent_id,
+            source,
+            navigate_url,
+            deadline,
+        )
+        .await
+    }
+
     fn cobrowsing(&self) -> Option<&crate::screen::cobrowsing::CobrowsingHub> {
         self.builtin.cobrowsing()
     }
@@ -170,25 +243,11 @@ impl TabPort for RoutingTabPort {
             .as_ref()
             .map_or(BrowserEngine::Builtin, |r| r.engine.clone());
         let sent = if engine != BrowserEngine::Builtin {
-            // A tab the CLI of Aside opened by name carries the consent it was opened with.
-            if engine == BrowserEngine::Chrome
-                || route.as_ref().is_some_and(|r| r.chrome_auth.is_some())
+            if self
+                .authorize_chrome_route(thread, own_tab, &engine, route.as_ref())
+                .is_err()
             {
-                let Some(prior) = route.as_ref().and_then(|r| r.chrome_auth.as_ref()) else {
-                    return chrome_refused();
-                };
-                let Some(current) = self.chrome_context(
-                    thread,
-                    prior.profile.as_deref(),
-                    ChromeAction::UseClaimedTab,
-                ) else {
-                    return chrome_refused();
-                };
-                if let Some(key) = own_tab
-                    && let Some(route) = self.lock().tabs.get_mut(key)
-                {
-                    route.chrome_auth = Some(current);
-                }
+                return chrome_refused();
             }
             // A tab of an external engine stays there; GOAT browser never takes it over.
             let Some(external) = self.external(&engine) else {

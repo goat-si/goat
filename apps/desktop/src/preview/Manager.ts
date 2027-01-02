@@ -50,6 +50,7 @@ import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
 import { createScreencast, IDLE_POSTER_DEADLINE_MS } from "./Screencast.ts";
 import { createLiveFrameCapture } from "./LiveFrameCapture.ts";
+import { createPreviewTabStateHandoff, type BrowserSessionsStateBridge } from "./StateHandoffCdp.ts";
 import { createTabLife, createTabStore, type OpenLinkListener, type StateListener } from "./TabLife.ts";
 import type { BackgroundThrottlingController } from "../window/backgroundThrottling.ts";
 
@@ -72,6 +73,7 @@ export const createPreviewManager = (
     readonly onGuestRegistered?: (webContentsId: number) => void;
     readonly egress?: AgentEgressOptions;
     readonly browserPartitions?: { readonly partitionOf: (session: unknown) => string | undefined; readonly has: (partition: string) => boolean };
+    readonly browserSessions?: BrowserSessionsStateBridge;
     readonly downloads?: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
     readonly agentTabHost?: {
       ensureReady(input: { readonly requestId: string; readonly deadlineAt?: number }): Promise<AgentTabRendererReadyResult>;
@@ -358,12 +360,14 @@ export const createPreviewManager = (
       runAsAgentInput: (opts, fn) => input.withAgentInputInjection(tabId, fn, opts),
     };
   };
+  const tabState = createPreviewTabStateHandoff(() => options?.browserSessions, sessionFor);
   const domHelpers = createAutomationDomHelpers(domSession);
   const inPage = createInPageRunner(domSession);
   const automation = createAutomationPorts({
     egress,
     onAgentActivityChange: handleAgentActivityChange, onAgentHoldChange: keyboardShield.sync, onRemotePersonActs: keyboardShield.agentActed, onAgentTouch: idleThrottle.touch,
     tabs: {
+      ...tabState,
       state: (tabId) => {
         const stored = store.get().get(tabId);
         if (stored) return stored;
@@ -918,20 +922,10 @@ export const createPreviewManager = (
     openDevTools: tabs.openDevTools,
     findInPage,
     stopFindInPage,
-    subscribeFindResults: (listener: (event: DesktopPreviewFindResult) => void): (() => void) => {
-      findResultListeners.add(listener);
-      return () => {
-        findResultListeners.delete(listener);
-      };
-    },
+    subscribeFindResults: (listener: (event: DesktopPreviewFindResult) => void): (() => void) => { findResultListeners.add(listener); return () => { findResultListeners.delete(listener); }; },
     subscribeStateChanges: (listener: StateListener): (() => void) => keyboardShield.subscribeStates(listener),
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => tabs.subscribeOpenLinks(listener),
-    subscribeAgentTabRequests: (listener: (request: DesktopPreviewAgentTabRequest) => void): (() => void) => {
-      agentTabListeners.add(listener);
-      return () => {
-        agentTabListeners.delete(listener);
-      };
-    },
+    subscribeAgentTabRequests: (listener: (request: DesktopPreviewAgentTabRequest) => void): (() => void) => { agentTabListeners.add(listener); return () => { agentTabListeners.delete(listener); }; },
     automation,
     captureScreenshot: screencast.captureScreenshot,
     revealArtifact: screencast.revealArtifact,
@@ -950,6 +944,7 @@ export const createPreviewManager = (
     subscribeAnnotationCaptured: annotation.subscribeCaptured,
     subscribePickState: annotation.subscribePickState,
     controlSession: (webContentsId: number) => control.get(webContentsId),
+    ...tabState,
     screencast,
     recording: recordings,
     destroy,

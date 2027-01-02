@@ -190,3 +190,37 @@ test("waitForFunction, pdf, and exportHar enforce cookie/secret-fill/print-only 
   assert.deepEqual(reason(await serveRequest(h.port, reqId(5), { op: "export_har", tabRef, query: {} }, 60_000, () => 0)), ["refused", "redaction_refused"]);
   assert.deepEqual(reason(await serveRequest(h.port, reqId(6), { op: "wait_for_function", tabRef, expression: "true" }, 60_000, () => 0)), ["refused", "redaction_refused"]);
 });
+
+test("export_browser_state and import_browser_state validate consent payloads and relay through AutomationPort", async () => {
+  const h = harness();
+  const tabRef = await open(h);
+  // Missing consent fails closed with params_not_allowed before touching the port.
+  assert.deepEqual(
+    reason(await serveRequest(h.port, reqId(2), { op: "export_browser_state", tabRef }, 60_000, () => 0)),
+    ["refused", "params_not_allowed"],
+  );
+  // Valid consent on a port without BrowserSession wiring returns unsupported_op.
+  const consent = {
+    consentId: "bsc_test_1",
+    allowedOrigins: ["https://app.example.test"],
+    includeCookies: true,
+    includeStorage: false,
+    expiresAtMs: 2_000_000_000_000,
+  };
+  assert.deepEqual(
+    reason(await serveRequest(h.port, reqId(3), { op: "export_browser_state", tabRef, consent }, 60_000, () => 0)),
+    ["refused", "method_not_allowed"],
+  );
+  assert.deepEqual(
+    reason(
+      await serveRequest(
+        h.port,
+        reqId(4),
+        { op: "import_browser_state", tabRef, consent, payload: { cookies: [], storage: [] } },
+        60_000,
+        () => 0,
+      ),
+    ),
+    ["refused", "method_not_allowed"],
+  );
+});

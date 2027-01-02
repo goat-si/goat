@@ -16,6 +16,11 @@ impl ChromeExtensionEngine {
         self.broker.as_ref().map(|b| b.state_consents())
     }
 
+    /// AEAD sealing key shared with the Chrome bridge broker.
+    pub fn state_seal_key_arc(&self) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+        self.broker.as_ref().map(|b| b.state_seal_key_arc())
+    }
+
     /// Consent-gated AEAD browser state export (`browser.export_state`) on a Chrome tab.
     pub async fn export_browser_state(
         &self,

@@ -1,0 +1,114 @@
+[
+  {
+    "path": "browser.export_state",
+    "name": "goat_browser_export_state",
+    "summary": "Export consent-gated, AEAD-sealed browser state as an opaque handle",
+    "description": "Export origin-scoped cookies and storage from a browser tab using either an explicit consentId or normalized origins gated by the host approval flow. Returns only a short-lived opaque sealed stateHandle and counts (never raw cookie or storage values).",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "consentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "origins": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
+        "includeCookies": { "type": "boolean" },
+        "includeStorage": { "type": "boolean" },
+        "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000 }
+      },
+      "required": ["tabId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Export consented origin state as an opaque sealed handle",
+        "args": {
+          "tabId": "tab-1",
+          "origins": ["https://app.example.com"],
+          "includeCookies": true
+        }
+      }
+    ],
+    "guide": "Exports cookies and/or origin storage from tabId strictly for normalized https:// (or loopback http://) origins. Pass either a host-registered consentId or explicit origins (which opens a human approval card when required by runtime mode). Fails closed with state_handoff_consent_required when consent is missing, expired, revoked, or mismatched. Returns only an opaque short-lived stateHandle and non-secret counts; raw cookies and storage values are never exposed.",
+    "annotations": {
+      "title": "Export sealed browser state",
+      "readOnlyHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "browser.import_state",
+    "name": "goat_browser_import_state",
+    "summary": "Import consent-gated, AEAD-sealed browser state into a tab",
+    "description": "Restore origin-scoped cookies and storage into a browser tab from an opaque stateHandle or sealedState envelope using either a pre-registered consentId or normalized origins gated by the host approval flow.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Requires origin-scoped consent (either host-registered consentId or human approval card) and AEAD authentication bound to the thread and consented origins.",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "host.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tabId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "consentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "origins": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
+        "includeCookies": { "type": "boolean" },
+        "includeStorage": { "type": "boolean" },
+        "stateHandle": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sealedState": {
+          "type": "object",
+          "properties": {
+            "schemaVersion": { "type": "integer", "minimum": 1 },
+            "keyId": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "origins": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "nonceB64": { "type": "string", "minLength": 1 },
+            "ciphertextB64": { "type": "string", "minLength": 1 }
+          },
+          "required": ["schemaVersion", "keyId", "origins", "nonceB64", "ciphertextB64"],
+          "additionalProperties": false
+        },
+        "navigateUrl": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000 },
+        "clientRequestId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["tabId", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Import sealed state into a target tab",
+        "args": {
+          "tabId": "tab-2",
+          "origins": ["https://app.example.com"],
+          "includeCookies": true,
+          "stateHandle": "bsh_0123456789abcdef0123456789abcdef",
+          "navigateUrl": "https://app.example.com/dashboard",
+          "clientRequestId": "browser-import-1"
+        }
+      }
+    ],
+    "guide": "Imports AEAD-sealed cookies and/or origin storage into tabId using either stateHandle (from browser.export_state) or sealedState, gated by a pre-registered consentId or explicit origins (which opens a human approval card when required by runtime mode). Rejects unconsented origins, cross-origin tampering, expired consents, and mismatched threads. Returns only applied/deleted counts and navigatedUrl.",
+    "annotations": {
+      "title": "Import sealed browser state",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

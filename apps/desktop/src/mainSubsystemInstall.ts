@@ -22,6 +22,7 @@ import {
   webContents,
 } from "electron";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
+import { createBrowserSessionsBridge } from "./preview/StateHandoffCdp.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { guardBackgroundPointer, isBackgroundWindow } from "./preview/backgroundPointerGuard.ts";
@@ -55,7 +56,7 @@ export interface DesktopSubsystemInstallDeps {
   readonly supervisor: HostSupervisor;
   readonly mainWindow: () => BrowserWindow | undefined;
   readonly getPromptBridge: () => ReturnType<Subsystems["createBrowserPromptBridge"]>;
-  readonly getBrowserSessions: () => { partitionOfSession(session: unknown): string | undefined; listPartitions(): readonly string[] } | undefined;
+  readonly getBrowserSessions: () => Pick<ReturnType<Subsystems["createBrowserSessionManager"]>, "partitionOfSession" | "listPartitions" | "exportState" | "importState"> | undefined;
   readonly getBrowserDownloads: () => ReturnType<Subsystems["createBrowserDownloadManager"]> | undefined;
   readonly syncTrayComputerUseFromSafety: (() => void) | undefined;
   readonly isDevChannel: boolean;
@@ -186,10 +187,8 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         pageGate?.guestRegistered(webContentsId);
         loginOffers.attachGuest(webContentsId);
       },
-      browserPartitions: {
-        partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
-        has: (partition) => getBrowserSessions()?.listPartitions().includes(partition) === true,
-      },
+      browserPartitions: { partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession), has: (partition) => getBrowserSessions()?.listPartitions().includes(partition) === true },
+      browserSessions: createBrowserSessionsBridge(getBrowserSessions),
       downloads: () => [...(getBrowserDownloads()?.listDownloads() ?? []), ...(getBrowserDownloads()?.listRefusedDownloads() ?? [])],
       onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
         if (info.type === "prompt") {

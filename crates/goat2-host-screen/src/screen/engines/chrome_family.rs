@@ -302,6 +302,32 @@ pub(in crate::screen::engines) fn pinned_profile(
     }
 }
 
+pub(super) fn is_effecting_request(request: &ScreenTabRequest) -> bool {
+    !matches!(
+        request,
+        ScreenTabRequest::Observe { .. }
+            | ScreenTabRequest::Screenshot { .. }
+            | ScreenTabRequest::Logs { .. }
+            | ScreenTabRequest::ListTabs {}
+            | ScreenTabRequest::ListEngineTabs { .. }
+            | ScreenTabRequest::SelectTab { .. }
+            | ScreenTabRequest::Status { .. }
+            | ScreenTabRequest::ReadPage { .. }
+            | ScreenTabRequest::Fetch { .. }
+            | ScreenTabRequest::VerifyState { .. }
+            | ScreenTabRequest::WaitFor { .. }
+            | ScreenTabRequest::WaitForFunction { .. }
+            | ScreenTabRequest::DomSettle { .. }
+            | ScreenTabRequest::WaitForDownload { .. }
+            | ScreenTabRequest::Network { .. }
+            | ScreenTabRequest::WsFrames { .. }
+            | ScreenTabRequest::Analyze { .. }
+            | ScreenTabRequest::Pdf { .. }
+            | ScreenTabRequest::ExportHar { .. }
+            | ScreenTabRequest::Receipt { .. }
+    )
+}
+
 #[cfg(test)]
 mod family_tests {
     use super::*;

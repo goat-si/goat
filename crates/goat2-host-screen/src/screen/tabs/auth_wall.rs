@@ -203,7 +203,7 @@ fn reads_or_leaves(method: TabMethod) -> bool {
         Open | Navigate | Back | Forward | Reload | Close => true,
         Observe | Logs | ListTabs | SelectTab | Claim | ClaimExternalTab | Keep => true,
         Status | ReadPage | Fetch | Screenshot | Hover | Scroll | SelectText => true,
-        VerifyState | WaitFor | DomSettle | ReadSiteNote | WriteSiteNote => true,
+        VerifyState | WaitFor | WaitForDownload | DomSettle | ReadSiteNote | WriteSiteNote => true,
         Emulate | Network | WsFrames | Analyze | Pdf | ExportHar | Unroute => true,
         // Vault fills have their own live-origin check.
         FillSecret | FillLogin | FillCard | FillOneTimeCode => true,
