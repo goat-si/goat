@@ -183,10 +183,8 @@ async fn thread_feed_emits_event_log_id_and_forces_reset_on_invalid_event_log_id
     };
 
     let ok = run("s1", Some(active_id.clone())).await;
-    assert!(
-        !ok.iter().any(|f| f["type"] == "thread_reset")
-            && ok.last().unwrap()["eventLogId"] == active_id
-    );
+    assert!(!ok.iter().any(|f| f["type"] == "thread_reset"));
+    assert!(ok.last().unwrap().get("eventLogId").is_none());
 
     let rst = run("s2", Some("deadbeefdeadbeef".into())).await;
     assert_eq!(

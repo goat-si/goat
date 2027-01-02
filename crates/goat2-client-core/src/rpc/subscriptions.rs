@@ -143,7 +143,10 @@ impl SubscriptionRegistry {
             return None;
         }
         if let Some(cursor) = new_cursor {
-            sub.topic.cursor = Some(cursor);
+            sub.topic.cursor = Some(preserve_event_log_id_if_omitted(
+                sub.topic.cursor.as_deref(),
+                cursor,
+            ));
         }
         Some(sub.clone())
     }
@@ -179,4 +182,28 @@ impl SubscriptionRegistry {
             .cloned()
             .collect()
     }
+}
+
+/// Preserve the subscription's existing `eventLogId` when the host omits an unchanged `eventLogId`
+/// on a same-boot cursor resume (`thread_caught_up` / `cards_caught_up`).
+fn preserve_event_log_id_if_omitted(previous: Option<&str>, next: String) -> String {
+    let Some(prev_raw) = previous else {
+        return next;
+    };
+    if next.contains("\"eventLogId\"") || !prev_raw.contains("\"eventLogId\"") {
+        return next;
+    }
+    let (Ok(serde_json::Value::Object(prev_map)), Ok(serde_json::Value::Object(mut next_map))) = (
+        serde_json::from_str::<serde_json::Value>(prev_raw),
+        serde_json::from_str::<serde_json::Value>(&next),
+    ) else {
+        return next;
+    };
+    if let Some(id) = prev_map.get("eventLogId").cloned() {
+        next_map.insert("eventLogId".to_owned(), id);
+        if let Ok(encoded) = serde_json::to_string(&serde_json::Value::Object(next_map)) {
+            return encoded;
+        }
+    }
+    next
 }

@@ -146,8 +146,10 @@ impl RpcMultiplexer {
                     self.subscriptions.clear_cursor(&sub.subscription_id);
                     self.clear_desired_subscription_cursor(&sub.subscription_id);
                     sub.topic.cursor = None;
-                } else if let Some(new_cursor) = cursor {
-                    self.update_desired_subscription_cursor(&sub.subscription_id, new_cursor);
+                } else if cursor.is_some()
+                    && let Some(merged_cursor) = sub.topic.cursor.clone()
+                {
+                    self.update_desired_subscription_cursor(&sub.subscription_id, merged_cursor);
                 }
                 Ok(RpcInboundEvent::SubscriptionEvent {
                     environment_id: sub.environment_id,

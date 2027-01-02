@@ -258,6 +258,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
 
     // #15: back after 30 s away: the client resumes from its cursor while a turn moved on.
     let cursor = folded.last().unwrap().value["cursor"].clone();
+    let event_log_id = folded.last().unwrap().value.get("eventLogId").cloned();
     drop(ws);
     let run = "run_11";
     let mut away = vec![
@@ -270,7 +271,11 @@ pub async fn rows(rows: &mut Vec<Row>) {
     }
     host.store.append(&id, away).expect("append");
     let mut ws = host::connect_zstd(&url).await;
-    send(&mut ws, client_subscribe("wire", Some(cursor.clone()))).await;
+    let mut resume_sub = client_subscribe("wire", Some(cursor.clone()));
+    if let Some(id) = event_log_id {
+        resume_sub["eventLogId"] = id;
+    }
+    send(&mut ws, resume_sub).await;
     let resumed = until(&mut ws, caught_up).await;
     let got: Vec<LogLine> = lines_of(&resumed).into_values().collect();
     let want = host

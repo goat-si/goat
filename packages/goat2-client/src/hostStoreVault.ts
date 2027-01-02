@@ -4,12 +4,12 @@ import { botResultWatermarkSeed } from "./botNotifyDedup.ts";
 import { planThreadSubscribe } from "./commandDispatch.ts";
 import { dropToolOutput, emptyThread, type ApplyResult, type HostState, type ThreadView } from "./hostStore.ts";
 
-/** Track the host's event-log lineage ID, clearing any stale prior boot ID when omitted. */
+/** Retain the previous event-log lineage ID when omitted on same-boot resume; resets clear it. */
 export function nextEventLogId(
-  _previous: string | null | undefined,
+  previous: string | null | undefined,
   incoming: string | undefined,
-): string | null {
-  return incoming ?? null;
+): string | null | undefined {
+  return incoming !== undefined ? incoming : previous;
 }
 
 /** The view emptied for a new replay. Bot results it already counted stay counted. */

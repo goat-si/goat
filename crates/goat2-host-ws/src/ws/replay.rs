@@ -920,6 +920,7 @@ pub(super) async fn do_replay(
     let store = host.store();
     let read_id = id.clone();
     let fresh = after.is_none();
+    let client_event_log_id = event_log_id.clone();
     let result = tokio::task::spawn_blocking(move || {
         let replay = replay(
             store.as_ref(),
@@ -1049,6 +1050,16 @@ pub(super) async fn do_replay(
             })
             .map(Box::new),
     };
+    let active_event_log_id = host.store().event_log_id();
+    let wire_event_log_id = if !fresh
+        && !had_reset
+        && active_event_log_id.is_some()
+        && client_event_log_id.as_deref() == active_event_log_id.as_deref()
+    {
+        None
+    } else {
+        active_event_log_id
+    };
     send(
         tx,
         HostFrame::ThreadCaughtUp {
@@ -1066,7 +1077,7 @@ pub(super) async fn do_replay(
             fold: replay.snapshot_fold,
             folded_turns: replay.folded,
             replay_gap: replay.replay_gap,
-            event_log_id: host.store().event_log_id(),
+            event_log_id: wire_event_log_id,
         },
     );
     Some((cursor, reset_on_branch_switch))
