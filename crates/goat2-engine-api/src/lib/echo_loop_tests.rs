@@ -344,12 +344,16 @@ fn regression_standalone_markers_literal_quoted_fence_long_backticks_and_unmatch
         \x20 > <goat_memory>2</goat_memory>\n  > <goat_memory>3</goat_memory>\n  > ~~~\n";
     let ordered_list_nested_quote = "10. Example\n\n    > ~~~xml\n    > <goat_memory>1</goat_memory>\n\
         \x20   > <goat_memory>2</goat_memory>\n    > <goat_memory>3</goat_memory>\n    > ~~~\n";
+    let inner_quote_exit_keeps_list = "10. Example\n\n    > ~~~xml\n    > code\n\n\
+        \x20   ~~~xml\n    <goat_memory>1</goat_memory>\n    <goat_memory>2</goat_memory>\n\
+        \x20   <goat_memory>3</goat_memory>\n    ~~~\n";
     for sample in [
         list_fence,
         combined_quote_then_list.as_str(),
         quoted_list_fence,
         list_nested_quote,
         ordered_list_nested_quote,
+        inner_quote_exit_keeps_list,
     ] {
         let mut bx = EchoLoopBreaker::default();
         assert_eq!(
@@ -361,6 +365,20 @@ fn regression_standalone_markers_literal_quoted_fence_long_backticks_and_unmatch
         let cleaned = strip_echoed_blocks_for_compaction(sample, &EchoLoopConfig::default());
         assert!(!cleaned.modified && cleaned.text == sample, "{sample}");
     }
+
+    // Unindented top-level `>` after an indented list-nested quote exits the inner fence.
+    let mut b_top_quote = EchoLoopBreaker::default();
+    assert_eq!(
+        b_top_quote.feed_delta("10. Example\n\n    > ~~~xml\n    > code\n"),
+        EchoLoopDecision::Continue
+    );
+    assert!(
+        b_top_quote
+            .feed_delta(
+                "> <goat_memory>1</goat_memory><goat_memory>2</goat_memory><goat_memory>3</goat_memory>\n"
+            )
+            .should_terminate()
+    );
 
     // First unquoted line after implicitly closed quoted fence must trip on split delta AND strip.
     let mut b6 = EchoLoopBreaker::default();

@@ -156,20 +156,29 @@ impl OpenFence {
     }
 }
 
-/// Strips `outer_quotes` blockquotes, then up to `list_indent` spaces (when `inner_quotes == 0`
-/// or requiring `>= list_indent` spaces before `inner_quotes`), then `inner_quotes` blockquotes.
-/// Returns `None` when the line exited an enclosing blockquote.
-fn strip_open_fence_container(line: &str, open: OpenFence) -> Option<&str> {
+/// Strips `outer_quotes` blockquotes, then `list_indent` spaces (requiring `>= list_indent`
+/// spaces when `inner_quotes > 0`), then `inner_quotes` blockquotes.
+///
+/// Returns `Ok(remainder)` when still inside the open fence's container, or `Err(outer_exited)`
+/// when an enclosing blockquote exited (`outer_exited == true` when an outer quote exited,
+/// `false` when only an inner quote nested inside a list exited).
+fn strip_open_fence_container(line: &str, open: OpenFence) -> Result<&str, bool> {
     let (outer, after_outer) = strip_exact_blockquotes(line, open.outer_quotes);
     if outer < open.outer_quotes {
-        return None;
+        return Err(true);
+    }
+    if open.inner_quotes == 0 {
+        return Ok(strip_up_to_spaces(after_outer, open.list_indent));
+    }
+    if leading_spaces(after_outer) < open.list_indent {
+        return Err(false);
     }
     let after_indent = strip_up_to_spaces(after_outer, open.list_indent);
-    if open.inner_quotes == 0 {
-        return Some(after_indent);
-    }
     let (inner, after_inner) = strip_exact_blockquotes(after_indent, open.inner_quotes);
-    (inner >= open.inner_quotes).then_some(after_inner)
+    if inner < open.inner_quotes {
+        return Err(false);
+    }
+    Ok(after_inner)
 }
 
 /// Resolves container prefixes for a potential opening fence line, honoring both quoted list
@@ -241,14 +250,12 @@ impl FenceState {
     pub(super) fn advance_line(&mut self, line: &str) -> bool {
         if let Some(open) = self.open {
             match strip_open_fence_container(line, open) {
-                None => {
-                    // Implicitly exit the quoted fence and fall through to normal non-fenced
-                    // handling so a list marker on this same line still establishes `list_indent`.
-                    self.open = None;
-                    self.list_indent = 0;
-                    self.list_quote_depth = 0;
+                Err(outer_exited) => {
+                    // Preserve parent list continuation state when only an inner quote exited;
+                    // normal non-fenced handling below expires it if indentation drops.
+                    self.clear_for_blockquote_exit(outer_exited);
                 }
-                Some(inner) => {
+                Ok(inner) => {
                     if let Some((ch, count, rest)) = parse_raw_fence(inner)
                         && ch == open.ch
                         && count >= open.len
@@ -346,27 +353,34 @@ impl StreamingFenceLine {
         }
     }
 
-    /// Returns `true` when this unfinished line has definitely exited an enclosing blockquote of
-    /// `open` (so an open quoted fence is already implicitly closed on this line).
-    pub(super) fn has_exited_blockquote(&self, open: OpenFence) -> bool {
+    /// Returns `Some(outer_exited)` when this unfinished line has definitely exited an enclosing
+    /// blockquote of `open` (`true` for outer quote exit, `false` for inner-quote-only exit), or
+    /// `None` if still inside or ambiguous.
+    pub(super) fn exited_blockquote(&self, open: OpenFence) -> Option<bool> {
         if open.total_quotes() == 0 {
-            return false;
+            return None;
         }
         let (outer, after_outer) = strip_exact_blockquotes(&self.prefix, open.outer_quotes);
         if outer < open.outer_quotes {
             let spaces = leading_spaces(after_outer);
-            return !(spaces == after_outer.len() && spaces <= 3 && !self.prefix_full);
+            return (!(spaces == after_outer.len() && spaces <= 3 && !self.prefix_full))
+                .then_some(true);
         }
         if open.inner_quotes == 0 {
-            return false;
+            return None;
+        }
+        let indent = leading_spaces(after_outer);
+        if indent < open.list_indent {
+            // Still might receive enough spaces if all arrived chars are spaces.
+            return (indent != after_outer.len() || self.prefix_full).then_some(false);
         }
         let after_indent = strip_up_to_spaces(after_outer, open.list_indent);
         let (inner, after_inner) = strip_exact_blockquotes(after_indent, open.inner_quotes);
         if inner >= open.inner_quotes {
-            return false;
+            return None;
         }
         let spaces = leading_spaces(after_inner);
-        !(spaces == after_inner.len() && spaces <= 3 && !self.prefix_full)
+        (!(spaces == after_inner.len() && spaces <= 3 && !self.prefix_full)).then_some(false)
     }
 
     fn effective_fence_from_inner<'a>(&self, inner: &'a str) -> Option<(char, usize, &'a str)> {
@@ -421,14 +435,10 @@ impl StreamingFenceLine {
     pub(super) fn finish_into(&self, fence: &mut FenceState) -> bool {
         if let Some(open) = fence.open {
             match strip_open_fence_container(&self.prefix, open) {
-                None => {
-                    // Fall through to normal non-fenced handling so a list marker on this line
-                    // still records `list_indent`.
-                    fence.open = None;
-                    fence.list_indent = 0;
-                    fence.list_quote_depth = 0;
+                Err(outer_exited) => {
+                    fence.clear_for_blockquote_exit(outer_exited);
                 }
-                Some(inner) => {
+                Ok(inner) => {
                     if let Some((ch, count, rest)) = self.effective_fence_from_inner(inner)
                         && ch == open.ch
                         && count >= open.len
@@ -479,10 +489,12 @@ impl FenceState {
         self.list_quote_depth
     }
 
-    pub(super) fn clear_for_blockquote_exit(&mut self) {
+    pub(super) fn clear_for_blockquote_exit(&mut self, outer_exited: bool) {
         self.open = None;
-        self.list_indent = 0;
-        self.list_quote_depth = 0;
+        if outer_exited {
+            self.list_indent = 0;
+            self.list_quote_depth = 0;
+        }
     }
 }
 
