@@ -22,6 +22,7 @@ use self::lexer::lex_js;
 pub const SCANNER_VERSION: u32 = 1;
 
 pub(super) const RULE_JSON_PARSE_PACKED_CODE: &str = "json_parse_packed_code";
+const RULE_SCANNER_INCOMPLETE: &str = "scanner_budget_exceeded";
 /// Minimum identifier length tracked across statements (filters 1-2 char minified names).
 pub(super) const MIN_TRACKED_IDENT_LEN: usize = 3;
 const MAX_SCAN_FILES: usize = 64;
@@ -42,6 +43,7 @@ pub enum SinkKind {
     VmRunInNewContext,
     VmRunInContext,
     VmScript,
+    ScannerLimit,
 }
 
 impl SinkKind {
@@ -53,6 +55,7 @@ impl SinkKind {
             Self::VmRunInNewContext => "vm.runInNewContext",
             Self::VmRunInContext => "vm.runInContext",
             Self::VmScript => "new vm.Script",
+            Self::ScannerLimit => "scanner_limit",
         }
     }
 }
@@ -341,14 +344,28 @@ pub fn scan_skill_dir_with_approvals(
         }
     }
 
+    let digest = format!("{:x}", hasher.finalize());
+    let tree_hash = digest[..16].to_owned();
+    if incomplete && findings.is_empty() {
+        findings.push(CodeScanFinding {
+            rule_id: RULE_SCANNER_INCOMPLETE.to_owned(),
+            severity: FindingSeverity::High,
+            sink: SinkKind::ScannerLimit,
+            source_identifier: "scan_budget".to_owned(),
+            sink_expression: target.clone(),
+            file: target.clone(),
+            line: 1,
+            message:
+                "static scan hit safety budget or nesting limit; failing closed until reviewed"
+                    .to_owned(),
+        });
+    }
     if findings.len() > MAX_FINDINGS_PER_REPORT {
         findings.truncate(MAX_FINDINGS_PER_REPORT);
         incomplete = true;
     }
-    let digest = format!("{:x}", hasher.finalize());
-    let tree_hash = digest[..16].to_owned();
     let approved = !tree_hash.is_empty() && approved_hashes.contains(&tree_hash);
-    let quarantined = !findings.is_empty() && !approved;
+    let quarantined = (!findings.is_empty() || incomplete) && !approved;
     SkillScanReport {
         scanner_version: SCANNER_VERSION,
         target,

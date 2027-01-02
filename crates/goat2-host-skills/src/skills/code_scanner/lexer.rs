@@ -1,8 +1,10 @@
 //! Bounded, linear-time JavaScript/TypeScript lexer for the static skill code scanner.
 
 const MAX_EXCERPT_CHARS: usize = 120;
-/// Maximum nested template-expression depth allowed before marking the scan incomplete.
+/// Maximum nested template-expression depth allowed before failing closed.
 pub(super) const MAX_LEX_DEPTH: usize = 32;
+/// Fixed per-file lookahead step cap for regex literal probing.
+const MAX_LEX_REGEX_STEPS: usize = 500_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TokKind {
@@ -71,7 +73,7 @@ impl Tok {
 
 pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> LexOutput {
     let mut incomplete = false;
-    let mut regex_probe_budget = input.len().saturating_mul(2).max(256);
+    let mut regex_probe_budget = MAX_LEX_REGEX_STEPS;
     let tokens = lex_js_bounded(
         input,
         start_line,
@@ -141,7 +143,7 @@ fn lex_js_bounded(
         if b == b'/'
             && can_start_regex_literal(&out)
             && *regex_probe_budget > 0
-            && let Some(after_regex) = skip_regex_literal(bytes, i, regex_probe_budget)
+            && let Some(after_regex) = skip_regex_literal(bytes, i, regex_probe_budget, incomplete)
         {
             i = after_regex;
             out.push(Tok {
@@ -384,13 +386,19 @@ fn can_start_regex_literal(prev: &[Tok]) -> bool {
     }
 }
 
-/// Skips a single-line JS regex literal `/pattern/flags` within the shared linear probe budget.
-fn skip_regex_literal(bytes: &[u8], start: usize, budget: &mut usize) -> Option<usize> {
+/// Skips a single-line JS regex literal `/pattern/flags` within the fixed step budget.
+fn skip_regex_literal(
+    bytes: &[u8],
+    start: usize,
+    budget: &mut usize,
+    incomplete: &mut bool,
+) -> Option<usize> {
     let len = bytes.len();
     let mut i = start + 1;
     let mut in_class = false;
     while i < len {
         if *budget == 0 {
+            *incomplete = true;
             return None;
         }
         *budget -= 1;
@@ -430,22 +438,9 @@ fn is_ident_continue(b: u8) -> bool {
 }
 
 pub(super) fn format_excerpt(tokens: &[Tok]) -> String {
-    let raw = render_tokens(tokens);
     let mut out = String::new();
-    for ch in raw.chars() {
-        if out.chars().count() >= MAX_EXCERPT_CHARS {
-            out.push_str("...");
-            break;
-        }
-        out.push(if ch.is_control() { ' ' } else { ch });
-    }
-    out
-}
-
-fn render_tokens(tokens: &[Tok]) -> String {
-    let mut out = String::new();
+    let mut chars = 0usize;
     for (idx, tok) in tokens.iter().enumerate() {
-        let piece = tok.render();
         let needs_space = idx > 0
             && !matches!(
                 tok.kind,
@@ -463,9 +458,26 @@ fn render_tokens(tokens: &[Tok]) -> String {
                 TokKind::Dot | TokKind::LParen | TokKind::LBracket
             );
         if needs_space {
+            if chars >= MAX_EXCERPT_CHARS {
+                out.push_str("...");
+                break;
+            }
             out.push(' ');
+            chars += 1;
         }
-        out.push_str(&piece);
+        let piece = tok.render();
+        for ch in piece.chars() {
+            if chars >= MAX_EXCERPT_CHARS {
+                out.push_str("...");
+                return out;
+            }
+            out.push(if ch.is_control() { ' ' } else { ch });
+            chars += 1;
+        }
     }
     out
+}
+
+fn render_tokens(tokens: &[Tok]) -> String {
+    format_excerpt(tokens)
 }

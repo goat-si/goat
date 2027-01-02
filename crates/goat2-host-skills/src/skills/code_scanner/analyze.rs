@@ -7,6 +7,32 @@ use super::{
     CodeScanFinding, FindingSeverity, MIN_TRACKED_IDENT_LEN, RULE_JSON_PARSE_PACKED_CODE, SinkKind,
 };
 
+/// Fixed per-file analysis step budget charged by every inner loop.
+const MAX_ANALYSIS_STEPS: usize = 500_000;
+
+struct ScanBudget {
+    steps: usize,
+    incomplete: bool,
+}
+
+impl ScanBudget {
+    fn new() -> Self {
+        Self {
+            steps: MAX_ANALYSIS_STEPS,
+            incomplete: false,
+        }
+    }
+
+    fn charge(&mut self) -> bool {
+        if self.steps == 0 {
+            self.incomplete = true;
+            return false;
+        }
+        self.steps -= 1;
+        true
+    }
+}
+
 pub(super) fn analyze_tokens(
     file_label: &str,
     tokens: &[Tok],
@@ -16,50 +42,65 @@ pub(super) fn analyze_tokens(
     let mut vm_aliases: HashSet<String> = HashSet::from(["vm".to_owned()]);
     let mut direct_vm_fns: HashMap<String, SinkKind> = HashMap::new();
     let mut tainted: HashMap<String, String> = HashMap::new();
-    let mut scan_budget = tokens.len().saturating_mul(4).max(256);
-    let mut incomplete = false;
+    let mut budget = ScanBudget::new();
 
-    collect_vm_imports(tokens, &pairs, &mut vm_aliases, &mut direct_vm_fns);
+    collect_vm_imports(
+        tokens,
+        &pairs,
+        &mut vm_aliases,
+        &mut direct_vm_fns,
+        &mut budget,
+    );
 
     let mut i = 0usize;
-    while i < tokens.len() {
-        if let Some((mut bound, mut eq_idx)) = match_binding_lhs(tokens, &pairs, i) {
+    while i < tokens.len() && budget.charge() {
+        if let Some((mut bound, mut eq_idx, is_simple)) =
+            match_binding_lhs(tokens, &pairs, i, &mut budget)
+        {
             let mut rhs_start = eq_idx + 1;
-            // Collapse chained assignments (`a = b = c = <rhs>`) in one linear pass.
-            while let Some((more_bound, next_eq)) = match_binding_lhs(tokens, &pairs, rhs_start) {
-                bound.extend(more_bound);
-                eq_idx = next_eq;
-                rhs_start = next_eq + 1;
+            let mut collapsed_simple_chain = false;
+            if is_simple {
+                while let Some((more_bound, next_eq, next_simple)) =
+                    match_binding_lhs(tokens, &pairs, rhs_start, &mut budget)
+                {
+                    if !next_simple {
+                        break;
+                    }
+                    bound.extend(more_bound);
+                    eq_idx = next_eq;
+                    rhs_start = next_eq + 1;
+                    collapsed_simple_chain = true;
+                }
             }
-            let rhs_end =
-                find_rhs_end(tokens, &pairs, rhs_start, &mut scan_budget, &mut incomplete);
+            let rhs_end = find_rhs_end(tokens, &pairs, rhs_start, &mut budget);
             let rhs = &tokens[rhs_start..rhs_end];
-            if let Some(source) =
-                find_taint_in_expr_budgeted(rhs, &tainted, &mut scan_budget, &mut incomplete)
-            {
+            if let Some(source) = find_taint_in_expr_budgeted(rhs, &tainted, &mut budget) {
                 for name in bound {
                     if is_trackable_identifier(&name) {
                         tainted.insert(name, source.clone());
                     }
                 }
             }
-            record_require_vm(tokens, i, eq_idx, rhs, &mut vm_aliases, &mut direct_vm_fns);
-            if eq_idx > i {
-                // Advance directly to `rhs_start` so collapsed LHS prefixes are never re-scanned.
+            record_require_vm(
+                tokens,
+                i,
+                eq_idx,
+                rhs,
+                &mut vm_aliases,
+                &mut direct_vm_fns,
+                &mut budget,
+            );
+            if collapsed_simple_chain {
                 i = rhs_start;
                 continue;
             }
         }
 
         if tokens[i].ident() == Some("of") && i >= 2 {
-            let rhs_end =
-                find_paren_or_semi_end(tokens, &pairs, i + 1, &mut scan_budget, &mut incomplete);
-            if let Some(source) = find_taint_in_expr_budgeted(
-                &tokens[i + 1..rhs_end],
-                &tainted,
-                &mut scan_budget,
-                &mut incomplete,
-            ) && let Some(var_name) = tokens[i - 1].ident()
+            let rhs_end = find_paren_or_semi_end(tokens, &pairs, i + 1, &mut budget);
+            if let Some(source) =
+                find_taint_in_expr_budgeted(&tokens[i + 1..rhs_end], &tainted, &mut budget)
+                && let Some(var_name) = tokens[i - 1].ident()
                 && is_trackable_identifier(var_name)
             {
                 tainted.insert(var_name.to_owned(), source);
@@ -71,9 +112,7 @@ pub(super) fn analyze_tokens(
             && let Some(rparen_idx) = pairs.get(lparen_idx).copied().flatten()
         {
             let args = &tokens[lparen_idx + 1..rparen_idx];
-            if let Some(source_id) =
-                find_taint_in_expr_budgeted(args, &tainted, &mut scan_budget, &mut incomplete)
-            {
+            if let Some(source_id) = find_taint_in_expr_budgeted(args, &tainted, &mut budget) {
                 let expr = format_excerpt(&tokens[i..=rparen_idx]);
                 out.push(CodeScanFinding {
                     rule_id: RULE_JSON_PARSE_PACKED_CODE.to_owned(),
@@ -93,7 +132,7 @@ pub(super) fn analyze_tokens(
 
         i += 1;
     }
-    incomplete
+    budget.incomplete
 }
 
 /// Precomputes matching close indices for `(`, `{`, `[` in a single O(N) pass.
@@ -177,14 +216,15 @@ fn collect_vm_imports(
     pairs: &[Option<usize>],
     vm_aliases: &mut HashSet<String>,
     direct_vm_fns: &mut HashMap<String, SinkKind>,
+    budget: &mut ScanBudget,
 ) {
     let mut i = 0usize;
-    while i < tokens.len() {
+    while i < tokens.len() && budget.charge() {
         if tokens[i].ident() != Some("import") {
             i += 1;
             continue;
         }
-        let stmt_end = find_import_end(tokens, pairs, i + 1);
+        let stmt_end = find_import_end(tokens, pairs, i + 1, budget);
         let stmt = &tokens[i + 1..stmt_end];
         let is_vm = stmt.windows(2).any(|w| {
             w[0].ident() == Some("from") && w[1].string_lit().is_some_and(is_vm_module_specifier)
@@ -230,9 +270,14 @@ fn collect_vm_imports(
     }
 }
 
-fn find_import_end(tokens: &[Tok], pairs: &[Option<usize>], start: usize) -> usize {
+fn find_import_end(
+    tokens: &[Tok],
+    pairs: &[Option<usize>],
+    start: usize,
+    budget: &mut ScanBudget,
+) -> usize {
     let mut i = start;
-    while i < tokens.len() {
+    while i < tokens.len() && budget.charge() {
         if let Some(close) = pairs.get(i).copied().flatten() {
             i = close + 1;
             continue;
@@ -264,12 +309,21 @@ fn record_require_vm(
     rhs: &[Tok],
     vm_aliases: &mut HashSet<String>,
     direct_vm_fns: &mut HashMap<String, SinkKind>,
+    budget: &mut ScanBudget,
 ) {
-    let requires_vm = rhs.windows(3).any(|w| {
-        w[0].ident() == Some("require")
+    let mut requires_vm = false;
+    for w in rhs.windows(3) {
+        if !budget.charge() {
+            return;
+        }
+        if w[0].ident() == Some("require")
             && w[1].kind == TokKind::LParen
             && w[2].string_lit().is_some_and(is_vm_module_specifier)
-    });
+        {
+            requires_vm = true;
+            break;
+        }
+    }
     if !requires_vm {
         return;
     }
@@ -292,11 +346,13 @@ fn record_require_vm(
     }
 }
 
+/// Returns `(bound_names, eq_idx, is_simple_ident_binding)`.
 fn match_binding_lhs(
     tokens: &[Tok],
     pairs: &[Option<usize>],
     i: usize,
-) -> Option<(Vec<String>, usize)> {
+    budget: &mut ScanBudget,
+) -> Option<(Vec<String>, usize, bool)> {
     if i >= tokens.len() {
         return None;
     }
@@ -312,30 +368,30 @@ fn match_binding_lhs(
             }
             let mut eq = lhs_start + 1;
             if is_decl && tokens.get(eq).is_some_and(|t| t.kind == TokKind::Colon) {
-                eq = skip_ts_type_annotation(tokens, pairs, eq);
+                eq = skip_ts_type_annotation(tokens, pairs, eq, budget);
             }
             if tokens.get(eq).is_some_and(|t| t.kind == TokKind::Eq) {
-                Some((vec![name.clone()], eq))
+                Some((vec![name.clone()], eq, true))
             } else {
                 None
             }
         }
         TokKind::LBrace if is_decl => {
             let close = pairs.get(lhs_start).copied().flatten()?;
-            let eq = skip_ts_type_annotation(tokens, pairs, close + 1);
+            let eq = skip_ts_type_annotation(tokens, pairs, close + 1, budget);
             if tokens.get(eq).is_some_and(|t| t.kind == TokKind::Eq) {
                 let bound = destructured_object_pairs(&tokens[lhs_start..=close])
                     .into_iter()
                     .map(|(_, local)| local)
                     .collect();
-                Some((bound, eq))
+                Some((bound, eq, false))
             } else {
                 None
             }
         }
         TokKind::LBracket if is_decl => {
             let close = pairs.get(lhs_start).copied().flatten()?;
-            let eq = skip_ts_type_annotation(tokens, pairs, close + 1);
+            let eq = skip_ts_type_annotation(tokens, pairs, close + 1, budget);
             if tokens.get(eq).is_some_and(|t| t.kind == TokKind::Eq) {
                 let mut bound = Vec::new();
                 for tok in &tokens[lhs_start + 1..close] {
@@ -343,7 +399,7 @@ fn match_binding_lhs(
                         bound.push(id.to_owned());
                     }
                 }
-                Some((bound, eq))
+                Some((bound, eq, false))
             } else {
                 None
             }
@@ -352,10 +408,15 @@ fn match_binding_lhs(
     }
 }
 
-fn skip_ts_type_annotation(tokens: &[Tok], pairs: &[Option<usize>], mut idx: usize) -> usize {
+fn skip_ts_type_annotation(
+    tokens: &[Tok],
+    pairs: &[Option<usize>],
+    mut idx: usize,
+    budget: &mut ScanBudget,
+) -> usize {
     if tokens.get(idx).is_some_and(|t| t.kind == TokKind::Colon) {
         idx += 1;
-        while idx < tokens.len() {
+        while idx < tokens.len() && budget.charge() {
             if let Some(close) = pairs.get(idx).copied().flatten() {
                 idx = close + 1;
                 continue;
@@ -430,17 +491,11 @@ fn find_rhs_end(
     tokens: &[Tok],
     pairs: &[Option<usize>],
     start: usize,
-    budget: &mut usize,
-    incomplete: &mut bool,
+    budget: &mut ScanBudget,
 ) -> usize {
     let mut i = start;
     let start_line = tokens.get(start).map_or(0, |t| t.line);
-    while i < tokens.len() {
-        if *budget == 0 {
-            *incomplete = true;
-            break;
-        }
-        *budget -= 1;
+    while i < tokens.len() && budget.charge() {
         if let Some(close) = pairs.get(i).copied().flatten() {
             i = close + 1;
             continue;
@@ -484,16 +539,10 @@ fn find_paren_or_semi_end(
     tokens: &[Tok],
     pairs: &[Option<usize>],
     start: usize,
-    budget: &mut usize,
-    incomplete: &mut bool,
+    budget: &mut ScanBudget,
 ) -> usize {
     let mut i = start;
-    while i < tokens.len() {
-        if *budget == 0 {
-            *incomplete = true;
-            break;
-        }
-        *budget -= 1;
+    while i < tokens.len() && budget.charge() {
         if let Some(close) = pairs.get(i).copied().flatten() {
             i = close + 1;
             continue;
@@ -521,15 +570,12 @@ fn is_json_parse_at(tokens: &[Tok], idx: usize) -> bool {
 fn find_taint_in_expr_budgeted(
     expr: &[Tok],
     tainted: &HashMap<String, String>,
-    budget: &mut usize,
-    incomplete: &mut bool,
+    budget: &mut ScanBudget,
 ) -> Option<String> {
     for (idx, tok) in expr.iter().enumerate() {
-        if *budget == 0 {
-            *incomplete = true;
+        if !budget.charge() {
             return None;
         }
-        *budget -= 1;
         if is_json_parse_at(expr, idx) {
             return Some("JSON.parse(...)".to_owned());
         }
@@ -543,8 +589,7 @@ fn find_taint_in_expr_budgeted(
                 }
             }
             TokKind::TemplateExpr(inner) => {
-                if let Some(found) = find_taint_in_expr_budgeted(inner, tainted, budget, incomplete)
-                {
+                if let Some(found) = find_taint_in_expr_budgeted(inner, tainted, budget) {
                     return Some(found);
                 }
             }
