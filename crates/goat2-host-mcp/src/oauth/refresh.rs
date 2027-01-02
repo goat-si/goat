@@ -687,23 +687,25 @@ impl McpOAuthBroker {
 
 #[cfg(test)]
 pub(in crate::oauth) mod tests {
-    use std::collections::{BTreeMap, HashMap};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
-
-    use axum::extract::State;
-    use axum::http::{StatusCode, header};
-    use axum::response::IntoResponse;
-    use axum::routing::{get, post};
-    use axum::{Form, Json, Router};
+    use super::super::{McpOAuthBroker, NetGuard, now_ms};
+    use axum::{
+        Form, Json, Router,
+        extract::State,
+        http::{StatusCode, header},
+        response::IntoResponse,
+        routing::{get, post},
+    };
     use goat2_contracts::{McpOAuthErrorCode, McpOAuthState, McpServerConfig};
     use goat2_host_kit::settings::SettingsStore;
     use goat2_host_secrets::mcp_oauth_store::{McpOAuthTokenStore, TokenEndpointAuth};
     use serde_json::json;
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
     use tokio::sync::{Notify, oneshot};
-
-    use super::super::{McpOAuthBroker, NetGuard, now_ms};
 
     #[derive(Default)]
     struct MockAuth {
