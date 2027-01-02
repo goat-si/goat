@@ -20,12 +20,16 @@ impl TerminalService {
         &self,
         thread_id: &str,
         cwd: &str,
-        env: BTreeMap<String, String>,
+        mut env: BTreeMap<String, String>,
         owner: &str,
         cols: u16,
         rows: u16,
     ) -> Result<TerminalInfo, TerminalError> {
         check_cwd(cwd).await?;
+        env.entry("GIT_TERMINAL_PROMPT".to_owned())
+            .or_insert_with(|| "0".to_owned());
+        env.entry("GIT_EDITOR".to_owned())
+            .or_insert_with(|| "true".to_owned());
         let mut labels = BTreeMap::new();
         labels.insert(LABEL_AGENT_OWNER.to_owned(), owner.to_owned());
         self.open_with(

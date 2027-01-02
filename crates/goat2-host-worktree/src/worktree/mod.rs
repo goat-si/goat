@@ -35,6 +35,7 @@ pub mod folder_work;
 /// one per-folder bound.
 pub use goat2_engine_api::fs_gate;
 pub mod git;
+pub mod git_admin_guard;
 pub(crate) mod git_link_file;
 pub mod handles;
 pub mod handoff_receipt;

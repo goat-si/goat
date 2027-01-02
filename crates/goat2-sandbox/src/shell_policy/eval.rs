@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use super::parse::{Command, Direction, Unreadable, Word, parse};
+use super::parse::{
+    Command, Direction, Unreadable, Word, parse, parse_powershell_leading_invocation,
+};
 use super::paths::{file_names, fold, in_process_folder, is_output_stream, plain_path, spellings};
 use super::{ShellDecision, ShellFinding, ShellInvocation, ShellPolicy, ShellVerdict};
 use crate::unix_paths::is_same_or_ancestor_bytes;
@@ -82,17 +84,36 @@ fn lists(table: &str, word: &str) -> bool {
 }
 
 fn base_name(word: &str) -> &str {
-    word.rsplit('/').next().unwrap_or(word)
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
+/// Invisible formatting marks and non-breaking spaces that can disguise command or argument names.
+pub(super) fn is_invisible_or_nbsp(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00a0}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{206a}'..='\u{206f}'
+            | '\u{feff}'
+    )
+}
+
+fn strip_invisible(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.is_ascii() {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(text.chars().filter(|c| !is_invisible_or_nbsp(*c)).collect())
+    }
 }
 
 /// A name as file systems of Macs compare it: without letter case, "\u{17f}" as "s", "\u{df}" as "ss", and without
-/// marks that cannot be seen. Two spellings of an accent stay different.
+/// marks that cannot be seen (including `U+200B` zero-width space and `U+00A0` non-breaking space).
+/// Two spellings of an accent stay different.
 pub(super) fn plain(name: &str) -> String {
     let once = |text: &str| {
         text.chars()
-            .filter(|c| {
-                !matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
-            })
+            .filter(|c| !is_invisible_or_nbsp(*c))
             .flat_map(char::to_uppercase)
             .flat_map(char::to_lowercase)
             .collect::<String>()
@@ -143,7 +164,8 @@ fn dangerous_git_config_argument(args: &[Word]) -> Option<&'static str> {
     let mut index = 0;
     while index < args.len() {
         let word = &args[index];
-        let text = args[index].text.as_str();
+        let text = strip_invisible(&args[index].text);
+        let text = text.as_ref();
         if !word.fixed && (text == "-c" || text.starts_with("-c") || text == "--config-env") {
             return Some("git configuration is not statically known");
         }
@@ -152,7 +174,7 @@ fn dangerous_git_config_argument(args: &[Word]) -> Option<&'static str> {
             let Some(word) = args.get(index) else {
                 return Some("git -c has no configuration value");
             };
-            Some(word.text.as_str())
+            Some(strip_invisible(&word.text))
         } else {
             if !word.fixed && (text.starts_with("-c") || text.starts_with("--config-env=")) {
                 return Some("git configuration is not statically known");
@@ -163,11 +185,12 @@ fn dangerous_git_config_argument(args: &[Word]) -> Option<&'static str> {
                     text.strip_prefix("--config-env=")
                         .map(|value| value.split_once('=').map_or(value, |(key, _)| key))
                 })
+                .map(|v| std::borrow::Cow::Owned(v.to_owned()))
         };
         if let Some(value) = value {
             let key = value
                 .split_once('=')
-                .map_or(value, |(key, _)| key)
+                .map_or(value.as_ref(), |(key, _)| key)
                 .to_ascii_lowercase();
             if DANGEROUS_KEYS
                 .iter()
@@ -481,16 +504,67 @@ impl<'a> Judge<'a> {
         }
         // A login shell's name starts with a dash, another version's ends with its number.
         let shell = base.strip_prefix('-').unwrap_or(&base);
-        let family =
-            shell.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
-        if lists(OTHER_SHELLS, shell) || lists(OTHER_SHELLS, family) {
+        let shell_stem = shell.strip_suffix(".exe").unwrap_or(shell);
+        let family = shell_stem
+            .trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
+        if matches!(shell_stem, "pwsh" | "powershell") || matches!(family, "pwsh" | "powershell") {
+            self.powershell(shell_stem, args, more);
+        } else if lists(OTHER_SHELLS, shell_stem) || lists(OTHER_SHELLS, family) {
             self.unresolved(format!("scripts of {shell} are not read"));
-        } else if lists(SHELLS, shell) || lists(SHELLS, family) {
+        } else if lists(SHELLS, shell_stem) || lists(SHELLS, family) {
             self.shell(args, more);
         } else if lists(INTERPRETING, &base) {
             self.unresolved(format!("{base} may run commands from elsewhere"));
         } else if builtins && evaluates(&base, args) {
             self.unresolved(format!("{base} may run or define something else"));
+        }
+    }
+
+    pub(super) fn powershell_script(&mut self, script: &str) {
+        self.scripts += 1;
+        if self.scripts > MAX_SCRIPTS {
+            return self.unresolved("too many scripts inside scripts");
+        }
+        let leading = match parse_powershell_leading_invocation(script) {
+            Ok(leading) => leading,
+            Err(Unreadable(reason)) => {
+                return self.unresolved(format!(
+                    "the PowerShell script cannot be read safely: {reason}"
+                ));
+            }
+        };
+        if leading.has_trailing_syntax {
+            self.unresolved("PowerShell script contains trailing syntax that is not fully parsed");
+        }
+        let Some(command) = leading.command else {
+            return;
+        };
+        let mut others = Vec::new();
+        if let Some(first) = command.words.first().filter(|w| w.fixed) {
+            let normalized = program_name(&first.text);
+            for ext in [".exe", ".cmd", ".bat", ".com"] {
+                if let Some(stem) = normalized.strip_suffix(ext)
+                    && !stem.is_empty()
+                {
+                    others.push(stem.to_owned());
+                    break;
+                }
+            }
+        }
+        self.moved |= may_move(&command.words);
+        self.command(&command, &others);
+    }
+
+    /// Judge a `pwsh` / `powershell` invocation: keep PowerShell fail-closed via `unresolved`,
+    /// and additionally evaluate the leading command inside `-Command` / `-c` so denied rules
+    /// (e.g. `rm -rf`, `git push --force`) still escalate to `Deny`.
+    fn powershell(&mut self, shell_name: &str, args: &[Word], more: bool) {
+        self.unresolved(format!("scripts of {shell_name} are not read"));
+        if let Some(script) = extract_powershell_command_script(args) {
+            if more {
+                self.unresolved("a shell gets arguments only known when it runs");
+            }
+            self.powershell_script(&script);
         }
     }
 
@@ -726,6 +800,64 @@ fn plain_test(args: &[Word]) -> bool {
     }
 }
 
+/// Extract the inline script string from `pwsh`/`powershell` `-Command` / `-c` arguments.
+fn extract_powershell_command_script(args: &[Word]) -> Option<String> {
+    let mut index = 0;
+    while index < args.len() {
+        let word = &args[index];
+        if !word.fixed {
+            return None;
+        }
+        let lowered = plain(&word.text);
+        if lowered == "-c"
+            || (lowered.starts_with("-c") && "-command".starts_with(&lowered))
+            || lowered == "/c"
+        {
+            let rest = &args[index + 1..];
+            if rest.is_empty() || rest.iter().any(|w| !w.fixed) {
+                return None;
+            }
+            let joined = rest
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return (!joined.trim().is_empty()).then_some(joined);
+        }
+        if matches!(
+            lowered.as_str(),
+            "-noprofile"
+                | "-nop"
+                | "-nologo"
+                | "-nol"
+                | "-noninteractive"
+                | "-noni"
+                | "-noexit"
+                | "-sta"
+                | "-mta"
+        ) {
+            index += 1;
+            continue;
+        }
+        if matches!(
+            lowered.as_str(),
+            "-executionpolicy"
+                | "-ep"
+                | "-windowstyle"
+                | "-w"
+                | "-inputformat"
+                | "-outputformat"
+                | "-workingdirectory"
+                | "-wd"
+        ) {
+            index += 2;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
 /// Whether all of "wanted" are among "args".
 fn has_args(wanted: &[String], args: &[Word], more: bool) -> Match {
     let hidden = more || args.iter().any(|arg| !arg.fixed);
@@ -733,25 +865,30 @@ fn has_args(wanted: &[String], args: &[Word], more: bool) -> Match {
     for want in wanted {
         let found = if let Some(long) = want.strip_prefix("--") {
             args.iter().filter(|arg| arg.fixed).any(|arg| {
-                let given = arg.text.split('=').next().unwrap_or_default();
+                let text = strip_invisible(&arg.text);
+                let given = text.split('=').next().unwrap_or_default();
                 given.strip_prefix("--").is_some_and(|given| {
                     given == long || (!given.is_empty() && long.starts_with(given))
                 })
             })
         } else if let Some(letters) = want.strip_prefix('-') {
-            args.iter().any(|arg| arg.fixed && arg.text == *want)
+            args.iter()
+                .any(|arg| arg.fixed && strip_invisible(&arg.text) == *want)
                 || letters.chars().all(|letter| {
                     args.iter().any(|arg| {
-                        arg.fixed
-                            && !arg.text.starts_with("--")
-                            && arg
-                                .text
+                        if !arg.fixed {
+                            return false;
+                        }
+                        let text = strip_invisible(&arg.text);
+                        !text.starts_with("--")
+                            && text
                                 .strip_prefix('-')
                                 .is_some_and(|given| given.contains(letter))
                     })
                 })
         } else {
-            args.iter().any(|arg| arg.fixed && arg.text == *want)
+            args.iter()
+                .any(|arg| arg.fixed && strip_invisible(&arg.text) == *want)
         };
         if !found {
             if !hidden {

@@ -26,9 +26,22 @@ pub const UNIX_CREDENTIAL_DIRS: &[&str] = &[
     ".kube",
     ".docker",
     ".azure",
+    ".pi",
+    ".grok",
+    ".hermes",
+    ".devin",
+    ".kimi",
+    ".config\\gh",
+    ".config\\github-copilot",
     ".password-store",
     ".1password",
+    ".pi",
+    ".grok",
+    ".hermes",
+    ".devin",
+    ".kimi",
     ".config/gh",
+    ".config/github-copilot",
     ".config/gcloud",
     ".config/op",
     ".config/sops",
@@ -121,6 +134,8 @@ pub const UNIX_CREDENTIAL_FILES: &[&str] = &[
     ".codex/auth.json",
     ".claude/.credentials.json",
     ".gemini/oauth_creds.json",
+    ".omo/agent/auth.json",
+    ".config/gh/hosts.yml",
     ".local/share/opencode/auth.json",
     ".goat2/host.json",
     ".goat2/secrets/mcp-oauth.sealed",
@@ -222,6 +237,13 @@ pub const WINDOWS_CREDENTIAL_DIRS: &[&str] = &[
     ".kube",
     ".docker",
     ".azure",
+    ".pi",
+    ".grok",
+    ".hermes",
+    ".devin",
+    ".kimi",
+    ".config\\gh",
+    ".config\\github-copilot",
     ".goat2\\secrets",
     ".goat2\\secret-files",
     ".goat2\\auth",
@@ -280,6 +302,8 @@ pub const WINDOWS_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2-release\\run",
     ".goat2-release\\cache\\mcp-lazy",
     "AppData\\Roaming\\gh",
+    "AppData\\Roaming\\github-copilot",
+    "AppData\\Local\\github-copilot",
     "AppData\\Roaming\\gcloud",
     "AppData\\Roaming\\Microsoft\\Credentials",
     "AppData\\Roaming\\Microsoft\\Protect",
@@ -306,6 +330,9 @@ pub const WINDOWS_CREDENTIAL_FILES: &[&str] = &[
     ".codex\\auth.json",
     ".claude\\.credentials.json",
     ".gemini\\oauth_creds.json",
+    ".omo\\agent\\auth.json",
+    ".config\\gh\\hosts.yml",
+    "AppData\\Roaming\\gh\\hosts.yml",
     ".goat2\\host.json",
     ".goat2\\secrets\\mcp-oauth.sealed",
     ".goat2\\client-tokens.json",
@@ -401,6 +428,45 @@ pub const WINDOWS_CREDENTIAL_FILES: &[&str] = &[
 pub const SENSITIVE_CREDENTIAL_FILE_PATTERNS: &[&str] = &[".macaroon", ".psafe3", ".enpassdb"];
 pub const SENSITIVE_CREDENTIAL_FILE_SUBSTRINGS: &[&str] =
     &["-firebase-adminsdk-", "-recovery-codes"];
+
+/// Home-level CLI credential directories that may also appear with numbered/suffixed account
+/// profile names (e.g. `.pi-2`, `.grok_work`, `.hermes2`).
+pub const MULTI_ACCOUNT_HOME_CREDENTIAL_DIRS: &[&str] =
+    &[".pi", ".grok", ".hermes", ".devin", ".kimi", ".cursor"];
+
+/// Home-level CLI directories holding a specific credential file under a primary or suffixed
+/// profile directory (e.g. `.omo-2/agent/auth.json`, `.codex_work/auth.json`).
+pub const MULTI_ACCOUNT_HOME_CREDENTIAL_FILES: &[(&str, &str)] = &[
+    (".codex", "auth.json"),
+    (".claude", ".credentials.json"),
+    (".gemini", "oauth_creds.json"),
+    (".omo", "agent/auth.json"),
+];
+
+/// `~/.config/<dir>` credential subtrees that may appear with numbered/suffixed profile variants.
+pub const MULTI_ACCOUNT_CONFIG_CREDENTIAL_DIRS: &[&str] = &["gh", "github-copilot"];
+
+/// `~/.local/share/<dir>/<file>` credential stores with numbered/suffixed profile variants.
+pub const MULTI_ACCOUNT_LOCAL_SHARE_FILES: &[(&str, &str)] = &[("opencode", "auth.json")];
+
+/// Whether `segment` matches `base` or a numbered/suffixed account-profile variant of `base`
+/// (case-insensitively), such as `.pi-2`, `.grok_work`, `.kimi.alt`, or `.devin2`, while avoiding
+/// unrelated prefixes like `.pip` or `.cursorrules`.
+pub fn is_account_profile_variant(segment: &str, base: &str) -> bool {
+    let seg = segment.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    let base = base.to_ascii_lowercase();
+    let Some(rest) = seg.strip_prefix(&base) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let bytes = rest.as_bytes();
+    if matches!(bytes[0], b'-' | b'_' | b'.') {
+        return bytes.len() > 1;
+    }
+    bytes.iter().all(u8::is_ascii_digit)
+}
 
 pub fn is_sensitive_credential_file_name(name: &str) -> bool {
     let normalized = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();

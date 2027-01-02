@@ -41,11 +41,19 @@ pub(crate) const AGY_STRIPPED_ENV_VARS: &[&str] = &[
     "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
     "AGY_ACP_FORCE_FILE_TOKEN_STORAGE",
     "AGY_ACP_FORCE_FILE_STORAGE",
+    "AGY_ACP_ENABLE_GATEWAY_AUTH",
+    "AGY_ADC_AUTH",
+    "AGY_ACCOUNT",
+    "AGY_ALLOWED_DOMAINS",
+    "AGY_CA_CERT",
+    "AGY_LLM_GATEWAY_API_KEY_HELPER",
+    "AGY_LLM_GATEWAY_API_KEY_HELPER_TTL_SECONDS",
     "GEMINI_HOME",
     "ANTIGRAVITY_APP_DATA_DIR",
 ];
 
-pub(crate) const AGY_STRIPPED_ENV_PREFIXES: &[&str] = &["ANTIGRAVITY_"];
+pub(crate) const AGY_STRIPPED_ENV_PREFIXES: &[&str] =
+    &["ANTIGRAVITY_", "AGY_LLM_GATEWAY_", "OTEL_"];
 
 /// Static capability record for the `agy` CLI BYOS image model.
 pub fn capability(configured: bool) -> MediaModelCapability {

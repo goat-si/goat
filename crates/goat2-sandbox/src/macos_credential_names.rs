@@ -7,6 +7,8 @@ use super::push_with_macos_firmlinks;
 use super::workspace::regex_text;
 use crate::credential_scan::USER_CONTENT_FOLDERS;
 use crate::credentials::{
+    MULTI_ACCOUNT_CONFIG_CREDENTIAL_DIRS, MULTI_ACCOUNT_HOME_CREDENTIAL_DIRS,
+    MULTI_ACCOUNT_HOME_CREDENTIAL_FILES, MULTI_ACCOUNT_LOCAL_SHARE_FILES,
     SENSITIVE_CREDENTIAL_FILE_PATTERNS, SENSITIVE_CREDENTIAL_FILE_SUBSTRINGS,
     UNIX_CREDENTIAL_FILES, WINDOWS_CREDENTIAL_FILES,
 };
@@ -54,12 +56,46 @@ fn seen_as(path: &str, canonical: &str) -> Vec<String> {
         .collect()
 }
 
+/// Seatbelt open-time regexes matching numbered/suffixed multi-account CLI credential directories
+/// and files under a home prefix, keeping each regex string well below Seatbelt's 1024-byte cap.
+fn multi_account_home_conditions(home_prefix: &str) -> Result<Vec<String>, SandboxError> {
+    const SUFFIX: &str = "([-_.][^/]+|[0-9]+)?";
+    let dir_bases = any_of(MULTI_ACCOUNT_HOME_CREDENTIAL_DIRS.iter().copied())?;
+    let cfg_bases = any_of(MULTI_ACCOUNT_CONFIG_CREDENTIAL_DIRS.iter().copied())?;
+    let mut file_parts = Vec::new();
+    for (dir, file) in MULTI_ACCOUNT_HOME_CREDENTIAL_FILES {
+        file_parts.push(format!(
+            "{}{SUFFIX}/{}",
+            regex_text(dir, true)?,
+            regex_text(file, true)?
+        ));
+    }
+    for (dir, file) in MULTI_ACCOUNT_LOCAL_SHARE_FILES {
+        file_parts.push(format!(
+            "{}/{}{SUFFIX}/{}",
+            regex_text(".local/share", true)?,
+            regex_text(dir, true)?,
+            regex_text(file, true)?
+        ));
+    }
+    let home_re = regex_text(home_prefix, false)?;
+    let cfg_dir = regex_text(".config", true)?;
+    Ok(vec![
+        format!("(regex #\"^{home_re}/({dir_bases}){SUFFIX}(/|$)\")"),
+        format!("(regex #\"^{home_re}/{cfg_dir}/({cfg_bases}){SUFFIX}(/|$)\")"),
+        format!(
+            "(require-all (regex #\"^{home_re}/\") (regex #\"/({})$\"))",
+            file_parts.join("|")
+        ),
+    ])
+}
+
 /// Deny matching names in homes and throughout content trees last to override all grants.
 pub(super) fn credential_name_rules(homes: &[String]) -> Result<String, SandboxError> {
     let name = name_condition()?;
     let content = any_of(USER_CONTENT_FOLDERS)?;
     let mut out = String::new();
-    let mut deny = |place: &str| {
+    let deny_place = |out: &mut String, place: &str| {
         out.push_str(&format!(
             "(deny file-read* file-write* file-link file-clone file-map-executable (require-all (regex #\"{place}\") {name}))\n"
         ));
@@ -68,10 +104,15 @@ pub(super) fn credential_name_rules(homes: &[String]) -> Result<String, SandboxE
         let home = normalize_lexical_unix(home);
         let real_home = canonicalize_unix_path("masked_paths", &home, &home)?;
         for name in seen_as(&home, &real_home) {
-            deny(&format!(
-                "^{}/(({content})/|[^/]*$)",
-                regex_text(&name, false)?
-            ));
+            deny_place(
+                &mut out,
+                &format!("^{}/(({content})/|[^/]*$)", regex_text(&name, false)?),
+            );
+            for condition in multi_account_home_conditions(&name)? {
+                out.push_str(&format!(
+                    "(deny file-read* file-write* file-link file-clone file-map-executable {condition})\n"
+                ));
+            }
         }
 
         // A content folder that is a link has its files somewhere else.
@@ -85,7 +126,7 @@ pub(super) fn credential_name_rules(homes: &[String]) -> Result<String, SandboxE
             };
             if Path::new(&real) != Path::new(&real_home).join(folder) {
                 for name in seen_as(&real, &real) {
-                    deny(&format!("^{}/", regex_text(&name, false)?));
+                    deny_place(&mut out, &format!("^{}/", regex_text(&name, false)?));
                 }
             }
         }

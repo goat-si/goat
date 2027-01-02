@@ -659,3 +659,61 @@ fn the_time_grows_with_the_length_only() {
     }
     assert_eq!(judge(&"x".repeat(parse::MAX_SCRIPT_BYTES + 1)), Ask);
 }
+
+#[test]
+fn invisible_whitespace_u200b_and_u00a0_do_not_bypass_rules() {
+    for script in [
+        "r\u{200b}m -rf /x",
+        "\u{200b}rm -rf /x",
+        "\u{00a0}rm -rf /x",
+        "rm\u{00a0} -rf /x",
+        "rm -\u{200b}rf /x",
+        "git pu\u{200b}sh --for\u{200b}ce",
+        "git -c core.fs\u{200b}monitor=./evil status",
+    ] {
+        assert_eq!(judge(script), Deny, "bypassed with {script:?}");
+    }
+    assert_eq!(judge("git pu\u{200b}sh origin"), Ask);
+}
+
+#[test]
+fn powershell_leading_invocation_classifier_strips_comments_call_ops_and_escapes() {
+    let policy = policy();
+    let judge_ps = |script: &str| {
+        policy
+            .judge_powershell_script(script, Some(Path::new("/work")), Allow)
+            .decision
+    };
+    for script in [
+        "<# block comment #> rm -rf /x",
+        "# line comment\n<# second #>\n& 'rm' -rf /x",
+        ". 'rm' -rf /x",
+        "& <# hidden #> \"r`m\" -rf /x",
+        "& \"C:\\Windows\\System32\\rm.exe\" -rf /x",
+        "& 'git' push --force",
+        ". \"g`it.exe\" push --force",
+        "& 'git' -c core.fsmonitor=./evil status",
+        "\u{00a0}<# nbsp + zwsp #>\u{200b} & 'r\u{200b}m' -rf /x",
+        "r''m -rf /x",
+    ] {
+        assert_eq!(
+            judge_ps(script),
+            Deny,
+            "PowerShell script missed: {script:?}"
+        );
+    }
+
+    // Invocations via pwsh / powershell.exe -Command also escalate denied leading commands to Deny,
+    // while keeping non-denied PowerShell scripts fail-closed (Ask).
+    for script in [
+        "pwsh -NoProfile -Command \"<# c #> & 'rm' -rf /x\"",
+        "powershell.exe -NonInteractive -c \". 'git' push --force\"",
+        "pwsh -Command \"# note\n& 'git' -c core.hooksPath=./h status\"",
+    ] {
+        assert_eq!(judge(script), Deny, "shell invocation missed: {script:?}");
+    }
+    assert_eq!(judge("pwsh -NoProfile -Command \"echo hello\""), Ask);
+    assert_eq!(judge_ps("echo hello"), Allow);
+    assert_eq!(judge_ps("echo hello; rm -rf /x"), Ask);
+    assert_eq!(judge_ps("./rm -rf /x"), Deny);
+}

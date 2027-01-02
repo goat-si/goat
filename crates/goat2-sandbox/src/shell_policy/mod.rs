@@ -163,6 +163,19 @@ impl ShellPolicy {
         judge.verdict()
     }
 
+    /// Judge the leading invocation of a PowerShell script (stripping leading comments, call
+    /// operators `&`/`.`, and quoted/escaped executable names before evaluating rules).
+    pub fn judge_powershell_script(
+        &self,
+        script: &str,
+        cwd: Option<&Path>,
+        decided: ShellDecision,
+    ) -> ShellVerdict {
+        let mut judge = eval::Judge::new(self, cwd, decided);
+        judge.powershell_script(script);
+        judge.verdict()
+    }
+
     /// Judge a program start. Scripts in "sh -c" are judged like the rest.
     pub fn judge(&self, invocation: &ShellInvocation<'_>, decided: ShellDecision) -> ShellVerdict {
         let mut judge = eval::Judge::new(self, invocation.cwd, decided);

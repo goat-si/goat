@@ -45,14 +45,19 @@ pub(crate) use branches::ensure_repo_root;
 use branches::read_current_branch;
 pub use branches::{checkout_branch, create_branch, delete_branch, init_repository};
 mod branch_changes;
-pub use branch_changes::{FileDiffTierSummary, read_file_diff_tier_summary};
+pub use branch_changes::{
+    FileDiffTierSummary, FilteredLocalDiff, FilteredPaths, filter_unified_diff_paths,
+    filter_untracked_paths, is_denied_local_diff_path, read_file_diff_tier_summary,
+};
 mod stacked;
 pub use stacked::{
     run_stacked_action, run_stacked_action_with_text, run_stacked_action_with_text_options,
 };
 mod restat_index;
 mod status;
-pub use status::{GitStatusOptions, read_git_status, read_git_status_with_options};
+pub use status::{
+    GitStatusOptions, read_git_status, read_git_status_with_options, read_git_status_with_withheld,
+};
 pub(super) use status::{read_fresh_git_status_with_options, read_status_for_request};
 pub mod isolated_fetch;
 pub mod progress;
@@ -575,9 +580,16 @@ fn parse_porcelain_path(record: &str) -> Option<&str> {
     None
 }
 
-/// Parse `git diff-* --numstat -z` output (v1 `parseReviewNumstat`, `GitVcsDriverCore.ts:2115`).
-fn parse_numstat_z(stdout: &str) -> BTreeMap<String, (u32, u32)> {
-    let mut counts: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+pub(super) struct NumstatEntry {
+    pub from_path: Option<String>,
+    pub to_path: String,
+    pub insertions: u32,
+    pub deletions: u32,
+}
+
+/// Parse `git diff-* --numstat -z` output retaining both `from` (renames) and `to` paths.
+pub(super) fn parse_numstat_z_entries(stdout: &str) -> Vec<NumstatEntry> {
+    let mut entries = Vec::new();
     let records: Vec<&str> = stdout.split('\0').collect();
     let mut i = 0;
     while i < records.len() {
@@ -592,24 +604,31 @@ fn parse_numstat_z(stdout: &str) -> BTreeMap<String, (u32, u32)> {
         else {
             continue;
         };
-        let add = add_s.parse::<u32>().unwrap_or(0);
-        let del = del_s.parse::<u32>().unwrap_or(0);
-        let path = if path_part.is_empty() {
-            let _old = records.get(i).copied();
+        let insertions = add_s.parse::<u32>().unwrap_or(0);
+        let deletions = del_s.parse::<u32>().unwrap_or(0);
+        let (from_path, to_path) = if path_part.is_empty() {
+            let old = records
+                .get(i)
+                .copied()
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned);
             let new = records.get(i + 1).copied();
             i += 2;
             match new {
-                Some(p) if !p.is_empty() => p.to_owned(),
+                Some(p) if !p.is_empty() => (old, p.to_owned()),
                 _ => continue,
             }
         } else {
-            path_part.to_owned()
+            (None, path_part.to_owned())
         };
-        let entry = counts.entry(path).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(add);
-        entry.1 = entry.1.saturating_add(del);
+        entries.push(NumstatEntry {
+            from_path,
+            to_path,
+            insertions,
+            deletions,
+        });
     }
-    counts
+    entries
 }
 
 async fn resolve_default_branch(git: &Git, cwd: &Path) -> Option<String> {

@@ -185,6 +185,67 @@ pub fn scrub_host_runtime_env(command: &mut std::process::Command) {
     }
 }
 
+/// Inherited Antigravity gateway/auth environment keys stripped unless explicitly configured.
+pub const INHERITED_AGY_ENV_KEYS: &[&str] = &[
+    "AGY_LLM_GATEWAY_API_KEY_HELPER",
+    "AGY_LLM_GATEWAY_API_KEY_HELPER_TTL_SECONDS",
+    "AGY_ADC_AUTH",
+    "AGY_ACP_ENABLE_GATEWAY_AUTH",
+    "AGY_ACCOUNT",
+    "AGY_ALLOWED_DOMAINS",
+    "AGY_CA_CERT",
+];
+
+/// Returns `true` when `name` is an inherited Antigravity gateway/auth override
+/// (`AGY_LLM_GATEWAY_*`, `AGY_ADC_AUTH`, `AGY_ACP_ENABLE_GATEWAY_AUTH`, `AGY_ACCOUNT`,
+/// `AGY_ALLOWED_DOMAINS`, `AGY_CA_CERT`) matched ASCII case-insensitively.
+pub fn is_inherited_agy_env_key(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("AGY_LLM_GATEWAY_") || INHERITED_AGY_ENV_KEYS.contains(&upper.as_str())
+}
+
+/// Returns `true` when `name` is an OpenTelemetry (`OTEL_*`) variable (ASCII case-insensitive).
+pub fn is_otel_env_key(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() >= 5 && bytes[..5].eq_ignore_ascii_case(b"OTEL_")
+}
+
+/// Returns `true` when this host process has OTLP telemetry export configured via `GOAT2_OTLP_ENDPOINT`.
+pub fn is_telemetry_export_env_enabled() -> bool {
+    std::env::var_os("GOAT2_OTLP_ENDPOINT").is_some_and(|v| !v.is_empty())
+}
+
+/// Strips inherited `AGY_LLM_GATEWAY_*`, Antigravity auth/domain/CA overrides, and (when
+/// `telemetry_export_enabled` is `false`) `OTEL_*` variables from `command`, while preserving any
+/// keys explicitly configured on `command`.
+pub fn scrub_inherited_agy_and_otel_env(
+    command: &mut std::process::Command,
+    telemetry_export_enabled: bool,
+) {
+    let explicit: Vec<String> = command
+        .get_envs()
+        .filter(|&(_, v)| v.is_some())
+        .map(|(k, _)| k.to_string_lossy().to_ascii_uppercase())
+        .collect();
+    let is_explicit = |name: &str| {
+        let upper = name.to_ascii_uppercase();
+        explicit.iter().any(|configured| configured == &upper)
+    };
+    for &key in INHERITED_AGY_ENV_KEYS {
+        if !is_explicit(key) {
+            command.env_remove(key);
+        }
+    }
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        let strip = is_inherited_agy_env_key(&text)
+            || (!telemetry_export_enabled && is_otel_env_key(&text));
+        if strip && !is_explicit(&text) {
+            command.env_remove(&name);
+        }
+    }
+}
+
 /// Scrubs inherited host identity/secret vars, MCP auth vars, and unrelated provider auth vars
 /// from `command`, while preserving the provider's own `allow_auth_keys` (ASCII case-insensitive).
 ///
@@ -193,7 +254,9 @@ pub fn scrub_inherited_env_for_provider(
     command: &mut std::process::Command,
     allow_auth_keys: &[&str],
 ) {
+    let telemetry_export_enabled = is_telemetry_export_env_enabled();
     scrub_host_runtime_env(command);
+    scrub_inherited_agy_and_otel_env(command, telemetry_export_enabled);
     for key in unrelated_provider_auth_env_keys(allow_auth_keys) {
         command.env_remove(key);
     }
@@ -214,7 +277,9 @@ pub fn scrub_inherited_env_for_provider(
 /// Scrubs all host identity/secrets, provider auth keys, cloud/VCS tokens, and MCP auth vars
 /// from a spawned child tool or shell `command` (ASCII case-insensitive).
 pub fn scrub_inherited_env_for_child_tool(command: &mut std::process::Command) {
+    let telemetry_export_enabled = is_telemetry_export_env_enabled();
     scrub_host_runtime_env(command);
+    scrub_inherited_agy_and_otel_env(command, telemetry_export_enabled);
     for key in PROVIDER_AUTH_ENV_KEYS
         .iter()
         .chain(CHILD_TOOL_SECRET_ENV_KEYS.iter())

@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::credentials::{
-    CredentialMaskKind, CredentialMaskTarget, is_sensitive_credential_file_name,
+    CredentialMaskKind, CredentialMaskTarget, MULTI_ACCOUNT_CONFIG_CREDENTIAL_DIRS,
+    MULTI_ACCOUNT_HOME_CREDENTIAL_DIRS, MULTI_ACCOUNT_HOME_CREDENTIAL_FILES,
+    MULTI_ACCOUNT_LOCAL_SHARE_FILES, is_account_profile_variant, is_sensitive_credential_file_name,
 };
 use crate::windows_paths::stays_here;
 use crate::workspace_protect::{contains, real_root};
@@ -89,19 +91,85 @@ pub(crate) fn add_home_file_targets(
         };
         if has_sensitive_name(&path) && (kind.is_file() || kind.is_symlink()) {
             targets.push(mask(path, CredentialMaskKind::File));
-        } else if LISTS_USER_CONTENT
-            && entry.file_name().to_str().is_some_and(is_content_folder)
-            && (kind.is_dir() || kind.is_symlink())
-        {
-            // Only a content folder itself is followed when it is a link, and never to another computer.
-            if !stays_here(&path) {
+        } else if let Some(name) = entry.file_name().to_str() {
+            if (kind.is_dir() || kind.is_symlink())
+                && MULTI_ACCOUNT_HOME_CREDENTIAL_DIRS
+                    .iter()
+                    .any(|base| is_account_profile_variant(name, base))
+            {
                 targets.push(mask(path, CredentialMaskKind::Directory));
-            } else if kind.is_dir() || path.is_dir() {
-                content.push(path);
+            } else if (kind.is_dir() || kind.is_symlink())
+                && let Some((_, rel_file)) = MULTI_ACCOUNT_HOME_CREDENTIAL_FILES
+                    .iter()
+                    .find(|(base, _)| is_account_profile_variant(name, base))
+            {
+                targets.push(mask(path.join(rel_file), CredentialMaskKind::File));
+            } else if LISTS_USER_CONTENT
+                && is_content_folder(name)
+                && (kind.is_dir() || kind.is_symlink())
+            {
+                // Only a content folder itself is followed when it is a link, and never to another computer.
+                if !stays_here(&path) {
+                    targets.push(mask(path, CredentialMaskKind::Directory));
+                } else if kind.is_dir() || path.is_dir() {
+                    content.push(path);
+                }
             }
         }
     }
+    add_multi_account_xdg_targets(home, &mut budget, targets);
     scan_folders(&content, granted, &GRANTED_LIMITS, &OTHER_LIMITS, targets);
+}
+
+/// Mask numbered/suffixed CLI profile variants under `~/.config` and `~/.local/share` without
+/// recursing into unrelated application data.
+fn add_multi_account_xdg_targets(
+    home: &Path,
+    budget: &mut Budget,
+    targets: &mut Vec<CredentialMaskTarget>,
+) {
+    let config_dir = home.join(".config");
+    if stays_here(&config_dir)
+        && let Ok(entries) = std::fs::read_dir(&config_dir)
+    {
+        for entry in entries {
+            let Some(entry) = entry.ok().filter(|_| budget.spend()) else {
+                break;
+            };
+            let Some(name) = entry.file_name().into_string().ok() else {
+                continue;
+            };
+            if MULTI_ACCOUNT_CONFIG_CREDENTIAL_DIRS
+                .iter()
+                .any(|base| is_account_profile_variant(&name, base))
+            {
+                let path = entry.path();
+                targets.push(mask(path.clone(), CredentialMaskKind::Directory));
+                if is_account_profile_variant(&name, "gh") {
+                    targets.push(mask(path.join("hosts.yml"), CredentialMaskKind::File));
+                }
+            }
+        }
+    }
+    let local_share = home.join(".local").join("share");
+    if stays_here(&local_share)
+        && let Ok(entries) = std::fs::read_dir(&local_share)
+    {
+        for entry in entries {
+            let Some(entry) = entry.ok().filter(|_| budget.spend()) else {
+                break;
+            };
+            let Some(name) = entry.file_name().into_string().ok() else {
+                continue;
+            };
+            if let Some((_, rel_file)) = MULTI_ACCOUNT_LOCAL_SHARE_FILES
+                .iter()
+                .find(|(base, _)| is_account_profile_variant(&name, base))
+            {
+                targets.push(mask(entry.path().join(rel_file), CredentialMaskKind::File));
+            }
+        }
+    }
 }
 
 struct Budget {

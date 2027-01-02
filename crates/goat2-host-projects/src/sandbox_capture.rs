@@ -99,6 +99,9 @@ where
                 cmd.env(k, v);
             }
         }
+        let telemetry_export_enabled = goat2_engine_api::process::is_telemetry_export_env_enabled();
+        goat2_sandbox::scrub_inherited_agent_env(&mut cmd, telemetry_export_enabled);
+        goat2_sandbox::apply_non_interactive_git_env(&mut cmd);
         goat2_sandbox::scrub_loader_env(&mut cmd);
         Ok(tokio::process::Command::from(cmd))
     }

@@ -410,6 +410,17 @@ impl Git {
                 None,
             ));
         }
+        // Reject FIFOs, devices, oversized admin files, and /proc or /dev/fd symlink chains
+        // before spawning host-side git.
+        if let Err(error) =
+            super::git_admin_guard::verify_git_admin_files(cwd, self.bare_root.as_deref())
+        {
+            return Err(fail(
+                GitFailureReason::Spawn,
+                format!("Refused unsafe Git admin file: {error}"),
+                None,
+            ));
+        }
         // The same for a plain start and one behind the Vault fence.
         let configure = |cmd: &mut std::process::Command| {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;

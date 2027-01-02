@@ -269,3 +269,67 @@ fn letter_case_of_a_content_folder_counts_where_the_system_counts_it() {
     assert_eq!(is_content_folder("documents"), cfg!(windows));
     assert!(!is_content_folder("Projects"));
 }
+
+#[test]
+fn multi_account_cli_profiles_are_discovered_without_false_positives() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for rel in [
+        ".pi-2/token",
+        ".grok_work/config",
+        ".hermes2/auth",
+        ".devin-alt/session",
+        ".kimi.work/cred",
+        ".omo-2/agent/auth.json",
+        ".codex-2/auth.json",
+        ".claude_work/.credentials.json",
+        ".config/gh-work/hosts.yml",
+        ".config/github-copilot-2/hosts.json",
+        ".local/share/opencode-2/auth.json",
+        ".pip/pip.conf",
+        ".cursorrules",
+    ] {
+        write(&home.join(rel));
+    }
+
+    let mut targets = Vec::new();
+    add_home_file_targets(home, &[], &mut targets);
+
+    for expected_dir in [
+        ".pi-2",
+        ".grok_work",
+        ".hermes2",
+        ".devin-alt",
+        ".kimi.work",
+        ".config/gh-work",
+        ".config/github-copilot-2",
+    ] {
+        assert!(
+            targets.contains(&mask(
+                home.join(expected_dir),
+                CredentialMaskKind::Directory
+            )),
+            "missing dir target {expected_dir}: {targets:?}"
+        );
+    }
+    for expected_file in [
+        ".omo-2/agent/auth.json",
+        ".codex-2/auth.json",
+        ".claude_work/.credentials.json",
+        ".config/gh-work/hosts.yml",
+        ".local/share/opencode-2/auth.json",
+    ] {
+        assert!(
+            targets.contains(&mask(home.join(expected_file), CredentialMaskKind::File)),
+            "missing file target {expected_file}: {targets:?}"
+        );
+    }
+    assert!(
+        !targets.iter().any(|t| t.path == home.join(".pip")),
+        ".pip must not be masked as a .pi variant"
+    );
+    assert!(
+        !targets.iter().any(|t| t.path == home.join(".cursorrules")),
+        ".cursorrules must not be masked as a .cursor variant"
+    );
+}
