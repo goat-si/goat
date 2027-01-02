@@ -159,20 +159,30 @@ test("agents work in the page of an app while the person types, and the person g
     const field = ofA!.locator("#of-the-person");
     const [view] = await drawn(app);
     const intoField = () => pressAt(app, view!.x + 120, view!.y + 140);
+    const besideField = async () => {
+      await pressAt(app, view!.x + 8, view!.y + 320);
+      await expect(field, "the person left the text").not.toBeFocused();
+    };
+    const letIn = () => expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
     for (const step of ["keydown", "mousedown"] as const) {
       const interrupted = await atWork(a, ofA!, step);
       await intoField();
       expect(await interrupted.answer, step).toContain("user_in_control");
       await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
-      // The person pauses, and the agent may come back.
-      await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+      await besideField();
+      await letIn();
     }
-    // The keyboard is still in the app. The next words of the person arrive there, and end the agent's work as well.
-    await intoField();
-    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    // The keyboard is still in the app. The next key of the person there ends the agent's work as well.
     const overtaken = await atWork(a, ofA!);
-    await typeText("the person goes on", 28);
+    await pressKey("Escape");
     expect(await overtaken.answer).toContain("user_in_control");
+    // The person thinks in the middle of a sentence. What they type next belongs there, so the agent waits until they leave the text.
+    await intoField();
+    await typeText("the person", 28);
+    // discipline-allow: test-fixed-sleep longer than every pause after which an agent may come back
+    await page.waitForTimeout(4_500);
+    expect(await cell(a, 'return "let in";'), "the cursor of the person is in a text").toContain("user_in_control");
+    await typeText(" goes on", 28);
     await expect(field).toHaveValue("the person goes on");
 
     // A notice over the app hides it, and the person goes on typing there.
@@ -229,7 +239,8 @@ test("agents work in the page of an app while the person types, and the person g
     await page.evaluate(() => { Object.assign(window, { isSameWindow: true }); });
     await intoField();
     await typeText("x", 28);
-    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    await besideField();
+    await letIn();
     expect(await cell(a, 'await t.press("Ctrl+r"); return "pressed";')).toContain("pressed");
     expect(await page.evaluate(() => "isSameWindow" in window), "the window did not load again").toBe(true);
 
@@ -256,7 +267,7 @@ test("agents work in the page of an app while the person types, and the person g
       document.body.append(link);
     });
     const pressed = () => ofA!.evaluate(() => (window as unknown as { pressed?: number }).pressed ?? 0);
-    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    await letIn();
     expect(await cell(a, "await t.observe(); await t.click({ x: 120, y: 220 });")).toMatch(/status\W+completed/);
     await expect.poll(pressed).toBe(1);
     await pressAt(app, view!.x + 120, view!.y + 220);
@@ -270,7 +281,7 @@ test("agents work in the page of an app while the person types, and the person g
     await expect.poll(tries, "the session stops the one that gets past it").toEqual({ app: 1, plain: 1 });
 
     // A page that was closed only stores what was done in it last. Its agent stops there, and gets the same page when it opens it again.
-    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    await letIn();
     const closing = await atWork(a, ofA!, "mousedown");
     await page.locator("[data-right-panel-tab]", { hasText: CANVAS.name }).locator('button[aria-label^="Close"]').click();
     expect(await closing.answer).toContain("app_page_closing");
