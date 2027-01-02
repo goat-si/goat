@@ -178,6 +178,18 @@ In the real window on Linux: an agent is refused five seconds after the person's
 person types on after another window was in front, a press into GOAT stays in GOAT, the app is drawn at 83, 91, 110, 120 and 131 %, and it
 follows GOAT from light to dark and back. Korean through an input method is only checked by a unit test here.
 
+Core ran the whole matrix again on a Mac mini at `b2272e8f5ab` and found no fault in the app: 363 letters beside 92 edits of agents, the
+cursor in a text through pauses of 7 seconds and looks at Finder, the five minutes (an agent was refused 73 times and let in after 304
+seconds), 72 of 72 drawn at every zoom and height tried, two windows, and a real question and a real approval that never lay under an app.
+Two steps of the full tab case were wrong on a Mac, and are changed: a key that Playwright sends, and the first press on a window behind
+another one, which only brings it to the front there.
+
+**Hearing that nobody sees the page.** Batch #30 tells an app that its page is about to end, by `goat.page.visibility` on the port of the bridge,
+so that it stores an open text field. A view has the same port and the same script ahead of the app. It says "visible" while it is covered
+or out of sight, hears "hidden" once its page is closed and "visible" if it goes on after all. In the real window on Linux the cases of
+#8321 and Batch #30 passed 19 of 19 with views and GOAT Canvas `600b48e345d`, which is not pinned yet. Three of them are words in an open
+field of Canvas, in a view, when GOAT quits. GOAT Novel stays in an iframe there.
+
 Playwright makes every page say that it has the focus. The cases about the keyboard turn that off.
 
 ## For people who write apps
@@ -208,7 +220,7 @@ out of sight, and 0.89 to 1.02 s in a view out of sight.
 
 ## Checks on macOS, for whoever runs them
 
-Done once at `518d34e5477` and, with the fixes of the trial branch, at `40347042e49`. NOT RUN on the head of this branch.
+Done once at `518d34e5477`, `40347042e49` and `b2272e8f5ab`. NOT RUN after the merge of Batch #30.
 
 Use a Mac that nobody works on, never the owner's. The screen has to be unlocked, and nobody may touch the keyboard or the mouse
 meanwhile, because the tests send real keys to the window in front. The program that starts them (the terminal, or GOAT) needs the
@@ -286,4 +298,4 @@ app and delete the scratch folder.
 
 ## Still to do
 
-The checks on macOS once more for the four faults above, those on Windows, and what is open above.
+The checks on macOS for what came with Batch #30 (run D, a quit and the cases of two threads), those on Windows, and what is open above.

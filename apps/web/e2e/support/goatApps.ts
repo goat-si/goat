@@ -96,7 +96,8 @@ export const frameSelector = (app: App) => '.goat-app-iframe[data-goat-app-frame
 export const frameOf = (page: Page, app: App) => pageIn(page, frameSelector(app) + '[data-shown="true"]');
 export async function pageIn(page: Page, selector: string, state: "visible" | "attached" = "visible"): Promise<Frame> {
   await page.locator(selector).first().waitFor({ state });
-  if (inViews) return inView(page);
+  // An app with the network permission or rows in the sidebar stays in an iframe there.
+  if (await page.locator(selector).first().evaluate((element) => element.tagName !== "IFRAME")) return inView(page);
   const outer = await (await page.locator(selector).first().elementHandle())?.contentFrame();
   if (!outer) throw new Error("the app has no frame");
   let found: Frame | undefined;

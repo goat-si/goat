@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { expect, test, type ElectronApplication, type Frame, type Page } from "@playwright/test";
 import { AppsRig } from "./support/goatAppsHost.ts";
 import { CANVAS, canvasSaved, hub, stored } from "./support/goatApps.ts";
-import { clickAt, pressKey, typeText } from "./support/realInput.ts";
+import { clickAt, pressKey, stopInput, typeText } from "./support/realInput.ts";
 
 
 /** The pages of the app, without GOAT's own document around each. */
@@ -38,6 +38,7 @@ const still = (frame: Frame, text: RegExp) => expect(async () => {
   await frame.page().waitForTimeout(1_500);
   expect(await middle(frame, text)).toBe(before);
 }).toPass();
+test.afterEach(stopInput);
 const pressAt = async (app: ElectronApplication, x: number, y: number) => {
   const at = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((win) => win.isVisible() && win.webContents.getURL() !== "")!.getContentBounds());
   await clickAt(at.x + x, at.y + y);
@@ -365,7 +366,7 @@ test("the full tab of an app passes GOAT's shortcuts, and says when the app stop
     await pressKey("ControlOrMeta+Shift+/");
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await expect.poll(() => keyboardAt(app)).toBe(page.url());
-    await page.keyboard.press("Escape");
+    await pressKey("Escape");
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
     await expect.poll(() => keyboardAt(app), "the person goes on in the app").toContain("/app-page?");
 
