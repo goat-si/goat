@@ -1,8 +1,8 @@
 //! CommonMark fenced-code, streaming line-fingerprint, and internal context-tag scanning
 //! primitives for [super::EchoLoopBreaker] and [super::strip_echoed_blocks_for_compaction].
 
-/// Maximum bytes retained for an unfinished `<tag...>` candidate within a single line so an
-/// unmatched `<` followed by megabytes of text never grows memory unboundedly.
+/// Maximum bytes retained for an unfinished `<tag...>` candidate within a single line before
+/// transitioning a matched long opening tag into O(1) attribute-skipping state.
 pub(super) const MAX_TAG_TOKEN_BYTES: usize = 256;
 
 /// Maximum prefix bytes kept for container/fence-opener classification on a single line.
@@ -16,28 +16,30 @@ const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// Strips CommonMark blockquote (`>`) and list-item (`- `, `* `, `+ `, `1. `, `1) `) container
-/// prefixes from a line start, returning `(blockquote_depth, remainder)`.
-pub(super) fn strip_container_prefixes(mut line: &str) -> (usize, &str) {
+/// prefixes from a line start, returning `(blockquote_depth, list_indent_cols, remainder)`.
+pub(super) fn strip_container_prefixes(mut line: &str) -> (usize, usize, &str) {
     let mut quote_depth = 0usize;
+    let mut list_indent = 0usize;
     loop {
         if let Some(after_quote) = strip_blockquote_step(line) {
             quote_depth += 1;
+            list_indent = 0;
             line = after_quote;
             continue;
         }
-        if let Some(after_list) = strip_list_marker_step(line) {
+        if let Some((indent, after_list)) = strip_list_marker_step(line) {
+            list_indent = list_indent.saturating_add(indent);
             line = after_list;
             continue;
         }
         break;
     }
-    (quote_depth, line)
+    (quote_depth, list_indent, line)
 }
 
 /// Strips at most `max_quotes` blockquote (`>`) prefixes from `line`, returning
-/// `(stripped_quotes, remainder)`. Used when checking whether a line closes an already-open
-/// fence so literal `>` or `- ` inside a non-quoted code block is never treated as a container.
-fn strip_exact_blockquotes(mut line: &str, max_quotes: usize) -> (usize, &str) {
+/// `(stripped_quotes, remainder)`.
+pub(super) fn strip_exact_blockquotes(mut line: &str, max_quotes: usize) -> (usize, &str) {
     let mut depth = 0usize;
     while depth < max_quotes {
         let Some(after) = strip_blockquote_step(line) else {
@@ -47,6 +49,20 @@ fn strip_exact_blockquotes(mut line: &str, max_quotes: usize) -> (usize, &str) {
         line = after;
     }
     (depth, line)
+}
+
+/// Strips up to `max_spaces` leading ASCII spaces (for list-item continuation indentation).
+fn strip_up_to_spaces(line: &str, max_spaces: usize) -> &str {
+    let bytes = line.as_bytes();
+    let mut n = 0usize;
+    while n < bytes.len() && n < max_spaces && bytes[n] == b' ' {
+        n += 1;
+    }
+    line.get(n..).unwrap_or("")
+}
+
+fn leading_spaces(line: &str) -> usize {
+    line.bytes().take_while(|&b| b == b' ').count()
 }
 
 fn strip_blockquote_step(line: &str) -> Option<&str> {
@@ -65,7 +81,9 @@ fn strip_blockquote_step(line: &str) -> Option<&str> {
     Some(after.strip_prefix(' ').unwrap_or(after))
 }
 
-fn strip_list_marker_step(line: &str) -> Option<&str> {
+/// Strips a CommonMark list marker (`- `, `* `, `+ `, `1. `, `1) `) with `0..=3` leading spaces,
+/// returning `(content_indent_columns, remainder)`.
+fn strip_list_marker_step(line: &str) -> Option<(usize, &str)> {
     let bytes = line.as_bytes();
     let mut spaces = 0usize;
     while spaces < bytes.len() && bytes[spaces] == b' ' {
@@ -79,7 +97,7 @@ fn strip_list_marker_step(line: &str) -> Option<&str> {
     let &first = rbytes.first()?;
     if matches!(first, b'-' | b'*' | b'+') {
         if matches!(rbytes.get(1), Some(b' ' | b'\t')) {
-            return rest.get(2..);
+            return rest.get(2..).map(|after| (spaces + 2, after));
         }
         return None;
     }
@@ -91,7 +109,9 @@ fn strip_list_marker_step(line: &str) -> Option<&str> {
         if matches!(rbytes.get(digits), Some(b'.' | b')'))
             && matches!(rbytes.get(digits + 1), Some(b' ' | b'\t'))
         {
-            return rest.get(digits + 2..);
+            return rest
+                .get(digits + 2..)
+                .map(|after| (spaces + digits + 2, after));
         }
     }
     None
@@ -121,24 +141,21 @@ fn parse_raw_fence(inner: &str) -> Option<(char, usize, &str)> {
     Some((fence_ch, count, rest))
 }
 
-/// Parses an opening CommonMark fence line (stripping blockquote/list container prefixes first).
-fn parse_opening_fence_line(line: &str) -> Option<(usize, char, usize, &str)> {
-    let (quote_depth, inner) = strip_container_prefixes(line);
-    let (ch, count, rest) = parse_raw_fence(inner)?;
-    Some((quote_depth, ch, count, rest))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct OpenFence {
     pub(super) ch: char,
     pub(super) len: usize,
     pub(super) quote_depth: usize,
+    pub(super) list_indent: usize,
 }
 
-/// CommonMark fenced code block tracker (`` ``` `` and `~~~`, including inside blockquotes/lists).
+/// CommonMark fenced code block tracker (`` ``` `` and `~~~`, including inside blockquotes, list
+/// items, and indented list continuations).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct FenceState {
     pub(super) open: Option<OpenFence>,
+    /// Active list-item continuation column indent (0 when outside a list item).
+    list_indent: usize,
 }
 
 impl FenceState {
@@ -146,14 +163,31 @@ impl FenceState {
         self.open.is_some()
     }
 
+    /// Updates `list_indent` for a non-fenced line.
+    fn note_non_fence_line(&mut self, line: &str) {
+        let (_, marker_indent, rest) = strip_container_prefixes(line);
+        if marker_indent > 0 {
+            self.list_indent = marker_indent;
+            return;
+        }
+        if rest.trim().is_empty() {
+            return;
+        }
+        if self.list_indent > 0 && leading_spaces(line) < self.list_indent {
+            self.list_indent = 0;
+        }
+    }
+
     pub(super) fn advance_line(&mut self, line: &str) -> bool {
         if let Some(open) = self.open {
             let (quotes, inner) = strip_exact_blockquotes(line, open.quote_depth);
             if quotes < open.quote_depth {
                 self.open = None;
+                self.list_indent = 0;
                 return self.try_open_fence(line);
             }
-            if let Some((ch, count, rest)) = parse_raw_fence(inner)
+            let dedented = strip_up_to_spaces(inner, open.list_indent);
+            if let Some((ch, count, rest)) = parse_raw_fence(dedented)
                 && ch == open.ch
                 && count >= open.len
                 && rest.bytes().all(|b| b == b' ' || b == b'\t')
@@ -162,20 +196,37 @@ impl FenceState {
             }
             return true;
         }
-        self.try_open_fence(line)
+        if self.try_open_fence(line) {
+            return true;
+        }
+        self.note_non_fence_line(line);
+        false
     }
 
     pub(super) fn try_open_fence(&mut self, line: &str) -> bool {
-        let Some((quote_depth, ch, count, rest)) = parse_opening_fence_line(line) else {
+        let (quote_depth, marker_indent, after_containers) = strip_container_prefixes(line);
+        let (effective_indent, candidate) = if marker_indent > 0 {
+            (marker_indent, after_containers)
+        } else if quote_depth == 0
+            && self.list_indent > 0
+            && leading_spaces(line) >= self.list_indent
+        {
+            (self.list_indent, strip_up_to_spaces(line, self.list_indent))
+        } else {
+            (0, after_containers)
+        };
+        let Some((ch, count, rest)) = parse_raw_fence(candidate) else {
             return false;
         };
         if ch == '`' && rest.contains('`') {
             return false;
         }
+        self.list_indent = effective_indent;
         self.open = Some(OpenFence {
             ch,
             len: count,
             quote_depth,
+            list_indent: effective_indent,
         });
         true
     }
@@ -183,14 +234,13 @@ impl FenceState {
 
 /// Streaming O(1)-memory fence-line classifier for an in-progress line of arbitrary length.
 ///
-/// Tracks arbitrarily long fence runs (including `> 64` backticks/tildes) and arbitrarily long
-/// trailing whitespace or info strings in constant memory.
+/// Tracks arbitrarily long fence runs (including `> 64` backticks/tildes), list-item continuation
+/// indentation, blockquote exits, and arbitrarily long trailing whitespace/info strings in O(1)
+/// memory.
 #[derive(Debug, Clone, Default)]
 pub(super) struct StreamingFenceLine {
     prefix: String,
     prefix_full: bool,
-    /// When the fence run extended past `prefix`, tracks how many additional fence characters
-    /// immediately continued that run before any non-fence character appeared.
     overflow_fence_char: Option<char>,
     overflow_fence_extra: usize,
     in_overflow_fence_run: bool,
@@ -217,7 +267,6 @@ impl StreamingFenceLine {
                     continue;
                 }
                 self.prefix_full = true;
-                // Check whether `prefix` ends right inside a fence character run.
                 let tail_ch = self.prefix.chars().next_back();
                 if matches!(tail_ch, Some('`' | '~')) {
                     self.overflow_fence_char = tail_ch;
@@ -240,6 +289,24 @@ impl StreamingFenceLine {
         }
     }
 
+    /// Returns `true` when this unfinished line has definitely exited a blockquote of depth
+    /// `required_quotes` (so an open quoted fence is already implicitly closed on this line).
+    pub(super) fn has_exited_blockquote(&self, required_quotes: usize) -> bool {
+        if required_quotes == 0 {
+            return false;
+        }
+        let (quotes, rest) = strip_exact_blockquotes(&self.prefix, required_quotes);
+        if quotes >= required_quotes {
+            return false;
+        }
+        // Still might receive `>` if only `<= 3` spaces have arrived so far.
+        let spaces = leading_spaces(rest);
+        if spaces == rest.len() && spaces <= 3 && !self.prefix_full {
+            return false;
+        }
+        true
+    }
+
     fn effective_fence_from_inner<'a>(&self, inner: &'a str) -> Option<(char, usize, &'a str)> {
         let (ch, count, rest) = parse_raw_fence(inner)?;
         let total = if rest.is_empty() && self.overflow_fence_char == Some(ch) {
@@ -250,8 +317,15 @@ impl StreamingFenceLine {
         Some((ch, total, rest))
     }
 
-    pub(super) fn may_become_opening_fence(&self) -> bool {
-        let (_, inner) = strip_container_prefixes(&self.prefix);
+    pub(super) fn may_become_opening_fence(&self, list_indent: usize) -> bool {
+        let (quote_depth, marker_indent, after_containers) = strip_container_prefixes(&self.prefix);
+        let inner = if marker_indent > 0 {
+            after_containers
+        } else if quote_depth == 0 && list_indent > 0 {
+            strip_up_to_spaces(&self.prefix, list_indent)
+        } else {
+            after_containers
+        };
         let bytes = inner.as_bytes();
         let mut spaces = 0usize;
         while spaces < bytes.len() && bytes[spaces] == b' ' {
@@ -289,9 +363,11 @@ impl StreamingFenceLine {
             let (quotes, inner) = strip_exact_blockquotes(&self.prefix, open.quote_depth);
             if quotes < open.quote_depth {
                 fence.open = None;
+                fence.list_indent = 0;
                 return self.try_open_into(fence);
             }
-            if let Some((ch, count, rest)) = self.effective_fence_from_inner(inner)
+            let dedented = strip_up_to_spaces(inner, open.list_indent);
+            if let Some((ch, count, rest)) = self.effective_fence_from_inner(dedented)
                 && ch == open.ch
                 && count >= open.len
                 && rest.bytes().all(|b| b == b' ' || b == b'\t')
@@ -301,23 +377,53 @@ impl StreamingFenceLine {
             }
             return true;
         }
-        self.try_open_into(fence)
+        if self.try_open_into(fence) {
+            return true;
+        }
+        fence.note_non_fence_line(&self.prefix);
+        false
     }
 
     fn try_open_into(&self, fence: &mut FenceState) -> bool {
-        let (quote_depth, inner) = strip_container_prefixes(&self.prefix);
-        let Some((ch, count, rest)) = self.effective_fence_from_inner(inner) else {
+        let (quote_depth, marker_indent, after_containers) = strip_container_prefixes(&self.prefix);
+        let (effective_indent, candidate) = if marker_indent > 0 {
+            (marker_indent, after_containers)
+        } else if quote_depth == 0
+            && fence.list_indent > 0
+            && leading_spaces(&self.prefix) >= fence.list_indent
+        {
+            (
+                fence.list_indent,
+                strip_up_to_spaces(&self.prefix, fence.list_indent),
+            )
+        } else {
+            (0, after_containers)
+        };
+        let Some((ch, count, rest)) = self.effective_fence_from_inner(candidate) else {
             return false;
         };
         if ch == '`' && (rest.contains('`') || self.remainder_has_backtick) {
             return false;
         }
+        fence.list_indent = effective_indent;
         fence.open = Some(OpenFence {
             ch,
             len: count,
             quote_depth,
+            list_indent: effective_indent,
         });
         true
+    }
+}
+
+impl FenceState {
+    pub(super) fn list_indent(&self) -> usize {
+        self.list_indent
+    }
+
+    pub(super) fn clear_for_blockquote_exit(&mut self) {
+        self.open = None;
+        self.list_indent = 0;
     }
 }
 
@@ -477,27 +583,40 @@ pub(super) struct TagMatch {
     pub(super) tag_index: usize,
 }
 
+/// Unclosed tag state returned by [scan_internal_tags] when an opening `<tag ...` exceeded
+/// [MAX_TAG_TOKEN_BYTES] before `>` arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PendingLongTag {
+    pub(super) closing: bool,
+    pub(super) tag_index: usize,
+}
+
 /// Scans `text` in a single strict O(n) pass for complete `<tag...>` or `</tag>` tokens matching
-/// `tags`, returning all matches and the byte offset safe to advance an incremental cursor to.
+/// `tags`, returning `(matches, safe_end, pending_long_tag)`.
 ///
-/// An inner `<` before any `>` immediately restarts tag matching from the newer `<`, guaranteeing
-/// linear time on adversarial `<<<<...>` inputs and ensuring a long unmatched `<` never discards
-/// a later split `<goat_...` tag at the chunk boundary.
-pub(super) fn scan_internal_tags(text: &str, tags: &[String]) -> (Vec<TagMatch>, usize) {
+/// When an unclosed `<` exceeds [MAX_TAG_TOKEN_BYTES] without `>`, if its already-arrived tag
+/// name matches one of `tags`, `pending_long_tag` captures that match in O(1) memory so a `>`
+/// arriving in a later delta still records the tag without unbounded attribute buffering.
+pub(super) fn scan_internal_tags(
+    text: &str,
+    tags: &[String],
+) -> (Vec<TagMatch>, usize, Option<PendingLongTag>) {
     let mut matches = Vec::new();
     let mut pos = 0usize;
     let mut safe_end = text.len();
+    let mut pending_long = None;
     while let Some(rel) = text[pos..].find('<') {
         let start = pos + rel;
         let rest = &text[start + 1..];
         let Some(delim_rel) = rest.find(['<', '>']) else {
             if text.len() - start <= MAX_TAG_TOKEN_BYTES {
                 safe_end = start;
+            } else if let Some((closing, tag_index)) = match_unclosed_tag_prefix(rest, tags) {
+                pending_long = Some(PendingLongTag { closing, tag_index });
             }
             break;
         };
         if rest.as_bytes()[delim_rel] == b'<' {
-            // The earlier `<` had no `>` before the next `<`, so advance directly to the next `<`.
             pos = start + 1 + delim_rel;
             continue;
         }
@@ -512,7 +631,25 @@ pub(super) fn scan_internal_tags(text: &str, tags: &[String]) -> (Vec<TagMatch>,
         }
         pos = end;
     }
-    (matches, safe_end)
+    (matches, safe_end, pending_long)
+}
+
+/// Matches a tag name whose delimiter (`whitespace` or `/`) has already arrived inside an unclosed
+/// `<tag ...` longer than [MAX_TAG_TOKEN_BYTES].
+fn match_unclosed_tag_prefix(inside: &str, tags: &[String]) -> Option<(bool, usize)> {
+    let (closing, after_slash) = match inside.strip_prefix('/') {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, inside),
+    };
+    let name_end = after_slash.find(|c: char| c.is_ascii_whitespace() || c == '/')?;
+    let name = &after_slash[..name_end];
+    if closing && !after_slash[name_end..].trim().is_empty() {
+        return None;
+    }
+    tags.iter()
+        .enumerate()
+        .find(|(_, candidate)| name.eq_ignore_ascii_case(candidate))
+        .map(|(idx, _)| (closing, idx))
 }
 
 fn match_tag_inside(inside: &str, tags: &[String]) -> Option<(bool, usize)> {

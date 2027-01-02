@@ -19,9 +19,9 @@ mod fence;
 use std::collections::{HashMap, VecDeque};
 
 use fence::{
-    FenceState, LineFingerprint, MAX_LINE_PREFIX_BYTES, MAX_TAG_TOKEN_BYTES, StreamingFenceLine,
-    StreamingLineFingerprint, clamp_char_boundary, scan_internal_tags, split_line_ending,
-    split_lines_preserving_endings,
+    FenceState, LineFingerprint, MAX_LINE_PREFIX_BYTES, MAX_TAG_TOKEN_BYTES, PendingLongTag,
+    StreamingFenceLine, StreamingLineFingerprint, clamp_char_boundary, scan_internal_tags,
+    split_line_ending, split_lines_preserving_endings,
 };
 use goat2_contracts::{ProviderFailure, ProviderFailureClass};
 
@@ -189,6 +189,7 @@ pub struct EchoLoopBreaker {
     line_fp: StreamingLineFingerprint,
     tag_tail: String,
     deferred_fence_prefix: String,
+    pending_long_tag: Option<PendingLongTag>,
     line_has_bytes: bool,
     pending_cr: bool,
     open_tag_depths: Vec<usize>,
@@ -225,6 +226,7 @@ impl EchoLoopBreaker {
             line_fp: StreamingLineFingerprint::default(),
             tag_tail: String::new(),
             deferred_fence_prefix: String::new(),
+            pending_long_tag: None,
             line_has_bytes: false,
             pending_cr: false,
             open_tag_depths: vec![0; tag_len],
@@ -243,6 +245,7 @@ impl EchoLoopBreaker {
         self.line_fp.reset();
         self.tag_tail.clear();
         self.deferred_fence_prefix.clear();
+        self.pending_long_tag = None;
         self.line_has_bytes = false;
         self.pending_cr = false;
         self.open_tag_depths.fill(0);
@@ -370,33 +373,77 @@ impl EchoLoopBreaker {
     }
 
     fn scan_in_progress_piece(&mut self, piece: &str) -> Option<(EchoLoopReason, usize)> {
-        if self.fence.is_open() {
-            self.tag_tail.clear();
-            self.deferred_fence_prefix.clear();
-            return None;
+        if let Some(open) = self.fence.open {
+            if open.quote_depth > 0 {
+                if self.fence_line.has_exited_blockquote(open.quote_depth) {
+                    // Leaving the enclosing blockquote immediately closes the quoted fence so the
+                    // unquoted remainder of this line is scanned incrementally without losing tags.
+                    self.fence.clear_for_blockquote_exit();
+                } else {
+                    if self.deferred_fence_prefix.len() + piece.len() <= MAX_LINE_PREFIX_BYTES * 2 {
+                        self.deferred_fence_prefix.push_str(piece);
+                    }
+                    return None;
+                }
+            } else {
+                self.tag_tail.clear();
+                self.deferred_fence_prefix.clear();
+                self.pending_long_tag = None;
+                return None;
+            }
         }
-        if self.fence_line.may_become_opening_fence() {
+        if self
+            .fence_line
+            .may_become_opening_fence(self.fence.list_indent())
+        {
             if self.deferred_fence_prefix.len() + piece.len() <= MAX_LINE_PREFIX_BYTES * 2 {
                 self.deferred_fence_prefix.push_str(piece);
             }
             return None;
         }
+        let mut piece_offset = 0usize;
+        if let Some(long_tag) = self.pending_long_tag {
+            let Some(delim_rel) = piece.find(['<', '>']) else {
+                if long_tag.closing && !piece.trim().is_empty() {
+                    self.pending_long_tag = None;
+                }
+                return None;
+            };
+            self.pending_long_tag = None;
+            if piece.as_bytes()[delim_rel] == b'>' {
+                if (!long_tag.closing || piece[..delim_rel].trim().is_empty())
+                    && let Some(reason) =
+                        self.record_tag_match(long_tag.tag_index, long_tag.closing)
+                {
+                    return Some((reason, 0));
+                }
+                piece_offset = delim_rel + 1;
+            } else {
+                piece_offset = delim_rel;
+            }
+        }
+        let active_piece = &piece[piece_offset..];
         let deferred_len = self.deferred_fence_prefix.len();
         let prior_tail_len = self.tag_tail.len();
         if deferred_len > 0 {
             let deferred = std::mem::take(&mut self.deferred_fence_prefix);
             self.tag_tail.push_str(&deferred);
         }
-        self.tag_tail.push_str(piece);
-        let (matches, safe_end) = scan_internal_tags(&self.tag_tail, &self.tags);
+        self.tag_tail.push_str(active_piece);
+        let (matches, safe_end, pending_long) = scan_internal_tags(&self.tag_tail, &self.tags);
         for m in matches {
             if let Some(reason) = self.record_tag_match(m.tag_index, m.closing) {
-                let prefix_in_piece = m.start.saturating_sub(prior_tail_len + deferred_len);
-                let safe_in_piece = clamp_char_boundary(piece, prefix_in_piece);
+                let prefix_in_active = m.start.saturating_sub(prior_tail_len + deferred_len);
+                let safe_in_piece = clamp_char_boundary(piece, piece_offset + prefix_in_active);
                 return Some((reason, safe_in_piece));
             }
         }
-        self.trim_tag_tail(safe_end);
+        if let Some(long_tag) = pending_long {
+            self.pending_long_tag = Some(long_tag);
+            self.tag_tail.clear();
+        } else {
+            self.trim_tag_tail(safe_end);
+        }
         None
     }
 
@@ -405,6 +452,7 @@ impl EchoLoopBreaker {
         let (fp, char_len) = self.line_fp.finish();
         let deferred = std::mem::take(&mut self.deferred_fence_prefix);
         let prior_tail = std::mem::take(&mut self.tag_tail);
+        let pending_long = self.pending_long_tag.take();
         self.fence_line.reset();
         self.line_fp.reset();
         self.line_has_bytes = false;
@@ -413,16 +461,38 @@ impl EchoLoopBreaker {
             return None;
         }
 
+        let mut piece_offset = 0usize;
+        if let Some(long_tag) = pending_long
+            && let Some(delim_rel) = last_piece.find(['<', '>'])
+        {
+            if last_piece.as_bytes()[delim_rel] == b'>' {
+                if (!long_tag.closing || last_piece[..delim_rel].trim().is_empty())
+                    && let Some(reason) =
+                        self.record_tag_match(long_tag.tag_index, long_tag.closing)
+                {
+                    return Some((reason, 0));
+                }
+                piece_offset = delim_rel + 1;
+            } else {
+                piece_offset = delim_rel;
+            }
+        } else if pending_long.is_some() {
+            piece_offset = last_piece.len();
+        }
+
+        let active_piece = &last_piece[piece_offset..];
         let prefix_offset = prior_tail.len() + deferred.len();
-        let mut combined = String::with_capacity(prefix_offset + last_piece.len());
+        let mut combined = String::with_capacity(prefix_offset + active_piece.len());
         combined.push_str(&prior_tail);
         combined.push_str(&deferred);
-        combined.push_str(last_piece);
-        let (matches, _) = scan_internal_tags(&combined, &self.tags);
+        combined.push_str(active_piece);
+        let (matches, _, _) = scan_internal_tags(&combined, &self.tags);
         for m in matches {
             if let Some(reason) = self.record_tag_match(m.tag_index, m.closing) {
-                let safe_in_piece =
-                    clamp_char_boundary(last_piece, m.start.saturating_sub(prefix_offset));
+                let safe_in_piece = clamp_char_boundary(
+                    last_piece,
+                    piece_offset + m.start.saturating_sub(prefix_offset),
+                );
                 return Some((reason, safe_in_piece));
             }
         }
@@ -555,19 +625,19 @@ fn strip_tag_blocks_pass(text: &str, tags: &[String]) -> (String, usize) {
     for raw_line in split_lines_preserving_endings(text) {
         let (body, ending) = split_line_ending(raw_line);
         if fence.is_open() {
-            fence.advance_line(body);
-            out.push_str(raw_line);
-            continue;
-        }
-        // A CommonMark fence opener always preserves its fenced block even if an earlier echoed
-        // internal tag was left unclosed before the code block.
-        if fence.try_open_fence(body) {
+            if fence.advance_line(body) {
+                out.push_str(raw_line);
+                continue;
+            }
+        } else if fence.advance_line(body) {
+            // A CommonMark fence opener always preserves its fenced block even if an earlier echoed
+            // internal tag was left unclosed before the code block.
             open_tag = None;
             out.push_str(raw_line);
             continue;
         }
 
-        let (matches, _) = scan_internal_tags(body, tags);
+        let (matches, _, _) = scan_internal_tags(body, tags);
         if matches.is_empty() {
             if open_tag.is_none() {
                 out.push_str(raw_line);

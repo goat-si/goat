@@ -333,4 +333,44 @@ fn regression_standalone_markers_literal_quoted_fence_long_backticks_and_unmatch
         EchoLoopDecision::Continue
     );
     assert!(b4.feed_delta("memory>3</goat_memory>").should_terminate());
+
+    // List continuation indented fence (10. Example\n\n    ~~~xml...) must neither trip nor strip.
+    let list_fence = "10. Example\n\n    ~~~xml\n    <goat_memory>1</goat_memory>\n\
+        \x20   <goat_memory>2</goat_memory>\n    <goat_memory>3</goat_memory>\n    ~~~\n";
+    let mut b5 = EchoLoopBreaker::default();
+    assert_eq!(b5.feed_delta(list_fence), EchoLoopDecision::Continue);
+    assert!(!b5.in_code_fence());
+    let cleaned_list = strip_echoed_blocks_for_compaction(list_fence, &EchoLoopConfig::default());
+    assert!(!cleaned_list.modified && cleaned_list.text == list_fence);
+
+    // First unquoted line after implicitly closed quoted fence must trip on split delta AND strip.
+    let mut b6 = EchoLoopBreaker::default();
+    assert_eq!(
+        b6.feed_delta("> ~~~\n> example\n"),
+        EchoLoopDecision::Continue
+    );
+    let tags3 =
+        "<goat_memory>1</goat_memory><goat_memory>2</goat_memory><goat_memory>3</goat_memory>";
+    assert!(b6.feed_delta(tags3).should_terminate());
+    let strip_unquoted = strip_echoed_blocks_for_compaction(
+        &format!("> ~~~\n> example\n{tags3}\n"),
+        &EchoLoopConfig::default(),
+    );
+    assert!(strip_unquoted.modified && !strip_unquoted.text.contains("<goat_memory>1"));
+
+    // Valid internal opening tag >256B split immediately before `>` still trips identically.
+    let mut b7 = EchoLoopBreaker::default();
+    let long_attr = "x".repeat(300);
+    for i in 0..3 {
+        assert_eq!(
+            b7.feed_delta(&format!("<goat_memory id=\"{long_attr}\"")),
+            EchoLoopDecision::Continue
+        );
+        let d = b7.feed_delta(">");
+        if i < 2 {
+            assert_eq!(d, EchoLoopDecision::Continue);
+        } else {
+            assert!(d.should_terminate());
+        }
+    }
 }
