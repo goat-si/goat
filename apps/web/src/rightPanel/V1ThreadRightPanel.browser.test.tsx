@@ -4,7 +4,7 @@
 // only the tabs, "+", collapse and full view.
 import "../app.css";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { useRightPanelStore } from "../rightPanelStore";
 import { V1Boundary } from "../V1Boundary";
@@ -431,8 +431,11 @@ it("unifies active GOAT app controls into the right-panel overflow menu and tab 
   await userEvent.click(appTab(), { button: "right" });
   await expect.poll(menu).not.toBeNull();
   expect(["close", "close-others", "close-to-right", "close-all"].every((a) => item(a) !== null)).toBe(true);
+  const asks = vi.spyOn(window, "confirm").mockReturnValue(true);
   await userEvent.click(item("update")!);
   await expect.poll(() => updateCalls).toEqual([{ appId: canvas.id, ...file, updateDiffId: "seen" }]);
+  expect(asks.mock.calls.flat()).toEqual([expect.stringContaining("is open and has to load again")]);
+  asks.mockRestore();
   await userEvent.click(trigger);
   await expect.poll(menu).not.toBeNull();
   await userEvent.click(item("open-full-tab")!);
