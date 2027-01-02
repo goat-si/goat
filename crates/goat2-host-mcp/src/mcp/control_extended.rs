@@ -74,6 +74,30 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "skill.set_enabled" => Some(check_decode::<SkillSetEnabledArgs>(args)),
         "secret.list" => Some(check_decode::<SecretListArgs>(args)),
         "secret.fetch" => Some(check_decode::<SecretFetchArgs>(args)),
+        "secret.update" => {
+            // Let site-binding mutation attempts reach the host handler so it returns the typed
+            // `site_binding_immutable` refusal rather than a generic invalid-request error.
+            if detect_site_binding_attempt(args).any_present() {
+                Some(Ok(()))
+            } else {
+                Some(decode_secret_update(args).map(drop).map_err(Error::custom))
+            }
+        }
+        "secret.restore_previous_password" => Some(
+            decode_secret_restore_previous_password(args)
+                .map(drop)
+                .map_err(Error::custom),
+        ),
+        "secret.prepare_fill" => Some(
+            decode_secret_prepare_fill(args)
+                .map(drop)
+                .map_err(Error::custom),
+        ),
+        "secret.enroll_totp" => Some(
+            decode_secret_enroll_totp(args)
+                .map(drop)
+                .map_err(Error::custom),
+        ),
         _ if takes_secret_value(path) => Some(
             decode_secret_save(path, args)
                 .map(drop)

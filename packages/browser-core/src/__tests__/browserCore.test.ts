@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   DOM_SETTLE_FUNCTION,
@@ -227,5 +227,44 @@ describe("omitEditableDerivedAxNames", () => {
       node(4, "generic", [], editable(true)), node(5, "heading", [], editable("richtext")), node(6, "generic"),
     ]);
     expect([1, 2, 3, 4, 5, 6].map((id) => seen[id]?.[0])).toEqual(["textbox", "generic", "generic", "textbox", "heading", "generic"]);
+  });
+
+  it("tracks filled inputs across frames and password->text reveals for 60s then disarms while keeping the WeakSet", () => {
+    // discipline-allow: test-source-oracle runs the page script itself, which only exists as a file
+    const watcherSrc = readFileSync(new URL("../page-scripts/filled_input_watcher.js", import.meta.url), "utf8");
+    // discipline-allow: test-source-oracle runs the page script itself, which only exists as a file
+    const sweepSrc = readFileSync(new URL("../page-scripts/sensitive_values.js", import.meta.url), "utf8");
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2027-01-01T00:00:00Z"));
+      class Obs {
+        root: Doc | null = null; cb: (r: unknown[]) => void;
+        constructor(cb: (r: unknown[]) => void) { this.cb = cb; }
+        observe(r: Doc) { this.root = r; r.obs.add(this); } disconnect() { this.root?.obs.delete(this); }
+      }
+      class Doc {
+        nodeType = 9; defaultView = { MutationObserver: Obs }; els: El[] = []; ls = new Map<string, Set<(e: { target: El }) => void>>(); obs = new Set<Obs>();
+        addEventListener(t: string, f: (e: { target: El }) => void) { (this.ls.get(t) ?? this.ls.set(t, new Set()).get(t)!).add(f); }
+        removeEventListener(t: string, f: (e: { target: El }) => void) { this.ls.get(t)?.delete(f); }
+        querySelectorAll(s: string) { return s === "*" ? this.els : this.els.filter((e) => e.tagName === "INPUT"); }
+      }
+      class El {
+        nodeType = 1; contentDocument: Doc | null = null; ownerDocument: Doc; tagName: string; attrs: Record<string, string>; value: string;
+        constructor(ownerDocument: Doc, tagName: string, attrs: Record<string, string> = {}, value = "") { this.ownerDocument = ownerDocument; this.tagName = tagName; this.attrs = attrs; this.value = value; }
+        getAttribute(k: string) { return this.attrs[k] ?? null; } getRootNode() { return this.ownerDocument; } get type() { return this.attrs.type ?? "text"; }
+        set type(next: string) { const oldValue = this.attrs.type ?? ""; this.attrs.type = next; for (const o of this.ownerDocument.obs) o.cb([{ type: "attributes", target: this, attributeName: "type", oldValue }]); }
+      }
+      const top = new Doc(), frame = new Doc(), iframe = new El(top, "IFRAME");
+      const pw = new El(top, "INPUT", { type: "password" }, "TopSecretPass!"), plain = new El(top, "INPUT", { type: "text" }, "482913"), frameField = new El(frame, "INPUT", { type: "text" }, "FrameSecret99");
+      iframe.contentDocument = frame; frame.els.push(frameField); top.els.push(pw, plain, iframe);
+      const w = new Function("document", "MutationObserver", "setTimeout", "clearTimeout", `return ${watcherSrc};`)(top, Obs, setTimeout, clearTimeout);
+      expect([w.DEFAULT_WINDOW_MS, w.arm(pw, 60000)]).toEqual([60000, true]); pw.type = "text";
+      for (const f of [...(frame.ls.get("input") ?? [])]) f({ target: frameField });
+      const swept = new Function("document", `return (${sweepSrc})();`)(top) as { values: string[]; complete: boolean };
+      expect(swept.complete).toBe(true); expect(swept.values).toEqual(expect.arrayContaining(["TopSecretPass!", "FrameSecret99"])); expect(swept.values).not.toContain("482913");
+      vi.advanceTimersByTime(60005);
+      for (const f of [...(top.ls.get("input") ?? [])]) f({ target: plain });
+      expect([w.isActive(), top.obs.size + frame.obs.size + (top.ls.get("input")?.size ?? 0) + (frame.ls.get("input")?.size ?? 0), w.isFilledSecret(pw), w.isFilledSecret(frameField), w.isFilledSecret(plain)]).toEqual([false, 0, true, true, false]);
+    } finally { vi.useRealTimers(); delete (globalThis as Record<string, unknown>).__goat2_filled_input_watcher__; }
   });
 });

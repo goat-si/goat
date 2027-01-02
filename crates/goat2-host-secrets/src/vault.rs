@@ -41,15 +41,33 @@ use records::{MigrationState, VaultCore};
 mod audit;
 mod edit;
 pub(crate) mod envelope;
+pub mod fill_marker;
 mod for_agent;
 mod for_app;
 pub mod items;
 mod logins;
+pub mod password_gen;
 mod person_lock;
 pub(crate) mod records;
+pub mod totp;
 
-pub use for_agent::{AgentSaveMode, AgentSaveOutcome, AgentVaultError};
+pub use fill_marker::{
+    FILL_MARKER_ERROR_MESSAGE, FILL_MARKER_GUIDANCE, FILL_MARKER_REFUSED_CODE, FillMarkerError,
+    contains_vault_fill_marker, refuse_vault_fill_marker,
+};
+pub use for_agent::{
+    AgentCreateLoginInput, AgentCustomFieldInput, AgentLoginField, AgentSaveMode, AgentSaveOutcome,
+    AgentSiteBindingAttempt, AgentUpdateInput, AgentVaultError, AgentVaultMutationSummary,
+    ResolvedLoginField,
+};
 pub use for_app::{AppUse, AppValue, AppValueError};
+pub use password_gen::{
+    PasswordGenError, PasswordGenerationSpec, generate_password, validate_generation_spec,
+};
+pub use totp::{
+    DecodedTotpQr, MAX_VIEWPORT_DIMENSION, MAX_VIEWPORT_IMAGE_BYTES, TotpEnrollError,
+    TotpEnrollTarget, TotpEnrollmentSummary, decode_totp_qr_from_image,
+};
 
 /// Metadata index filename inside `<data_dir>/secrets`.
 const INDEX_FILENAME: &str = "managed-secrets.json";
@@ -205,7 +223,7 @@ fn vault_dir_lock(dir: &Path) -> Arc<Mutex<()>> {
 
 /// Authoritative sealed form of an existing entry, verified under the vault lock.
 enum SealedEntry {
-    Item(VaultItem),
+    Item(Box<VaultItem>),
     RawValue,
 }
 
@@ -674,7 +692,7 @@ impl ManagedSecretsVault {
     ) -> Result<SealedEntry, VaultError> {
         let record = managed_record(entry);
         match self.core.format_of(&record)? {
-            Some(Format::Item) => Ok(SealedEntry::Item(unlocked.open_item(&record)?)),
+            Some(Format::Item) => Ok(SealedEntry::Item(Box::new(unlocked.open_item(&record)?))),
             Some(Format::Value) => {
                 // Proves the record opens for the listed site and was not rolled back from a typed item.
                 unlocked

@@ -111,6 +111,10 @@
   }
 
   function isTracked(el) {
+    try {
+      var watcher = globalThis.__goat2_filled_input_watcher__ || null;
+      if (watcher && typeof watcher.isFilledSecret === "function" && watcher.isFilledSecret(el)) return true;
+    } catch (_) {}
     if (!tracker || typeof tracker.isTrackedSensitive !== "function") return false;
     try { return Boolean(tracker.isTrackedSensitive(el)); } catch (_) { return false; }
   }

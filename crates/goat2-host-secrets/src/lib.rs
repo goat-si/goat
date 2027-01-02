@@ -154,9 +154,15 @@ pub use state_seal::{
 };
 pub use store::{FileSecretStore, SecretStore, StoreError};
 pub use vault::{
-    AgentSaveMode, AgentSaveOutcome, AgentVaultError, CreateManagedSecretInput,
-    MAX_MANAGED_SECRETS, ManagedSecretsVault, ResolveSecretError, VaultError, VaultStatus,
-    saved_for_origin,
+    AgentCreateLoginInput, AgentCustomFieldInput, AgentLoginField, AgentSaveMode, AgentSaveOutcome,
+    AgentSiteBindingAttempt, AgentUpdateInput, AgentVaultError, AgentVaultMutationSummary,
+    CreateManagedSecretInput, DecodedTotpQr, FILL_MARKER_ERROR_MESSAGE, FILL_MARKER_GUIDANCE,
+    FILL_MARKER_REFUSED_CODE, FillMarkerError, MAX_MANAGED_SECRETS, MAX_VIEWPORT_DIMENSION,
+    MAX_VIEWPORT_IMAGE_BYTES, ManagedSecretsVault, PasswordGenError, PasswordGenerationSpec,
+    ResolveSecretError, ResolvedLoginField, TotpEnrollError, TotpEnrollTarget,
+    TotpEnrollmentSummary, VaultError, VaultStatus, contains_vault_fill_marker,
+    decode_totp_qr_from_image, generate_password, refuse_vault_fill_marker, saved_for_origin,
+    validate_generation_spec,
 };
 
 /// Command input and output an engine reports are text an agent ran, and can quote a credential:

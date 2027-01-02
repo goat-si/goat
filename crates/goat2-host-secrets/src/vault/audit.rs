@@ -264,6 +264,34 @@ impl ManagedSecretsVault {
         })
     }
 
+    /// Records a host-mediated fill while the caller already holds `dir_lock` and `core.hold()`.
+    pub(super) fn record_fill_held(
+        &self,
+        index: &mut super::VaultIndexFile,
+        pos: usize,
+        id: &str,
+        thread: &ThreadId,
+        origin: &str,
+    ) -> Result<(), VaultError> {
+        let at = goat2_engine_api::rfc3339_ms((self.clock)());
+        let line = VaultAuditEntry {
+            at: at.clone(),
+            action: VaultAuditAction::Filled,
+            item_id: Some(id.to_owned()),
+            thread_id: Some(thread.clone()),
+            origin: Some(origin.to_owned()),
+        };
+        append(&self.dir, line).map_err(|error| {
+            tracing::warn!(kind = ?error.kind(), "a use of the Vault could not be written down");
+            VaultError::Storage
+        })?;
+        if let Some(entry) = index.entries.get_mut(pos) {
+            entry.last_used_at = Some(at);
+        }
+        let _ = self.write_index(index);
+        Ok(())
+    }
+
     /// For a change that is done already. No value leaves, so a failure is only logged. The caller holds the Vault.
     pub(super) fn record_change(&self, action: VaultAuditAction, id: &str) {
         let entry = VaultAuditEntry {

@@ -251,8 +251,11 @@ impl SecretRequests {
         let scope = self.scope_of(name, thread_id).await?;
         let stored = name.and_then(|name| self.stored(name).ok().flatten());
         let own = message::message_scope(thread_id);
-        Ok(if stored.is_some_and(|s| s.scope == own) {
+        let vault_fill = message::vault_fill_scope(thread_id);
+        Ok(if stored.as_ref().is_some_and(|s| s.scope == own) {
             own
+        } else if stored.is_some_and(|s| s.scope == vault_fill) {
+            vault_fill
         } else {
             scope
         })

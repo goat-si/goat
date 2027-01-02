@@ -77,6 +77,7 @@ impl ManagedSecretsVault {
                             password: login.password,
                             totp: None,
                             previous_passwords: Vec::new(),
+                            custom_fields: Vec::new(),
                         }),
                     };
                     let item = item.checked()?;

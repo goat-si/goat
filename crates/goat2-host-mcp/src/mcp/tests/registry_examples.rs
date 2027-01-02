@@ -473,6 +473,19 @@ fn registry_examples_decode() {
                 "secret.set" | "secret.create" | "secret.rotate" => {
                     serde_json::from_value::<control_extended::SecretSaveArgs>(a).map(|_| ())
                 }
+                "secret.update" => {
+                    serde_json::from_value::<control_extended::SecretUpdateArgs>(a).map(|_| ())
+                }
+                "secret.restore_previous_password" => serde_json::from_value::<
+                    control_extended::SecretRestorePreviousPasswordArgs,
+                >(a)
+                .map(|_| ()),
+                "secret.prepare_fill" => {
+                    serde_json::from_value::<control_extended::SecretPrepareFillArgs>(a).map(|_| ())
+                }
+                "secret.enroll_totp" => {
+                    serde_json::from_value::<control_extended::SecretEnrollTotpArgs>(a).map(|_| ())
+                }
                 "secret.delete" => {
                     serde_json::from_value::<control_extended::SecretDeleteArgs>(a).map(|_| ())
                 }
