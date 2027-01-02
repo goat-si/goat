@@ -129,10 +129,11 @@ fn an_app_goes_before_what_it_stored_and_never_after() {
     assert!(store.get("notes").is_err() && install(&store).is_err());
     std::fs::remove_dir(&stored).unwrap();
     std::fs::write(&stored, "left").unwrap();
-    std::fs::create_dir_all(&program).unwrap();
+    let other_program = program.parent().unwrap().with_file_name("app-other");
+    std::fs::create_dir(&other_program).unwrap();
     drop(store);
     let store = AppStore::open(dir.path(), Arc::new(|| 7)).unwrap();
-    assert!(!stored.exists() && !program.exists());
+    assert!(!stored.exists() && !other_program.exists());
     // An older GOAT installed the app again and left the note of its removal.
     install(&store).unwrap();
     store
