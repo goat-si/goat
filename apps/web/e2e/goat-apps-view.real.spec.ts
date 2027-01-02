@@ -163,6 +163,7 @@ test("agents work in the page of an app while the person types, and the person g
     const outOfField = () => pressAt(app, view!.x + 8, view!.y + 320);
     const agentComesBack = async () => {
       await outOfField();
+      await expect(field, "the person left the text").not.toBeFocused();
       await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
     };
     for (const step of ["keydown", "mousedown"] as const) {

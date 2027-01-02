@@ -256,8 +256,8 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
       page.scheme = scheme;
       page.view.webContents.send(APP_PAGE_SCHEME, scheme);
     }
-    // It also gets the keyboard of a person who is in another program now, once they are back.
-    if (keyboard) returns.forget(owner);
+    // It also gets the keyboard of a person who is in another program now, once they are back. A page that is not theirs has no say.
+    if (keyboard) returns.forget(owner, page);
     const bounds = clipToWindow(rect, owner.getZoomFactor(), win.contentView.getBounds());
     if (!free || !bounds) {
       const was = page.shown;

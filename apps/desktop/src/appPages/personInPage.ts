@@ -108,9 +108,9 @@ export function watchPerson(page: PersonPage, { hasLeft, isKept, overtakes }: {
 export function watchReturns<Page extends PersonPage>(isOpen: (page: Page) => boolean) {
   const last = new WeakMap<WebContents, Page>(), before = new WeakMap<WebContents, Page>();
   const windows = new WeakSet<BrowserWindow>();
-  const forget = (owner: WebContents): void => {
-    last.delete(owner);
-    before.delete(owner);
+  /** Without a page, whichever it is. */
+  const forget = (owner: WebContents, page?: Page): void => {
+    for (const held of [last, before]) if (!page || held.get(owner) === page) held.delete(owner);
   };
   return {
     watch: (owner: WebContents, win: BrowserWindow): void => {

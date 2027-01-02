@@ -281,6 +281,16 @@ describe("the pages of apps", () => {
     now.owner.emit("focus");
     now.win.emit("focus");
     assert.equal(now.page.focus.mock.callCount(), 1, "a dialog that opened meanwhile waits for the keyboard");
+    // The person is in this one, and the first page is out of sight.
+    await now.open(now.owner, { ...REQUEST, page: REQUEST.page + ":second" });
+    now.page.emit("focus");
+    now.win.focused = false;
+    now.win.emit("blur");
+    now.place(false, now.owner, true);
+    now.win.focused = true;
+    now.owner.emit("focus");
+    now.win.emit("focus");
+    assert.equal(now.page.focus.mock.callCount(), 2, "a page that is not theirs has no say");
   });
 
   it("are light or dark as GOAT, from the first moment and after every change", async () => {

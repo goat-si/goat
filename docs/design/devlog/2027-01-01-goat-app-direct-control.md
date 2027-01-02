@@ -166,7 +166,7 @@ branch up to `40347042e49`, which is merged here with its commits. The changes t
 - An app was light in a dark GOAT on a light system. The document around the app now has the color scheme of GOAT, as an iframe has it, from
   its first moment and after every change.
 
-The review of that found no P0 or P1, and four P2 in three looks, all fixed: pages of apps share one zoom, so a second page changed the
+The review of that found no P0 or P1, and five P2, all fixed: a page out of sight could undo the way back to another app. Pages of apps share one zoom, so a second page changed the
 one on screen. The look at the cursor ended too early after a double-click. Steps that were refused counted as an agent's work. And a slow
 page could keep agents out for minutes after a press on a button. The code for agents knows who has the page, and is asked now.
 
