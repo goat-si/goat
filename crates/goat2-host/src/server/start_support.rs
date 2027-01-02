@@ -207,3 +207,27 @@ pub(super) fn parse_auto_settle_after(
         },
     }
 }
+
+pub(super) fn start_maintenance(
+    host: &Host,
+    data_dir: &std::path::Path,
+    real: bool,
+) -> goat2_host_service::maintenance::HostMaintenanceRuntime {
+    let (diag, store) = (host.diagnostics().cloned(), crate::api::WsHost::store(host));
+    let gc_diag = diag.clone();
+    let rt = goat2_host_service::maintenance::HostMaintenanceRuntime::start(
+        data_dir.to_path_buf(),
+        real,
+        host.watch_active_runs(),
+        Arc::new(move || store.cards()),
+        Arc::new(move |r| {
+            if let (Some(d), Ok(v)) = (&gc_diag, serde_json::to_value(&r)) {
+                d.report_disk_gc_json(v);
+            }
+        }),
+    );
+    if let Some(d) = diag {
+        d.attach_event_loop_watchdog_json(rt.watchdog_json_probe());
+    }
+    rt
+}

@@ -122,6 +122,7 @@ pub struct Running {
     /// Restart recovery (`Host::start`) and the search catch-up, after the listener answers.
     recovery: tokio::task::JoinHandle<()>,
     ticker: tokio::task::JoinHandle<()>,
+    maintenance: goat2_host_service::maintenance::HostMaintenanceRuntime,
     keep_awake_stop: tokio::sync::watch::Sender<bool>,
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
@@ -166,6 +167,10 @@ impl Running {
         futures_util::future::OptionFuture::from(self.cua.as_ref().map(|e| e.shutdown())).await;
         self.server.abort();
         self.ticker.abort();
+        if let Some(diag) = self.host.diagnostics() {
+            diag.clear_event_loop_watchdog();
+        }
+        self.maintenance.shutdown().await;
         // The listener lives in the server task: wait until it is dropped, so the port is free
         // when shutdown returns.
         let _ = self.server.await;
@@ -443,6 +448,7 @@ async fn start_inner(
     let sched = host.scheduler();
     sched.startup.begin(Box::new(sched.hold_new_runs()));
     let ticker = ticker_stall.spawn_ticker_while(host.watch_active_runs());
+    let maintenance = start_maintenance(&host, &data_dir, real_engine);
     // The doorbell decides every phone alert (output gate, settings, desktop hold and presence) and sends it to
     // the push relay when the host has one, and to paired phones' live sockets either way (phone_alerts/1), so a
     // phone without push still gets the host's decision instead of guessing it.
@@ -879,6 +885,7 @@ async fn start_inner(
         server,
         recovery,
         ticker,
+        maintenance,
         keep_awake_stop,
         keep_awake,
         port_guard,

@@ -506,6 +506,7 @@ async fn maintenance_health_is_optional_and_reads_attached_watchdog_and_disk_gc(
         recent_stalls: vec![EventLoopStallSample {
             observed_at_unix_ms: 1_800_000_000_500,
             lag_ms: 310,
+            attribution: Some("tokio_event_loop".into()),
         }],
     }));
     diagnostics.report_disk_gc(DiskGcHealth {

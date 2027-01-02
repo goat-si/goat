@@ -1,9 +1,9 @@
 //! Zero-busy-spin Tokio event-loop stall watchdog.
 //!
-//! Schedules a periodic `tokio::time::interval` with [`tokio::time::MissedTickBehavior::Skip`] and
-//! measures actual monotonic wakeup lag against the expected tick instant. Counters live in
-//! lock-free atomics and recent stall timestamps are stored in a fixed-capacity ring buffer that
-//! is only locked when a stall breaches the threshold.
+//! Schedules a periodic `tokio::time::interval_at` with [`tokio::time::MissedTickBehavior::Skip`]
+//! and measures actual monotonic wakeup lag against the expected tick instant. Counters live in
+//! lock-free atomics and recent stall timestamps with call-site attribution are stored in a
+//! fixed-capacity ring buffer that is only locked when a stall breaches the threshold.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,12 +19,17 @@ use tokio::time::MissedTickBehavior;
 pub const DEFAULT_WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
 /// Floor on the probe interval so misconfiguration can never spin a Tokio worker.
 pub const MIN_WATCHDOG_INTERVAL: Duration = Duration::from_millis(50);
-/// Default wakeup lag threshold above which a stall is recorded and logged.
-pub const DEFAULT_STALL_THRESHOLD: Duration = Duration::from_millis(250);
+/// Default wakeup lag threshold above which a stall is recorded and logged (>100 ms).
+pub const DEFAULT_STALL_THRESHOLD: Duration = Duration::from_millis(100);
 /// Default capacity of the bounded recent-stall ring buffer.
 pub const DEFAULT_RECENT_CAPACITY: usize = 32;
 /// Hard upper bound on the recent-stall ring buffer to keep memory strictly bounded.
 pub const MAX_RECENT_CAPACITY: usize = 256;
+/// Default attribution label attached when no custom attribution provider overrides it.
+pub const DEFAULT_PROBE_NAME: &str = "tokio_event_loop";
+
+/// Optional callback invoked only on detected stalls to attach call-site or workload attribution.
+pub type AttributionProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// Configuration for [`StallWatchdog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +37,7 @@ pub struct StallWatchdogConfig {
     pub interval: Duration,
     pub stall_threshold: Duration,
     pub recent_capacity: usize,
+    pub probe_name: &'static str,
 }
 
 impl Default for StallWatchdogConfig {
@@ -40,6 +46,7 @@ impl Default for StallWatchdogConfig {
             interval: DEFAULT_WATCHDOG_INTERVAL,
             stall_threshold: DEFAULT_STALL_THRESHOLD,
             recent_capacity: DEFAULT_RECENT_CAPACITY,
+            probe_name: DEFAULT_PROBE_NAME,
         }
     }
 }
@@ -52,16 +59,23 @@ impl StallWatchdogConfig {
             interval: self.interval.max(MIN_WATCHDOG_INTERVAL),
             stall_threshold: self.stall_threshold.max(Duration::from_millis(1)),
             recent_capacity: self.recent_capacity.clamp(1, MAX_RECENT_CAPACITY),
+            probe_name: if self.probe_name.is_empty() {
+                DEFAULT_PROBE_NAME
+            } else {
+                self.probe_name
+            },
         }
     }
 }
 
 /// One recorded stall entry in the bounded recent-stall ring.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StallSample {
     pub observed_at_unix_ms: u64,
     pub lag_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
 }
 
 /// Point-in-time read-only snapshot of the event-loop stall watchdog.
@@ -105,6 +119,8 @@ pub struct StallWatchdogMetrics {
     interval: Duration,
     threshold: Duration,
     recent_capacity: usize,
+    probe_name: &'static str,
+    attribution_provider: Option<AttributionProvider>,
     probe_ticks: AtomicU64,
     stall_count: AtomicU64,
     max_stall_ms: AtomicU64,
@@ -117,6 +133,7 @@ impl std::fmt::Debug for StallWatchdogMetrics {
         f.debug_struct("StallWatchdogMetrics")
             .field("interval_ms", &duration_ms(self.interval))
             .field("threshold_ms", &duration_ms(self.threshold))
+            .field("probe_name", &self.probe_name)
             .field("probe_ticks", &self.probe_ticks())
             .field("stall_count", &self.stall_count())
             .field("max_stall_ms", &self.max_stall_ms())
@@ -128,11 +145,21 @@ impl std::fmt::Debug for StallWatchdogMetrics {
 impl StallWatchdogMetrics {
     #[must_use]
     pub fn new(config: StallWatchdogConfig) -> Self {
+        Self::with_attribution(config, None)
+    }
+
+    #[must_use]
+    pub fn with_attribution(
+        config: StallWatchdogConfig,
+        attribution_provider: Option<AttributionProvider>,
+    ) -> Self {
         let cfg = config.normalized();
         Self {
             interval: cfg.interval,
             threshold: cfg.stall_threshold,
             recent_capacity: cfg.recent_capacity,
+            probe_name: cfg.probe_name,
+            attribution_provider,
             probe_ticks: AtomicU64::new(0),
             stall_count: AtomicU64::new(0),
             max_stall_ms: AtomicU64::new(0),
@@ -183,6 +210,13 @@ impl StallWatchdogMetrics {
             .max(lag_ms);
         self.last_stall_ms.store(lag_ms, Ordering::Relaxed);
 
+        let attribution = self
+            .attribution_provider
+            .as_ref()
+            .and_then(|provider| provider())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.probe_name.to_owned());
+
         {
             let mut ring = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
             if ring.len() >= self.recent_capacity {
@@ -191,6 +225,7 @@ impl StallWatchdogMetrics {
             ring.push_back(StallSample {
                 observed_at_unix_ms,
                 lag_ms,
+                attribution: Some(attribution.clone()),
             });
         }
 
@@ -202,6 +237,7 @@ impl StallWatchdogMetrics {
             stall_count,
             max_stall_ms,
             observed_at_unix_ms,
+            attribution = %attribution,
             "tokio event-loop stall detected"
         );
 
@@ -216,7 +252,7 @@ impl StallWatchdogMetrics {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .copied()
+            .cloned()
             .collect();
         StallWatchdogSnapshot {
             interval_ms: duration_ms(self.interval),
@@ -283,7 +319,22 @@ impl StallWatchdog {
     /// Spawn the watchdog on the current Tokio runtime using the system monotonic clock.
     #[must_use]
     pub fn spawn(config: StallWatchdogConfig, cancel: CancellationToken) -> StallWatchdogHandle {
-        Self::spawn_with_clock(config, cancel, Arc::new(SystemWatchdogClock))
+        Self::spawn_with_clock_and_attribution(config, cancel, Arc::new(SystemWatchdogClock), None)
+    }
+
+    /// Spawn the watchdog on the current Tokio runtime with an optional stall attribution probe.
+    #[must_use]
+    pub fn spawn_with_attribution(
+        config: StallWatchdogConfig,
+        cancel: CancellationToken,
+        attribution_provider: Option<AttributionProvider>,
+    ) -> StallWatchdogHandle {
+        Self::spawn_with_clock_and_attribution(
+            config,
+            cancel,
+            Arc::new(SystemWatchdogClock),
+            attribution_provider,
+        )
     }
 
     /// Spawn the watchdog with an injected clock (deterministic tests).
@@ -293,24 +344,34 @@ impl StallWatchdog {
         cancel: CancellationToken,
         clock: Arc<dyn WatchdogClock>,
     ) -> StallWatchdogHandle {
+        Self::spawn_with_clock_and_attribution(config, cancel, clock, None)
+    }
+
+    /// Spawn the watchdog with both an injected clock and an optional attribution probe.
+    #[must_use]
+    pub fn spawn_with_clock_and_attribution(
+        config: StallWatchdogConfig,
+        cancel: CancellationToken,
+        clock: Arc<dyn WatchdogClock>,
+        attribution_provider: Option<AttributionProvider>,
+    ) -> StallWatchdogHandle {
         let normalized = config.normalized();
-        let metrics = Arc::new(StallWatchdogMetrics::new(normalized));
+        let metrics = Arc::new(StallWatchdogMetrics::with_attribution(
+            normalized,
+            attribution_provider,
+        ));
         let task_metrics = metrics.clone();
         let task_cancel = cancel.clone();
         let interval = normalized.interval;
 
+        // Anchor the timer schedule and expected monotonic deadline from the same start point.
+        let mut expected = clock.now_monotonic() + interval;
+        let first_tick = tokio::time::Instant::now() + interval;
+
         let task = tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(interval);
+            let mut ticker = tokio::time::interval_at(first_tick, interval);
             ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-            // Consume the immediate first tick to establish the baseline wakeup schedule.
-            tokio::select! {
-                biased;
-                _ = task_cancel.cancelled() => return,
-                _ = ticker.tick() => {}
-            }
-
-            let mut expected = clock.now_monotonic() + interval;
             loop {
                 tokio::select! {
                     biased;

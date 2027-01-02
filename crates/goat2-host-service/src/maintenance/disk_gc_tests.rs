@@ -8,8 +8,10 @@ use super::*;
 
 struct FakeDiskGcEnv {
     now: SystemTime,
-    free_bytes: Option<u64>,
+    free_bytes_by_root: BTreeMap<PathBuf, u64>,
+    default_free_bytes: Option<u64>,
     dirty_worktrees: BTreeMap<PathBuf, Result<bool, String>>,
+    tracked_artifacts: BTreeMap<(PathBuf, PathBuf), Result<bool, String>>,
     live_pids: BTreeSet<u32>,
     locked_files: BTreeSet<PathBuf>,
     default_dirty: Result<bool, String>,
@@ -19,17 +21,30 @@ impl FakeDiskGcEnv {
     fn stale_clock() -> Self {
         Self {
             now: SystemTime::now() + Duration::from_secs(10 * 24 * 60 * 60),
-            free_bytes: Some(100 * 1024 * 1024 * 1024),
+            free_bytes_by_root: BTreeMap::new(),
+            default_free_bytes: Some(100 * 1024 * 1024 * 1024),
             dirty_worktrees: BTreeMap::new(),
+            tracked_artifacts: BTreeMap::new(),
             live_pids: BTreeSet::new(),
             locked_files: BTreeSet::new(),
             default_dirty: Ok(false),
         }
     }
 
+    fn set_free_bytes(&mut self, root: &Path, bytes: u64) {
+        let canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        self.free_bytes_by_root.insert(canon, bytes);
+    }
+
     fn set_dirty(&mut self, wt: &Path, result: Result<bool, String>) {
         let canon = fs::canonicalize(wt).unwrap_or_else(|_| wt.to_path_buf());
         self.dirty_worktrees.insert(canon, result);
+    }
+
+    fn set_tracked(&mut self, wt: &Path, rel: &Path, result: Result<bool, String>) {
+        let canon = fs::canonicalize(wt).unwrap_or_else(|_| wt.to_path_buf());
+        self.tracked_artifacts
+            .insert((canon, rel.to_path_buf()), result);
     }
 
     fn lock_file(&mut self, path: &Path) {
@@ -43,8 +58,12 @@ impl DiskGcEnv for FakeDiskGcEnv {
         self.now
     }
 
-    fn free_bytes(&self, _path: &Path) -> Option<u64> {
-        self.free_bytes
+    fn free_bytes(&self, path: &Path) -> Option<u64> {
+        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.free_bytes_by_root
+            .get(&canon)
+            .copied()
+            .or(self.default_free_bytes)
     }
 
     fn is_git_worktree_dirty(&self, worktree: &Path) -> Result<bool, String> {
@@ -53,6 +72,14 @@ impl DiskGcEnv for FakeDiskGcEnv {
             .get(&canon)
             .cloned()
             .unwrap_or_else(|| self.default_dirty.clone())
+    }
+
+    fn has_git_tracked_files(&self, worktree: &Path, relative_path: &Path) -> Result<bool, String> {
+        let canon = fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+        self.tracked_artifacts
+            .get(&(canon, relative_path.to_path_buf()))
+            .cloned()
+            .unwrap_or(Ok(false))
     }
 
     fn is_pid_alive(&self, pid: u32) -> bool {
@@ -70,6 +97,7 @@ fn make_worktree_fixture(parent: &Path, name: &str, target_payload: &[u8]) -> Pa
     fs::create_dir_all(wt.join(".git")).unwrap();
     fs::create_dir_all(wt.join("src")).unwrap();
     fs::write(wt.join("src/lib.rs"), b"pub fn ok() {}\n").unwrap();
+    fs::write(wt.join("Cargo.lock"), b"# checked-in lockfile\n").unwrap();
     fs::create_dir_all(wt.join("target/debug")).unwrap();
     fs::write(wt.join("target/debug/app.bin"), target_payload).unwrap();
     wt
@@ -83,7 +111,7 @@ fn base_policy(home_dir: &Path) -> DiskGcPolicy {
 }
 
 #[test]
-fn dry_run_plans_stale_worktree_target_and_apply_removes_only_build_cache() {
+fn dry_run_plans_stale_worktree_with_cargo_lock_and_apply_removes_only_build_cache() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let wt_root = home.join("worktrees");
@@ -112,11 +140,12 @@ fn dry_run_plans_stale_worktree_target_and_apply_removes_only_build_cache() {
     assert_eq!(applied.entries[0].outcome, DiskGcOutcome::Removed);
     assert!(!wt.join("target").exists());
     assert!(wt.join("src/lib.rs").exists());
+    assert!(wt.join("Cargo.lock").exists());
     assert!(wt.join(".git").exists());
 }
 
 #[test]
-fn refuses_active_dirty_locked_and_live_pid_worktrees() {
+fn refuses_active_dirty_locked_tracked_nested_git_and_live_pid_worktrees() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let wt_root = home.join("worktrees");
@@ -132,12 +161,16 @@ fn refuses_active_dirty_locked_and_live_pid_worktrees() {
     fs::write(&cargo_lock, b"").unwrap();
     let pid_wt = make_worktree_fixture(&wt_root, "wt-live-pid", b"6666");
     fs::write(pid_wt.join("agent.pid"), b"424242\n").unwrap();
+    let tracked_wt = make_worktree_fixture(&wt_root, "wt-tracked", b"7777");
+    let nested_git_wt = make_worktree_fixture(&wt_root, "wt-nested-git", b"8888");
+    fs::create_dir_all(nested_git_wt.join("target/subrepo/.git")).unwrap();
 
     let mut env = FakeDiskGcEnv::stale_clock();
     env.set_dirty(&dirty_wt, Ok(true));
     env.set_dirty(&git_err_wt, Err("git exited 128".into()));
     env.lock_file(&cargo_lock);
     env.live_pids.insert(424242);
+    env.set_tracked(&tracked_wt, Path::new("target"), Ok(true));
 
     let mut policy = base_policy(&home);
     policy.dry_run = false;
@@ -145,7 +178,7 @@ fn refuses_active_dirty_locked_and_live_pid_worktrees() {
 
     let report = run_disk_gc_with_env(&[DiskGcRoot::worktrees(&wt_root)], &policy, &env);
     assert_eq!(report.removed_entries, 0);
-    assert_eq!(report.refused_entries, 6);
+    assert_eq!(report.refused_entries, 8);
 
     let outcome_for = |wt: &Path| {
         let canon = fs::canonicalize(wt).unwrap().display().to_string();
@@ -168,6 +201,14 @@ fn refuses_active_dirty_locked_and_live_pid_worktrees() {
     assert_eq!(outcome_for(&git_lock_wt), DiskGcOutcome::RefusedLiveLock);
     assert_eq!(outcome_for(&cargo_lock_wt), DiskGcOutcome::RefusedLiveLock);
     assert_eq!(outcome_for(&pid_wt), DiskGcOutcome::RefusedLivePid);
+    assert_eq!(
+        outcome_for(&tracked_wt),
+        DiskGcOutcome::RefusedProtectedContent
+    );
+    assert_eq!(
+        outcome_for(&nested_git_wt),
+        DiskGcOutcome::RefusedProtectedContent
+    );
 
     for wt in [
         &active_wt,
@@ -176,13 +217,15 @@ fn refuses_active_dirty_locked_and_live_pid_worktrees() {
         &git_lock_wt,
         &cargo_lock_wt,
         &pid_wt,
+        &tracked_wt,
+        &nested_git_wt,
     ] {
         assert!(wt.join("target/debug/app.bin").exists());
     }
 }
 
 #[test]
-fn real_git_status_refuses_dirty_repo_and_allows_clean_repo() {
+fn real_git_status_and_ls_files_refuse_dirty_and_tracked_artifacts() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let wt_root = home.join("worktrees");
@@ -203,6 +246,8 @@ fn real_git_status_refuses_dirty_repo_and_allows_clean_repo() {
     run_git(&["config", "user.name", "Test"]);
     fs::write(repo.join(".gitignore"), b"target/\n").unwrap();
     fs::write(repo.join("tracked.txt"), b"clean\n").unwrap();
+    fs::create_dir_all(repo.join("tracked-dir")).unwrap();
+    fs::write(repo.join("tracked-dir/keep.txt"), b"committed\n").unwrap();
     run_git(&["add", "."]);
     run_git(&["commit", "-q", "-m", "init"]);
     fs::create_dir_all(repo.join("target")).unwrap();
@@ -221,6 +266,13 @@ fn real_git_status_refuses_dirty_repo_and_allows_clean_repo() {
         fn is_git_worktree_dirty(&self, worktree: &Path) -> Result<bool, String> {
             SystemDiskGcEnv.is_git_worktree_dirty(worktree)
         }
+        fn has_git_tracked_files(
+            &self,
+            worktree: &Path,
+            relative_path: &Path,
+        ) -> Result<bool, String> {
+            SystemDiskGcEnv.has_git_tracked_files(worktree, relative_path)
+        }
         fn is_pid_alive(&self, pid: u32) -> bool {
             SystemDiskGcEnv.is_pid_alive(pid)
         }
@@ -234,8 +286,9 @@ fn real_git_status_refuses_dirty_repo_and_allows_clean_repo() {
     };
     let mut policy = base_policy(&home);
     policy.dry_run = true;
+    policy.artifact_relative_paths = vec![PathBuf::from("target"), PathBuf::from("tracked-dir")];
 
-    // Make the repo dirty: GC must refuse it.
+    // Dirty repo must be refused before scanning artifacts.
     fs::write(repo.join("tracked.txt"), b"modified\n").unwrap();
     let dirty = run_disk_gc_with_env(&[DiskGcRoot::worktrees(&wt_root)], &policy, &env);
     assert_eq!(
@@ -243,10 +296,15 @@ fn real_git_status_refuses_dirty_repo_and_allows_clean_repo() {
         DiskGcOutcome::RefusedDirtyWorktree
     );
 
-    // Restore clean working tree: ignored target/ becomes eligible.
+    // Clean repo: ignored target/ is planned, committed tracked-dir/ is refused.
     fs::write(repo.join("tracked.txt"), b"clean\n").unwrap();
     let clean = run_disk_gc_with_env(&[DiskGcRoot::worktrees(&wt_root)], &policy, &env);
+    assert_eq!(clean.entries.len(), 2);
     assert_eq!(clean.entries[0].outcome, DiskGcOutcome::Planned);
+    assert_eq!(
+        clean.entries[1].outcome,
+        DiskGcOutcome::RefusedProtectedContent
+    );
     assert_eq!(clean.reclaimable_bytes, 3);
 }
 
@@ -263,19 +321,14 @@ fn refuses_symlinks_for_root_worktree_target_and_nested_escape() {
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("keep.txt"), b"precious").unwrap();
 
-    // Symlinked scan root.
     let link_root = home.join("worktrees-link");
     symlink(&wt_root, &link_root).unwrap();
-
-    // Symlinked worktree dir inside root.
     symlink(&outside, wt_root.join("wt-link")).unwrap();
 
-    // Worktree whose `target` is a symlink pointing outside.
     let wt_target_link = wt_root.join("wt-target-link");
     fs::create_dir_all(wt_target_link.join(".git")).unwrap();
     symlink(&outside, wt_target_link.join("target")).unwrap();
 
-    // Worktree with a nested symlink inside `target/` escaping root.
     let wt_nested_escape = make_worktree_fixture(&wt_root, "wt-nested-escape", b"abc");
     symlink(&outside, wt_nested_escape.join("target/escape")).unwrap();
 
@@ -346,20 +399,30 @@ fn refuses_filesystem_root_home_and_live_data_dir_roots() {
 }
 
 #[test]
-fn low_disk_threshold_tightens_ttl_and_scratch_refuses_git_checkout() {
+fn per_root_low_disk_tightens_only_pressured_root_and_scratch_protects_top_level_markers() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
-    let scratch_root = home.join("cache/scratch");
-    let stale_scratch = scratch_root.join("old-run");
-    let git_in_scratch = scratch_root.join("accidental-repo");
-    fs::create_dir_all(&stale_scratch).unwrap();
-    fs::write(stale_scratch.join("blob.tmp"), [b'z'; 512]).unwrap();
-    fs::create_dir_all(git_in_scratch.join(".git")).unwrap();
+    let low_root = home.join("vol-low/scratch");
+    let healthy_root = home.join("vol-ok/scratch");
+    let low_entry = low_root.join("old-run");
+    let ok_entry = healthy_root.join("other-run");
+    fs::create_dir_all(&low_entry).unwrap();
+    fs::write(low_entry.join("blob.tmp"), [b'z'; 512]).unwrap();
+    fs::create_dir_all(&ok_entry).unwrap();
+    fs::write(ok_entry.join("blob.tmp"), [b'y'; 256]).unwrap();
+
+    // Top-level protected/lock/PID/.git entries directly inside scratch must never be removed.
+    fs::create_dir_all(low_root.join(".git")).unwrap();
+    fs::write(low_root.join("goat.jsonl"), b"{}\n").unwrap();
+    fs::write(low_root.join("run.lock"), b"").unwrap();
+    fs::write(low_root.join("agent.pid"), b"77777\n").unwrap();
 
     // 2 days old: below 7-day normal TTL, above 1-day low-disk TTL.
     let mut env = FakeDiskGcEnv::stale_clock();
     env.now = SystemTime::now() + Duration::from_secs(2 * 24 * 60 * 60);
-    env.free_bytes = Some(100 * 1024 * 1024 * 1024);
+    env.set_free_bytes(&low_root, 10 * 1024 * 1024 * 1024);
+    env.set_free_bytes(&healthy_root, 100 * 1024 * 1024 * 1024);
+    env.live_pids.insert(77777);
 
     let mut policy = base_policy(&home);
     policy.dry_run = false;
@@ -367,19 +430,23 @@ fn low_disk_threshold_tightens_ttl_and_scratch_refuses_git_checkout() {
     policy.low_disk_free_bytes = Some(40 * 1024 * 1024 * 1024);
     policy.low_disk_min_age = Duration::from_secs(24 * 60 * 60);
 
-    let healthy = run_disk_gc_with_env(&[DiskGcRoot::scratch(&scratch_root)], &policy, &env);
-    assert!(!healthy.low_disk_triggered);
-    assert_eq!(healthy.removed_entries, 0);
-    assert_eq!(healthy.skipped_entries, 1);
-    assert_eq!(healthy.refused_entries, 1);
-    assert!(stale_scratch.exists());
-
-    // Drop free space below watermark: effective TTL tightens to 1 day and stale scratch cleans.
-    env.free_bytes = Some(10 * 1024 * 1024 * 1024);
-    let pressured = run_disk_gc_with_env(&[DiskGcRoot::scratch(&scratch_root)], &policy, &env);
-    assert!(pressured.low_disk_triggered);
-    assert_eq!(pressured.removed_entries, 1);
-    assert_eq!(pressured.reclaimed_bytes, 512);
-    assert!(!stale_scratch.exists());
-    assert!(git_in_scratch.join(".git").exists());
+    let report = run_disk_gc_with_env(
+        &[
+            DiskGcRoot::scratch(&low_root),
+            DiskGcRoot::scratch(&healthy_root),
+        ],
+        &policy,
+        &env,
+    );
+    assert!(report.low_disk_triggered);
+    assert_eq!(report.removed_entries, 1);
+    assert_eq!(report.reclaimed_bytes, 512);
+    assert_eq!(report.skipped_entries, 1);
+    assert_eq!(report.refused_entries, 4);
+    assert!(!low_entry.exists());
+    assert!(ok_entry.exists());
+    assert!(low_root.join(".git").exists());
+    assert!(low_root.join("goat.jsonl").exists());
+    assert!(low_root.join("run.lock").exists());
+    assert!(low_root.join("agent.pid").exists());
 }

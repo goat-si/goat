@@ -2,23 +2,26 @@
 //!
 //! Scans explicitly configured worktree and scratch roots for rebuildable build caches
 //! (`target/`, `.build`, `app/build`, `.gradle`, `node_modules/.cache`) and disposable scratch
-//! entries older than the effective TTL. Defaults to dry-run reporting; actual removal requires
-//! explicit `dry_run: false`.
+//! entries older than the per-volume effective TTL. Defaults to dry-run reporting; actual removal
+//! requires explicit `dry_run: false`.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
-use goat2_host_kit::safe_delete::safe_remove_dir_all;
+use goat2_host_kit::cancel::CancellationToken;
 use goat2_host_kit::util::now_rfc3339;
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
 
+use super::disk_gc_ops::{
+    os_is_file_locked, os_is_pid_alive, remove_candidate_quarantined, run_sanitized_git_has_output,
+};
 use super::disk_gc_safety::{
-    canonicalize_active_set, check_dir_locks_and_pids, is_symlink_or_reparse,
-    matches_active_worktree, os_is_file_locked, os_is_pid_alive, resolve_relative_non_symlink,
+    canonicalize_active_set, check_candidate_own_name, check_dir_locks_and_pids,
+    is_symlink_or_reparse, matches_active_worktree, resolve_relative_non_symlink,
     scan_candidate_tree, sorted_dir_entries, validate_artifact_relative_path, validate_scan_root,
     verify_confined_non_symlink, verify_git_worktree_safe,
 };
@@ -29,6 +32,12 @@ pub const DEFAULT_MIN_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub const DEFAULT_LOW_DISK_FREE_BYTES: u64 = 40 * 1024 * 1024 * 1024;
 /// Default tightened TTL when free space drops below `low_disk_free_bytes` (24 hours).
 pub const DEFAULT_LOW_DISK_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Default periodic interval between background disk GC passes (6 hours).
+pub const DEFAULT_GC_SCHEDULE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Default initial delay after host startup before the first background GC pass (10 minutes).
+pub const DEFAULT_GC_INITIAL_DELAY: Duration = Duration::from_secs(10 * 60);
+/// Minimum allowed schedule interval so misconfiguration cannot thrash disk I/O.
+pub const MIN_GC_SCHEDULE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Default rebuildable build-artifact subdirectories inspected inside stale, clean worktrees.
 #[must_use]
@@ -110,6 +119,22 @@ impl Default for DiskGcPolicy {
             artifact_relative_paths: default_worktree_artifact_paths(),
             home_dir: goat2_engine_api::home::host_home(),
             data_dir: None,
+        }
+    }
+}
+
+/// Schedule configuration for [`spawn_disk_gc_loop`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskGcScheduleConfig {
+    pub initial_delay: Duration,
+    pub interval: Duration,
+}
+
+impl Default for DiskGcScheduleConfig {
+    fn default() -> Self {
+        Self {
+            initial_delay: DEFAULT_GC_INITIAL_DELAY,
+            interval: DEFAULT_GC_SCHEDULE_INTERVAL,
         }
     }
 }
@@ -197,17 +222,18 @@ pub struct DiskGcReport {
 }
 
 /// Injectable environment seam for deterministic testing of clock, disk free space, git status,
-/// PID liveness, and OS file locks.
+/// git tracked-file checks, PID liveness, and OS file locks.
 pub trait DiskGcEnv {
     fn now(&self) -> SystemTime;
     fn free_bytes(&self, path: &Path) -> Option<u64>;
     fn is_git_worktree_dirty(&self, worktree: &Path) -> Result<bool, String>;
+    fn has_git_tracked_files(&self, worktree: &Path, relative_path: &Path) -> Result<bool, String>;
     fn is_pid_alive(&self, pid: u32) -> bool;
     fn is_file_locked(&self, path: &Path) -> bool;
 }
 
-/// Production host environment backed by OS clocks, `goat2_fleet::probe::read_disk`, `git`, and
-/// kernel process/lock probes.
+/// Production host environment backed by OS clocks, `goat2_fleet::probe::read_disk`, sanitized
+/// bounded `git` probes, and kernel process/lock checks.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemDiskGcEnv;
 
@@ -221,30 +247,17 @@ impl DiskGcEnv for SystemDiskGcEnv {
     }
 
     fn is_git_worktree_dirty(&self, worktree: &Path) -> Result<bool, String> {
-        // GIT_OPTIONAL_LOCKS=0 keeps status read-only; only spawn() holds the process spawn lock.
-        let mut cmd = Command::new("git");
-        cmd.no_console_window()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .arg("-C")
-            .arg(worktree)
-            .args(["status", "--porcelain=v1", "--untracked-files=normal"]);
-        let child = spawn_locked(|| cmd.spawn())
-            .map_err(|err| format!("failed to spawn git status: {err}"))?;
-        let output = child
-            .wait_with_output()
-            .map_err(|err| format!("failed to read git status output: {err}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "git status exited with {}: {}",
-                output.status,
-                stderr.trim()
-            ));
-        }
-        Ok(!output.stdout.is_empty())
+        run_sanitized_git_has_output(
+            worktree,
+            &["status", "--porcelain=v1", "--untracked-files=normal"],
+        )
+    }
+
+    fn has_git_tracked_files(&self, worktree: &Path, relative_path: &Path) -> Result<bool, String> {
+        let Some(rel) = relative_path.to_str() else {
+            return Err("non-UTF-8 artifact path cannot be verified with git ls-files".to_owned());
+        };
+        run_sanitized_git_has_output(worktree, &["ls-files", "--", rel])
     }
 
     fn is_pid_alive(&self, pid: u32) -> bool {
@@ -254,6 +267,50 @@ impl DiskGcEnv for SystemDiskGcEnv {
     fn is_file_locked(&self, path: &Path) -> bool {
         os_is_file_locked(path)
     }
+}
+
+/// Spawn a cancellable background disk GC loop that builds its pass inputs and executes GC on
+/// Tokio's blocking pool so store reads, filesystem scans, and git checks never stall workers.
+pub fn spawn_disk_gc_loop<B, R>(
+    schedule: DiskGcScheduleConfig,
+    cancel: CancellationToken,
+    build_pass: B,
+    mut on_report: R,
+) -> JoinHandle<()>
+where
+    B: Fn() -> (Vec<DiskGcRoot>, DiskGcPolicy) + Send + Sync + 'static,
+    R: FnMut(DiskGcReport) + Send + 'static,
+{
+    let build_pass = std::sync::Arc::new(build_pass);
+    let interval = schedule.interval.max(MIN_GC_SCHEDULE_INTERVAL);
+    let first_tick = tokio::time::Instant::now() + schedule.initial_delay;
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval_at(first_tick, interval);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    let builder = build_pass.clone();
+                    let pass = tokio::task::spawn_blocking(move || {
+                        let (roots, policy) = builder();
+                        if roots.is_empty() {
+                            return None;
+                        }
+                        Some(run_disk_gc(&roots, &policy))
+                    });
+                    match pass.await {
+                        Ok(Some(report)) => on_report(report),
+                        Ok(None) => {}
+                        Err(err) => {
+                            tracing::warn!(%err, "background disk GC pass failed unexpectedly");
+                        }
+                    }
+                }
+            }
+        }
+    })
 }
 
 /// Run a policy-driven worktree/build-artifact disk GC pass using the real host environment.
@@ -269,7 +326,7 @@ pub fn run_disk_gc_with_env(
 ) -> DiskGcReport {
     let now = env.now();
     let active_set = canonicalize_active_set(&policy.active_worktrees);
-    let mut validated_roots: Vec<(DiskGcRoot, PathBuf)> = Vec::new();
+    let mut validated_roots: Vec<(DiskGcRoot, PathBuf, Option<u64>, bool, Duration)> = Vec::new();
     let mut entries = Vec::new();
 
     for root in roots {
@@ -278,7 +335,20 @@ pub fn run_disk_gc_with_env(
             policy.home_dir.as_deref(),
             policy.data_dir.as_deref(),
         ) {
-            Ok(Some(canon)) => validated_roots.push((root.clone(), canon)),
+            Ok(Some(canon)) => {
+                // Evaluate free-space pressure per root volume rather than across unrelated mounts.
+                let free = env.free_bytes(&canon);
+                let low_disk = match (policy.low_disk_free_bytes, free) {
+                    (Some(threshold), Some(avail)) => avail < threshold,
+                    _ => false,
+                };
+                let effective_ttl = if low_disk {
+                    policy.min_age.min(policy.low_disk_min_age)
+                } else {
+                    policy.min_age
+                };
+                validated_roots.push((root.clone(), canon, free, low_disk, effective_ttl));
+            }
             Ok(None) => {}
             Err((outcome, reason)) => {
                 entries.push(DiskGcEntry {
@@ -293,26 +363,18 @@ pub fn run_disk_gc_with_env(
         }
     }
 
-    let free_bytes_before = validated_roots
+    let free_bytes_before = validated_roots.iter().filter_map(|r| r.2).min();
+    let any_low_disk = validated_roots.iter().any(|r| r.3);
+    let min_effective_age = validated_roots
         .iter()
-        .filter_map(|(_, canon)| env.free_bytes(canon))
-        .min();
-    let low_disk_triggered = match (policy.low_disk_free_bytes, free_bytes_before) {
-        (Some(threshold), Some(free)) => free < threshold,
-        _ => false,
-    };
-    let effective_min_age = if low_disk_triggered {
-        policy.min_age.min(policy.low_disk_min_age)
-    } else {
-        policy.min_age
-    };
+        .map(|r| r.4)
+        .min()
+        .unwrap_or(policy.min_age);
 
     let mut ctx = PassContext {
         policy,
         env,
         now,
-        effective_min_age,
-        low_disk_triggered,
         active_set,
         scanned_worktrees: 0,
         reclaimable_bytes: 0,
@@ -323,17 +385,21 @@ pub fn run_disk_gc_with_env(
         entries,
     };
 
-    for (root, canon_root) in &validated_roots {
+    for (root, canon_root, _free, low_disk, effective_ttl) in &validated_roots {
+        let vol = VolumeState {
+            low_disk: *low_disk,
+            effective_min_age: *effective_ttl,
+        };
         match root.kind {
-            DiskGcRootKind::Worktrees => ctx.scan_worktrees_root(&root.path, canon_root),
-            DiskGcRootKind::Scratch => ctx.scan_scratch_root(&root.path, canon_root),
+            DiskGcRootKind::Worktrees => ctx.scan_worktrees_root(&root.path, canon_root, vol),
+            DiskGcRootKind::Scratch => ctx.scan_scratch_root(&root.path, canon_root, vol),
         }
     }
 
     let free_bytes_after = if !policy.dry_run && ctx.removed_entries > 0 {
         validated_roots
             .iter()
-            .filter_map(|(_, canon)| env.free_bytes(canon))
+            .filter_map(|(_, canon, _, _, _)| env.free_bytes(canon))
             .min()
     } else {
         free_bytes_before
@@ -353,8 +419,8 @@ pub fn run_disk_gc_with_env(
     DiskGcReport {
         scanned_at: now_rfc3339(),
         dry_run: policy.dry_run,
-        low_disk_triggered,
-        effective_min_age_secs: effective_min_age.as_secs(),
+        low_disk_triggered: any_low_disk,
+        effective_min_age_secs: min_effective_age.as_secs(),
         free_bytes_before,
         free_bytes_after,
         scanned_roots: validated_roots.len(),
@@ -368,12 +434,16 @@ pub fn run_disk_gc_with_env(
     }
 }
 
+#[derive(Clone, Copy)]
+struct VolumeState {
+    low_disk: bool,
+    effective_min_age: Duration,
+}
+
 struct PassContext<'a> {
     policy: &'a DiskGcPolicy,
     env: &'a dyn DiskGcEnv,
     now: SystemTime,
-    effective_min_age: Duration,
-    low_disk_triggered: bool,
     active_set: BTreeSet<PathBuf>,
     scanned_worktrees: usize,
     reclaimable_bytes: u64,
@@ -404,7 +474,7 @@ impl PassContext<'_> {
         });
     }
 
-    fn scan_worktrees_root(&mut self, raw_root: &Path, canon_root: &Path) {
+    fn scan_worktrees_root(&mut self, raw_root: &Path, canon_root: &Path, vol: VolumeState) {
         let Ok(children) = sorted_dir_entries(canon_root) else {
             return;
         };
@@ -427,7 +497,7 @@ impl PassContext<'_> {
                 continue;
             }
             if fs::symlink_metadata(child.join(".git")).is_ok() {
-                self.process_worktree(raw_root, canon_root, &child);
+                self.process_worktree(raw_root, canon_root, &child, vol);
             } else {
                 // Support GOAT's two-level `<worktrees>/<project>/<worktree>` layout.
                 let Ok(nested) = sorted_dir_entries(&child) else {
@@ -452,7 +522,7 @@ impl PassContext<'_> {
                     }
                     if wt_meta.is_dir() {
                         saw_nested_dir = true;
-                        self.process_worktree(raw_root, canon_root, &wt);
+                        self.process_worktree(raw_root, canon_root, &wt, vol);
                     }
                 }
                 if !saw_nested_dir {
@@ -469,7 +539,13 @@ impl PassContext<'_> {
         }
     }
 
-    fn process_worktree(&mut self, raw_root: &Path, canon_root: &Path, wt_path: &Path) {
+    fn process_worktree(
+        &mut self,
+        raw_root: &Path,
+        canon_root: &Path,
+        wt_path: &Path,
+        vol: VolumeState,
+    ) {
         self.scanned_worktrees += 1;
         let canon_wt = match verify_confined_non_symlink(
             raw_root,
@@ -539,17 +615,43 @@ impl PassContext<'_> {
             }) else {
                 continue;
             };
+            match self.env.has_git_tracked_files(&canon_wt, rel) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.record(
+                        DiskGcRootKind::Worktrees,
+                        &candidate,
+                        DiskGcOutcome::RefusedProtectedContent,
+                        "artifact path contains git-tracked files",
+                        0,
+                        None,
+                    );
+                    continue;
+                }
+                Err(err) => {
+                    self.record(
+                        DiskGcRootKind::Worktrees,
+                        &candidate,
+                        DiskGcOutcome::RefusedProtectedContent,
+                        format!("cannot verify artifact is untracked by git (fail-closed): {err}"),
+                        0,
+                        None,
+                    );
+                    continue;
+                }
+            }
             self.evaluate_and_clean_candidate(
                 DiskGcRootKind::Worktrees,
                 &canon_wt,
                 &canon_wt,
                 &candidate,
-                false,
+                Some(rel),
+                vol,
             );
         }
     }
 
-    fn scan_scratch_root(&mut self, raw_root: &Path, canon_root: &Path) {
+    fn scan_scratch_root(&mut self, raw_root: &Path, canon_root: &Path, vol: VolumeState) {
         let Ok(children) = sorted_dir_entries(canon_root) else {
             return;
         };
@@ -570,7 +672,8 @@ impl PassContext<'_> {
                 raw_root,
                 canon_root,
                 &child,
-                true,
+                None,
+                vol,
             );
         }
     }
@@ -581,7 +684,8 @@ impl PassContext<'_> {
         raw_root: &Path,
         canon_root: &Path,
         candidate: &Path,
-        forbid_git_checkout: bool,
+        worktree_rel: Option<&Path>,
+        vol: VolumeState,
     ) {
         let canon_candidate = match verify_confined_non_symlink(
             raw_root,
@@ -596,6 +700,11 @@ impl PassContext<'_> {
             }
         };
 
+        if let Err((outcome, reason)) = check_candidate_own_name(&canon_candidate, self.env) {
+            self.record(root_kind, &canon_candidate, outcome, reason, 0, None);
+            return;
+        }
+
         if let Err((outcome, reason)) = check_dir_locks_and_pids(&canon_candidate, self.env) {
             self.record(root_kind, &canon_candidate, outcome, reason, 0, None);
             return;
@@ -606,7 +715,6 @@ impl PassContext<'_> {
             &canon_candidate,
             self.policy.max_scan_depth,
             self.policy.max_scan_entries_per_target,
-            forbid_git_checkout,
             self.env,
         ) {
             Ok(scan) => scan,
@@ -635,7 +743,7 @@ impl PassContext<'_> {
         };
         let age_secs = Some(age.as_secs());
 
-        if age < self.effective_min_age {
+        if age < vol.effective_min_age {
             self.record(
                 root_kind,
                 &canon_candidate,
@@ -643,7 +751,7 @@ impl PassContext<'_> {
                 format!(
                     "entry age {}s is below effective TTL {}s",
                     age.as_secs(),
-                    self.effective_min_age.as_secs()
+                    vol.effective_min_age.as_secs()
                 ),
                 scan.bytes,
                 age_secs,
@@ -651,7 +759,7 @@ impl PassContext<'_> {
             return;
         }
 
-        if self.policy.only_when_low_disk && !self.low_disk_triggered {
+        if self.policy.only_when_low_disk && !vol.low_disk {
             self.record(
                 root_kind,
                 &canon_candidate,
@@ -696,7 +804,7 @@ impl PassContext<'_> {
             return;
         }
 
-        // Re-verify confinement right before deletion to narrow any TOCTOU window.
+        // Re-verify confinement, locks, and git safety right before quarantine removal.
         if let Err((outcome, reason)) = verify_confined_non_symlink(
             raw_root,
             canon_root,
@@ -706,8 +814,35 @@ impl PassContext<'_> {
             self.record(root_kind, &canon_candidate, outcome, reason, 0, age_secs);
             return;
         }
+        if let Some(rel) = worktree_rel {
+            if let Err((outcome, reason)) = verify_git_worktree_safe(canon_root, self.env) {
+                self.record(root_kind, &canon_candidate, outcome, reason, 0, age_secs);
+                return;
+            }
+            if self
+                .env
+                .has_git_tracked_files(canon_root, rel)
+                .unwrap_or(true)
+            {
+                self.record(
+                    root_kind,
+                    &canon_candidate,
+                    DiskGcOutcome::RefusedProtectedContent,
+                    "artifact became git-tracked or unverifiable before removal",
+                    0,
+                    age_secs,
+                );
+                return;
+            }
+        }
 
-        match safe_remove_dir_all(&canon_candidate, Some(canon_root)) {
+        match remove_candidate_quarantined(
+            canon_root,
+            &canon_candidate,
+            self.policy.max_scan_depth,
+            self.policy.max_scan_entries_per_target,
+            self.env,
+        ) {
             Ok(()) => {
                 self.removed_entries += 1;
                 self.reclaimed_bytes = self.reclaimed_bytes.saturating_add(scan.bytes);
@@ -720,15 +855,8 @@ impl PassContext<'_> {
                     age_secs,
                 );
             }
-            Err(err) => {
-                self.record(
-                    root_kind,
-                    &canon_candidate,
-                    DiskGcOutcome::Failed,
-                    format!("safe removal failed: {err}"),
-                    0,
-                    age_secs,
-                );
+            Err((outcome, reason)) => {
+                self.record(root_kind, &canon_candidate, outcome, reason, 0, age_secs);
             }
         }
     }

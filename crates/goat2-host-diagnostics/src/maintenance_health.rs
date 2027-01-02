@@ -6,15 +6,17 @@
 use serde::{Deserialize, Serialize};
 
 /// One recorded event-loop wakeup stall sample from the bounded watchdog ring.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventLoopStallSample {
     pub observed_at_unix_ms: u64,
     pub lag_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
 }
 
 /// Read-only snapshot of the Tokio event-loop stall watchdog counters and recent stalls.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventLoopWatchdogHealth {
     pub interval_ms: u64,

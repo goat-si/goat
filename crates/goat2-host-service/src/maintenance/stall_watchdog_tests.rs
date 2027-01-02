@@ -38,18 +38,22 @@ impl WatchdogClock for FakeWatchdogClock {
 }
 
 #[test]
-fn observe_wakeup_detects_stalls_tracks_high_water_mark_and_bounds_ring() {
+fn observe_wakeup_detects_stalls_records_attribution_and_bounds_ring() {
     let config = StallWatchdogConfig {
         interval: Duration::from_millis(500),
-        stall_threshold: Duration::from_millis(250),
+        stall_threshold: Duration::from_millis(100),
         recent_capacity: 3,
+        probe_name: "host_runtime",
     };
-    let metrics = StallWatchdogMetrics::new(config);
+    let metrics = StallWatchdogMetrics::with_attribution(
+        config,
+        Some(Arc::new(|| Some("host_runtime:active_runs=2".to_owned()))),
+    );
     let origin = Instant::now();
     let mut expected = origin + Duration::from_millis(500);
 
     let (next, stall) =
-        metrics.observe_wakeup(expected + Duration::from_millis(249), expected, 1000);
+        metrics.observe_wakeup(expected + Duration::from_millis(99), expected, 1000);
     assert_eq!(stall, None);
     assert_eq!(next, origin + Duration::from_millis(1000));
     assert_eq!(metrics.probe_ticks(), 1);
@@ -63,7 +67,7 @@ fn observe_wakeup_detects_stalls_tracks_high_water_mark_and_bounds_ring() {
     assert_eq!(next, origin + Duration::from_millis(2000));
     expected = next;
 
-    for (lag_ms, ts) in [(250, 3000), (420, 4000), (310, 5000)] {
+    for (lag_ms, ts) in [(100, 3000), (420, 4000), (310, 5000)] {
         let (next, stall) =
             metrics.observe_wakeup(expected + Duration::from_millis(lag_ms), expected, ts);
         assert_eq!(stall, Some(lag_ms));
@@ -71,40 +75,51 @@ fn observe_wakeup_detects_stalls_tracks_high_water_mark_and_bounds_ring() {
     }
 
     let snap = metrics.snapshot();
+    assert_eq!(snap.threshold_ms, 100);
     assert_eq!(snap.probe_ticks, 5);
     assert_eq!(snap.stall_count, 4);
     assert_eq!(snap.max_stall_ms, 700);
     assert_eq!(snap.last_stall_ms, 310);
+    let expected_attr = Some("host_runtime:active_runs=2".to_owned());
     assert_eq!(
         snap.recent_stalls,
         vec![
             StallSample {
                 observed_at_unix_ms: 3000,
-                lag_ms: 250,
+                lag_ms: 100,
+                attribution: expected_attr.clone(),
             },
             StallSample {
                 observed_at_unix_ms: 4000,
                 lag_ms: 420,
+                attribution: expected_attr.clone(),
             },
             StallSample {
                 observed_at_unix_ms: 5000,
                 lag_ms: 310,
+                attribution: expected_attr,
             },
         ]
     );
 }
 
 #[test]
-fn config_normalization_prevents_busy_spin_and_unbounded_rings() {
+fn config_defaults_to_100ms_threshold_and_normalization_prevents_busy_spin() {
+    let default_cfg = StallWatchdogConfig::default();
+    assert_eq!(default_cfg.stall_threshold, Duration::from_millis(100));
+    assert_eq!(default_cfg.probe_name, DEFAULT_PROBE_NAME);
+
     let cfg = StallWatchdogConfig {
         interval: Duration::ZERO,
         stall_threshold: Duration::ZERO,
         recent_capacity: 10_000,
+        probe_name: "",
     }
     .normalized();
     assert_eq!(cfg.interval, MIN_WATCHDOG_INTERVAL);
     assert_eq!(cfg.stall_threshold, Duration::from_millis(1));
     assert_eq!(cfg.recent_capacity, MAX_RECENT_CAPACITY);
+    assert_eq!(cfg.probe_name, DEFAULT_PROBE_NAME);
 
     let min_cap = StallWatchdogConfig {
         recent_capacity: 0,
@@ -118,21 +133,22 @@ fn config_normalization_prevents_busy_spin_and_unbounded_rings() {
 async fn spawned_watchdog_records_deterministic_stalls_and_stops_cleanly() {
     let fake_clock = Arc::new(FakeWatchdogClock::new(1_800_000_000_000));
     let cancel = CancellationToken::new();
-    let handle = StallWatchdog::spawn_with_clock(
+    let handle = StallWatchdog::spawn_with_clock_and_attribution(
         StallWatchdogConfig {
             interval: Duration::from_millis(500),
-            stall_threshold: Duration::from_millis(250),
+            stall_threshold: Duration::from_millis(100),
             recent_capacity: 4,
+            probe_name: "tokio_event_loop",
         },
         cancel.clone(),
         fake_clock.clone(),
+        Some(Arc::new(|| Some("tokio_event_loop:runs=1".to_owned()))),
     );
 
-    // Let the watchdog consume the immediate baseline tick.
     tokio::task::yield_now().await;
     assert_eq!(handle.probe_ticks(), 0);
 
-    // Healthy wakeup: 500ms virtual advance + 510ms fake monotonic clock (10ms lag < 250ms).
+    // Healthy wakeup: 500ms virtual advance + 510ms fake monotonic clock (10ms lag < 100ms).
     fake_clock.advance_ms(510);
     tokio::time::advance(Duration::from_millis(500)).await;
     tokio::task::yield_now().await;
@@ -150,6 +166,10 @@ async fn spawned_watchdog_records_deterministic_stalls_and_stops_cleanly() {
     assert_eq!(snap.max_stall_ms, 390);
     assert_eq!(snap.last_stall_ms, 390);
     assert_eq!(snap.recent_stalls.len(), 1);
+    assert_eq!(
+        snap.recent_stalls[0].attribution.as_deref(),
+        Some("tokio_event_loop:runs=1")
+    );
 
     handle.stop().await.expect("watchdog task exits cleanly");
 }

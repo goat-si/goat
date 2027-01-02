@@ -472,6 +472,23 @@ impl HostDiagnostics {
         *self.inner.disk_gc.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
     }
 
+    /// Attach a read-only JSON-decoded event-loop watchdog probe (convenience for decoupled crates).
+    pub fn attach_event_loop_watchdog_json(
+        &self,
+        probe: Arc<dyn Fn() -> serde_json::Value + Send + Sync>,
+    ) {
+        self.attach_event_loop_watchdog(Arc::new(move || {
+            serde_json::from_value(probe()).unwrap_or_default()
+        }));
+    }
+
+    /// Record a read-only worktree/build-artifact disk GC summary from its serialized JSON value.
+    pub fn report_disk_gc_json(&self, value: serde_json::Value) {
+        if let Ok(report) = serde_json::from_value(value) {
+            self.report_disk_gc(report);
+        }
+    }
+
     /// Collect the current read-only maintenance health without holding any lock during callbacks.
     pub fn maintenance_health(
         &self,

@@ -365,6 +365,27 @@ fn parse_gitdir_file(dot_git: &Path, worktree: &Path) -> Result<PathBuf, (DiskGc
     })
 }
 
+/// Validate the candidate entry's own basename so top-level `.git`, protected state files,
+/// runtime locks, or live PID files under a scratch root are never treated as removable.
+pub(super) fn check_candidate_own_name(
+    candidate: &Path,
+    env: &dyn DiskGcEnv,
+) -> Result<(), (DiskGcOutcome, String)> {
+    let Some(name) = candidate.file_name().and_then(|n| n.to_str()) else {
+        return Err((
+            DiskGcOutcome::RefusedProtectedContent,
+            "candidate has non-UTF-8 or missing filename".to_owned(),
+        ));
+    };
+    if name == ".git" || is_protected_host_name(name) {
+        return Err((
+            DiskGcOutcome::RefusedProtectedContent,
+            format!("refusing protected candidate '{name}'"),
+        ));
+    }
+    check_entry_lock_or_pid(candidate, name, env)
+}
+
 pub(super) fn check_dir_locks_and_pids(
     dir: &Path,
     env: &dyn DiskGcEnv,
@@ -393,6 +414,23 @@ pub(super) fn check_dir_locks_and_pids(
     Ok(())
 }
 
+fn is_package_manager_lockfile(lower: &str) -> bool {
+    matches!(
+        lower,
+        "cargo.lock"
+            | "yarn.lock"
+            | "flake.lock"
+            | "gemfile.lock"
+            | "poetry.lock"
+            | "uv.lock"
+            | "composer.lock"
+            | "podfile.lock"
+            | "mix.lock"
+            | "pdm.lock"
+            | "bun.lock"
+    )
+}
+
 fn check_entry_lock_or_pid(
     path: &Path,
     name: &str,
@@ -416,6 +454,9 @@ fn check_entry_lock_or_pid(
                 "active Cargo lock held on '.cargo-lock'".to_owned(),
             ));
         }
+        return Ok(());
+    }
+    if is_package_manager_lockfile(&lower) {
         return Ok(());
     }
     if lower == ".lock" || lower.ends_with(".lock") {
@@ -459,7 +500,6 @@ pub(super) fn scan_candidate_tree(
     boundary_root: &Path,
     max_depth: usize,
     max_entries: usize,
-    forbid_git_checkout: bool,
     env: &dyn DiskGcEnv,
 ) -> Result<CandidateScan, (DiskGcOutcome, String)> {
     let top_meta = fs::symlink_metadata(candidate).map_err(|err| {
@@ -519,10 +559,10 @@ pub(super) fn scan_candidate_tree(
                 )
             })?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if forbid_git_checkout && name == ".git" {
+            if name == ".git" {
                 return Err((
                     DiskGcOutcome::RefusedProtectedContent,
-                    "refusing git checkout inside scratch root".to_owned(),
+                    "refusing nested .git repository inside GC candidate".to_owned(),
                 ));
             }
             if is_protected_host_name(&name) {
@@ -619,20 +659,21 @@ pub(super) fn matches_active_worktree(candidate: &Path, active_set: &BTreeSet<Pa
     })
 }
 
-fn is_protected_host_name(name: &str) -> bool {
+pub(super) fn is_protected_host_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "cards.sqlite"
-            | "cards.sqlite-wal"
-            | "cards.sqlite-shm"
-            | "search.sqlite"
-            | "search.sqlite-wal"
-            | "search.sqlite-shm"
-            | "host.json"
-            | "goat.jsonl"
-            | "card.json"
-    )
+    lower.starts_with(".goat2-gc-quarantine-")
+        || matches!(
+            lower.as_str(),
+            "cards.sqlite"
+                | "cards.sqlite-wal"
+                | "cards.sqlite-shm"
+                | "search.sqlite"
+                | "search.sqlite-wal"
+                | "search.sqlite-shm"
+                | "host.json"
+                | "goat.jsonl"
+                | "card.json"
+        )
 }
 
 pub(super) fn sorted_dir_entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -654,85 +695,4 @@ pub(super) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
 #[cfg(not(windows))]
 pub(super) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
-}
-
-pub(super) fn os_is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    if pid == std::process::id() {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
-            return true;
-        };
-        // SAFETY: `kill(pid, 0)` performs a signal-free process existence probe only.
-        if unsafe { libc::kill(raw_pid, 0) } == 0 {
-            return true;
-        }
-        io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // SAFETY: `OpenProcess` + `GetExitCodeProcess` + `CloseHandle` inspect process liveness.
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return io::Error::last_os_error().raw_os_error()
-                    == Some(ERROR_ACCESS_DENIED as i32);
-            }
-            let mut exit_code: u32 = 0;
-            let ok = GetExitCodeProcess(handle, &mut exit_code);
-            let _ = CloseHandle(handle);
-            ok == 0 || exit_code == STILL_ACTIVE as u32
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        true
-    }
-}
-
-#[cfg(unix)]
-pub(super) fn os_is_file_locked(path: &Path) -> bool {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path);
-    match file {
-        Ok(file) => {
-            // SAFETY: `file` owns the valid descriptor for the duration of the non-blocking flock.
-            let locked =
-                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
-            if !locked {
-                // SAFETY: releases the temporary probe lock before closing.
-                let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
-            }
-            locked
-        }
-        Err(err) => err.kind() != io::ErrorKind::NotFound,
-    }
-}
-
-#[cfg(windows)]
-pub(super) fn os_is_file_locked(path: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    match fs::OpenOptions::new().read(true).share_mode(0).open(path) {
-        Ok(_) => false,
-        Err(err) => err.kind() != io::ErrorKind::NotFound,
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(super) fn os_is_file_locked(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
 }
