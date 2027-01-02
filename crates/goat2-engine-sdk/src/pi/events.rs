@@ -58,6 +58,13 @@ pub(super) struct Translator {
     looping: bool,
     /// The engine has yet to be told to stop for that.
     thinking_stop: bool,
+    echo_loop: goat2_engine_api::EchoLoopBreaker,
+    /// The response entered a streaming echo loop and is stopped without ending the session.
+    echo_looping: bool,
+    /// The engine has yet to be told to abort the echoing response.
+    echo_loop_stop: bool,
+    /// Session-scoped flag recording whether any response triggered an echo loop before compaction.
+    session_echo_loop_seen: bool,
     finished: bool,
     retry: Option<(ProviderRetry, String)>,
     /// Runs that go on after the call that started them, with that call and its turn.
@@ -304,6 +311,10 @@ impl Translator {
             thinking: Default::default(),
             looping: false,
             thinking_stop: false,
+            echo_loop: Default::default(),
+            echo_looping: false,
+            echo_loop_stop: false,
+            session_echo_loop_seen: false,
             finished: false,
             retry: None,
             async_tools: HashMap::new(),
@@ -361,6 +372,9 @@ impl Translator {
         self.thinking = Default::default();
         self.looping = false;
         self.thinking_stop = false;
+        self.echo_loop.reset();
+        self.echo_looping = false;
+        self.echo_loop_stop = false;
         self.finished = false;
         self.retry = None;
         self.last_live = None;
@@ -433,6 +447,14 @@ impl Translator {
     /// True once when the engine has to be told to stop its loop of empty thinking.
     pub(super) fn take_thinking_stop(&mut self) -> bool {
         std::mem::take(&mut self.thinking_stop)
+    }
+    /// True once when the engine has to be told to abort an echoing response.
+    pub(super) fn take_echo_loop_stop(&mut self) -> bool {
+        std::mem::take(&mut self.echo_loop_stop)
+    }
+    /// Whether this session previously triggered an echo loop (used to sanitize compaction input).
+    pub(super) fn had_echo_loop_in_session(&self) -> bool {
+        self.session_echo_loop_seen
     }
     pub(super) fn cancel_interrupt(&mut self) {
         self.interrupted = false;
@@ -527,6 +549,13 @@ impl Translator {
         stream.done = true;
         if let Some(text) = replacement.filter(|t| !t.is_empty()) {
             stream.text = text.into();
+        }
+        if !stream.reasoning && self.echo_looping {
+            let cleaned = self.echo_loop.sanitize_for_compaction(&stream.text);
+            stream.text = cleaned.text;
+            if stream.text.trim().is_empty() {
+                return None;
+            }
         }
         if stream.text.is_empty() {
             return None;
