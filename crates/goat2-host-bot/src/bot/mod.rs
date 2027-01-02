@@ -12,6 +12,7 @@ pub use goat2_host_core::bot::{
     model_policy, models, notes, registry, routing, tools, untrusted,
 };
 
+pub mod approval_rules;
 pub mod auto_hub;
 /// One board frame to a Pen 2 peer (`board/1`); `board.*` on a remote-owned board uses it too.
 pub use auto_hub::board_wake::board_peer_rpc;
@@ -36,6 +37,7 @@ pub mod proactive;
 pub mod proposals;
 pub mod receipt_lang;
 mod report_boundary;
+pub mod routine_thread;
 pub mod runtime;
 #[cfg(test)]
 mod runtime_mode_tests;
@@ -140,6 +142,10 @@ pub struct BotState {
     pub(crate) board_flows: Mutex<board_collab::Flows>,
     /// B-13: the prompt-cache lifecycle hook ([cache_lifecycle]).
     pub(crate) cache_lifecycle: cache_lifecycle::HookSlot,
+    /// L1-P1-12: per-bot exact-match approval rule locks ([approval_rules]).
+    pub(crate) approval_rules: approval_rules::ApprovalRulesState,
+    /// L1-P2-02: single-thread routine isolation store ([routine_thread]).
+    pub(crate) routine_threads: routine_thread::RoutineThreadState,
 }
 
 /// This host's bot services state ([runtime::BotService]).
@@ -195,6 +201,8 @@ impl Default for BotState {
             proactive: proactive::ProactiveState::default(),
             board_flows: Mutex::default(),
             cache_lifecycle: Default::default(),
+            approval_rules: Default::default(),
+            routine_threads: Default::default(),
         }
     }
 }
@@ -270,7 +278,7 @@ pub(crate) fn rotation_due(
     session_ref: Option<&EngineRef>,
 ) -> Option<&'static str> {
     if card.kind != ThreadKind::Bot {
-        return None;
+        return routine_thread::rotation_due(host, card, session_ref);
     }
     let bot = registry::bot_of_thread(host, &card.id)?;
     let reason = brief::rotation_reason(host, &bot, session_ref)?;
@@ -582,6 +590,7 @@ pub(crate) fn frame_turn(
 ) -> fast_tier::TurnTier {
     let standard = fast_tier::TurnTier::Standard;
     if card.kind != ThreadKind::Bot {
+        routine_thread::frame_turn(host, card, batch, inputs);
         return standard;
     }
     report_boundary::frame_reports(batch, inputs, briefed, |q| {
@@ -668,6 +677,7 @@ pub(crate) fn run_finished(
     last_answer: &str,
 ) {
     board_collab::run_ended(host, run);
+    routine_thread::run_finished(host, thread, run, outcome, last_answer);
     if card_kind == ThreadKind::Bot {
         brief::note_activity(host, thread, chrono::Utc::now());
         // A routine run that ends with a silent marker ([SILENT], nothing_to_do) and carries no
