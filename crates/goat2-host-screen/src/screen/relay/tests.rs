@@ -690,13 +690,9 @@ async fn only_a_desktop_that_reads_the_capture_setting_is_sent_it() {
         policy.capture_redaction = Some(Off);
         assert!(relay.set_browser_policy(policy.clone()));
         let held: Held = Arc::default();
-        let gates = held.clone();
         relay.attach_desktop(
             ScreenRelayEpoch::new(EPOCH).unwrap(),
-            Arc::new(move |frame, gate| {
-                gates.lock().unwrap().push((frame, gate));
-                true
-            }),
+            queue_frames(&held),
             DesktopCaps {
                 guide: false,
                 blocked_hosts: true,
@@ -705,6 +701,7 @@ async fn only_a_desktop_that_reads_the_capture_setting_is_sent_it() {
                 tabs_listed: false,
                 capture_redaction: reads,
                 field_writes: reads,
+                holds: reads,
             },
         );
         policy.generation = 2;
@@ -726,6 +723,7 @@ async fn only_a_desktop_that_reads_the_capture_setting_is_sent_it() {
             (json!({"op": "select", "index": 1}), true),
             (json!({"op": "paste", "text": "a"}), true),
             (json!({"op": "press_key", "key": "a"}), true),
+            (json!({"op": "click", "holdMs": 500}), true),
             (json!({"op": "type_text", "text": "a"}), false),
             (json!({"op": "select", "value": "a"}), false),
         ] {

@@ -26,7 +26,7 @@ fn a_manifest_names_only_tools_of_the_drivers_generation() {
         "../../../tests/fixtures/cua/upstream-0.87.0-linux-tools.json"
     ))
     .unwrap();
-    for version in ["0.87.0", "0.88.1-goat.3", "1.0.0"] {
+    for version in ["0.87.0", "0.87.0-goat.1", "0.88.1-goat.3", "1.0.0"] {
         let tools = ToolSet::of_version(version);
         assert_eq!(tools, ToolSet::Merged, "{version}");
         for read_only in [false, true] {
@@ -38,14 +38,13 @@ fn a_manifest_names_only_tools_of_the_drivers_generation() {
             }
         }
     }
+    let pinned_padded = format!(" {} ", super::super::pin::DRIVER_VERSION);
     for version in [
         "0.79.2-goat.7",
         "0.79.2-goat.8",
         "0.86.0",
-        "0.87.0-goat.1",
-        " 0.87.0-goat.1 ",
-        "0.87.0-goat.2",
-        " 0.87.0-goat.2 ",
+        super::super::pin::DRIVER_VERSION,
+        pinned_padded.as_str(),
         "",
         "new",
     ] {
@@ -57,6 +56,32 @@ fn a_manifest_names_only_tools_of_the_drivers_generation() {
             [ALLOWED_TOOLS, HOST_ONLY_TOOLS].concat()
         );
     }
+    let dual = [
+        "click",
+        "hover",
+        "move_cursor",
+        "set_agent_cursor",
+        "set_agent_cursor_enabled",
+        "set_agent_cursor_badge",
+    ];
+    for future in ["0.87.0-goat.1", "0.88.0-goat.1", "0.95.0", "2.0.0-goat.1"] {
+        assert_eq!(
+            ToolSet::from_advertised_tools(future, dual),
+            ToolSet::Split,
+            "{future}"
+        );
+    }
+    assert_eq!(
+        ToolSet::from_advertised_tools(
+            super::super::pin::DRIVER_VERSION,
+            released.keys().map(String::as_str)
+        ),
+        ToolSet::Merged
+    );
+    assert_eq!(
+        ToolSet::from_advertised_tools("0.88.0-goat.1", ["list_apps", "get_window_state"]),
+        ToolSet::Merged
+    );
     let read_only = ToolSet::Merged.startup_tools(true);
     assert_eq!(
         read_only,

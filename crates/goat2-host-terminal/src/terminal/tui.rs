@@ -142,6 +142,33 @@ where
     }
 }
 
+const DEFAULT_COLORTERM: &str = "truecolor";
+pub(crate) const STRIPPED_TERMINAL_ENV_KEYS: [&str; 4] = [
+    "NO_COLOR",
+    "COLORFGBG",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+];
+
+fn is_env_key(name: &OsStr, expected: &str) -> bool {
+    if cfg!(windows) {
+        name.to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(expected))
+    } else {
+        name == expected
+    }
+}
+
+pub(crate) fn is_stripped_terminal_env(name: &OsStr) -> bool {
+    STRIPPED_TERMINAL_ENV_KEYS
+        .into_iter()
+        .any(|key| is_env_key(name, key))
+}
+
+pub(crate) fn is_colorterm_key(name: &OsStr) -> bool {
+    is_env_key(name, "COLORTERM")
+}
+
 fn is_launch_socket_var(name: &OsStr) -> bool {
     name.to_str()
         .is_some_and(|s| s.eq_ignore_ascii_case(LAUNCH_SOCKET))
@@ -153,16 +180,11 @@ fn terminal_variable(name: &OsStr) -> bool {
             s.len() >= 3 && s[..3].eq_ignore_ascii_case("HC_")
                 || s.eq_ignore_ascii_case("TERM")
                 || s.eq_ignore_ascii_case("COLORTERM")
-                || s.eq_ignore_ascii_case("TERM_PROGRAM")
-                || s.eq_ignore_ascii_case("TERM_PROGRAM_VERSION")
                 || s.eq_ignore_ascii_case("PWD")
         })
     } else {
         name.as_encoded_bytes().starts_with(b"HC_")
-            || matches!(
-                name.to_str(),
-                Some("TERM" | "COLORTERM" | "TERM_PROGRAM" | "TERM_PROGRAM_VERSION" | "PWD")
-            )
+            || matches!(name.to_str(), Some("TERM" | "COLORTERM" | "PWD"))
     }
 }
 
@@ -182,16 +204,33 @@ fn cli_command(
     } = payload;
     let env: Vec<(OsString, OsString)> = env
         .into_iter()
-        .filter(|(name, _)| !is_launch_socket_var(name))
+        .filter(|(name, value)| {
+            !(is_launch_socket_var(name)
+                || is_stripped_terminal_env(name)
+                || (is_colorterm_key(name) && value.is_empty()))
+        })
         .collect();
+    let payload_has_colorterm = env
+        .iter()
+        .any(|(name, value)| is_colorterm_key(name) && !value.is_empty());
+    let terminal: Vec<(OsString, OsString)> = terminal
+        .filter(|(name, value)| {
+            !(is_launch_socket_var(name)
+                || is_stripped_terminal_env(name)
+                || (is_colorterm_key(name) && (value.is_empty() || payload_has_colorterm)))
+        })
+        .collect();
+    let has_colorterm = payload_has_colorterm
+        || terminal
+            .iter()
+            .any(|(name, value)| is_colorterm_key(name) && !value.is_empty());
     let (args, _) =
         inspector::strip_inspector_args_decided(program, &args, &env, false, None, keep_inspector);
     let mut command = std::process::Command::new(program);
-    command
-        .args(args)
-        .env_clear()
-        .envs(env)
-        .envs(terminal.filter(|(name, _)| !is_launch_socket_var(name)));
+    command.args(args).env_clear().envs(env).envs(terminal);
+    if !has_colorterm {
+        command.env("COLORTERM", DEFAULT_COLORTERM);
+    }
     inspector::remove_inspector_node_options_decided(&mut command, false, keep_inspector);
     command
 }
@@ -778,25 +817,17 @@ mod tests {
             ["--no-warnings", "-e", "1"]
         );
         // env_clear: the child gets only what is set, and NODE_OPTIONS + LAUNCH_SOCKET are stripped.
-        assert!(
-            !refused
-                .get_envs()
-                .any(|(name, value)| name == "NODE_OPTIONS" && value.is_some())
-        );
-        assert!(
-            !refused
-                .get_envs()
-                .any(|(name, _)| is_launch_socket_var(name))
-        );
-        assert!(refused.get_envs().any(|(name, _)| name == "PATH"));
+        let has = |cmd: &std::process::Command, k: &str, v: Option<&str>| {
+            cmd.get_envs()
+                .any(|(n, val)| n == k && v.is_none_or(|want| val == Some(OsStr::new(want))))
+        };
+        assert!(!has(&refused, "NODE_OPTIONS", None));
+        assert!(!refused.get_envs().any(|(n, _)| is_launch_socket_var(n)));
+        assert!(has(&refused, "PATH", None));
         let kept = cli_command(OsStr::new("node"), payload(true), std::iter::empty());
         assert_eq!(kept.get_args().count(), 4);
-        assert!(
-            kept.get_envs()
-                .any(|(name, value)| name == "NODE_OPTIONS"
-                    && value == Some(OsStr::new("--inspect")))
-        );
-        assert!(!kept.get_envs().any(|(name, _)| is_launch_socket_var(name)));
+        assert!(has(&kept, "NODE_OPTIONS", Some("--inspect")));
+        assert!(!kept.get_envs().any(|(n, _)| is_launch_socket_var(n)));
     }
 
     #[test]
@@ -863,33 +894,22 @@ mod tests {
                 while self.cancel_calls.load(Ordering::Acquire) < 2 {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "simulated CancelIoEx abort",
-                ))
+                Err(io::Error::new(io::ErrorKind::Interrupted, "CancelIoEx"))
             }
         }
         let cancel_calls = Arc::new(AtomicUsize::new(0));
-        let reader_calls = Arc::clone(&cancel_calls);
+        let r = DelayedCancelReader {
+            sent_partial: false,
+            cancel_calls: Arc::clone(&cancel_calls),
+        };
         let start = Instant::now();
-        let err = read_payload_bounded(
-            DelayedCancelReader {
-                sent_partial: false,
-                cancel_calls: reader_calls,
-            },
-            Duration::from_millis(30),
-            move || {
-                cancel_calls.fetch_add(1, Ordering::AcqRel);
-            },
-        )
+        let err = read_payload_bounded(r, Duration::from_millis(30), move || {
+            cancel_calls.fetch_add(1, Ordering::AcqRel);
+        })
         .err()
         .unwrap();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        assert!(
-            start.elapsed() < Duration::from_secs(1),
-            "bounded cancel must return promptly, took {:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < Duration::from_secs(1));
 
         // 3. Valid payload succeeds cleanly.
         let valid = serde_json::to_vec(&payload(false)).unwrap();
@@ -928,5 +948,48 @@ mod tests {
         let rc = unsafe { WaitForSingleObject(child.as_raw_handle().cast(), 5_000) };
         assert_eq!(rc, 0);
         let _ = child.wait();
+    }
+
+    #[test]
+    fn cli_command_strips_no_color_colorfgbg_and_fake_term_program_and_defaults_colorterm() {
+        for k in ["TERM", "COLORTERM", "HC_SESSION"] {
+            assert!(terminal_variable(OsStr::new(k)));
+        }
+        for k in STRIPPED_TERMINAL_ENV_KEYS {
+            assert!(!terminal_variable(OsStr::new(k)));
+        }
+        let pairs = |v: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+            v.iter().map(|(k, val)| (k.into(), val.into())).collect()
+        };
+        let envs_of = |env: &[(&str, &str)], term: &[(&str, &str)]| -> BTreeMap<_, _> {
+            let p = Payload {
+                args: vec![],
+                env: pairs(env),
+                keep_inspector: false,
+            };
+            cli_command(OsStr::new("codex"), p, pairs(term).into_iter())
+                .get_envs()
+                .filter_map(|(k, v)| Some((k.to_os_string(), v?.to_os_string())))
+                .collect()
+        };
+        let dropped: Vec<_> = STRIPPED_TERMINAL_ENV_KEYS
+            .into_iter()
+            .map(|k| (k, "1"))
+            .collect();
+        let envs = envs_of(
+            &dropped,
+            &[
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", "fake"),
+                ("NO_COLOR", "1"),
+            ],
+        );
+        for k in STRIPPED_TERMINAL_ENV_KEYS {
+            assert!(!envs.contains_key(OsStr::new(k)));
+        }
+        assert_eq!(envs[OsStr::new("COLORTERM")], "truecolor");
+        assert_eq!(envs[OsStr::new("TERM")], "xterm-256color");
+        let kept = envs_of(&[("COLORTERM", "24bit")], &[("COLORTERM", "truecolor")]);
+        assert_eq!(kept[OsStr::new("COLORTERM")], "24bit");
     }
 }

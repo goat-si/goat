@@ -10,8 +10,8 @@ PRD's table: 5% for renderer, main process and host together (`goat2-design/prd-
 gates the browser's processes against the 5%; the fake host's own CPU is reported and not gated, because it
 says nothing about goat2-host. Phase 2 gates all three against the real host.
 
-Lane D owns the fake host and the runner; lane F owns the Playwright spec (`apps/web/e2e/mesh-30.spec.ts` on
-`goat2_ui_mesh30`, its own Playwright config, outside the default suite).
+Lane D owns the fake host and the runner; lane F owns the Playwright spec (`apps/web/e2e/mesh-30.spec.ts`, with
+its own Playwright config, outside the default suite).
 
 **The fake host exists only to measure the renderer.** Its batching, cursor and epoch rules model the invariants
 PRD perf.md #14 asks of a host. They are not the specification of goat2-host, and goat2-host must not be changed to
@@ -20,7 +20,7 @@ match them; goat2-host's own behaviour is set by its lane (E) against the PRD.
 ## One command
 
 ```sh
-scripts/mesh-30.sh [--work DIR] [--out DIR] [--host fake] [--churn-every-ms N] [--batch-ms N]
+scripts/mesh-30.sh [--work DIR] [--out DIR] [--host fake|real] [--observer-only] [--churn-every-ms N] [--batch-ms N]
 ```
 
 1. Fails at once with `mesh-30 spec missing: apps/web/e2e/mesh-30.spec.ts` (exit 1) when lane F's spec is not
@@ -46,7 +46,7 @@ scripts/mesh-30.sh [--work DIR] [--out DIR] [--host fake] [--churn-every-ms N] [
 | Name | Value |
 |---|---|
 | `MESH30_HOST_URL` | WebSocket URL (ws, 127.0.0.1, path /ws). Open the app with `?host=<url>&token=<token>` (`apps/web/src/host/transport.ts`). |
-| `MESH30_TOKEN` | the host token (query `token=` or `Authorization: Bearer`, as goat2-host `goat2/crates/goat2-host/src/ws/mod.rs:100-117`) |
+| `MESH30_TOKEN` | the host token (query `token=` or `Authorization: Bearer`, as goat2-host) |
 | `MESH30_CONTROL` | control and metrics base URL (http, 127.0.0.1) |
 | `MESH30_OUT` | where the spec writes its JSON (below) |
 
@@ -56,8 +56,8 @@ Every frame is a goat2-contracts value (`HostFrame`, `goat2/crates/goat2-contrac
 with serde, as goat2-host sends it; a unit test and the integration test round-trip every frame they get through
 goat2-contracts and compare the bytes.
 
-- **World.** 30 machines, 10,000 cards (333 or 334 per machine), one epoch. The contracts have no machine field
-  yet, so each machine is a project: cards carry `projectId` `mesh30-machine-01` ... `mesh30-machine-30` and ids
+- **World.** 30 machines, 10,000 cards (333 or 334 per machine), one epoch. The fake host leaves the
+  card's `machine` field unset and makes each machine a project: cards carry `projectId` `mesh30-machine-01` ... `mesh30-machine-30` and ids
   `mesh30-m01-t0001` .... One card per machine starts as `needs_you` (a question) and never changes, so a client
   that re-announces old asks on reconnect shows a banner and fails the gate.
 - **Churn.** Every `--churn-every-ms` (default 1000) 5% of all cards (500) change: each machine changes its share
@@ -66,7 +66,7 @@ goat2-contracts and compare the bytes.
   `cardSeq`.
 - **Batching.** Changes that reach the host inside one window (`--batch-ms`, default 16, allowed 16-50) go out as
   one push: the window's `card_changed` frames, one per card with its latest value, written together and flushed
-  once. The contracts have no multi-card frame, so a push is several WebSocket messages.
+  once. The fake host does not use the contracts' multi-card `cards_changed` frame, so a push is several WebSocket messages.
 - **`subscribe_cards`.** No cursor: every card, then `cards_caught_up`, no `cards_reset` (as goat2-host answers a
   cold start). A cursor of the current epoch: only cards changed after it, then `cards_caught_up`, no
   `cards_reset`. A cursor of another epoch: `cards_reset {reason: epoch_changed}`, every card, `cards_caught_up`.
@@ -217,8 +217,7 @@ one. In an Electron run (lane G), the main process is the Electron main process.
 
 ## Notes for lane F
 
-- The web client's resume cursor is the one from its last `cards_caught_up` (`goat2/apps/web/src/host/store.ts:90`,
-  `goat2/apps/web/src/host/client.ts:167`); live `card_changed` frames do not move it. After a long live period a
+- The web client's resume cursor is the one from its last `cards_caught_up` (`packages/goat2-client/src/hostStore.ts`); live `card_changed` frames do not move it. After a long live period a
   reconnect therefore asks for every card changed since boot: at 500 changes a second that is most of the 10,000
   cards after a minute or so. That is a resume, not a reset, so the cursor gates pass, but it is a large burst for
   the long-task gate.
@@ -236,10 +235,9 @@ mesh-30 gate asks for no `cards_reset` per overflow and the catch-up as one batc
 render a 10,000-card reset within 50 ms, which the `epoch` phase gates.
 
 The fake host follows that rule, and it is the rule, not the fake, that phase 2 measures goat2-host against.
-goat2-host on this lane's base still resets in place: it drops the subscription's frames, waits for the queue to
-drain and sends `cards_reset {too_far_behind}` plus every card on the same socket
-(`goat2/crates/goat2-host/src/ws/mod.rs:570-578`, `goat2/crates/goat2-host/src/ws/mod.rs:630-640`). Lane E's
-`goat2_host_resume_cursor` changes it to the catch-up above.
+goat2-host now follows it too: once the client has read its queue down, the subscription is answered again from the
+client's own cursor, and `cards_reset` comes only when the store cannot serve that cursor
+(`crates/goat2-host-ws/src/ws/cards_feed.rs`).
 
 ## Phase 2 (Part 4)
 
@@ -293,7 +291,7 @@ the phases above keep their gates, with one difference in what drives them and o
   batches. goat2-host absorbs the change in that machine's projection (R-D, 2026-11-30).
 
 A machine-scoped `cards_reset` (`machine` set, only to a subscription with `includeRemote`;
-`goat2-contracts/src/subscribe.rs`, `HostFrame::CardsReset`) is allowed only when that machine's cursor entry
+`crates/goat2-contracts/src/subscribe/host_frame_cards_threads.rs`, `HostFrame::CardsReset`) is allowed only when that machine's cursor entry
 cannot be served (goat2-host restarted, so its projection has a new generation, or the entry is older than the host
 keeps) or the machine left the mesh. Phase 2 therefore counts machine-scoped resets apart from full ones and fails
 any of them outside a phase that causes one: `/epoch {nodeId}`, `/drop` of remote links and the overflow catch-up
@@ -301,12 +299,12 @@ cause none. A remote leaving the mesh (one reset for that machine, no cards afte
 is its own phase, `remote-leave`: the runner calls goat2-host's `POST /debug/mesh/remove {nodeId}` (behind the
 same test switch; R-D slice S10), and the gate expects exactly one machine-scoped reset for that machine with no
 card of it after (S10's promise). That the machine is gone from the next fleet frame is gated only when the fleet
-frame listed the remotes before the remove; that listing is R-E's goat2-fleet wiring (today the real host answers
-`subscribe_fleet` with `not_available`), and until then the check is reported as not measured.
+frame listed the remotes before the remove; otherwise the check is reported as not measured. goat2-host serves
+`subscribe_fleet` now.
 
 Which subscription sees remote cards (R-D, 2026-11-30): only a `subscribe_cards` with `includeRemote: true` gets the
 remote machines' cards and their machine-scoped resets; without it a client sees local cards only, as today. The
-app's web client sets it since goat2 94b68840f5d (`apps/web/src/host/client.ts`, lane F): a machine-scoped
+app's web client sets it since goat2 94b68840f5d (now in `packages/goat2-client/src/hostClient/connection.ts`): a machine-scoped
 `cards_reset` drops only that machine's cards and its `cursor.remotes` entry and marks the machine replaying until
 the next `cards_caught_up`. In phase 2 the runner's observer client also subscribes with `includeRemote: true`, and
 the host-side gates (batch windows, resume cursors, resets, reconnect jitter and the 4-dial limit) read that
@@ -320,8 +318,8 @@ Agreed with R-D (2026-11-29): goat2-host reaches each fake remote over one WebSo
 refused in a release build); the fake remotes stay in goat2-parity, one process serving 30 listeners, each machine
 its own epoch, 333 or 334 cards and its own churn. goat2-host resubscribes each remote with that remote's last
 delivered cursor. One remote's epoch change (`/epoch {nodeId}`) reaches the UI as `card_changed` and `card_removed`
-for that machine's cards only, in the normal batches, and never as a UI `cards_reset`. Behind the same switch
-goat2-host offers `POST /debug/overflow` (one UI connection) and `GET /debug/mesh` (per remote dial start,
+for that machine's cards only, in the normal batches, and never as a UI `cards_reset`. In a debug build with
+`GOAT2_MESH_TEST=1` goat2-host offers `POST /debug/overflow` (one UI connection) and `GET /debug/mesh` (per remote dial start,
 connected and failed times, the cursor sent, and the most dials in flight). The 16-50 ms batching is measured by an
 observer UI client on goat2-host's WebSocket. The runner's `/overflow` then calls goat2-host's `POST /debug/overflow`
 for the app's UI connection, and the gate checks what follows on the same socket: only the cards changed since the

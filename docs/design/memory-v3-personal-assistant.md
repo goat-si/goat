@@ -66,7 +66,7 @@ classifier reads:
 ## 3. Classifier (`goat2_memory::taxonomy`)
 
 Pure and deterministic; one function used by both `memory.remember` and dreaming:
-`classify(text, &TaxonomyIndex, today) -> Option<TaxonomyRoute { category, path, entity_kind, due }>`.
+`classify(text, &TaxonomyIndex) -> Option<TaxonomyRoute { category, path, subject, entity_kind, due }>`.
 `TaxonomyIndex` is built from `TAXONOMY.md` hints plus the `name`/`aliases`/title of existing taxonomy
 pages, so a fact about a known entity goes back to its page (dedup by routing).
 

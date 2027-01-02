@@ -4,7 +4,7 @@ import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { goatAppSurfaceId } from "../rightPanelContentTabs.ts";
 import { useRightPanelStore } from "../rightPanelStore.ts";
-import { appPageId, APPS_PAGE, askForAppPage, giveAppTab, isAppPageOutdated, reloadAppPage, unsavedInputOf, useAppPages, whenAppPageLoses } from "./appPages.ts";
+import { appPageId, APPS_PAGE, askForAppPage, giveAppTab, isAppPageOutdated, isWindowAway, reloadAppPage, unsavedInputOf, useAppPages, whenAppPageLoses } from "./appPages.ts";
 import { answerPageRequest } from "./appsApi.ts";
 import { goatAppsStore, type AppPageRequest } from "./GoatAppsStore.ts";
 import type { AppsUi } from "./railApps.tsx";
@@ -42,6 +42,8 @@ export async function answerAppPageRequest(ui: AppsUi, { request, app, threadId,
   }
   const turn = turnOf(ui, id, threadId);
   if (turn > 0) await new Promise((resolve) => setTimeout(resolve, turn * STEP_MS));
+  // The host asks again after a while, and then hears that there is no window, or finds this one on screen again.
+  if (isWindowAway()) return;
   if (request !== null && !(await answerPageRequest(request))) return;
   if (isAppPageOutdated(id)) {
     if (request !== null && unsavedInputOf(id) === "yes") return void (await answerPageRequest(request, "outdated_page"));

@@ -336,7 +336,7 @@ describe("P0 #3 (BD-209-R1): Managed popup JS dialogs & type_text/set_value/drag
           if (!requestId) return { result: {} };
           return { result: {}, receipt: { kind: "dispatched", requestId, ref: tabRef, at: 1 } };
         },
-        end: () => undefined,
+        hold: async () => undefined, end: () => undefined,
       };
       const url = "https://example.test/form";
       const port = {

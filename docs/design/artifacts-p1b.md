@@ -1,18 +1,19 @@
 # GOAT Artifacts P1-B: MCP tools, prompt, provenance framing, capability
 
-Status: design for lane ART-B (branch `goat2_artifacts_p1b_mcp` and its slices). Source: the Artifacts
+Status: shipped 2026-12-08 (lane ART-B, last slice #4270). Source: the Artifacts
 PRD (`prd-src/artifacts/000_prd.md`, section "P1-B"). Builds on [P1-A](./artifacts-p1a.md), whose store
-contract this page extends. Everything here stays behind the P1-A switch `GOAT2_ARTIFACTS_STORE`
-(`HostOptions::artifacts_store_enabled`) until P1-D wires a surface (PART1 rule 6): with the switch off
-a person sees nothing new and an agent gets `unavailable`.
+contract this page extends. The store is on by default since P1-D; with `GOAT2_ARTIFACTS_STORE=0`
+(`HostOptions::artifacts_store_enabled`) a person sees nothing of it and an agent gets `unavailable`.
+Added since: `artifact.rename`, and `purpose` and the library arguments of `artifact.list`
+([artifacts-library.md](./artifacts-library.md)).
 
 ## 1. Slices
 
 | Slice | What | Crates |
 |---|---|---|
 | 1 store | `list`, `delete`, `ArtifactOrigin` + schema 2 | goat2-contracts, goat2-host-store |
-| 2 tools | `artifact.{create,update,read,list,delete}`, paged framed read, read-only parity |
-| 2b promote | `artifact.promote` with a promote request ledger checked before the file is read | goat2-host-store, the slice 2 crates | goat2-host-mcp-catalog, goat2-host-ports, goat2-host-mcp, goat2-host-core, goat2-engine-{claude,sdk,acp} |
+| 2 tools | `artifact.{create,update,read,list,delete}`, paged framed read, read-only parity | goat2-host-mcp-catalog, goat2-host-ports, goat2-host-mcp, goat2-host-core, goat2-engine-{claude,sdk,acp} |
+| 2b promote | `artifact.promote` with a promote request ledger checked before the file is read | goat2-host-store, the slice 2 crates |
 | 3 prompt | resident `<artifacts>` section, lazy `builtin-skills/artifacts/SKILL.md` | goat2-host-core, goat2-host-skills |
 | 4 socket | capability `artifacts/1`, `subscribe_artifacts`, `HostFrame::ArtifactUpdated` | goat2-contracts, goat2-host-ws, goat2-host-core |
 
@@ -152,8 +153,8 @@ proves end to end.
   the UI socket when the store is open, omitted when false, so a host without the store writes
   today's bytes and an older client parses the frame unchanged (`HostStatus` stays open).
 - `subscribe_artifacts {subId}` (closed client frame): a client that has the capability opts in. The
-  host answers `not_available` with the store off. Over Pen (peer or phone) it is local-UI-only for
-  now (`phone_frame_policy`, next to `subscribe_storage_cleanup`); P1-D decides a phone surface.
+  host answers `not_available` with the store off. Phones and other machines may subscribe
+  since P1-D ([artifacts-p1d.md](./artifacts-p1d.md) sections 2 and 6).
 - `artifact_updated {subId, artifact, deleted?}` (closed host frame): one per committed create,
   update, promote or delete, from the `artifact.*` handlers through a host broadcast channel
   (`WsHost::watch_artifacts`, capacity 256). Metadata only, never artifact text; never for a

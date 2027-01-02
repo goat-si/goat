@@ -1,5 +1,7 @@
 # Stage 4: Bilingual Transport Migration — Mobile Pen Client (Go → Rust)
 
+**Status (2027-01-02):** superseded, kept as the plan of record for its date. The node and the relay are Rust too (`crates/goat2-pen-*`), the Go code under `pen/` is gone, and the React Native app (`apps/mobile`) with its `go`/`rust` switch was replaced by `apps/mobile-ios` and `apps/mobile-android`.
+
 **Status:** Phase P Rev 3 (Gate D-1 PASS — 0 P0/P1)
 **Baseline:** `origin/goat2` @ `f9f9aaaad904edd0e6a557cadf46bc2fb2727ed6` (2026-12-14)
 **Class:** C4 (cryptography/Noise/ML-KEM-768, wire protocol contract, FFI boundary + worker runtime, new Rust crypto dependencies, staged rollout switch with auto-rollback)

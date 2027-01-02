@@ -112,7 +112,8 @@ test.describe("threads", () => {
       await expect(page.locator(frameSelector(PAD))).toBeVisible();
     }
     // Nor does it end when the window loses its host, in order or not. The page works again by itself once the host is back.
-    for (const end of ["SIGTERM", "SIGKILL"] as const) {
+    // The desktop app starts a host of its own again, and then draws the window again (@desktop).
+    for (const end of rig.desktop ? [] : ["SIGTERM", "SIGKILL"] as const) {
       await rig.stopHost(end);
       await expect(page.getByText("Reconnecting").first()).toBeVisible();
       expect(await pad.getByLabel("Draft").inputValue(), end).toBe("typed and never saved");

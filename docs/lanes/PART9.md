@@ -1,5 +1,8 @@
 # Part 9 lanes: mobile app
 
+> Status 2027-01-02: this describes the React Native app, archived on 2026-12-23 (root `AGENTS.md`). Mobile work goes to
+> `apps/mobile-ios` and `apps/mobile-android`.
+
 Lanes M-0 and M-A..M-H follow `docs/lanes/PART1.md` and the root `AGENTS.md` (disk, simulator and toolchain rules). The PRD text is the design PRD `prd-src/part9/` (index, screens, connection, v1-inventory).
 
 

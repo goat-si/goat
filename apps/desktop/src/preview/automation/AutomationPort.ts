@@ -143,7 +143,8 @@ export interface CdpLease {
       readonly dispatchSyntheticHtml5Drag?: (from: { readonly x: number; readonly y: number }, to: { readonly x: number; readonly y: number }, fallbackText: string, requestId: string) => Promise<{ readonly result: { readonly [key: string]: CdpProjected }; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
     }) => Promise<T>,
   ): Promise<T>;
-  end(): void;
+  /** Waits with an input down, until the lease ends, a dialog opens or the request is cancelled at the latest. */
+  hold(ms: number, requestId: string): Promise<void>; end(): void;
 }
 
 export interface CaptureResult {

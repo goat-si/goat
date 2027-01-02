@@ -692,7 +692,10 @@ test("the desktop app installs, draws and keeps both apps, also over a restart o
     await shot(page, "desktop-novel");
     // Typed at the moment the host dies: the desktop gives the new host a new token and draws the window again.
     await Promise.all([writer(novel).fill("저장되기 전에 쓴 문장"), rig.killDesktopHost()]);
+    // Without a sign-in it is drawn once more when the new host has said so, 2 s later while Pen starts, and that closes the apps again.
+    await (await page.waitForResponse((answer) => answer.url().endsWith("/api/account/status") && answer.ok())).finished();
     await expect.poll(() => novel.isDetached()).toBe(true);
+    await drawn(page);
     novel = await openTab(page, NOVEL);
     await startWriting(novel);
     info.annotations.push({ type: "text typed while the host died", description: await writer(novel).inputValue() });

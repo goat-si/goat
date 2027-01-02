@@ -11,7 +11,7 @@ import { GOAT2_NEW_THREAD_DRAFT_ID } from "../newThreadDraft.ts";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import { attachGoatAppBridge } from "./appBridge.ts";
 import type { FrameSession } from "./appEvents.ts";
-import { APPS_PAGE, noteAppPageCall, noteAppPageDead, noteAppPageHost, noteAppPageSettles, noteUnsavedInput, pageKey, type AppPage } from "./appPages.ts";
+import { APPS_PAGE, noteAppPageCall, noteAppPageDead, noteAppPageHeard, noteAppPageHost, noteAppPageSettles, noteAppPageVisibility, noteUnsavedInput, pageKey, type AppPage } from "./appPages.ts";
 import { closeGoatAppRender, finishGoatAppRender, getGoatApp, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
@@ -76,7 +76,7 @@ function attachChip({ id, place }: AppPage, chip: ComposerAppChip): void {
 function attachBridge(iframe: HTMLIFrameElement, page: AppPage, render: AppOpenRender, session: PageSession, documentLoads: number): () => void {
   const { id, app, load } = page;
   const transport = resolveAppsHttpTransport();
-  let told = Promise.resolve(true);
+  let told = Promise.resolve<boolean | null>(true);
   noteAppPageHost(id, load, (finishing) => {
     // One after the other: the person can open the page again while the host still hears that it ends.
     told = told.then(() => session.generation === null || finishGoatAppRender(app.manifest.id, session.generation, finishing, transport));
@@ -99,6 +99,8 @@ function attachBridge(iframe: HTMLIFrameElement, page: AppPage, render: AppOpenR
     onComposerChip: (chip) => attachChip(page, chip),
     onUnsavedInput: (unsaved) => noteUnsavedInput(id, load, unsaved),
     onSettles: (at, last) => noteAppPageSettles(id, load, at, last),
+    onVisibility: (tell) => noteAppPageVisibility(id, load, tell),
+    onVisibilityHeard: () => noteAppPageHeard(id, load),
     onEnd: () => noteAppPageDead(id, load),
     onCall: () => {
       noteAppPageCall(id);

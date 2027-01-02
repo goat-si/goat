@@ -460,6 +460,8 @@ GitHub’s repository review-comment endpoint returned 0 inline review comments 
 
 #### Carried files
 
+> Status 2027-01-02: this inventory describes the commits named below, not the current tree. `apps/mobile/` was removed on 2026-12-23 and stays on branch `archive/rn-mobile-legacy`; other listed files have moved, changed or gone since. The credits stand.
+
 This is a conservative file-level inventory, not a claim that every line in each file was authored by renningg. For each file touched by a credited commit, the file at that commit was compared by Git blob ID with GOAT 2 at `6d1f0c33aa6eac5fb3d67c4d9b4eb0d1d72cb6d3` and the mobile import `c8e1ace35560922d3c40a32fd9668f2e47dbc1fb`. `identical` means the current GOAT 2 blob matches the credited commit; `adapted` means the import blob matched that commit but the current blob differs. Same paths and the known `packages/v1/` and web lift-folder mappings were checked (the web lift folder was flattened back into `apps/web/src/` by Stage 3 PR-6); the `packages/v1/<pkg>/` files now live at `packages/<pkg>/` and are listed at those paths. Other lifts and later changes are not exhaustively identified. Commit IDs indicate matching source versions.
 
 - `apps/mobile/src/features/goat-bot/MobileBotWork.approvals.test.tsx` — **identical**; `30ac78a71e5`
