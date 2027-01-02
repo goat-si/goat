@@ -3,12 +3,15 @@ import { Link } from "~/npm-shims/tanstack-react-router.tsx";
 import { useGT } from "gt-react";
 
 import { useWebLocale, useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
+import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { localizeUsageWindowLabel } from "../../usageWindowLabel.ts";
 import { formatBytes } from "../../lib/formatBytes";
 import { cn } from "../../lib/utils";
 import { type LoadTone, kindTone, machineSample, useFleetLoad } from "../../hostLoad";
+import { buildStatusBarUsageModel } from "../../usage/statusBarUsageModel.ts";
+import { StatusBarUsageAccountsList } from "../../usage/StatusBarUsagePopover.tsx";
 
 export interface QuotaWindowMetric {
   readonly id: string;
@@ -237,18 +240,22 @@ function BreakdownBar({ percent, tone }: { readonly percent: number; readonly to
 }
 
 const POPOVER_CLASS =
-  "block w-[280px] max-w-[calc(100vw-24px)] [&>[data-slot=tooltip-viewport]]:w-full [&>[data-slot=tooltip-viewport]]:min-w-0";
+  "block w-[320px] max-w-[calc(100vw-24px)] [&>[data-slot=tooltip-viewport]]:w-full [&>[data-slot=tooltip-viewport]]:min-w-0";
 
 export function QuotaTelemetryCapsule({
   windows,
   shown = null,
   accountLabel = null,
+  savedAccountEntries = null,
   now = Date.now(),
 }: {
   readonly windows: readonly QuotaWindowMetric[];
   /** The window the capsule names; the tightest one when not given. */
   readonly shown?: QuotaWindowMetric | null;
   readonly accountLabel?: string | null;
+  /** All saved local provider entries; when present with multiple accounts or extra windows,
+   *  the status-bar usage popover renders every limit window of every saved account (Spec L4-P2-04). */
+  readonly savedAccountEntries?: ReadonlyArray<ServerProviderEntry> | null;
   readonly now?: number;
 }) {
   const gt = useGT();
@@ -262,6 +269,10 @@ export function QuotaTelemetryCapsule({
     .map((w) => `${localizeUsageWindowLabel(w.label, locale)}: ${t("providers.usage.left", { percent: clampPercent(w.remaining) })}`)
     .join(", ");
   const trimmedAccount = typeof accountLabel === "string" && accountLabel.trim().length > 0 ? accountLabel.trim() : null;
+  const allAccountsModel = savedAccountEntries ? buildStatusBarUsageModel(savedAccountEntries, now) : null;
+  const showAllSavedAccounts =
+    allAccountsModel !== null &&
+    (allAccountsModel.totalAccounts > 1 || allAccountsModel.totalWindows > windows.length || allAccountsModel.probingCount > 0);
   return (
     <Tooltip>
       <TooltipTrigger
@@ -329,6 +340,17 @@ export function QuotaTelemetryCapsule({
               </div>
             );
           })}
+          {showAllSavedAccounts && allAccountsModel ? (
+            <div
+              data-telemetry-all-accounts=""
+              className="mt-2 space-y-2 border-t border-border/60 pt-2"
+            >
+              <div className="text-xs font-medium text-muted-foreground">
+                {t("usage.statusPopover.allAccountsHeading")}
+              </div>
+              <StatusBarUsageAccountsList model={allAccountsModel} now={now} />
+            </div>
+          ) : null}
         </div>
       </TooltipPopup>
     </Tooltip>
@@ -394,6 +416,7 @@ export function ThreadDetailsTelemetryStrip({
   quotaWindows,
   quotaSummary = null,
   quotaAccountLabel = null,
+  savedAccountEntries = null,
   machineNodeId,
   showMachineLoad,
   now,
@@ -401,6 +424,7 @@ export function ThreadDetailsTelemetryStrip({
   readonly quotaWindows: readonly QuotaWindowMetric[];
   readonly quotaSummary?: QuotaWindowMetric | null;
   readonly quotaAccountLabel?: string | null;
+  readonly savedAccountEntries?: ReadonlyArray<ServerProviderEntry> | null;
   readonly machineNodeId: string | null;
   readonly showMachineLoad: boolean;
   readonly now?: number;
@@ -421,7 +445,7 @@ export function ThreadDetailsTelemetryStrip({
     <ThreadDetailsSection headingId="thread-details-telemetry-heading" title={title} showHeading={false}>
       <TooltipProvider delay={0} closeDelay={0} timeout={300}>
         <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1 text-xs" data-thread-details-telemetry="">
-          {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} shown={quotaSummary} accountLabel={quotaAccountLabel} {...(now !== undefined ? { now } : {})} /> : <span />}
+          {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} shown={quotaSummary} accountLabel={quotaAccountLabel} savedAccountEntries={savedAccountEntries} {...(now !== undefined ? { now } : {})} /> : <span />}
           {hasHost ? <MachineLoadCapsule nodeId={machineNodeId} metrics={metrics} /> : null}
         </div>
       </TooltipProvider>

@@ -430,8 +430,7 @@ export function V1UsageScreen({
         refreshing={refreshing}
         onRefresh={() => void handleRefresh()}
         hideNavigationControls={usageScope?.hasSidebar === true}
-        fleetSummary={fleetHeaderSummary}
-        scopeLabel={selectedMachine ? selectedMachine.name : null}
+        fleetSummary={fleetHeaderSummary} scopeLabel={selectedMachine ? selectedMachine.name : null} statusBarEntries={entries} now={now}
       />
 
       <main className="min-h-0 flex-1 overflow-y-auto">
@@ -526,7 +525,7 @@ export function V1UsageScreen({
                       entries={entries}
                       providersRefused={providersRefused}
                       quotaView={quotaView}
-                      hasActiveFilter={hasActiveFilter}
+                      hasActiveFilter={hasActiveFilter} hiddenProviders={effectiveHiddenProviders}
                       now={now}
                       timestampFormat={timestampFormat}
                       refreshing={refreshing}
@@ -541,7 +540,7 @@ export function V1UsageScreen({
                   entries={entries}
                   providersRefused={providersRefused}
                   quotaView={quotaView}
-                  hasActiveFilter={hasActiveFilter}
+                  hasActiveFilter={hasActiveFilter} hiddenProviders={effectiveHiddenProviders}
                   now={now}
                   timestampFormat={timestampFormat}
                   refreshing={refreshing}

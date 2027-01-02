@@ -6,6 +6,8 @@
   "providers.policy.extraCredits": "Разрешить дополнительные кредиты Codex",
   "providers.policy.extraCreditsNote": "Если выключено, GOAT не выбирает аккаунт, превысивший лимит тарифа. Тред, который уже работает на этом аккаунте, может тратить кредиты.",
   "providers.policy.movePrompt": "Перенести треды на новый аккаунт?\nРаботают или остановлены лимитом: {count}. Они продолжатся там с того же места.",
+  "providers.policy.providerAutoSwitch": "Автопереключение аккаунтов для этого провайдера",
+  "providers.policy.providerAutoSwitchNote": "Отключите, чтобы чаты, фоновые воркеры и запланированные задачи на этом хосте оставались на выбранном аккаунте.",
   "providers.policy.running": "Уже запущенные треды",
   "providers.policy.runningAsk": "Спрашивать",
   "providers.policy.runningKeep": "Остаться на прежнем аккаунте",

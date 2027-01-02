@@ -17,6 +17,7 @@
 //!   [`AntigravityMidTurnFailure::ContextOverflow`]: a history the model refuses for good ([history]).
 
 pub(crate) mod answer;
+pub mod cooldown_lift;
 pub(crate) mod history;
 pub(crate) mod service_failures;
 

@@ -82,6 +82,29 @@ pub(crate) fn resolve_new_thread_defaults(
             .is_some_and(|i| i.enabled)
     };
 
+    // L4-P2-04: Respect per-host, per-provider `autoSwitchAccount` opt-out for scheduled tasks:
+    // if the task or project pinned a provider instance whose provider explicitly opted out of
+    // automatic account switching, never silently fall through to a sibling account of the same
+    // provider (cross-provider fallback remains unaffected).
+    let explicit_sel = task.creator_model_selection.as_ref().or_else(|| {
+        project
+            .as_ref()
+            .and_then(|p| p.default_model_selection.as_ref())
+    });
+    let blocked_same_provider_opt_out = explicit_sel.and_then(|pinned| {
+        let pinned_id = pinned.instance_id.as_str();
+        if provider_ok(pinned_id, false) {
+            return None;
+        }
+        let own = host.provider_registry().instance(pinned_id)?;
+        let opted_out = host.provider_registry().is_provider_auto_switch_opted_out(
+            &own.driver,
+            own.acp_agent_id.as_deref(),
+            Some(pinned_id),
+        );
+        opted_out.then_some((pinned_id.to_owned(), own.driver, own.acp_agent_id))
+    });
+
     let model_selection = task
         .creator_model_selection
         .clone()
@@ -108,6 +131,19 @@ pub(crate) fn resolve_new_thread_defaults(
                 "no enabled provider configured for scheduled task".to_owned(),
             )
         })?;
+
+    if let Some((pinned_id, pinned_driver, pinned_agent)) = &blocked_same_provider_opt_out
+        && model_selection.instance_id.as_str() != pinned_id.as_str()
+        && let Some(chosen_inst) = host
+            .provider_registry()
+            .instance(model_selection.instance_id.as_str())
+        && chosen_inst.driver == *pinned_driver
+        && (chosen_inst.driver != "acpRegistry" || chosen_inst.acp_agent_id == *pinned_agent)
+    {
+        return Err(ScheduleError::InvalidRequest(format!(
+            "provider account {pinned_id} is unavailable and autoSwitchAccount is turned off for this provider"
+        )));
+    }
 
     let runtime_mode = task
         .creator_runtime_mode

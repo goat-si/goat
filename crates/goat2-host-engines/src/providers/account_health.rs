@@ -420,6 +420,27 @@ impl CooldownBook {
             let instance_id = usage.provider_instance_id.to_string();
             self.checked_ids.insert(instance_id, id);
         }
+        // Antigravity quota cooldowns lift early only when a live usage reading taken strictly
+        // > 60 s after refusal confirms available headroom for the bucket (Spec L4-P2-04).
+        if driver == ANTIGRAVITY {
+            if usage.status.is_some() || usage.windows.is_empty() {
+                return false;
+            }
+            let Some(read_at) = goat2_engine_api::parse_rfc3339_ms(&usage.checked_at) else {
+                return false;
+            };
+            return self.drop_where(usage.provider_instance_id.as_str(), |bucket, entry| {
+                !entry.terminal
+                    && entry.reason == AccountClosedReason::QuotaExhausted
+                    && goat2_engine_acp::agents::antigravity_recovery::cooldown_lift::should_lift_antigravity_cooldown(
+                        bucket,
+                        entry.recorded_at_ms,
+                        read_at,
+                        usage,
+                        now_ms,
+                    )
+            });
+        }
         // Others go on past 100% or report no hard windows, so their readings end nothing.
         if !matches!(driver, CODEX | CLAUDE) || usage.status.is_some() || usage.windows.is_empty() {
             return false;

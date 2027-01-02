@@ -17,6 +17,10 @@ import { fleetUsageReadingEntry } from "./usageSources.ts";
 import { V1I18n } from "../i18n.tsx";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
 import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
+import { AUTO_SWITCH_ACCOUNT_OFF_MARKER, buildStatusBarUsageModel } from "./statusBarUsageModel.ts";
+import { StatusBarUsagePopover } from "./StatusBarUsagePopover.tsx";
+import { ThreadAutoResumeToggle } from "./ThreadAutoResumeToggle.tsx";
+import { resetThreadAutoResumeStoreForTests } from "./threadAutoResumeStore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -375,5 +379,28 @@ describe("AccountQuotaDistribution in V1UsageScreen", () => {
     expect(host.querySelector('[data-usage-machine-offline="studio"]')?.textContent).toContain("Mac Studio is offline");
     expect(host.textContent).toContain("5h window");
     expect(host.textContent).toContain("82%");
+  });
+
+  it("renders every shown limit window of every saved account in StatusBarUsagePopover and toggles ThreadAutoResumeToggle", async () => {
+    resetThreadAutoResumeStoreForTests();
+    const entries: ServerProviderEntry[] = [
+      { instanceId: "codex" as ServerProviderEntry["instanceId"], driver: "codex", displayName: "Personal", enabled: true, config: [AUTO_SWITCH_ACCOUNT_OFF_MARKER], capabilities: EMPTY_CAPS, probe: { installed: true, version: null, status: "ready", auth: { status: "authenticated" }, models: [], checkedAt: CHECKED_AT }, usage: { providerInstanceId: "codex" as ServerProviderEntry["instanceId"], checkedAt: CHECKED_AT, windows: [{ id: "5h", label: "5-hour", kind: "session", usedPercent: 25 }, { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 40 }] } },
+      { instanceId: "antigravity" as ServerProviderEntry["instanceId"], driver: "antigravity", displayName: "AG Main", enabled: true, config: [], capabilities: EMPTY_CAPS, probe: { installed: true, version: null, status: "ready", auth: { status: "authenticated" }, models: [], checkedAt: CHECKED_AT }, usage: { providerInstanceId: "antigravity" as ServerProviderEntry["instanceId"], checkedAt: CHECKED_AT, windows: [{ id: "gemini-5h", label: "Gemini Models · 5-hour", kind: "session", usedPercent: 20 }, { id: "gemini-weekly", label: "Gemini Models · Weekly", kind: "weekly", usedPercent: 92 }, { id: "claude-weekly", label: "Claude Models · Weekly", kind: "weekly", usedPercent: 99 }] } },
+      { instanceId: "claudeAgent" as ServerProviderEntry["instanceId"], driver: "claudeAgent", enabled: true, config: [], capabilities: EMPTY_CAPS, probe: { installed: true, version: null, status: "warning", message: "Checking status…", auth: { status: "unknown" }, models: [], checkedAt: CHECKED_AT } },
+    ] as ServerProviderEntry[];
+    const model = buildStatusBarUsageModel(entries, NOW);
+    expect([model.totalAccounts, model.totalWindows, model.probingCount, model.tightestPercent]).toEqual([3, 4, 1, 8]);
+    expect(model.groups[0]?.autoSwitchOptedOut).toBe(true);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => { root.render(<><StatusBarUsagePopover entries={entries} now={NOW} defaultOpen /><ThreadAutoResumeToggle threadId="thr-opt" resetAt="2026-12-07T14:00:00.000Z" now={NOW} /></>); });
+    expect(document.querySelectorAll("[data-status-bar-usage-window]").length).toBe(4);
+    const sw = host.querySelector<HTMLButtonElement>('[data-thread-auto-resume-toggle="thr-opt"]');
+    expect(sw?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => { sw?.click(); });
+    expect(sw?.getAttribute("aria-checked")).toBe("true");
+    act(() => root.unmount());
+    host.remove();
   });
 });

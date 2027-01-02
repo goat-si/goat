@@ -11,11 +11,12 @@ import { useAccountView } from "./providerOrder.ts";
 import type { Selection } from "./defaultSelection.ts";
 import { titleParts } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
+import { ThreadAutoResumeToggle } from "../usage/ThreadAutoResumeToggle.tsx";
 import "./accounts.css";
 
 export interface PaidRecovery { readonly kind: "reset-credit" | "paid-api"; readonly onUse: () => void }
 
-export function RateLimitRecoveryBar({ label, detail, nextAccount, all = null, onOtherProvider, paid = null, onWait }: {
+export function RateLimitRecoveryBar({ label, detail, nextAccount, all = null, onOtherProvider, paid = null, onWait, autoResume = null }: {
   readonly label: string;
   readonly detail: string;
   /** Null: the provider has one account. "none": it has several and none can take over. */
@@ -26,6 +27,8 @@ export function RateLimitRecoveryBar({ label, detail, nextAccount, all = null, o
   /** Only when the host can really spend it. */
   readonly paid?: PaidRecovery | null;
   readonly onWait: () => void;
+  /** Optional per-thread opt-in auto-resume toggle (Spec L1-P2-03). */
+  readonly autoResume?: { readonly threadId: string; readonly resetAt: string | null; readonly now: number } | null;
 }) {
   const t = useWebT();
   return (
@@ -44,6 +47,13 @@ export function RateLimitRecoveryBar({ label, detail, nextAccount, all = null, o
         {paid ? <button type="button" data-limit-choice={paid.kind} onClick={paid.onUse}>{t(paid.kind === "reset-credit" ? "providers.limit.resetCredit" : "providers.limit.paidApi")}</button> : null}
         <button type="button" data-limit-choice="wait" onClick={onWait}>{t("providers.limit.wait")}</button>
       </div>
+      {autoResume ? (
+        <ThreadAutoResumeToggle
+          threadId={autoResume.threadId}
+          resetAt={autoResume.resetAt}
+          now={autoResume.now}
+        />
+      ) : null}
     </div>
   );
 }
@@ -98,6 +108,7 @@ export function ThreadRateLimitRecovery({ label, detail, selection, entries, thr
   };
   // The host sends the stopped messages again there. A plain model change would leave the thread idle.
   const goOnWith = (to: ServerProviderEntry) => { if (edit && threadId !== null && stopped.includes(threadId)) void move(to, [threadId]); else moveTo(to.instanceId); };
+  const resetAt = current?.accountHealth?.cooldownUntil ?? current?.usage?.windows.find((w) => w.exhausted === true || w.usedPercent >= 100)?.resetsAt ?? null;
   return (
     <RateLimitRecoveryBar
       label={label}
@@ -112,6 +123,7 @@ export function ThreadRateLimitRecovery({ label, detail, selection, entries, thr
       paid={paid ? { kind: "paid-api", onUse: () => goOnWith(paid) } : null}
       onOtherProvider={onChange ? onOtherProvider : null}
       onWait={() => setWaitingFor(key)}
+      autoResume={threadId !== null && machine === null ? { threadId, resetAt, now } : null}
     />
   );
 }

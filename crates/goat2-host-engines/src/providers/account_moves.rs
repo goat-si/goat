@@ -319,7 +319,15 @@ impl Providers {
             return Failover::default();
         };
         let settings = self.listing_settings();
-        if !settings.automatic_account_switching {
+        if !self
+            .auto_switch_policy_for(
+                &own.driver,
+                own.acp_agent_id.as_deref(),
+                Some(current),
+                super::auto_switch_policy::AutoSwitchScope::InteractiveChat,
+            )
+            .is_allowed()
+        {
             return Failover::default();
         }
         let model = model.filter(|m| *m != "default");

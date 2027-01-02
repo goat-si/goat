@@ -338,15 +338,21 @@ impl Providers {
         let settings = self.listing_settings();
         let default = settings.driver_default_accounts.get(rule.driver);
         let order = settings.provider_account_order.get(rule.driver);
+        let switching = self.effective_switching_for_driver(
+            &settings,
+            rule.driver,
+            None,
+            default.map(String::as_str),
+        );
         let decision = choose(
             default.map_or(rule.driver, String::as_str),
             order.map_or(&[][..], Vec::as_slice),
             &candidates,
             false,
-            settings.automatic_account_switching,
+            switching,
             |_| true,
         );
-        self.selected_account(rule.driver, None, decision)
+        self.selected_account(rule.driver, None, None, decision)
     }
 
     /// One secret setting of an account, for the driver that sends it to its provider. Never logged or answered.

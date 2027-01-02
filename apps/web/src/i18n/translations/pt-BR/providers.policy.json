@@ -6,6 +6,8 @@
   "providers.policy.extraCredits": "Permitir créditos extras do Codex",
   "providers.policy.extraCreditsNote": "Se desativado, o GOAT não escolhe uma conta que passou do limite do plano. Uma conversa que já usa essa conta ainda pode gastar créditos.",
   "providers.policy.movePrompt": "Mover as conversas para a nova conta?\nEm andamento ou paradas por um limite: {count}. Elas continuam de onde pararam.",
+  "providers.policy.providerAutoSwitch": "Alternar contas automaticamente neste provedor",
+  "providers.policy.providerAutoSwitchNote": "Desative para manter chats, workers em segundo plano e tarefas agendadas na conta escolhida neste host.",
   "providers.policy.running": "Conversas já em andamento",
   "providers.policy.runningAsk": "Perguntar",
   "providers.policy.runningKeep": "Continuar na conta atual",

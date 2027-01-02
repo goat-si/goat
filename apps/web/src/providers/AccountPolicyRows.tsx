@@ -3,8 +3,12 @@
 import "../i18n/groups/providers.ts";
 import type { ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { isProviderAutoSwitchOptedOut } from "../usage/statusBarUsageModel.ts";
+import { baseWireInstance } from "./baseWireInstance.ts";
+import { useAction, useProviderCall } from "./context.tsx";
 import type { AccountPolicy } from "./hostAccounts.ts";
 import { Section, Toggle } from "./ui.tsx";
+import type { ServerProviderEntry } from "./wire.ts";
 import "./accounts.css";
 
 const RUNNING_SWITCH_CHOICES = ["ask", "restart", "keep"] as const;
@@ -15,7 +19,16 @@ const RUNNING_LABEL = {
   keep: "providers.policy.runningKeep",
 } as const;
 
-export function AccountPolicyRows({ driver, several, policy, onChange }: {
+export function AccountPolicyRows({
+  entry = null,
+  accounts = null,
+  driver,
+  several,
+  policy,
+  onChange,
+}: {
+  readonly entry?: ServerProviderEntry | null;
+  readonly accounts?: ReadonlyArray<ServerProviderEntry> | null;
   readonly driver: string;
   /** With one account only its own spending is a choice. */
   readonly several: boolean;
@@ -24,7 +37,21 @@ export function AccountPolicyRows({ driver, several, policy, onChange }: {
   readonly onChange: ((patch: Partial<AccountPolicy>) => void) | null;
 }) {
   const t = useWebT();
+  const call = useProviderCall();
+  const act = useAction();
   if (!several && driver !== "codex") return null;
+  const providerAutoSwitch = accounts ? !isProviderAutoSwitchOptedOut(accounts, driver) : true;
+  const saveProviderAutoSwitch = (on: boolean) => {
+    if (!entry) return;
+    // The host propagates `autoSwitchAccount` atomically across all sibling accounts of this
+    // provider in one save, so writing the viewed entry avoids redundant sibling restarts.
+    void act.run("auto-switch-provider", () =>
+      call("goat2.setProviderInstance", {
+        ...baseWireInstance(entry),
+        config: { autoSwitchAccount: on ? "true" : "false" },
+      }),
+    );
+  };
   // claudeOAuthUsageChecks has no row: the host asks Claude Code for the limits whatever it says (goat2-engine-claude
   // probe.rs), so a switch for it would claim something that is not so.
   const row = (key: "automaticAccountSwitching" | "excludeApiKeysFromAutoSwitch" | "codexAllowExtraCredits", label: string, note: string) => (
@@ -36,6 +63,19 @@ export function AccountPolicyRows({ driver, several, policy, onChange }: {
     <Section title={t("providers.policy.title")}>
       <div data-account-policy="">
         {several ? row("automaticAccountSwitching", t("providers.policy.autoSwitch"), t("providers.policy.autoSwitchTerms")) : null}
+        {several && entry !== null ? (
+          <PolicyRow
+            label={t("providers.policy.providerAutoSwitch")}
+            note={t("providers.policy.providerAutoSwitchNote")}
+          >
+            <Toggle
+              on={providerAutoSwitch && policy.automaticAccountSwitching}
+              disabled={!policy.automaticAccountSwitching}
+              label={t("providers.policy.providerAutoSwitch")}
+              onChange={saveProviderAutoSwitch}
+            />
+          </PolicyRow>
+        ) : null}
         {several ? row("excludeApiKeysFromAutoSwitch", t("providers.policy.excludeApiKeys"), t("providers.policy.excludeApiKeysNote")) : null}
         {driver === "codex" ? row("codexAllowExtraCredits", t("providers.policy.extraCredits"), t("providers.policy.extraCreditsNote")) : null}
         {several ? (

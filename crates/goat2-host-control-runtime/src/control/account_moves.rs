@@ -438,9 +438,11 @@ async fn fail_over(host: &Host, thread: &ThreadId, tried: Option<Tried>) -> Outc
         .as_deref()
         .and_then(parse_ms)
         .is_none_or(|at| goat2_engine_api::now_ms().saturating_sub(at) > FAILOVER_FOR_MS);
-    let may = !old
-        && settings.automatic_account_switching
-        && settings.effective_running_session_switch_policy()
+    let may =
+        !old && host.providers_service().auto_switch_allowed_for_instance(
+            now.account(),
+            crate::providers::auto_switch_policy::AutoSwitchScope::InteractiveChat,
+        ) && settings.effective_running_session_switch_policy()
             == RunningSessionSwitchPolicy::Restart;
     // The log is read again only for a thread that may go on.
     let known = tried.filter(|tried| {
@@ -482,11 +484,16 @@ async fn fail_over(host: &Host, thread: &ThreadId, tried: Option<Tried>) -> Outc
     if may {
         let mut left_out = tried.trail.at_limit.clone();
         loop {
-            found = host.providers_service().failover_account(
-                now.account(),
-                Some(now.model()),
-                &left_out,
-            );
+            found = host
+                .providers_service()
+                .resolve_failover_with_usage_probe(
+                    host,
+                    now.account(),
+                    Some(now.model()),
+                    &left_out,
+                    crate::providers::auto_switch_policy::AutoSwitchScope::InteractiveChat,
+                )
+                .await;
             match &found.account {
                 // Nobody chose this account, so the thread must not lose its Vault fence there.
                 Some(to) if !host.may_move_alone(thread, to).await => {

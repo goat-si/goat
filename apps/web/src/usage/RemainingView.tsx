@@ -15,12 +15,15 @@ import { QuotaWindowRow } from "./QuotaWindowRow";
 import { staleReadingAge } from "./staleReading";
 import { asV1DriverKind } from "./usageData";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { isProbeChecking, titleParts } from "../providers/view.ts";
+import "./statusBarUsagePopover.css";
 
 export interface RemainingViewProps {
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
   readonly providersRefused: string | null;
   readonly quotaView: QuotaView;
   readonly hasActiveFilter: boolean;
+  readonly hiddenProviders?: ReadonlySet<string> | undefined;
   readonly now: number;
   readonly timestampFormat: TimestampFormat;
   readonly refreshing: boolean;
@@ -186,6 +189,7 @@ export function RemainingView({
   providersRefused,
   quotaView,
   hasActiveFilter,
+  hiddenProviders,
   now,
   timestampFormat,
   refreshing,
@@ -244,7 +248,15 @@ export function RemainingView({
     );
   }
 
-  if (quotaView.sections.length === 0 && quotaView.quiet.length === 0) {
+  const probingEntries = (entries ?? []).filter(
+    (entry) =>
+      entry.enabled &&
+      isProbeChecking(entry.probe) &&
+      !hiddenProviders?.has(asV1DriverKind(entry.driver)),
+  );
+  const probingIds = new Set(probingEntries.map((entry) => entry.instanceId));
+
+  if (quotaView.sections.length === 0 && quotaView.quiet.length === 0 && probingEntries.length === 0) {
     return (
       <div
         role="status"
@@ -268,7 +280,9 @@ export function RemainingView({
     );
   }
 
-  const noReading = quotaView.quiet.filter((item) => item.reason === "no_reading");
+  const noReading = quotaView.quiet.filter(
+    (item) => item.reason === "no_reading" && !probingIds.has(item.instanceId),
+  );
   const signIn = quotaView.quiet.filter((item) => item.reason === "sign_in");
   const unavailable = quotaView.quiet.filter((item) => item.reason === "unavailable");
 
@@ -284,6 +298,37 @@ export function RemainingView({
               timestampFormat={timestampFormat}
             />
           ))}
+        </div>
+      ) : null}
+
+      {probingEntries.length > 0 ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-usage-probing-list=""
+          className={cn("flex flex-col gap-2", quotaView.sections.length > 0 && "pt-3")}
+        >
+          {probingEntries.map((entry) => {
+            const parts = titleParts(entry);
+            const title = parts.account ? `${parts.name} · ${parts.account}` : parts.name;
+            return (
+              <div key={entry.instanceId} data-usage-provider-probing={entry.instanceId}>
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <ProviderInstanceIcon
+                    driverKind={asV1DriverKind(entry.driver)}
+                    displayName={title}
+                    indicatorBackground="var(--surface-card)"
+                    className="size-6 shrink-0"
+                    iconClassName="size-4 text-foreground/85"
+                  />
+                  <span className="truncate text-sm font-semibold text-foreground">{title}</span>
+                </div>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {t("usage.remaining.checkingQuota")}
+                </span>
+              </div>
+            );
+          })}
         </div>
       ) : null}
 

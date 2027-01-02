@@ -281,7 +281,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
       {cards ? <AccountCardList accounts={accounts} view={providerOrder} current={e.instanceId} now={now} busy={act.busy !== null || (kept !== null && editHost === null)} actions={accountActions} /> : null}
-      {kept && e.driver !== "acpRegistry" && e.probe.installed ? <AccountPolicyRows driver={e.driver} several={several} policy={kept.policy}
+      {kept && e.driver !== "acpRegistry" && e.probe.installed ? <AccountPolicyRows entry={e} accounts={accounts} driver={e.driver} several={several} policy={kept.policy}
         onChange={savePolicy ? (patch) => { act.setError(null); void savePolicy(patch).then((refused) => { if (refused !== null) act.setError(refused); }); } : null} /> : null}
       <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : () => setAdding(true)} autoSignIn={signInAfterInstall}
         onSignOut={several ? () => accountActions.onSignOut(e.instanceId) : undefined} />

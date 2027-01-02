@@ -524,13 +524,40 @@ impl Providers {
         cut_id: &str,
     ) -> AccountSelectionDecision {
         let among = |i: &ProviderInstance| is_of(selector, i);
-        self.resolve_account_among(&selector.driver, model, cut_id, &among)
+        self.resolve_account_among_agent(
+            &selector.driver,
+            selector.acp_agent_id.as_deref(),
+            model,
+            cut_id,
+            &among,
+        )
     }
 
     /// [Self::resolve_driver_account] for the instances of driver that among names.
     pub(super) fn resolve_account_among(
         &self,
         driver: &str,
+        model: Option<&str>,
+        cut_id: &str,
+        among: &dyn Fn(&ProviderInstance) -> bool,
+    ) -> AccountSelectionDecision {
+        let acp_agent_id = if driver == ACP_REGISTRY {
+            let state = self.locked();
+            state
+                .instances
+                .iter()
+                .find(|i| among(i))
+                .and_then(|i| i.acp_agent_id.clone())
+        } else {
+            None
+        };
+        self.resolve_account_among_agent(driver, acp_agent_id.as_deref(), model, cut_id, among)
+    }
+
+    fn resolve_account_among_agent(
+        &self,
+        driver: &str,
+        acp_agent_id: Option<&str>,
         model: Option<&str>,
         cut_id: &str,
         among: &dyn Fn(&ProviderInstance) -> bool,
@@ -558,12 +585,18 @@ impl Providers {
             .walk_cuts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let switching = self.effective_switching_for_driver(
+            &settings,
+            driver,
+            acp_agent_id,
+            chosen_default.map(String::as_str),
+        );
         choose(
             chosen_default.map_or(driver, String::as_str),
             order,
             &candidates,
             exclude_api_keys,
-            settings.automatic_account_switching,
+            switching,
             |id| cuts.visit(cut_id, id),
         )
     }

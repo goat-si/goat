@@ -825,3 +825,33 @@ fn spent_antigravity_credits_are_a_limit_and_not_a_closed_account() {
     );
     assert_eq!(spent.reset_at_ms, NOW + QUOTA_ESTIMATE_MS);
 }
+
+#[test]
+fn antigravity_quota_cooldown_lifts_early_after_sixty_seconds() {
+    let mut book = CooldownBook::default();
+    let v = classify(
+        "antigravity",
+        Some("gemini-4-neon"),
+        &AccountSignal::of(AccountErrorCode::UsageLimit),
+        NOW,
+    )
+    .unwrap();
+    assert!(book.record("antigravity", "antigravity", v, NOW));
+    let rd = |at: i64, used: f64, stale: bool| -> ProviderUsageSnapshot {
+        let mut s: ProviderUsageSnapshot = serde_json::from_value(json!({"providerInstanceId":"antigravity","checkedAt":goat2_engine_api::rfc3339_ms(at),"windows":[{"id":"gemini-weekly","kind":"weekly","label":"Gemini · Weekly","usedPercent":used}]})).unwrap();
+        if stale {
+            s.status = Some(goat2_contracts::ProviderUsageStatus::Stale);
+        }
+        s
+    };
+    assert!(!book.note_reading("antigravity", &rd(NOW + 60_000, 15.0, false), NOW + 60_000));
+    assert!(!book.note_reading("antigravity", &rd(NOW + 90_000, 15.0, true), NOW + 90_000));
+    assert!(!book.note_reading("antigravity", &rd(NOW + 90_000, 100.0, false), NOW + 90_000));
+    assert!(book.note_reading("antigravity", &rd(NOW + 61_000, 42.0, false), NOW + 61_000));
+    let f = AccountFacts {
+        model: Some("gemini-4-neon"),
+        now_ms: NOW + 61_000,
+        ..facts("antigravity", None)
+    };
+    assert!(takes_work(&evaluate(&book, &f)));
+}

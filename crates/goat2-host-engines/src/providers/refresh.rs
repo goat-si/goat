@@ -536,6 +536,7 @@ impl Providers {
                         if turned_off {
                             self.forget_registry_sign_in(&mut state, i);
                         }
+                        self.seed_progressive_checking_rows_locked(&mut state);
                         self.update_ready(&mut state);
                         (applied, renewed_epoch, account_scope_changed, cache_payload)
                     } else {
@@ -757,7 +758,14 @@ impl Providers {
             let missing: Vec<String> = state
                 .instances
                 .iter()
-                .filter(|i| self.listed(i) && !state.probes.contains_key(&i.instance_id))
+                .filter(|i| {
+                    self.listed(i)
+                        && (!state.probes.contains_key(&i.instance_id)
+                            || state
+                                .probes
+                                .get(&i.instance_id)
+                                .is_some_and(holds_no_result))
+                })
                 .map(|i| i.instance_id.clone())
                 .collect();
             for id in missing {
