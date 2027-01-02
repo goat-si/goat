@@ -152,26 +152,21 @@ function createHarness(options: {
       params?: Record<string, unknown>,
     ): Promise<Record<string, unknown> | undefined> => {
       sentCommands.push({ target, method, ...(params !== undefined ? { params } : {}) });
-      if (
-        method === "Runtime.evaluate" &&
-        typeof params?.["expression"] === "string" &&
-        params["expression"].includes("__goat2SensitiveSurfaceProbe")
-      ) {
+      const expr = method === "Runtime.evaluate" && typeof params?.["expression"] === "string" ? params["expression"] : "";
+      if (expr.includes("__goat2SelfOriginDomProbe")) return { result: { value: { isGoatControlUi: false, marker: null, frameUrls: [], locationHref: null } } };
+      if (expr.includes("__goat2SensitiveSurfaceProbe")) {
         if (options.sensitiveProbeError === true) throw new Error("probe unavailable");
         return { result: { value: options.sensitiveProbeResult ?? { pageKind: null, targetKind: null, hasSecretInputs: false } } };
       }
-      if (options.chrome) {
-        return options.chrome.sendCommand(target, method);
-      }
+      if (options.chrome) return options.chrome.sendCommand(target, method);
       if (options.sendCommandHandler) {
-        return options.sendCommandHandler(target, method, params);
+        const res = await options.sendCommandHandler(target, method, params);
+        if (method === "Page.getFrameTree" && res?.["frameTree"] === undefined) return { frameTree: { frame: { id: "frame-main" } } };
+        if (method === "Page.createIsolatedWorld" && res?.["executionContextId"] === undefined) return { executionContextId: 42 };
+        return res;
       }
-      if (method === "Page.getFrameTree") {
-        return { frameTree: { frame: { id: "frame-main" } } };
-      }
-      if (method === "Page.createIsolatedWorld") {
-        return { executionContextId: 42 };
-      }
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame-main" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 42 };
       return {};
     },
   );
@@ -956,7 +951,8 @@ describe("CDP sensitive surface refusals", () => {
         (c) =>
           c.method === "Runtime.evaluate" &&
           c.params?.["expression"] !== undefined &&
-          !String(c.params["expression"]).includes("__goat2SensitiveSurfaceProbe"),
+          !String(c.params["expression"]).includes("__goat2SensitiveSurfaceProbe") &&
+          !String(c.params["expression"]).includes("__goat2SelfOriginDomProbe"),
       ),
     ).toHaveLength(0);
   });

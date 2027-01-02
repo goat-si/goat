@@ -21,6 +21,7 @@ import {
 import type { HumanYieldManager } from "./humanYield.ts";
 import { BridgeOperationError, toErrorMessage, isRecord, type CallTerms, type CommandEffect } from "./protocol.ts";
 import type { ClockAdapter } from "./nativePort.ts";
+import { assertNotGoatControlUiDom, clearVerifiedDomSnapshotsIfNav } from "./selfOriginDomGuard.ts";
 import type { AssertWanted } from "./tabCommandQueue.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import {
@@ -136,6 +137,10 @@ export async function attachTabLockedHelper(
   }
 
   await ctx.attachAndRearmDomains(tabId);
+  const attachedRuntime = ctx.attachedTabs.get(tabId);
+  if (attachedRuntime) {
+    await assertNotGoatControlUiDom(ctx, attachedRuntime, tabId, tab.url);
+  }
   return { externalTabId: tabId, surfaceGeneration: ctx.getSurfaceGeneration(tabId) };
 }
 
@@ -486,6 +491,8 @@ export async function executeSendCommandLocked(
     });
   }
 
+  await assertNotGoatControlUiDom(ctx, runtime, tabId, tab.url, sessionId, method, params, effect);
+
   // The person keeps the tab they look at. A tab in the background takes input and pictures as well.
   if (method === "Page.bringToFront") return {};
 
@@ -515,9 +522,11 @@ export async function executeSendCommandLocked(
     // Everything above may have waited for the page while the person took the tab, and so may another look.
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     await lookAtPage();
+    await assertNotGoatControlUiDom(ctx, runtime, tabId, tab.url, sessionId, method, params, effect);
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     const result = await sendToPage(ctx, target, tabId, method, params, effect);
+    clearVerifiedDomSnapshotsIfNav(runtime, method);
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;
     }
