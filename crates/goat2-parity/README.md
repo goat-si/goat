@@ -60,7 +60,7 @@ with `code` one of `input_empty`, `input_too_long`, `grid_out_of_range`, `bad_fr
 the refusal names: the GOAT 2 runner reads it from the error frame (`t1: ...`), the v1 driver from the call the failure
 answers. Open refusals name none, and GOAT 2's `bad_frame` names none (it never repeats a frame it could not read), so
 expectations leave it out there. The GOAT 2 runner names replies by the host's own texts (terminal/ws.rs
-`input_problem` and `grid_problem`, `TerminalError::NotAttached`, `check_cwd`, ws/mod.rs `bad_frame_message`). A frame
+`input_problem` and `grid_problem`, `TerminalError::NotAttached`, `check_cwd`, ws/frames.rs `bad_frame_message`). A frame
 the host does not answer within 10 s records nothing, so the comparison misses its refusal; a second answer within
 300 ms is a second refusal.
 
@@ -96,21 +96,22 @@ or integration test it mirrors. Stored transcript hashes are checked, and the
 source hash is checked against `GOAT_V1_ROOT` when set. Update schemas with
 `GOAT2_PARITY_BLESS=1 cargo test -p goat2-parity --test wire` and review their diff.
 
-ACP streams (format addition of 2026-12-10, `src/fake_acp.rs`): a stream's `engine` is `"codex"` or
-`{"acp": {"flavor": "fx"}}`. An ACP transcript uses the same records with GOAT 1's ACP logical frames
+ACP streams (format addition of 2026-12-10, `src/fake_acp.rs`; every `engine` value is listed under
+[Provider variants](#provider-variants-2026-12-12)): an ACP transcript uses the same records with GOAT 1's
+ACP logical frames
 (`{"kind": "request"|"notification"|"response", "method", "params"?, "result"?, "error"?}`, as
 `apps/server/scripts/acp-replay-agent.ts` at `916b5ccc1b2` replays them): entries replay
 strictly in order, `"<any>"` matches any value and `<any>` inside a string any text, and each
 `runtime_exit` ends the session one agent process serves. `textContains`/`textExcludes` on an
 `expect_outbound` name strings GOAT's frame must or must not carry in its text (codex recordings refuse
-them). The GOAT 2 runner starts the host with `GOAT2_FX_BIN` pointing at `goat2-parity-fake-acp`, which
-answers fx's probes itself, replays the session and holds the `session/prompt` response (the turn end)
-until the scenario waits for the run to end; `GOAT2_ACP_MCP_BRIDGE` names a bridge path the agent never
-runs. With `GOAT2_PARITY_KEEP_DIR` the run folder keeps `acp/frames-<n>.jsonl`, every frame GOAT sent
+them). The GOAT 2 runner starts the host with the flavor's program variable (`GOAT2_FX_BIN` for fx) pointing at
+`goat2-parity-fake-acp`, which answers that agent's probes itself, replays the session and holds the
+`session/prompt` response (the turn end) until the scenario waits for the run to end; `GOAT2_ACP_MCP_BRIDGE`
+names a bridge path the agent never runs. With `GOAT2_PARITY_KEEP_DIR` the run folder keeps `acp/frames-<n>.jsonl`, every frame GOAT sent
 (bearer tokens shown as `Bearer ***`), for writing or fixing a transcript. Until a person records a
 session with a signed-in CLI, an ACP transcript may be written by hand: `provenance.authored {date,
 follows, reason}` with `source` naming the transcript itself and `sourceSha256` equal to `sha256`; no v1
-target may be supported on such a scenario. Grok, Antigravity and registry agents are not driven yet.
+target may be supported on such a scenario. ACP registry agents are not driven yet.
 
 Scenario example:
 
@@ -139,9 +140,10 @@ Observed trace example:
 }
 ```
 
-GOAT 2 log mapping recognizes all 15 `LogEvent` variants. Input acceptance,
+GOAT 2 log mapping (`src/goat2_map.rs`) handles every `LogEvent` variant. Input acceptance,
 input changes, accepted steer delivery, run start/finish, child start/report, thread creation, the archive and settle
-fields of a thread change and request open/resolve produce trace events; the other variants do not. An unknown log type marks the
+fields of a thread change and request open/resolve produce trace events. A provider switch, goal update, session clear or
+branch switch has no trace event yet and fails the mapping; the other variants produce nothing. An unknown log type marks the
 trace incomplete. The harness registers request and child aliases and binds each
 child input to its observed report with `AliasMap::bind_child_input`; absent
 correlation is an error. GOAT 2 logs do not prove enqueue, queued wake or
@@ -208,7 +210,7 @@ text: it must contain each string, and the report's `hostTexts` keeps what was s
 ## mesh-30 fake host (PRD perf.md #14)
 
 `goat2-parity-mesh-host` is a fake goat2 host for lane F's renderer gate: 30 synthetic machines, 10,000 cards
-spread over 30 projects (the contracts have no machine field yet, so one project stands for one machine), one
+spread over 30 projects (one project per machine, which each card's `machine` also names), one
 epoch, and 5% of the cards changing every `--churn-every-ms` (default 1000), batched host-side into one push per
 `--batch-ms` window (default 16, allowed 16-50). It speaks the real WebSocket protocol: the token check, and every
 frame a goat2-contracts `HostFrame` serialized with serde (tests round-trip them through goat2-contracts).
@@ -231,8 +233,9 @@ absent) under a timeout (`MESH30_TIMEOUT_SECS`, default 900; the whole browser t
 `goat2-parity-mesh-host kill-tree`), samples the CPU of the browser and the host while hidden
 (`goat2-parity-mesh-host sample-cpu`), reads the metrics and the spec's JSON, and writes `RESULT.md` and
 `RESULT.json` (`goat2-parity-mesh-host gate`, which requires `--spec-exit`), exiting nonzero on any failed gate
-or any missing or malformed measurement. `--host fake` is the only mode today; `--host real` is reserved for Part 4 phase 2 (the real goat2-host with
-30 fake remote machines). The interface for lane F (environment names, endpoints, phases, the spec's JSON, gates)
+or any missing or malformed measurement. `--host fake` is the default; `--host real --observer-only` runs the real
+goat2-host with 30 fake remote machines and no browser (Part 4 phase 2 slice A1), and `--host real` alone is reserved
+for slice B. The interface for lane F (environment names, endpoints, phases, the spec's JSON, gates)
 is in `docs/parity/mesh-30.md`.
 
 Remote worker scenarios use `remote_worker_start` (`lostAnswer` selects the lost launch answer)
@@ -242,7 +245,7 @@ layers with the v1 `RemoteMachine` SSH double. `remote.launched` records each la
 `remote.binding` the remote thread count and whether the bound ID matches, and
 `remote.interrupted` each stop's cascade flag. `ledger.event` records each task event kind from
 an ordered final ledger snapshot after transport observations; unknown ledger event kinds make
-its trace incomplete. The GOAT 2 target is pending until remote start wiring lands.
+its trace incomplete. The GOAT 2 target is pending: its runner does not drive these steps.
 This trace order is constructed by the driver and does not represent chronological interleaving.
 
 ## Provider variants (2026-12-12)

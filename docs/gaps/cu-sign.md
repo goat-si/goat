@@ -1,5 +1,7 @@
 # CU-SIGN: computer use trusts an ad-hoc signed GOAT bundle (Dev only)
 
+> Status 2027-01-02: kept as the record of 2026-11-30 and 2026-12-01. The signature rules are now in `crates/goat2-host-cua/src/cua/permissions/signature.rs`: Release and Nightly need team `U9ATA49N28`, and a team-signed Dev bundle is pinned to its own team. See [computer-use-dev.md](../operations/computer-use-dev.md).
+
 Computer use counts the driver's macOS privacy grants only when the process macOS holds responsible for the host is a GOAT app that the host identified itself (`crates/goat2-host/src/cua/permissions.rs`, `HostTcc`, `signed_bundle_id`, lane P3-U slice 2a): its main executable sits in an `.app` bundle, `codesign --verify --strict` passes on that bundle, the signing identifier equals its `CFBundleIdentifier`, that id is `si.goat.goat2` or `si.goat.goat2.dev`, and the driver reports the same responsible process.
 
 GOAT 2 (Dev) is ad-hoc signed (`scripts/build-dev-app.sh`), so there is no Team ID or designated requirement to pin: a bundle someone else ad-hoc signs under a GOAT bundle id would pass this check if it were the host's own responsible process. The owner accepted this residual for Dev only (2026-11-30).

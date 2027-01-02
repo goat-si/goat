@@ -2,6 +2,18 @@
 <resources>
     <string name="b30_account_change">계정 변경</string>
     <string name="b30_picker_favorites">즐겨찾기</string>
+    <string name="b30_cap_image">이미지</string>
+    <string name="b30_cap_video">동영상</string>
+    <string name="b30_cap_audio">오디오</string>
+    <string name="b30_cap_pdf">PDF</string>
+    <string name="b30_cap_reasoning">추론</string>
+    <string name="b30_cap_fast">빠름</string>
+    <string name="b30_cap_web">웹</string>
+    <string name="b30_cap_multi">멀티</string>
+    <string name="b30_cap_max_output">출력 %1$s</string>
+    <string name="b30_cap_retiring">종료 예정</string>
+    <string name="b30_cap_retiring_upgrade">종료 예정 · %1$s</string>
+    <string name="b30_cap_upgrade">업그레이드 · %1$s</string>
     <string name="b30_picker_default">기본값</string>
     <string name="b30_picker_legacy">이전 모델</string>
     <string name="b30_picker_hidden">숨겨짐</string>

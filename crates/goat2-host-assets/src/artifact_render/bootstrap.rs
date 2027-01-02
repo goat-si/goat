@@ -43,7 +43,8 @@ impl From<ArtifactRenderCapabilities> for FrameBridges {
 /// `{type: "goat.storage" | "goat.ai" | "goat.composer", id, op, args}`; port -> frame
 /// `{id, ok, value?, code?}`. Port -> frame without an `id`: `goat.storage.event` for a change of the
 /// storage, `goat.tool.call`, which the frame answers with `goat.tool.result` (a page younger than ten seconds first
-/// waits for its app to register the tool, and one that was not drawn first waits for its layout, a second at most), and
+/// waits for its app to register the tool, and one that was not drawn first waits for its layout, a second at most),
+/// `{type: "goat.page.visibility", hidden}` when the page is about to end, which it confirms with `goat.page.visibility.heard`, and
 /// `{type: "goat.shell", storage: 2}` from a shell that knows revisions. An older one would drop the revision
 /// of a write and so replace newer text, so without it no call with a revision leaves the page. The
 /// shell takes only the first hello of a frame, before its first load, from that frame's window.
@@ -83,6 +84,16 @@ pub fn bridge_bootstrap(shell_origin: &str, granted: impl Into<FrameBridges>) ->
     }
     if granted.input {
         bridges.push("\"input\"");
+        // Many apps store an open text field only once their page is hidden, and behind a locked screen no system says so.
+        // The page has one state, its own or the one it was told, and only the first event after a change reaches the app.
+        objects.push_str(
+            "(function(){var doc=document,apply=Reflect.apply,fire=EventTarget.prototype.dispatchEvent,Change=Event,own=Object.getOwnPropertyDescriptor(Document.prototype,\"visibilityState\").get,away=false,mine=null;\
+function state(){return away?\"hidden\":apply(own,doc,[]);}var said=state();\
+Object.defineProperty(doc,\"visibilityState\",{get:state,enumerable:true,configurable:true});\
+Object.defineProperty(doc,\"hidden\",{get:function(){return state()!==\"visible\";},enumerable:true,configurable:true});\
+addEventListener(\"visibilitychange\",function(e){if(!e.isTrusted&&e!==mine)return;if(state()===said)e.stopImmediatePropagation();else said=state();},true);\
+listen[\"goat.page.visibility\"]=function(m){away=m.hidden===true;if(state()!==said){mine=new Change(\"visibilitychange\",{bubbles:true});apply(fire,doc,[mine]);}port.postMessage({type:\"goat.page.visibility.heard\"});};})();",
+        );
         // Ahead of the app, with everything it could replace taken first. keepTypingFocus.ts gives the keys back too late for
         // a syllable, so what moves the focus finds the page inert unless the person is in it. By a style sheet: an attribute
         // would wake a MutationObserver of the app, which can make the same call again, without end. Only a pointer is a

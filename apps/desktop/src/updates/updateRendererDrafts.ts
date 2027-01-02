@@ -1,7 +1,7 @@
 // Each trusted app renderer checks its drafts and freezes input in the same JS task. A separate
 // check then freeze would drop a keystroke typed while the other windows were answering.
 import type { WebContents } from "electron";
-import { finishWindows } from "../finishWindows.ts";
+import { finishWindows, goesOn } from "../finishWindows.ts";
 
 type DraftWindow = Pick<WebContents, "isDestroyed" | "executeJavaScript">;
 let nextTicket = 0;
@@ -23,6 +23,7 @@ export async function cancelRendererRestart(contents: readonly DraftWindow[]): P
   await Promise.all([...new Set([...held.keys(), ...contents])].map(async (target) => {
     const ticket = held.get(target);
     if (ticket === undefined) return;
+    goesOn(target);
     held.delete(target);
     await run(target, `(() => {
       const lock = window[Symbol.for("goat2:update-input-lock")];
@@ -36,7 +37,6 @@ export async function cancelRendererRestart(contents: readonly DraftWindow[]): P
 }
 
 export async function prepareRendererRestart(contents: readonly DraftWindow[]): Promise<boolean> {
-  await finishWindows(contents);
   const deadline = Date.now() + 2000;
   const allowed = await Promise.all(contents.map(async (target) => {
     const ticket = held.get(target) ?? ++nextTicket;
@@ -53,7 +53,13 @@ export async function prepareRendererRestart(contents: readonly DraftWindow[]): 
     })()`);
     return accepted && held.get(target) === ticket;
   }));
-  if (allowed.every(Boolean)) return true;
+  if (allowed.every(Boolean)) {
+    // While the host still runs, and once no draft can stop the update any more.
+    const tickets = contents.map((target) => held.get(target));
+    await finishWindows(contents);
+    // It can have been cancelled meanwhile.
+    return contents.every((target, n) => tickets[n] !== undefined && held.get(target) === tickets[n]);
+  }
   await cancelRendererRestart(contents);
   return false;
 }

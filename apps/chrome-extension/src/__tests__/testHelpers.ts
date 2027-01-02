@@ -225,7 +225,7 @@ export function makeDebuggerHarness(options: {
     clock,
   );
   dbg = new DebuggerManager(
-    api,
+    humanYield.releasingInputOnDetach(api),
     urlGuard,
     humanYield,
     {

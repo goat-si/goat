@@ -2,7 +2,7 @@
 
 This brief covers what GOAT v1 counts as needing the person, how the decision feed is built and listed, the inbox rows, the thread sidebar row, the rail count, the bell and the app badge. The GOAT 2 counterpart is lane F gap G6 and the code-structure SSOT `goat2/docs/structure/71_inbox.md:1-8`. Notification rules (which events alert, default `needs_you`) belong to P5-N (`goat2/docs/lanes/PART5.md:148-157`) and are cited here only where they touch a count.
 
-Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`. GOAT 2: `origin/goat2` at `4a5f0e7269d` (contains `1241eeef0a8`). Unprefixed refs resolve in the v1 export; GOAT 2 refs carry `goat2/`, PRD refs `goat2-design/`.
+Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`. GOAT 2: `origin/goat2` at `4a5f0e7269d` (contains `1241eeef0a8`). Unprefixed refs resolve in the v1 export; GOAT 2 refs carry `goat2/`, PRD refs `goat2-design/`. The GOAT 2 mapping below was checked again on 2027-01-02; the scenario notes after it are as written in November 2026 unless they say otherwise.
 
 ## Owner decisions (2026-11-29)
 
@@ -53,30 +53,32 @@ These settle the open questions below where they overlap; the mapping rows they 
 
 ## GOAT 2 mapping
 
-**OBSERVED** GOAT 2 shape: the store folds each thread's open requests into the card as `openAsks` (every open request except `resend` and `usage_limit`) and `openResends` (open `resend` holds, absent when 0), and sets status `needs_you` while any request is open (`goat2/crates/goat2-contracts/src/card.rs:342-346`, `goat2/crates/goat2-contracts/src/card.rs:361-366`, `goat2/crates/goat2-thread-store/src/fold.rs:433-457`, `goat2/crates/goat2-thread-store/src/fold.rs:459-496`, `goat2/crates/goat2-thread-store/tests/inbox.rs:58-75`). The host has no inbox feed yet (`goat2/docs/structure/71_inbox.md:104`). The web client rebuilds v1's feed itself: it watches every waiting thread (oldest first, up to 200), turns their open requests into v1 feed items and runs v1's lifted `createDecisionInboxAtoms` over them (`goat2/apps/web/src/inbox/InboxBridge.tsx:15-33`, `goat2/apps/web/src/inbox/feed.ts:74-96`, `goat2/apps/web/src/state/decisionInbox.ts:87-101`).
+**OBSERVED** GOAT 2 shape: the store folds each thread's open requests into the card as `openAsks` (every open request except `resend` and `usage_limit`) and `openResends` (open `resend` holds, absent when 0), and sets status `needs_you` while any request is open (`goat2/crates/goat2-contracts/src/card.rs:342-346`, `goat2/crates/goat2-contracts/src/card.rs:361-366`, `goat2/crates/goat2-thread-store/src/fold.rs:433-457`, `goat2/crates/goat2-thread-store/src/fold.rs:459-496`, `goat2/crates/goat2-thread-store/tests/inbox.rs:58-75`). The host publishes the inbox feed (`subscribe_inbox`, `goat2/crates/goat2-host-core/src/core/inbox_feed.rs:1-20`), and the web client turns its items into v1 feed items. Until the first list arrives, in demo mode, or when the stream is refused or lost, the client shows waiting cards and watches waiting threads itself, up to 200 per group (`goat2/apps/web/src/inbox/InboxBridge.tsx:1-20`, `goat2/apps/web/src/inbox/feed.ts:1-3`).
 
 | v1 rule | GOAT 2 behaviour | status |
 |---|---|---|
 | R1 sources | Request kinds approval, question, signin, resend, decision, secret, usage_limit (`goat2/crates/goat2-contracts/src/card.rs:103-123`); engine approvals and questions open as `request.opened` with the waiting item first (`goat2/crates/goat2-host/src/core/actor.rs:1548-1613`); agent questions and decisions through `goat_ask` (`goat2/crates/goat2-host/src/mcp/registry.json:453-470`). The client lists every open request of a waiting thread except usage limits (`goat2/apps/web/src/inbox/feed.ts:15-19`). | same for approvals, questions and decisions. Deliberate difference: sign-in, secret and resend are listed and counted (`goat2-design/prd-src/decisions.md:89`, `goat2/docs/structure/71_inbox.md:136-141`). Approval handoffs: no GOAT 2 kind, not applicable. |
-| R2 who must answer | Every client feed item is marked `humanRequired`, profile `person`, routed to the person (`goat2/apps/web/src/inbox/feed.ts:24-44`); `resolve_request` checks only that the outcome fits the kind (`goat2/crates/goat2-host/src/core/actor.rs:2303-2345`). | not yet implemented: the dispatch-limit rule for questions (`goat2/docs/structure/71_inbox.md:110`). No count effect today. |
-| R3 closing | Only open items are kept. Engine-closed and run-ended requests are written `cancel` with a reason text (`goat2/crates/goat2-host/src/core/actor.rs:1649-1659`, `goat2/crates/goat2-host/src/core/actor.rs:2099-2109`); nothing writes `expired` yet. | same for the open list (the item leaves). Not yet implemented: history (`goat2/docs/structure/71_inbox.md:109`) and expiry (`goat2/docs/structure/71_inbox.md:108`). When history lands, these `cancel` closes must read `withdrawn` / `expired` as in v1. |
+| R2 who must answer | The host marks an item `humanRequired` by kind, and a question also when its thread's runtime mode exceeds the asking caller's limit (`goat2/crates/goat2-host-core/src/bot/decisions.rs:189-193`). | same. |
+| R3 closing | Only open items are listed. Engine-closed and run-ended requests are written `cancel` with a reason text (`goat2/crates/goat2-host/src/core/actor.rs:1649-1659`, `goat2/crates/goat2-host/src/core/actor.rs:2099-2109`). An agent ask past its `expiresAt` is closed `expired` (`goat2/crates/goat2-host-core/src/bot/expiry.rs:1-50`). | same. Closed items are read back as answered, expired or withdrawn (`goat2/crates/goat2-host-core/src/bot/decisions.rs:255-300`). |
 | R4 archived / deleted | Archived threads stay listed and counted (`goat2/apps/web/src/inbox/InboxBridge.tsx:1-3`, `goat2/apps/web/e2e/boards.spec.ts:991-1002`); a deleted card reads `deleted` and contributes nothing (`goat2/apps/web/src/state/decisionInbox.ts:72-80`). | deleted: same. Archived: deliberate difference in the PRD (`goat2-design/prd-src/ux.md:146`) and structure (`goat2/docs/structure/71_inbox.md:91`), both written as if v1 kept them; v1 drops them (R4). Open question 1. |
-| R5 feed | Client-built from cards and watched thread logs; a waiting thread not yet loaded counts `openAsks + openResends` (at least one) as placeholders (`goat2/apps/web/src/inbox/feed.ts:83-92`). | not yet implemented on the host (I-1). **INFERRED:** past 200 waiting threads the client feed, and so the rail count, misses the rest. |
-| R6 parent-first | Not carried: every item is routed to the person (`goat2/apps/web/src/inbox/feed.ts:41`, `goat2/apps/web/src/requests/needsYouCount.ts:7-9`). | not yet implemented; owner kept v1 (`goat2/docs/structure/71_inbox.md:132-135`, I-9). |
-| R7 count / total | Rail and sidebar row use v1's summary over the client feed (`goat2/apps/web/src/App.tsx:72`, `goat2/apps/web/src/App.tsx:156-160`). The bell sums `openAsks + openResends` over all cards, one for a waiting card without counts, none for a usage limit (`goat2/apps/web/src/threads/ThreadMode.tsx:80`, `goat2/apps/web/src/requests/needsYouCount.ts:13-23`). | same rule, per request and person-only. **INFERRED:** two sources can disagree: the bell counts threads past the watch limit and cards with no loaded request line (the demo case at `goat2/apps/web/e2e/boards.spec.ts:955-956`); the rail counts only while connected. |
+| R5 feed | One host task recomputes the list on changes and every `subscribe_inbox` client reads it (`goat2/crates/goat2-host-core/src/core/inbox_feed.rs:1-20`); reachable machines' items are included. The client-built feed of cards and watched threads is the fallback. | same idea. |
+| R6 parent-first | The parent is woken and asked first, and the item is its own only while that wake is queued or carried by its active run (`goat2/crates/goat2-host-core/src/bot/routing.rs:1-20`); a parent-routed item is listed and not counted. | same (`goat2/docs/structure/71_inbox.md:132-135`). |
+| R7 count / total | Rail and sidebar row use v1's summary over the client feed (`goat2/apps/web/src/App.tsx:72`, `goat2/apps/web/src/App.tsx:156-160`). The bell uses the loaded inbox's counted local items and falls back to `openAsks + openResends` of the cards before the inbox loads, for threads it could not read and for other machines (`goat2/apps/web/src/requests/needsYouCount.ts:1-45`). | same rule, per request and person-only. |
 | R8 thread flags | A card is `needs_you` with any open request, summarised by the newest one (`goat2/crates/goat2-thread-store/src/fold.rs:436-446`). `RequestOpened` has no blocking field (`goat2/crates/goat2-contracts/src/log.rs:477-546`). Codex declares that approvals can come from subagents (`goat2/crates/goat2-engine-codex/src/capabilities.rs:90`). | partly same. Not yet decided: v1's exemption for a non-blocking question while the run works (open question 4); native subagent approval placement unverified. |
-| R9 order | v1 `orderDecisionQueue` with no skips (`goat2/apps/web/src/inbox/InboxScreen.tsx:85-87`). | same order; skip not applicable (deliberate, see R10). |
-| R10 screen | A list of rows (title, age, "Asked by an agent in", kind and summary, parent and escalation notes); a row opens its thread with the needs-you dock; no answer controls; v1 loading and empty copy (`goat2/apps/web/src/inbox/InboxScreen.tsx:54-112`, `goat2/apps/web/e2e/boards.spec.ts:952-989`). | deliberate difference: list only, answers in the composer dock (`goat2-design/prd-src/decisions.md:88`, `goat2/docs/structure/71_inbox.md:7-8`). The v1 load-error block has no GOAT 2 source (error atom always null). |
-| R11 sidebar row | v1's component is lifted (`goat2/apps/web/src/components/decisions/DecisionInboxSidebarRow.tsx:8-36`) but not mounted: GOAT 2 lists decisions only in the rail Inbox (`goat2/apps/web/src/inbox/InboxScreen.tsx:9-10`). | deliberate difference (owner 2026-11-29, recorded in the lane F source comment); the rail count is v1's summary count. |
-| R12 rail | "Inbox, N waiting on you" with a black badge showing the raw number (`goat2/apps/web/src/App.tsx:156-160`, `goat2/apps/web/src/paper/parts/2R-1.tsx:210-218`). | same count; label and look follow the Paper rail. No "99+" cap (open question 3). |
+| R9 order | v1 `orderDecisionQueue` with v1's skip order (`goat2/apps/web/src/inbox/InboxScreen.tsx:25-28`). | same. |
+| R10 screen | A list of rows beside the selected item's detail, which answers in place and can skip (`goat2/apps/web/src/inbox/InboxSidebar.tsx`, `goat2/apps/web/src/inbox/InboxDecisionDetail.tsx`). | answers in place as v1; the list beside the detail is GOAT 2's own. The first design was list only, with answers in the composer dock (`goat2-design/prd-src/decisions.md:88`). |
+| R11 sidebar row | No such row: GOAT 2 lists decisions only in the rail Inbox. | deliberate difference (owner 2026-11-29, recorded in the lane F source comment); the rail count is v1's summary count. |
+| R12 rail | "Inbox, N waiting on you" with a badge, "99+" above 99 (`goat2/apps/web/src/app/rail.tsx:89-112`, `goat2/apps/web/src/shell/RailBadge.tsx:1-7`). | same count and cap; label and look follow the Paper rail. |
 | R13 bell | The thread sidebar bell shows the needs-you count, labelled "N waiting on you" (`goat2/apps/web/src/ThreadSidebarTopBar.tsx:135-154`); the bot-mode bell is planned with no count (`goat2/apps/web/src/App.tsx:121`). | deliberate difference recorded only in provenance (owner 2026-11-29, `goat2/docs/PROVENANCE.md:625`): v1's bell counts Priority rows. Open question 2. |
-| R14 app badge | No badge outside lifted v1 code. | not yet implemented (P5-N). |
+| R14 app badge | The dock or taskbar badge shows the inbox count (`goat2/apps/web/src/notifications/badge.ts:1-6`). | deliberate difference: v1 counted unseen notifications. |
 | R15 bot needs-you | `usage_limit` is a request kind kept out of every count (`goat2/crates/goat2-contracts/src/card.rs:116-121`, `goat2/crates/goat2-thread-store/src/fold.rs:484-488`); bot faces count with the same card rule (`goat2/apps/web/src/App.tsx:43`). | same for usage limits; sign-in is a counted inbox row (deliberate, O-3). |
-| R16 restart | Run-bound requests close as `cancel` with a restart reason before the run settles; runless asks survive (`goat2/crates/goat2-thread-store/src/store.rs:620-641`, `goat2/docs/structure/70_needs_you_dock.md:66-67`). | same for the open list; the outcome name differs (`cancel` against v1 `expired`), which matters only once history exists. |
+| R16 restart | Run-bound requests close as `cancel` with a restart reason before the run settles; runless asks survive (`goat2/crates/goat2-thread-store/src/store.rs:620-641`, `goat2/docs/structure/70_needs_you_dock.md:66-67`). | same for the open list; the outcome name differs (`cancel` against v1 `expired`). |
 
 GOAT 2 has one count with no v1 counterpart: `openResends`, a run settled `unknown` that waits for the person's resend or drop. It is listed and counted in the bell, rail and inbox but kept out of `openAsks` (`goat2/docs/structure/71_inbox.md:136-138`, `goat2/apps/web/src/requests/needsYouCount.ts:13-16`, `goat2/apps/web/src/inbox/feed.ts:87-91`).
 
 ## Parity scenarios
+
+**Update 2027-01-02:** the host defect named under `inbox_approval_counted_then_answered` is fixed: the store accepts a waiting approval or question card in `item.completed` (`goat2/crates/goat2-thread-store/src/store.rs:501-509`). The scenario's GOAT 2 target still says pending and has not been run again here.
 
 **Update 2026-11-29:** H1, H2 (a `resolve` step that waits for its request, and a per-thread runtime mode through the `start` step) and H3 (the three kinds below, with a card subscription) landed in the parity crate; inbox_approval_counted_then_answered then ran against a real goat2-host and hit a host defect (its status line). H4 is open. Otherwise the traces are **INFERRED** projections, not executed replays. They need three trace kinds the vocabulary (`goat2/docs/parity/README.md:50-60`) does not have yet:
 
@@ -104,7 +106,7 @@ Harness work shared by several scenarios:
 - Source: `apps/server/src/orchestration-v2/testkit/fixtures/plan_questions/input.ts:3-17` with `apps/server/src/orchestration-v2/testkit/fixtures/plan_questions/codex_transcript.ndjson:27-28`.
 - Drives: a plan-mode turn; Codex asks one question; the person answers "Strict schemas (Recommended)".
 - Expectation: `request.opened {kind:question}` → `needs.count {asks:1}` → `request.resolved {outcome:answered}` → `needs.count {asks:0}` → `run.finished {status:done}`; the fake checks the answers payload against the recording.
-- GOAT 2 headless: **blocked** on a plan interaction mode: GOAT 2 always sends collaboration mode `default` (`goat2/crates/goat2-engine-codex/src/runtime.rs:105-111`) and `start_thread` has no field for it. A non-plan alternative is an agent `goat_ask` question (see inbox_agent_decision_listed).
+- GOAT 2 headless: **needs-harness-work**: plan interaction mode exists now (open question 5). A non-plan alternative is an agent `goat_ask` question (see inbox_agent_decision_listed).
 - v1: **needs-harness-work** (H4).
 
 ### inbox_restart_expires_engine_request
@@ -132,7 +134,7 @@ Harness work shared by several scenarios:
 - Source: `packages/client-runtime/src/state/decisionInbox.test.ts:580-667`, `apps/server/src/goatclaw/DecisionRouting.test.ts:179-203`.
 - Drives: a child asks a question while the parent's wake for it runs; then the parent's run ends without answering.
 - Expectation: listed with "<parent> is handling this first", `count` 1 of `total` 2; after the parent's run ends, routed to the person and counted.
-- GOAT 2 headless: **blocked** on per-item routing from the host (I-9).
+- GOAT 2 headless: **needs-harness-work**: the host routes items now (R6).
 - v1: **needs-harness-work** (multi-thread MCP driver plus the decision feed).
 
 ### inbox_archived_thread_request
@@ -144,7 +146,7 @@ Harness work shared by several scenarios:
 ### inbox_closed_question_withdrawn
 - Source: `apps/server/src/goatclaw/DecisionInboxClosedQuestion.test.ts:16-45`.
 - Expectation: a question closed with Cancel reads `withdrawn`; an approval cancelled by the person reads `answered`.
-- GOAT 2 headless: **blocked** on inbox history (I-6); the open list part is covered by the first two scenarios.
+- GOAT 2 headless: **needs-harness-work**: the host reads closed items now (R3); the open list part is covered by the first two scenarios.
 - v1: source-only unit test on seeded rows.
 
 ### inbox_subagent_approval_on_parent
@@ -162,10 +164,9 @@ Harness work shared by several scenarios:
 
 1. **Settled 2026-11-29, see Owner decisions.** **Archived threads.** v1 drops an archived thread's items from the feed and the count (R4). The PRD inbox rules and docs/structure/71 keep them and present that as v1 behaviour. Is keeping them a deliberate difference, or should GOAT 2 follow v1?
 2. **Bell number.** v1's bell counts Priority rows (R13). GOAT 2's bell shows the needs-you count, recorded only in provenance. Should this go into the decisions table?
-3. **Rail cap.** v1 shows "99+" above 99; GOAT 2 shows the raw number. Follow v1?
+3. **Settled.** **Rail cap.** GOAT 2 shows "99+" above 99, as v1.
 4. **Non-blocking questions.** v1 does not flag a non-blocking question while the run works (R8). GOAT 2 requests have no such field. Is the difference intended?
-5. **Plan mode** for the question scenario: is a plan interaction mode planned for `start_thread`, or should the question scenario use `goat_ask`?
-6. **Count sources.** Until a host feed exists, the bell (cards) and the rail (client feed) can disagree past 200 waiting threads or while disconnected. Accept as interim?
-7. `docs/parity/README.md` does not list this file yet; the brief allowed one file, so that index entry is left for the lane.
+5. **Settled.** **Plan mode** exists: a thread has an `interactionMode`, and Codex gets collaboration mode `plan` (`goat2/crates/goat2-engine-codex/src/runtime.rs:160-175`).
+6. **Settled.** **Count sources.** The host feed exists, and the bell and the rail both read it once it has loaded.
 
 

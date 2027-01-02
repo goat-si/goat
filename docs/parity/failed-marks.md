@@ -66,4 +66,5 @@ group lists launched threads in shell order (`:436-447`) with no status summary 
   count only unread failed children (an agent without its own thread follows its parent's read state), so they go
   quiet once read. GOAT 2 keeps v1's red "Failed" row label as the row's text label.
 - Phone: `packages/v1/client-runtime/src/goat2/shellProjection.ts` builds its own shells (it never maps `resend` to a
-  question) and uses v1's three-color launch dots, so it does not share this projection.
+  question) and uses v1's three-color launch dots, so it does not share this projection. (That was the React Native app,
+  removed on 2026-12-23, #7118.)
