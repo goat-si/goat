@@ -43,7 +43,7 @@ export interface AppPageViewsDeps {
   readonly windowOf: (contents: WebContents) => BrowserWindow | null;
   readonly trustedInvoke: (event: { readonly sender: WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   /** Makes what lets an agent work in the pages. */
-  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomOfWindow" | "passShortcut">;
+  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor" | "passShortcut">;
   readonly log: (line: string) => void;
 }
 
@@ -268,7 +268,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     // A command of GOAT that the person gave here opened something that waits for what they type.
     if (keyboard && hasKeyboard(deps, page)) page.owner.focus();
     page.view.setBounds(bounds);
-    zoomAs(page, owner.getZoomFactor(), (tabId, zoom) => agents.setZoomOfWindow(tabId, zoom).catch(failed("zooming")));
+    zoomAs(page, owner.getZoomFactor(), (tabId, zoom) => agents.setZoomFactor(tabId, zoom, "exact").catch(failed("zooming")));
     clearTimeout(page.lease);
     page.lease = setTimeout(() => hide(page), FREE_FOR_MS);
     if (!page.shown) page.view.setVisible(true);
