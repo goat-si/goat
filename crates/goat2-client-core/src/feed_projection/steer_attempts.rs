@@ -13,7 +13,7 @@ use goat2_contracts::is_substantive_assistant_reply_text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::is_placeholder_reply;
+use super::{is_placeholder_reply, trimmed_str as text};
 
 type Line = Map<String, Value>;
 
@@ -36,11 +36,6 @@ pub struct ProjectedSteerCutAttempt {
     pub created_at: Option<String>,
     /// When the attempt was cut off.
     pub cut_at: Option<String>,
-}
-
-fn text<'a>(line: &'a Line, key: &str) -> Option<&'a str> {
-    let value = line.get(key)?.as_str()?.trim();
-    (!value.is_empty()).then_some(value)
 }
 
 fn ids(value: Option<&Value>) -> impl Iterator<Item = &str> {

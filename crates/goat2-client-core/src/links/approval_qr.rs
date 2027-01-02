@@ -10,6 +10,7 @@
 use thiserror::Error;
 
 use super::parser::{MAX_DEEP_LINK_URL_BYTES, decode_hex_pair};
+use crate::indexes::is_js_whitespace;
 
 const SCHEME: &str = "goat2-approve:";
 const MESH_PATH: &str = "mesh/v1";
@@ -411,11 +412,6 @@ fn is_safe_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-/// JavaScript `\s`, the set every other parser of these codes trims and rejects.
-fn is_js_whitespace(c: char) -> bool {
-    c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{85}')
 }
 
 /// `decodeURIComponent`: `None` on a broken escape or on bytes that are not UTF-8.

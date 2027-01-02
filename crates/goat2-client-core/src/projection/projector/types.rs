@@ -9,8 +9,11 @@ use crate::projection::row::{
 };
 use crate::scope::{ItemKey, StreamLane};
 use crate::stream::StreamKind;
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
 /// Projector switches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,8 +197,111 @@ pub struct ProjectorStats {
     pub order_diffs: u64,
 }
 
-pub(super) type StreamKey = (ItemKey, StreamLane);
-pub(super) type ItemRef = (String, String);
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct StreamKey(pub(super) ItemKey, pub(super) StreamLane);
+
+/// Zero-allocation borrowed lookup key for `BTreeMap<StreamKey, _>`.
+pub(super) trait StreamKeyLookup {
+    fn key_parts(&self) -> (&str, Option<&str>, &str, StreamLane);
+}
+
+impl StreamKeyLookup for StreamKey {
+    fn key_parts(&self) -> (&str, Option<&str>, &str, StreamLane) {
+        (
+            self.0.source_thread.as_str(),
+            self.0.run_id.as_deref(),
+            self.0.item_id.as_str(),
+            self.1,
+        )
+    }
+}
+
+pub(super) struct StreamKeyBorrow<'a>(pub(super) &'a ItemKey, pub(super) StreamLane);
+
+impl StreamKeyLookup for StreamKeyBorrow<'_> {
+    fn key_parts(&self) -> (&str, Option<&str>, &str, StreamLane) {
+        (
+            self.0.source_thread.as_str(),
+            self.0.run_id.as_deref(),
+            self.0.item_id.as_str(),
+            self.1,
+        )
+    }
+}
+
+impl PartialEq for dyn StreamKeyLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+impl Eq for dyn StreamKeyLookup + '_ {}
+
+impl PartialOrd for dyn StreamKeyLookup + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn StreamKeyLookup + '_ {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key_parts().cmp(&other.key_parts())
+    }
+}
+
+impl<'a> Borrow<dyn StreamKeyLookup + 'a> for StreamKey {
+    fn borrow(&self) -> &(dyn StreamKeyLookup + 'a) {
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ItemRef(pub(super) String, pub(super) String);
+
+/// Zero-allocation borrowed lookup key for `HashMap<ItemRef, _>`.
+pub(super) trait ItemRefLookup {
+    fn pair(&self) -> (&str, &str);
+}
+
+impl ItemRefLookup for ItemRef {
+    fn pair(&self) -> (&str, &str) {
+        (self.0.as_str(), self.1.as_str())
+    }
+}
+
+pub(super) struct ItemRefBorrow<'a>(pub(super) &'a str, pub(super) &'a str);
+
+impl ItemRefLookup for ItemRefBorrow<'_> {
+    fn pair(&self) -> (&str, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl Hash for ItemRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.pair().hash(state);
+    }
+}
+
+impl PartialEq for dyn ItemRefLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.pair() == other.pair()
+    }
+}
+
+impl Eq for dyn ItemRefLookup + '_ {}
+
+impl Hash for dyn ItemRefLookup + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.pair().hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn ItemRefLookup + 'a> for ItemRef {
+    fn borrow(&self) -> &(dyn ItemRefLookup + 'a) {
+        self
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Stream {
@@ -395,31 +501,6 @@ pub fn followed_thread_body(row: &FollowedThread, title: &str) -> RowBody {
         machine: None,
         detail: row.pull_request.clone().or_else(|| row.done_means.clone()),
     }
-}
-
-/// Indices of a longest strictly increasing subsequence of `values`.
-pub(super) fn longest_increasing(values: &[usize]) -> Vec<usize> {
-    let mut tails: Vec<usize> = Vec::new();
-    let mut prev: Vec<Option<usize>> = vec![None; values.len()];
-    for (i, &v) in values.iter().enumerate() {
-        let at = tails.partition_point(|&t| values[t] < v);
-        if at > 0 {
-            prev[i] = Some(tails[at - 1]);
-        }
-        if at == tails.len() {
-            tails.push(i);
-        } else {
-            tails[at] = i;
-        }
-    }
-    let mut out = Vec::with_capacity(tails.len());
-    let mut at = tails.last().copied();
-    while let Some(i) = at {
-        out.push(i);
-        at = prev[i];
-    }
-    out.reverse();
-    out
 }
 
 /// The op that turns the shown lane into `desired` (`None` when they are equal): an append when `desired` continues
