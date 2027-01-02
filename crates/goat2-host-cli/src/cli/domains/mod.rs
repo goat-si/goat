@@ -27,6 +27,7 @@ mod sign_in_page;
 pub mod ssh_cmd;
 pub mod storage_build_outputs;
 pub mod storage_cmd;
+pub mod teleport_cmd;
 pub mod thread_cleanup_cmd;
 pub mod voters_cmd;
 pub mod wait_cmd;

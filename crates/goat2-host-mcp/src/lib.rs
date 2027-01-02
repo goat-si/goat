@@ -18,6 +18,7 @@ pub mod human_approval_lease;
 mod mcp;
 pub mod oauth;
 pub mod remote_mcp_tunnel;
+pub mod teleport;
 
 pub use mcp::*;
 

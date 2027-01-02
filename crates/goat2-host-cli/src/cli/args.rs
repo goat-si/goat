@@ -179,6 +179,8 @@ Commands:
   wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread delete-finished <thread_id> [--include-unsaved] [--yes]    (lists the finished threads below it, deletes them with --yes)
+  thread teleport <thread_id> (--to <node_id> [--source <node_id>] [--continue-with <note>] [--grace-secs <secs>] [--confirm] | --status | --reconcile-confirmed <dest_id> | --reconcile-absent <note>)
+  thread move <thread_id> (--project <project_id> | --clear-project) [--machine <node_id>]
   board status <board_id> [--machine <node_id_or_name>]
   board watch <board_id> [--machine <node_id_or_name>] [--after-seq <n>] [--timeout <secs>]
   board wake <board_id> [--member <id_or_alias>] [--urgent] [--machine <node_id_or_name>]
@@ -553,6 +555,8 @@ pub enum CliCommand {
     /// `goat2 dispatch`: a thread started by a client outside GOAT.
     Dispatch(crate::cli::domains::dispatch_cmd::DispatchCli),
     ThreadDeleteFinished(ThreadDeleteFinishedArgs),
+    ThreadTeleport(crate::cli::domains::teleport_cmd::ThreadTeleportArgs),
+    ThreadMove(crate::cli::domains::teleport_cmd::ThreadMoveArgs),
     Board(BoardCommand),
     Doctor(DoctorCommand),
     Storage(StorageCommand),

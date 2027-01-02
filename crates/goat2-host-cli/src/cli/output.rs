@@ -737,6 +737,8 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             | CliCommand::Auth(_)
             | CliCommand::Repl(_)
             | CliCommand::Uninstall(_)
+            | CliCommand::ThreadTeleport(_)
+            | CliCommand::ThreadMove(_)
             | CliCommand::Board(BoardCommand::Watch { .. }),
         )
         | None => {}
