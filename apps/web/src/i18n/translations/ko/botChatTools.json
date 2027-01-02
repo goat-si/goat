@@ -1,5 +1,6 @@
 {
-  "botChatTools.closedChats": "닫은 대화",
+  "botChatTools.allChats": "전체 대화",
+  "botChatTools.clearSearch": "검색 지우기",
   "botChatTools.color.blue": "파란색",
   "botChatTools.color.green": "초록색",
   "botChatTools.color.orange": "주황색",
@@ -9,6 +10,7 @@
   "botChatTools.color.teal": "청록색",
   "botChatTools.color.yellow": "노란색",
   "botChatTools.colored": "{title}, {color}",
+  "botChatTools.currentChat": "현재",
   "botChatTools.export.app": "앱: {name}",
   "botChatTools.export.artifact": "아티팩트: {name}",
   "botChatTools.export.attachment": "첨부 파일: {name}",
@@ -36,10 +38,14 @@
   "botChatTools.export.untitled": "제목 없음",
   "botChatTools.export.you": "나",
   "botChatTools.exportChat": "대화 내보내기…",
-  "botChatTools.noClosedMatch": "맞는 닫은 대화가 없어요.",
+  "botChatTools.noChatMatch": "맞는 대화가 없어요.",
   "botChatTools.noColor": "색 없음",
   "botChatTools.openLimit": "대화 {count}개가 열려 있어요. 하나를 닫으면 새로 열 수 있어요.",
-  "botChatTools.searchClosed": "닫은 대화 검색",
+  "botChatTools.searchChats": "대화 검색",
+  "botChatTools.sectionClosed": "닫은 대화",
+  "botChatTools.sectionOpen": "열린 대화",
+  "botChatTools.statusClosed": "닫힘",
+  "botChatTools.statusOpen": "열림",
   "botChatTools.tabColor": "탭 색",
   "botChatTools.tabMenu": "대화 탭"
 }

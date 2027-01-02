@@ -13,8 +13,8 @@
 use std::sync::Arc;
 
 use goat2_contracts::{
-    BOT_CHAT_TABS_MAX, BotChatTab, BotChatTabAction, BotId, LogEvent, ModelSelection,
-    ThreadChanged, ThreadKind, bot::closed_at_order_key,
+    BOT_CHAT_TABS_MAX, BOT_CHAT_TABS_OPEN_MAX, BotChatTab, BotChatTabAction, BotId, LogEvent,
+    ModelSelection, ThreadChanged, ThreadKind, bot::closed_at_order_key,
 };
 
 use super::{HostBots as _, registry};
@@ -100,36 +100,7 @@ async fn bot_chat_tab_locked(
             (thread_id, updated)
         }
         BotChatTabAction::Reopen { thread_id } => {
-            let Some(thread_id) = thread_id.or_else(|| bot.last_closed_chat().cloned()) else {
-                return Err(command_error(
-                    Reason::ThreadNotFound,
-                    "this bot has no closed chat to reopen",
-                ));
-            };
-            if thread_id == bot.session_thread_id {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "the bot's first chat is always open",
-                ));
-            }
-            if host.store().card(&thread_id).is_none() {
-                // Its thread is gone (deleted by hand): drop the tab so it is not offered again.
-                let _ = update_tabs(host, bot_id, |tabs| {
-                    let before = tabs.len();
-                    tabs.retain(|t| t.thread_id != thread_id);
-                    (tabs.len() != before).then_some(())
-                });
-                return Err(command_error(
-                    Reason::ThreadNotFound,
-                    "this chat's thread no longer exists",
-                ));
-            }
-            let updated = update_tabs(host, bot_id, |tabs| {
-                let tab = tabs.iter_mut().find(|t| t.thread_id == thread_id)?;
-                tab.closed_at = None;
-                Some(())
-            })?;
-            (thread_id, updated)
+            reopen_with_max_open(host, &bot, thread_id, BOT_CHAT_TABS_OPEN_MAX)?
         }
     };
     Ok(CommandValue {
@@ -203,14 +174,77 @@ fn prune_deleted_tabs(host: &Host, bot_id: &BotId) {
     });
 }
 
+fn count_live_open_tabs(host: &Host, bot: &goat2_contracts::BotProfile) -> usize {
+    bot.chat_tabs
+        .iter()
+        .filter(|t| t.closed_at.is_none() && host.store().card(&t.thread_id).is_some())
+        .count()
+}
+
+fn open_tabs_limit_error(max_open_tabs: usize) -> crate::api::CommandError {
+    command_error(
+        Reason::NotAllowed,
+        format!("a bot keeps at most {max_open_tabs} open chats; close an old chat first"),
+    )
+}
+
+#[allow(clippy::result_large_err)] // reason: returns the contracts CommandError, like the other bot commands
+fn reopen_with_max_open(
+    host: &Host,
+    bot: &goat2_contracts::BotProfile,
+    thread_id: Option<goat2_contracts::ThreadId>,
+    max_open_tabs: usize,
+) -> Result<(goat2_contracts::ThreadId, goat2_contracts::BotProfile), crate::api::CommandError> {
+    let Some(thread_id) = thread_id.or_else(|| bot.last_closed_chat().cloned()) else {
+        return Err(command_error(
+            Reason::ThreadNotFound,
+            "this bot has no closed chat to reopen",
+        ));
+    };
+    if thread_id == bot.session_thread_id {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "the bot's first chat is always open",
+        ));
+    }
+    if host.store().card(&thread_id).is_none() {
+        // Its thread is gone (deleted by hand): drop the tab so it is not offered again.
+        let _ = update_tabs(host, &bot.bot_id, |tabs| {
+            let before = tabs.len();
+            tabs.retain(|t| t.thread_id != thread_id);
+            (tabs.len() != before).then_some(())
+        });
+        return Err(command_error(
+            Reason::ThreadNotFound,
+            "this chat's thread no longer exists",
+        ));
+    }
+    let Some(existing) = bot.chat_tabs.iter().find(|t| t.thread_id == thread_id) else {
+        return Err(command_error(
+            Reason::ThreadNotFound,
+            "not one of this bot's chats",
+        ));
+    };
+    if existing.closed_at.is_some() && count_live_open_tabs(host, bot) >= max_open_tabs {
+        return Err(open_tabs_limit_error(max_open_tabs));
+    }
+    let updated = update_tabs(host, &bot.bot_id, |tabs| {
+        let tab = tabs.iter_mut().find(|t| t.thread_id == thread_id)?;
+        tab.closed_at = None;
+        Some(())
+    })?;
+    Ok((thread_id, updated))
+}
+
 #[allow(clippy::result_large_err)] // reason: returns the contracts CommandError, like the other bot commands
 async fn open_with_max(
     host: &Host,
     bot: &goat2_contracts::BotProfile,
     title: Option<String>,
     model_selection: Option<ModelSelection>,
-    max_tabs: usize,
+    max_total_tabs: usize,
 ) -> Result<(goat2_contracts::ThreadId, goat2_contracts::BotProfile), crate::api::CommandError> {
+    let max_open_tabs = max_total_tabs.min(BOT_CHAT_TABS_OPEN_MAX);
     // Validate the requested model before evicting any closed tab, so an invalid request
     // never deletes an existing conversation.
     let picked = model_selection.is_some();
@@ -243,6 +277,12 @@ async fn open_with_max(
     }
     let selection = super::models::sanitize_selection_options(host, &selection, true);
 
+    // Enforce the open-tabs-only cap (#6599) before any closed-tab eviction: evicting closed
+    // history cannot free an open slot.
+    if count_live_open_tabs(host, bot) >= max_open_tabs {
+        return Err(open_tabs_limit_error(max_open_tabs));
+    }
+
     // A tab whose thread was deleted by hand no longer counts (and leaves the list below).
     let live = bot
         .chat_tabs
@@ -250,10 +290,11 @@ async fn open_with_max(
         .filter(|t| host.store().card(&t.thread_id).is_some())
         .count();
     let mut evicted = 0usize;
-    if live >= max_tabs {
-        // When full, delete the oldest idle closed tab(s) (with 7-day soft-delete recovery when
-        // enabled) so daily users who open and close chats never hit a dead end. Never drop a tab
-        // whose thread still exists: only remove entries whose delete_thread succeeds.
+    if live >= max_total_tabs {
+        // When total history hits the storage ceiling, delete the oldest idle closed tab(s)
+        // (with 7-day soft-delete recovery when enabled) so daily users who open and close chats
+        // never hit a dead end. Never drop a tab whose thread still exists: only remove entries
+        // whose delete_thread succeeds.
         let mut closed_candidates: Vec<(&str, usize, goat2_contracts::ThreadId)> = bot
             .chat_tabs
             .iter()
@@ -280,7 +321,7 @@ async fn open_with_max(
                     .filter_map(|t| t.bound_thread_id)
                     .collect()
             });
-        let needed = live.saturating_add(1).saturating_sub(max_tabs);
+        let needed = live.saturating_add(1).saturating_sub(max_total_tabs);
         for (_, _, candidate_id) in closed_candidates {
             if evicted >= needed {
                 break;
@@ -316,22 +357,25 @@ async fn open_with_max(
             "this bot is archived; restore it before changing its chats",
         ));
     }
+    if count_live_open_tabs(host, &current_bot) >= max_open_tabs {
+        return Err(open_tabs_limit_error(max_open_tabs));
+    }
     let live_after = current_bot
         .chat_tabs
         .iter()
         .filter(|t| host.store().card(&t.thread_id).is_some())
         .count();
-    if live_after >= max_tabs {
+    if live_after >= max_total_tabs {
         let closed_live_after = current_bot
             .chat_tabs
             .iter()
             .filter(|t| t.closed_at.is_some() && host.store().card(&t.thread_id).is_some())
             .count();
         let message = if closed_live_after == 0 {
-            format!("a bot keeps at most {max_tabs} open chats; close an old chat first")
+            format!("a bot keeps at most {max_total_tabs} open chats; close an old chat first")
         } else {
             format!(
-                "a bot keeps at most {max_tabs} chats, and every closed chat is still busy or bound to active work; close another chat or wait for it to finish"
+                "a bot keeps at most {max_total_tabs} chats, and every closed chat is still busy or bound to active work; close another chat or wait for it to finish"
             )
         };
         return Err(command_error(Reason::NotAllowed, message));
