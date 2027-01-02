@@ -313,23 +313,41 @@ fn probe_statfs(path: &Path) -> StatfsInfo {
     let Some(c_path) = path_to_cstring(path) else {
         return StatfsInfo::default();
     };
+    // SAFETY: `libc::statvfs` is plain old data; zero-initialization is valid.
+    let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is NUL-terminated and `vfs` is writable storage for `statvfs`.
+    let (available_bytes, total_bytes, read_only_mount) =
+        if unsafe { libc::statvfs(c_path.as_ptr(), &mut vfs) } == 0 {
+            let frsize = if vfs.f_frsize > 0 {
+                u64::try_from(vfs.f_frsize).ok()
+            } else {
+                u64::try_from(vfs.f_bsize).ok()
+            };
+            let avail = frsize.and_then(|f| {
+                u64::try_from(vfs.f_bavail)
+                    .ok()
+                    .map(|a| a.saturating_mul(f))
+            });
+            let total = frsize.and_then(|f| {
+                u64::try_from(vfs.f_blocks)
+                    .ok()
+                    .map(|t| t.saturating_mul(f))
+            });
+            let ro = (vfs.f_flag & libc::ST_RDONLY) != 0;
+            (avail, total, Some(ro))
+        } else {
+            (None, None, None)
+        };
     // SAFETY: `libc::statfs` is plain old data; zero-initialization is valid.
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `c_path` is NUL-terminated and `st` is writable storage for `statfs`.
-    if unsafe { libc::statfs(c_path.as_ptr(), &mut st) } != 0 {
-        return StatfsInfo::default();
-    }
-    let block_size = u64::try_from(st.f_bsize).ok();
-    let available_bytes =
-        block_size.and_then(|b| u64::try_from(st.f_bavail).ok().map(|a| a.saturating_mul(b)));
-    let total_bytes =
-        block_size.and_then(|b| u64::try_from(st.f_blocks).ok().map(|t| t.saturating_mul(b)));
-    // discipline-allow: suppression-reason Linux statfs f_flags/f_type widths vary across architectures
-    #[allow(clippy::unnecessary_cast)]
-    let read_only_mount = Some(((st.f_flags as u64) & (libc::ST_RDONLY as u64)) != 0);
-    // discipline-allow: suppression-reason Linux statfs f_type width varies across architectures
-    #[allow(clippy::unnecessary_cast)]
-    let filesystem_type = Some(linux_fs_name(st.f_type as i64));
+    let filesystem_type = if unsafe { libc::statfs(c_path.as_ptr(), &mut st) } == 0 {
+        // discipline-allow: suppression-reason Linux statfs f_type width varies across architectures
+        #[allow(clippy::unnecessary_cast)]
+        Some(linux_fs_name(st.f_type as i64))
+    } else {
+        None
+    };
     StatfsInfo {
         available_bytes,
         total_bytes,

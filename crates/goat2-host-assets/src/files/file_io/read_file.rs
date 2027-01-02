@@ -299,13 +299,13 @@ fn read_anchored_inner(
     internal: Option<&Path>,
     escaped_budget: usize,
 ) -> Outcome<WorkspaceFile> {
-    let parts: Vec<&str> = relative.split('/').collect();
     let guard = InternalGuard::new(internal)?;
     // Unix: the host data folder is refused by identity (device and inode), never by spelling: a
     // case- or normalization-insensitive volume opens it under another spelling of its name (review
     // on c9ac0aeee). Every folder opened on the way, the held root included, is compared with it.
     #[cfg(unix)]
     let mut file = {
+        let parts: Vec<&str> = relative.split('/').collect();
         use crate::files::anchored::{hold_root, identity_of, open_dir_at, open_file_at};
         let refuse = |e: io::Error| match e.raw_os_error() {
             Some(libc::ENOENT) => FileFailure::DeletedOnDisk,
