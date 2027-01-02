@@ -340,7 +340,9 @@ pub fn write_output_atomic(
         )));
     }
 
-    let _ = sync_parent_dir(parent);
+    if let Err(err) = sync_parent_dir(parent) {
+        tracing::warn!("the disk did not confirm the output parent directory: {err}");
+    }
     Ok((bytes.len() as u64, sha256_hex(bytes)))
 }
 

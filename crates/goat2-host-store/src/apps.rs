@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use crate::artifacts::{Clock, blobs, kv, sqlite};
 pub use assets::{
     AppAssetError, AppAssetGcReport, AppAssetLimits, AppAssetMeta, AppAssetStore, AppAssetUsage,
-    DEFAULT_APP_ASSET_QUOTA_BYTES,
+    DEFAULT_APP_ASSET_QUOTA_BYTES, OpenedAppAsset,
 };
 pub use files::AppFile;
 use files::Files;

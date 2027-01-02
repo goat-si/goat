@@ -224,11 +224,11 @@ fn mime_types_allow_fonts_and_images_strictly() {
         ("hero.png", Some("image/png")),
         ("photo.jpg", Some("image/jpeg")),
         ("banner.webp", Some("image/webp")),
-        ("fonts/inter.woff2", Some("font/woff2")),
+        ("fonts/sans.woff2", Some("font/woff2")),
         ("fonts/mono.ttf", Some("font/ttf")),
         ("fonts/serif.otf", Some("font/otf")),
         ("photo.JPG", None),
-        ("fonts/inter.WOFF2", None),
+        ("fonts/sans.WOFF2", None),
         ("archive.zip", None),
         ("dir.png/noext", None),
         ("noext", None),
@@ -237,7 +237,7 @@ fn mime_types_allow_fonts_and_images_strictly() {
     }
     let web = parse(&canvas()).unwrap();
     for asset in [
-        "fonts/inter.woff2",
+        "fonts/sans.woff2",
         "fonts/mono.ttf",
         "fonts/serif.otf",
         "images/photo.jpg",

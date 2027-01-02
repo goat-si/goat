@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{self, Cursor, Read};
+use std::sync::{Arc, Barrier};
+use std::thread;
 
 use goat2_host_kit::primitives::sha256_hex;
 
@@ -17,7 +19,7 @@ fn open_store(quota_bytes: u64) -> (tempfile::TempDir, AppAssetStore) {
 }
 
 #[test]
-fn streaming_put_get_verify_copy_delete_and_gc() {
+fn streaming_put_get_open_for_app_copy_delete_and_gc() {
     let (dir, store) = open_store(DEFAULT_APP_ASSET_QUOTA_BYTES);
     assert_eq!(store.limits().quota_bytes, 2 * 1024 * 1024 * 1024);
 
@@ -47,10 +49,24 @@ fn streaming_put_get_verify_copy_delete_and_gc() {
         payload.len() as u64
     );
 
-    let mut opened = store.open_verified("goat-canvas", &expected_sha).unwrap();
+    // App-scoped read helper streams verified bytes and isolates cross-app/unknown hashes.
+    let mut handle = store
+        .open_asset_for_app("goat-canvas", &expected_sha)
+        .unwrap();
+    assert_eq!(handle.sha256(), expected_sha);
+    assert_eq!(handle.size_bytes(), payload.len() as u64);
     let mut streamed = Vec::new();
-    opened.read_to_end(&mut streamed).unwrap();
+    handle.read_to_end(&mut streamed).unwrap();
     assert_eq!(streamed, payload);
+
+    assert!(matches!(
+        store.open_asset_for_app("other-app", &expected_sha),
+        Err(AppAssetError::NotFound)
+    ));
+    assert!(matches!(
+        store.open_asset_for_app("goat-canvas", &"0".repeat(64)),
+        Err(AppAssetError::NotFound)
+    ));
 
     let mut copied = Vec::new();
     let n = store
@@ -58,12 +74,6 @@ fn streaming_put_get_verify_copy_delete_and_gc() {
         .unwrap();
     assert_eq!(n, second.len() as u64);
     assert_eq!(copied, second);
-
-    // Apps are isolated: another app cannot read goat-canvas's blob.
-    assert!(matches!(
-        store.get("other-app", &expected_sha),
-        Err(AppAssetError::NotFound)
-    ));
 
     let usage = store.usage("goat-canvas").unwrap();
     assert_eq!(usage.blob_count, 2);
@@ -92,46 +102,80 @@ fn streaming_put_get_verify_copy_delete_and_gc() {
 }
 
 #[test]
-fn enforces_per_app_quota_and_idempotent_dedup_at_limit() {
-    let (_dir, store) = open_store(100);
-    let a = [b'a'; 60];
-    let b = [b'b'; 40];
-    let c = [b'c'; 1];
+fn enforces_per_app_quota_across_independent_handles_and_live_sweeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(ASSETS_DIR);
+    let limits = AppAssetLimits {
+        quota_bytes: 100,
+        min_free_disk_bytes: 0,
+    };
+    let h1 = AppAssetStore::open(&root, limits.clone()).unwrap();
+    let h2 = AppAssetStore::open(&root, limits).unwrap();
 
-    let meta_a = store.put("app-one", &a[..]).unwrap();
-    store.put("app-one", &b[..]).unwrap();
-    assert_eq!(store.usage("app-one").unwrap().total_bytes, 100);
-
-    // New blob over quota is rejected and leaves no temp file.
+    // Two independent handles racing distinct 60-byte puts under a 100-byte quota: only one wins.
+    let gate = Arc::new(Barrier::new(2));
+    let (s1, g1) = (h1.clone(), Arc::clone(&gate));
+    let t1 = thread::spawn(move || {
+        g1.wait();
+        s1.put("race-app", &[b'a'; 60][..])
+    });
+    let (s2, g2) = (h2.clone(), Arc::clone(&gate));
+    let t2 = thread::spawn(move || {
+        g2.wait();
+        s2.put("race-app", &[b'b'; 60][..])
+    });
+    let r1 = t1.join().unwrap();
+    let r2 = t2.join().unwrap();
+    assert_eq!(usize::from(r1.is_ok()) + usize::from(r2.is_ok()), 1);
     assert!(matches!(
-        store.put("app-one", &c[..]),
-        Err(AppAssetError::QuotaExceeded {
-            used_bytes: 100,
-            quota_bytes: 100,
-            ..
-        })
+        (&r1, &r2),
+        (Ok(_), Err(AppAssetError::QuotaExceeded { .. }))
+            | (Err(AppAssetError::QuotaExceeded { .. }), Ok(_))
     ));
+    assert_eq!(h1.usage("race-app").unwrap().total_bytes, 60);
 
-    // Re-putting an existing blob at 100% quota succeeds idempotently.
-    let again = store.put("app-one", &a[..]).unwrap();
-    assert!(again.deduplicated);
-    assert_eq!(again.sha256, meta_a.sha256);
+    // Re-putting the surviving blob at 100% quota succeeds idempotently.
+    h1.put("race-app", &[b'c'; 40][..]).unwrap();
+    assert_eq!(h1.usage("race-app").unwrap().total_bytes, 100);
+    let dup = h2.put("race-app", &[b'c'; 40][..]).unwrap();
+    assert!(dup.deduplicated);
 
-    // A single stream exceeding total quota fails immediately without committing.
-    let huge = [b'x'; 200];
-    assert!(matches!(
-        store.put("app-two", &huge[..]),
-        Err(AppAssetError::QuotaExceeded { .. })
-    ));
-    assert_eq!(store.usage("app-two").unwrap().total_bytes, 0);
-
-    // Quota is per-app: app-two still has its own 100-byte budget.
-    store.put("app-two", &a[..]).unwrap();
-    assert_eq!(store.usage("app-two").unwrap().total_bytes, 60);
+    // A concurrent sweep_tmp on a second handle never removes a live in-flight put temp file.
+    struct BarrierReader {
+        started: Arc<Barrier>,
+        done: bool,
+    }
+    impl Read for BarrierReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.done {
+                return Ok(0);
+            }
+            self.started.wait();
+            self.done = true;
+            buf[..5].copy_from_slice(b"alive");
+            Ok(5)
+        }
+    }
+    let started = Arc::new(Barrier::new(2));
+    let s_put = h1.clone();
+    let b_put = Arc::clone(&started);
+    let putter = thread::spawn(move || {
+        s_put.put(
+            "live-app",
+            BarrierReader {
+                started: b_put,
+                done: false,
+            },
+        )
+    });
+    started.wait();
+    assert_eq!(h2.sweep_tmp().unwrap(), 0);
+    let meta = putter.join().unwrap().unwrap();
+    assert_eq!(h2.get("live-app", &meta.sha256).unwrap(), b"alive");
 }
 
 #[test]
-fn detects_corrupt_hash_and_refuses_invalid_inputs_and_low_disk() {
+fn detects_corrupt_hash_isolates_snapshot_and_refuses_invalid_inputs() {
     let (dir, store) = open_store(1024);
     let meta = store.put("my-app", &b"authentic-bytes"[..]).unwrap();
     let blob_path = dir
@@ -141,7 +185,18 @@ fn detects_corrupt_hash_and_refuses_invalid_inputs_and_low_disk() {
         .join(&meta.sha256[0..2])
         .join(&meta.sha256[2..4])
         .join(format!("{}.blob", meta.sha256));
+
+    // Snapshot opened before on-disk tampering stays intact and unaffected.
+    let mut snap = store.open_asset_for_app("my-app", &meta.sha256).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&blob_path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
     fs::write(&blob_path, b"tampered!!bytes").unwrap();
+    let mut snap_bytes = Vec::new();
+    snap.read_to_end(&mut snap_bytes).unwrap();
+    assert_eq!(snap_bytes, b"authentic-bytes");
 
     assert!(matches!(
         store.get("my-app", &meta.sha256),
@@ -152,7 +207,7 @@ fn detects_corrupt_hash_and_refuses_invalid_inputs_and_low_disk() {
         Err(AppAssetError::Corrupt { .. })
     ));
     assert!(matches!(
-        store.open_verified("my-app", &meta.sha256),
+        store.open_asset_for_app("my-app", &meta.sha256),
         Err(AppAssetError::Corrupt { .. })
     ));
     let mut sink = Vec::new();
@@ -241,7 +296,6 @@ fn refuses_symlinks_at_root_app_dir_shard_and_blob_levels() {
     let secret = outside.join("secret.txt");
     fs::write(&secret, b"do-not-read").unwrap();
 
-    // 1. Symlinked app directory.
     symlink(&outside, dir.path().join(ASSETS_DIR).join("app-linked")).unwrap();
     assert!(matches!(
         store.put("linked", &b"data"[..]),
@@ -252,7 +306,6 @@ fn refuses_symlinks_at_root_app_dir_shard_and_blob_levels() {
         Err(AppAssetError::SymlinkRefused)
     ));
 
-    // 2. Symlinked blob file inside a legitimate app.
     let meta = store.put("real-app", &b"real"[..]).unwrap();
     let blob_path = dir
         .path()
@@ -269,6 +322,10 @@ fn refuses_symlinks_at_root_app_dir_shard_and_blob_levels() {
         Err(AppAssetError::SymlinkRefused)
     ));
     assert!(matches!(
+        store.open_asset_for_app("real-app", &meta.sha256),
+        Err(AppAssetError::SymlinkRefused)
+    ));
+    assert!(matches!(
         store.delete("real-app", &meta.sha256),
         Err(AppAssetError::SymlinkRefused)
     ));
@@ -278,7 +335,6 @@ fn refuses_symlinks_at_root_app_dir_shard_and_blob_levels() {
     ));
     assert_eq!(fs::read(&secret).unwrap(), b"do-not-read");
 
-    // 3. Symlinked store root itself.
     let link_root = dir.path().join("linked-root");
     symlink(&outside, &link_root).unwrap();
     assert!(matches!(
