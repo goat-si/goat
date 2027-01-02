@@ -148,6 +148,8 @@ pub(crate) struct Cli {
     selected: Option<Probed>,
     remaining: std::collections::VecDeque<PathBuf>,
     version_cwd: Option<PathBuf>,
+    /// A check passes over later copies that macOS would ask about.
+    pub is_check: bool,
 }
 
 impl std::fmt::Debug for Cli {
@@ -210,6 +212,10 @@ pub(crate) async fn local(launch: &mut Option<Cli>, cwd: Option<&Path>) -> Resul
 }
 
 impl Cli {
+    pub fn first_program(&self) -> Option<PathBuf> {
+        self.version_command().cli_candidates().next()
+    }
+
     fn version_command(&self) -> Launch {
         let program = self
             .spec
@@ -235,7 +241,12 @@ impl Cli {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let mut command = self.version_command();
         if self.selected.is_none() {
-            self.remaining = command.cli_candidates().collect();
+            let copies = command.cli_candidates();
+            self.remaining = if self.is_check {
+                goat2_engine_api::macos_asks::for_a_check(copies).collect()
+            } else {
+                copies.collect()
+            };
         }
         if self.selected.is_some() || self.remaining.len() > 1 {
             // An unselected executable gets only the version request. Preserve

@@ -12,6 +12,7 @@ import { goatAppSurface, goatAppSurfaceId } from "../rightPanelContentTabs.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { GOAT2_NEW_THREAD_DRAFT_ID } from "../newThreadDraft.ts";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
+import { createKeptStore, keptPlace, keptStoreOf } from "../ui-state/keptText.ts";
 import { appPageLimits, appPagesToEnd, MAX_APP_PAGES_OF_OLDER_HOST, type AppPageLimits, type AppPageUse } from "./appPageLimits.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { hasLostReach, reachOf, type InstalledGoatApp } from "./types.ts";
@@ -45,10 +46,16 @@ export interface AppPage {
   readonly load: number;
 }
 
+interface EndedAppPage extends AppPage {
+  readonly unsaved: Unsaved | "change";
+  /** It was the tab on screen when the window was drawn again. */
+  readonly wasShown?: boolean;
+}
+
 interface AppPagesState {
   readonly pages: Readonly<Record<string, AppPage>>;
   /** Pages that GOAT ended by itself, until their thread said so. */
-  readonly ended: Readonly<Record<string, AppPage & { readonly unsaved: Unsaved | "change" }>>;
+  readonly ended: Readonly<Record<string, EndedAppPage>>;
   /** Pages that the person left just now. They are not drawn for a moment, so that they cannot take the focus back. */
   readonly left: Readonly<Record<string, number>>;
   /** Pages that came back from that. They had no area, and until an app fitted itself into it again the person does not see it. */
@@ -497,11 +504,35 @@ function lookAtLimits(look: Look, inUse: readonly AppPageUse[], limits: AppPageL
   }
 }
 
-/** What was lost is said in the thread. The tab comes back for it, or nobody would read it, unless its thread is gone. */
+/** Pages of the Apps page that lost something, and then their tab with the list of apps. It comes back when the app is listed again. */
+const withoutTab = new Set<string>();
+
+const mayReturn = (page: EndedAppPage) => page.place === APPS_PAGE && (page.unsaved === "yes" || page.unsaved === "change");
+
+/** Whether the person can still read it. Who closes a tab has read it. */
+function isStillSaid(page: EndedAppPage): boolean {
+  if (hasTab(page)) {
+    withoutTab.delete(page.id);
+    return true;
+  }
+  if (mayReturn(page) && !goatAppsStore.getSnapshot().loaded) withoutTab.add(page.id);
+  return withoutTab.has(page.id);
+}
+
+function returnTabs(ended: AppPagesState["ended"]): void {
+  for (const { id, app: { manifest }, wasShown } of Object.values(ended)) {
+    const { loaded, installed, activeTabId } = goatAppsStore.getSnapshot();
+    if (!loaded || !withoutTab.has(id) || !installed.some((each) => each.manifest.id === manifest.id)) continue;
+    withoutTab.delete(id);
+    goatAppsStore.openTab(manifest.id, wasShown === true && activeTabId === null);
+  }
+}
+
+/** What was lost is said where it was. The tab comes back for it, or nobody would read it, unless its thread is gone. */
 function show({ now, pages, ended, finishing, lost }: Look, before: AppPagesState): void {
   const told = lost.filter(({ page }) => !isThreadGone(page, now));
   let said = ended;
-  for (const page of Object.values(ended)) if (!hasTab(page)) said = without(said, page.id);
+  for (const page of Object.values(ended)) if (!isStillSaid(page)) said = without(said, page.id);
   for (const one of lost) if (told.includes(one) || said[one.page.id]) said = { ...said, [one.page.id]: { ...one.page, unsaved: "change" } };
   for (const id of uses.keys()) if (!pages[id]) uses.delete(id);
   for (const [id, use] of uses) if (use.endingAt !== null && !finishing.has(id)) goesOn(id, use);
@@ -509,6 +540,7 @@ function show({ now, pages, ended, finishing, lost }: Look, before: AppPagesStat
   try {
     if (pages !== before.pages || said !== before.ended) useAppPages.setState({ pages, ended: said });
     for (const { page: { place, app }, wasShown } of told) giveAppTab(place, { appId: app.manifest.id, title: app.manifest.name }, wasShown);
+    returnTabs(said);
   } finally {
     isHeld = false;
   }
@@ -538,9 +570,19 @@ function settle(): void {
   looksAgain(look, inUse, limits);
 }
 
+/** What was not read yet when the window is drawn again waits with what the person typed elsewhere, so nobody else gets it. */
+const UNREAD = keptPlace("app-pages-ended");
+const withoutHost = createKeptStore<unknown>();
+
 /** Follows what the pages depend on until the returned stop runs, which ends them all. */
 export function startAppPages(host: HostClient | null): () => void {
   client = host;
+  const kept = host ? keptStoreOf(host) : withoutHost;
+  const unread = (kept.get(UNREAD) ?? {}) as AppPagesState["ended"];
+  kept.update(UNREAD, () => undefined);
+  withoutTab.clear();
+  for (const page of Object.values(unread)) if (mayReturn(page) && !hasTab(page)) withoutTab.add(page.id);
+  useAppPages.setState({ ended: unread });
   const memory = browserMemoryToneStore(host);
   const stops = [
     goatAppsStore.subscribe(settle),
@@ -575,7 +617,11 @@ export function startAppPages(host: HostClient | null): () => void {
     // The window draws everything again when its host started again. What was not stored is gone then, and the thread says so.
     const lost = Object.values(useAppPages.getState().pages).filter(({ id }) => unsavedInputOf(id) === "yes");
     uses.clear();
-    useAppPages.setState(({ ended }) => ({ pages: {}, left: {}, back: {}, ended: { ...ended, ...Object.fromEntries(lost.map((page) => [page.id, { ...page, unsaved: "yes" as const }])) } }));
+    const { activeTabId } = goatAppsStore.getSnapshot();
+    const isShown = ({ place, app }: AppPage) => place === APPS_PAGE && app.manifest.id === activeTabId;
+    const ended = { ...useAppPages.getState().ended, ...Object.fromEntries(lost.map((page) => [page.id, { ...page, unsaved: "yes" as const, wasShown: isShown(page) }])) };
+    if (Object.keys(ended).length) kept.update(UNREAD, (earlier) => ({ ...(earlier as AppPagesState["ended"] | undefined), ...ended }));
+    useAppPages.setState({ pages: {}, left: {}, back: {}, ended: {} });
     if (client === host) client = null;
   };
 }

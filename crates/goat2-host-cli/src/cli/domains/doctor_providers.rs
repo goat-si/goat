@@ -2,6 +2,7 @@
 //! the same provider. The two differ when the host has another PATH, the most common reason for "not installed".
 
 use goat2_contracts::{ServerProviderAuthStatus, ServerProviderEntry, ServerProviderState};
+use goat2_engine_api::macos_asks::MACOS_ASKS;
 use goat2_host_diagnostics::doctor::{Area, Check, Status};
 
 use super::shown;
@@ -77,6 +78,10 @@ fn copies(cli: &Cli, entries: &[&ServerProviderEntry]) -> Check {
         .or_else(|| cli.copies.first().filter(|_| working.is_none()));
     let version = |copy: &Copy| copy.version.clone().unwrap_or_default();
     match (first, working) {
+        (Some(first), _) if first.held => check(
+            Status::Warn,
+            format!("{name} is at {}. {MACOS_ASKS}", at(first)),
+        ),
         (Some(first), _) if first.version.is_some() => {
             let others: Vec<&Copy> = cli
                 .copies
@@ -90,7 +95,11 @@ fn copies(cli: &Cli, entries: &[&ServerProviderEntry]) -> Check {
                     Status::Warn,
                     format!(
                         "{summary} PATH has another copy after it, {}, at {}.",
-                        other.version.as_deref().unwrap_or("which does not start"),
+                        other.version.as_deref().unwrap_or(if other.held {
+                            "which macOS asks about first"
+                        } else {
+                            "which does not start"
+                        }),
                         at(other)
                     ),
                 )

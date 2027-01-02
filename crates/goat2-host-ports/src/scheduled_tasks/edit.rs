@@ -574,7 +574,9 @@ pub fn schedule_command_error(error: ScheduleError) -> crate::api::CommandError 
         ScheduleError::NotFound(msg) => command_error(Reason::ScheduledTaskNotFound, msg),
         ScheduleError::InvalidRequest(msg) => command_error(Reason::InvalidRequest, msg),
         ScheduleError::PermissionDenied(msg) => command_error(Reason::NotAllowed, msg),
-        ScheduleError::Conflict(msg) => command_error(Reason::ScheduledTaskBusy, msg),
+        ScheduleError::Conflict(msg) | ScheduleError::Held(msg) => {
+            command_error(Reason::ScheduledTaskBusy, msg)
+        }
         ScheduleError::Internal(msg) => command_error(Reason::Internal, msg),
     }
 }

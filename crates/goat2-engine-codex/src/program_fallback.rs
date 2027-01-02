@@ -54,6 +54,7 @@ pub(crate) struct ProgramAttempts<'a> {
     remaining: Option<VecDeque<PathBuf>>,
     attempted: usize,
     tried: Vec<String>,
+    is_check: bool,
 }
 
 impl<'a> ProgramAttempts<'a> {
@@ -64,6 +65,15 @@ impl<'a> ProgramAttempts<'a> {
             remaining: None,
             attempted: 0,
             tried: Vec::new(),
+            is_check: false,
+        }
+    }
+
+    /// For a check or a background text, which passes over later copies that macOS would ask about.
+    pub(crate) fn for_a_check(launch: &'a Launch) -> Self {
+        Self {
+            is_check: true,
+            ..Self::new(launch)
         }
     }
 
@@ -80,6 +90,7 @@ impl<'a> ProgramAttempts<'a> {
             alternatives(self.original)
                 .into_iter()
                 .filter(|p| seen.insert(identity(p)))
+                .filter(|p| !self.is_check || !goat2_engine_api::macos_asks::would_ask(p))
                 .collect()
         })
     }

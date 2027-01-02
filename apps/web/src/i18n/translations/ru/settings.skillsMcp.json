@@ -118,6 +118,8 @@
   "settings.skillsMcp.secretCountEnvOne": "Сохранён 1 секрет окружения",
   "settings.skillsMcp.secretCountHeaderMany": "Сохранено секретов заголовков: {count}",
   "settings.skillsMcp.secretCountHeaderOne": "Сохранён 1 секрет заголовка",
+  "settings.skillsMcp.showPinnedInComposerDescription": "Показывает до трёх закреплённых навыков в нижней панели ввода. В меню / закреплённые навыки остаются сверху.",
+  "settings.skillsMcp.showPinnedInComposerTitle": "Показывать закреплённые навыки в строке ввода",
   "settings.skillsMcp.skillsFolderPrefix": "Положите папку навыка с файлом SKILL.md в папку навыков этого хоста и повторите поиск. Вызывайте навык в сообщении с помощью",
   "settings.skillsMcp.skillsFolderRescanHint": "Повторите поиск, чтобы увидеть путь к папке.",
   "settings.skillsMcp.skillsFolderTitle": "Папка навыков"

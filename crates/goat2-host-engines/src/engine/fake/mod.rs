@@ -281,6 +281,7 @@ struct Shared {
     /// While set and not yet opened, probes wait for [ProbeHold::release] after their delay
     /// ([FakeEngine::hold_probes]).
     probe_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    checked_program: Option<std::path::PathBuf>,
     /// While set, auth_logout waits for its [ProbeHold] and then fails ([FakeEngine::hold_logout]);
     /// unset, it is unsupported (the trait default).
     logout_hold: Option<tokio::sync::watch::Receiver<bool>>,

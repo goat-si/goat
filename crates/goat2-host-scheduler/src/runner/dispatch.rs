@@ -194,7 +194,7 @@ impl Runner {
     /// The routine still exists, its end has not come, and an automatic run was not given a later start since
     /// `claimed` was read. A manual run may start one that is off or whose start is ahead (`schedule run` in the
     /// terminal comes through the ticker, with that start already on the claimed record).
-    fn check_still_runs(
+    pub(super) fn check_still_runs(
         &self,
         store: &ScheduleStore,
         claimed: &TaskRecord,
@@ -483,6 +483,11 @@ impl Runner {
             return Err(err);
         }
 
+        if automatic || webhook_id.is_some() {
+            // Before its script, which would run again with every new try.
+            self.refuse_held(host, &task, now_ms, automatic).await?;
+        }
+
         // 0-token `gate_script` pre-check: runs BEFORE thread creation or LLM turn admission.
         if let Some(script) = task.gate_script.as_deref() {
             let (gate_cwd, effective_mode) = resolve_gate_context(host, &task)?;
@@ -647,22 +652,7 @@ impl Runner {
                 (tid, None)
             }
             None => {
-                if host
-                    .provider_registry()
-                    .current()
-                    .as_deref()
-                    .is_none_or(|l| !goat2_host_core::providers::list_settled(l))
-                {
-                    let _ = host
-                        .providers_ready(goat2_host_core::providers::FIRST_LIST_WAIT)
-                        .await;
-                    // The wait is long enough for the end to come or a later start to be set.
-                    self.check_still_runs(
-                        &self.store().lock().unwrap_or_else(|p| p.into_inner()),
-                        &task,
-                        automatic,
-                    )?;
-                }
+                self.know_providers(host, &task, automatic).await?;
                 let (cwd, selection, runtime_mode, project_id) =
                     match resolve_new_thread_defaults(host, &task) {
                         Ok(resolved) => resolved,

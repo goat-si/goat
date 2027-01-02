@@ -12,6 +12,7 @@ import {
   type ComposerPromptEditorProps,
 } from "./ComposerPromptEditor.tsx";
 import { ComposerStashMenu } from "./ComposerStashControls.tsx";
+import { pinnedSkillStore, setShowPinnedSkillChips } from "./pinnedSkills.ts";
 import { ComposerTriggerMenu } from "./ComposerTriggerMenu.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
 import { useComposerTriggers, type UseComposerTriggersInput } from "./useComposerTriggers.ts";
@@ -40,6 +41,8 @@ function clearPortalRoot(): void {
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.dispatchEvent(new StorageEvent("storage", { key: "goat2.composer.pinnedSkills.v1", newValue: null }));
+  window.dispatchEvent(new StorageEvent("storage", { key: "goat2.composer.showPinnedSkillChips.v1", newValue: null }));
   __resetComposerTriggerCachesForTests();
   useGoat2BrowserTabsStore.setState({ byThreadKey: {} });
   clearPortalRoot();
@@ -179,6 +182,8 @@ function mountTriggerComposer(configure: (nonce: number, openPicker: () => void)
       <V1ThreadComposer
         runtimeMode="full-access"
         onRuntimeModeChange={null}
+        editorRef={ref}
+        pinnedSkills={triggers.pinnedSkills}
         picker={setup.picker ?? <div />}
         send={<button type="button">Send</button>}
         {...(setup.stashMenu ? { stashMenu: setup.stashMenu } : {})}
@@ -763,5 +768,57 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
     );
     expect(otherSkillRow?.dataset.skillZone).toBe("other");
     expect(otherSkillRow?.className).toContain("opacity-80");
+  });
+
+  it("pins skills in / with an accessible button, toggles active composer chips, and respects the hide setting", async () => {
+    let latestValue = "";
+    const composer = mountTriggerComposer(() => ({
+      sources: {
+        globalSkillsOverride: [globalSkill("review-pr", "Review PR", "Review diffs")],
+        disabledGlobalSkillsOverride: [],
+        disabledBuiltInSkillsOverride: [],
+      },
+      onChange: (next) => { latestValue = next; },
+    }));
+
+    composer.type("/");
+    const pinBtn = document.querySelector<HTMLButtonElement>('button[data-skill-pin="skill:global:goat:review-pr"]');
+    expect([pinBtn?.tagName, pinBtn?.getAttribute("aria-pressed"), pinBtn?.getAttribute("aria-label")]).toEqual(["BUTTON", "false", "Pin Review PR"]);
+
+    act(() => pinBtn!.click());
+    expect(latestValue).toBe("/");
+    expect(document.querySelector('[data-composer-trigger-group="Pinned"]')).not.toBeNull();
+    expect(document.querySelector('[data-composer-pinned-hint]')).not.toBeNull();
+    expect(pinnedSkillStore.get().map((p) => p.name)).toEqual(["goat:review-pr"]);
+    expect(document.querySelector<HTMLButtonElement>('button[data-skill-pin="skill:global:goat:review-pr"]')?.getAttribute("aria-pressed")).toBe("true");
+
+    act(() => composer.editor().setValue("check this"));
+    const chip = () => host.querySelector<HTMLButtonElement>('button[data-pinned-skill="goat:review-pr"]');
+    expect(chip()?.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => { chip()!.click(); await Promise.resolve(); });
+    expect(latestValue).toContain("$goat:review-pr");
+    expect(host.querySelector('[data-composer-skill-chip="true"]')).not.toBeNull();
+    expect(chip()?.getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => { chip()!.click(); await Promise.resolve(); });
+    expect(latestValue).toBe("check this");
+    expect(host.querySelector('[data-composer-skill-chip="true"]')).toBeNull();
+    expect(chip()?.getAttribute("aria-pressed")).toBe("false");
+
+    // Formatting marks splitting a longer skill token must not trigger a false active match; split exact token removes cleanly.
+    act(() => composer.editor().setValue("run $goat:review-pr**-deep** now"));
+    expect(chip()?.getAttribute("aria-pressed")).toBe("false");
+    act(() => composer.editor().setValue("run $goat:**review-pr** now"));
+    expect(chip()?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => { chip()!.click(); await Promise.resolve(); });
+    expect(latestValue).toBe("run now");
+
+    act(() => setShowPinnedSkillChips(false));
+    expect(host.querySelector('[data-pinned-skills]')).toBeNull();
+    act(() => composer.editor().setValue(""));
+    composer.type("/");
+    expect(document.querySelector('[data-composer-trigger-group="Pinned"]')).not.toBeNull();
+    expect(document.querySelector('[data-composer-pinned-hint]')).toBeNull();
   });
 });

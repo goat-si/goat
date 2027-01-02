@@ -219,7 +219,7 @@ pub(crate) fn delivery(task: &str, id: &str, body: &str, received_at_ms: u64) ->
 }
 
 /// Waits (bounded) until the real consumer made done true.
-async fn eventually(what: &str, done: impl Fn() -> bool) {
+pub(crate) async fn eventually(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}"); // discipline-allow: test-wall-clock bounded wait on the real webhook consumer

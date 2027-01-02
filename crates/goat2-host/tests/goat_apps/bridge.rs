@@ -343,12 +343,7 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
             // An app without a secret gets its page for the call. The owner binds one while that opens, and it counts.
             let mut window = r.apps.window_events();
             let opens = async {
-                let asked = loop {
-                    let event = json!(window.recv().await.unwrap());
-                    if event["type"] == "goat_apps.page" {
-                        break event;
-                    }
-                };
+                let asked = asked_for_page(&mut window).await;
                 r.rpc("answer_page", json!({"request": asked["request"]}))
                     .await;
                 let key = json!({"appId": "page", "slot": "key", "vaultKeyRef": "BRIDGE_KEY"});

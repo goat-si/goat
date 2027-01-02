@@ -218,7 +218,8 @@ without a name still counts, because it can be any.
 
 **Batches #34 and #35.** An agent now waits longer after the person, as in a browser tab: 10 seconds after a press and 20 after typing, where it
 was 0.75 and 3. The rule about a cursor in a text stays on top of that. While an app is updated, its page is inert and a notice lies over it. The view
-gives way at once and shows its still picture.
+gives way at once and shows its still picture. Batch #36 lets no call of a run that was stopped reach an app. The steps of an agent in the page were
+refused then already.
 
 ## For people who write apps
 
@@ -252,7 +253,7 @@ out of sight, and 0.89 to 1.02 s in a view out of sight.
 
 ## Checks on macOS, for whoever runs them
 
-Done at `518d34e5477`, `40347042e49`, `b2272e8f5ab` and `29a18182c32`. NOT RUN after the merge of Batches #34 and #35.
+Done at `518d34e5477`, `40347042e49`, `b2272e8f5ab` and `29a18182c32`. NOT RUN after the merge of Batches #34 to #36.
 
 Use a Mac that nobody works on, never the owner's. The screen has to be unlocked, and nobody may touch the keyboard or the mouse
 meanwhile, because the tests send real keys to the window in front. The program that starts them (the terminal, or GOAT) needs the
@@ -315,7 +316,7 @@ To be sure that the app has a view, open the command palette over it: the app tu
 | Korean (2-Set), then Japanese (Hiragana). Double-click a text in Canvas, type 한글 입력 and にほんご with conversion, press Enter. Then the same in the message box, and change between the two in the middle of a syllable. | Each syllable once and in the right place. The candidate window is beside the text. |
 | Type Korean in the message box while an agent works in the app. | Nothing is lost, and no syllable is cut in two. |
 | Cmd+Q, Cmd+H and Cmd+M with the focus in the app: beside a thread, in the full tab, and while an agent works in it. Then with a Korean syllable that is not finished, which needs a packaged app: the part of Batch #33 that handles it is not in one started as above. | Each acts at the first press, once. |
-| An agent works in the app and the keyboard is there: Command alone, Cmd+Tab and back, Cmd+H, Option+Cmd+H, Cmd+M, letting go of Command first and then last. First while the agent is in an ordinary field, then in Canvas. | The agent goes on. |
+| An agent works in the app and the keyboard is there: Command alone, Cmd+Tab and back, Cmd+H, Option+Cmd+H, Cmd+M, letting go of Command first and then last. First while the agent is in an ordinary field, then in Canvas. | The agent goes on. After Option+Cmd+H with H up first, type ㅗ, which is on the same key: the agent stops at that first letter as well. |
 | With the focus in the app: Cmd+K, Cmd+B, Cmd+W, Cmd+Q, Cmd+plus, minus and zero, Cmd+C, V, X, A and Z. | GOAT's commands work as they do beside the app. Editing stays in the app. |
 | Tab and Shift+Tab through the whole window. | In, through and out of the app, in both directions. |
 | VoiceOver. Move into the app, read it, move out. Open the palette over it. | The app is reached by its name and read. The still picture is not. |

@@ -386,6 +386,11 @@ impl EngineFactory for ClaudeEngineFactory {
         true
     }
 
+    async fn checked_program(&self, target: &ProviderTarget) -> Option<std::path::PathBuf> {
+        let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        crate::probe::first_program(&launch)
+    }
+
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
         Ok(crate::probe::probe(&self.options.launch).await)
     }

@@ -349,6 +349,13 @@ impl EngineFactory for AcpEngineFactory {
         crate::terminal::launch(factory.flavor.as_ref(), target, session, engine)
     }
 
+    async fn checked_program(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> Option<std::path::PathBuf> {
+        crate::probe::checked_program(self, target)
+    }
+
     /// v1's status check for the flavor's driver kind (see [crate::probe::probe_provider]): Grok
     /// and fx read their CLIs, Antigravity resolves its runtime without starting it, registry
     /// agents open a probe session. Failures are reported in the result, as v1 snapshots do.

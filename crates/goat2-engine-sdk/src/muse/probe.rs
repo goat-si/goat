@@ -102,7 +102,8 @@ async fn probe_host(
     };
     let mut command = launch.command(None, &["--version"]);
     goat2_engine_api::cli::scrub_probe_credentials(&mut command.env_set, &mut command.env_remove);
-    let mut candidates = command.cli_candidates().peekable();
+    let copies = command.cli_candidates();
+    let mut candidates = goat2_engine_api::macos_asks::for_a_check(copies).peekable();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(16);
     let (host, pinned) = loop {
         let Some(program) = candidates.next() else {

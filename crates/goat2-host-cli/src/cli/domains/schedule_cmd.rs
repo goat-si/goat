@@ -32,7 +32,9 @@ fn map_schedule_error(err: ScheduleError) -> CliOutcome {
         ScheduleError::PermissionDenied(msg) => {
             CliOutcome::error("permission_denied", scrub_text(&msg, &[]))
         }
-        ScheduleError::Conflict(msg) => CliOutcome::error("conflict", scrub_text(&msg, &[])),
+        ScheduleError::Conflict(msg) | ScheduleError::Held(msg) => {
+            CliOutcome::error("conflict", scrub_text(&msg, &[]))
+        }
         ScheduleError::Internal(msg) => {
             CliOutcome::error("schedule_store_error", scrub_text(&msg, &[]))
         }

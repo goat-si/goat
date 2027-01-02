@@ -432,6 +432,11 @@ impl FakeEngine {
         self.lock_shared().native_skill_reads
     }
 
+    /// The program a check starts first.
+    pub fn set_checked_program(&self, program: &std::path::Path) {
+        self.lock_shared().checked_program = Some(program.to_owned());
+    }
+
     /// Make every probe take `delay`.
     pub fn set_probe_delay(&self, delay: Duration) {
         self.lock_shared().probe_delay = delay;
