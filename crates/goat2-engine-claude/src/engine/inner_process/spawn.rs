@@ -35,7 +35,8 @@ impl Inner {
         // selected, this process owns initialize and its frozen instructions.
         let mut selected = self.launch.clone();
         let mut version = crate::probe::preflight(&mut selected).await?;
-        // Older or unreadable CLIs ignore the subagent cap, so open without Agent instead.
+        // Older or unreadable CLIs ignore the subagent cap, so open without Agent instead
+        // (v1 ClaudeAdapterV2.ts:2213-2223, 8970-8974).
         let mut subagents = SubagentPolicy::for_limit(self.subagent_limit);
         if let SubagentPolicy::Cap(_) = subagents {
             if version.is_none() {
@@ -375,8 +376,9 @@ impl Inner {
         if servers.is_empty() {
             return Ok(());
         }
-        // Log unattached servers by registered name only (errors may echo headers); count any
-        // unrecognized keys without printing them, while timeouts and process exits fail open.
+        // v1 (ClaudeAgentSdkQueryRunner.ts:609-625): log unattached servers by registered name
+        // only (errors may echo headers) and count unrecognized keys without printing them; a
+        // timeout or process exit fails the session open.
         let mut unknown = 0usize;
         let failed: Vec<String> = match self
             .control(

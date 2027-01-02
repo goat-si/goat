@@ -5,7 +5,7 @@
 //! tool calls of their own, so the run is followed by task id and each member by agent id.
 
 use super::contained_file::{resolved_folder, run_output_file};
-use super::workflow_events::{Announced, UpdateFingerprint};
+use super::workflow_events::{Announced, SentRun};
 use super::workflow_model::{WorkflowAgentState, name};
 use super::workflow_progress::{AgentKey, WorkflowProgress};
 use super::*;
@@ -67,7 +67,7 @@ pub(super) struct LiveWorkflow {
     /// Its closing report is overdue then ([REPORT_GRACE]).
     pub(super) report_due: Option<tokio::time::Instant>,
     pub(super) process_ended: bool,
-    pub(super) sent: Option<UpdateFingerprint>,
+    pub(super) sent: Option<SentRun>,
     /// A hash of each member's last entry as Claude sent it, by place in the script.
     entries: HashMap<u64, u64>,
     /// Every id the host was told of a member under.

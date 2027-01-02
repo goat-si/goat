@@ -21,6 +21,14 @@ const MAX_LISTED_AGENTS: usize = 200;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct UpdateFingerprint(u64, u64);
 
+/// Whether a run update has been emitted, and its digest when available (`Unknown` still marks
+/// the run as announced so `subagent_id` and `title` stay fixed, without suppressing future emits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SentRun {
+    Fingerprinted(UpdateFingerprint),
+    Unknown,
+}
+
 struct DualHasher {
     primary: DefaultHasher,
     secondary: DefaultHasher,
@@ -91,12 +99,12 @@ impl io::Write for DualHasher {
 }
 
 fn update_fingerprint(
-    status: &TurnItemStatus,
+    status: Option<&TurnItemStatus>,
     progress: Option<&str>,
     detail: &SubagentUpdateDetail,
-) -> UpdateFingerprint {
+) -> Option<UpdateFingerprint> {
     let mut hasher = DualHasher::new();
-    hasher.write_bytes(status.as_str().as_bytes());
+    hasher.write_opt_str(status.map(TurnItemStatus::as_str));
     hasher.write_opt_str(progress);
     let SubagentUpdateDetail {
         parent_task_id,
@@ -112,7 +120,7 @@ fn update_fingerprint(
     match workflow {
         Some(snapshot) => {
             hasher.write_tag(1);
-            let _ = serde_json::to_writer(&mut hasher, snapshot);
+            serde_json::to_writer(&mut hasher, snapshot).ok()?;
         }
         None => hasher.write_tag(0),
     }
@@ -121,7 +129,7 @@ fn update_fingerprint(
     hasher.write_opt_u64(*tokens);
     hasher.write_opt_u32(*tool_calls);
     hasher.write_opt_u64(*duration_ms);
-    hasher.finish()
+    Some(hasher.finish())
 }
 
 /// What the host last heard under one member's id.
@@ -130,7 +138,7 @@ pub(super) struct Announced {
     pub(super) member: AgentKey,
     attempt: u64,
     state: WorkflowAgentState,
-    fingerprint: UpdateFingerprint,
+    fingerprint: Option<UpdateFingerprint>,
     /// Looked up until it is found.
     transcript_path: Option<String>,
 }
@@ -227,15 +235,12 @@ impl Inner {
     }
 
     pub(super) fn complete_workflow_item(&self, state: &mut State, workflow: &mut LiveWorkflow) {
-        if workflow.turn_id.is_none() || workflow.tool_use_id.is_none() {
-            return;
-        }
-        let Some(call) = workflow.call.take() else {
-            return;
-        };
         let (Some(turn_id), Some(tool_id)) =
             (workflow.turn_id.as_deref(), workflow.tool_use_id.as_deref())
         else {
+            return;
+        };
+        let Some(call) = workflow.call.take() else {
             return;
         };
         let mut result: Vec<Cow<'_, str>> = Vec::new();
@@ -314,7 +319,7 @@ impl Inner {
             let status = agent.state.status();
             let progress = agent.summary().map(|text| scrub(&text));
             let mut detail = workflow.agent_detail(agent);
-            let fingerprint = update_fingerprint(&status, progress.as_deref(), &detail);
+            let fingerprint = update_fingerprint(None, progress.as_deref(), &detail);
             let resolve_transcript = || {
                 workflow
                     .launch
@@ -324,7 +329,10 @@ impl Inner {
                     .and_then(|(dir, agent_id)| transcript_path(dir, agent_id))
             };
             let title = if let Some(old) = workflow.announced.get_mut(id.as_ref()) {
-                if old.state == agent.state && old.fingerprint == fingerprint {
+                if old.state == agent.state
+                    && fingerprint.is_some()
+                    && old.fingerprint == fingerprint
+                {
                     continue;
                 }
                 if old.transcript_path.is_none() {
@@ -371,8 +379,10 @@ impl Inner {
             .map(scrub)
             .or_else(|| workflow.progress.summary().map(|text| scrub(&text)));
         let detail = workflow.run_detail();
-        let fingerprint = update_fingerprint(&status, progress.as_deref(), &detail);
-        if workflow.sent == Some(fingerprint) {
+        let fingerprint = update_fingerprint(Some(&status), progress.as_deref(), &detail);
+        if let Some(fp) = fingerprint
+            && workflow.sent == Some(SentRun::Fingerprinted(fp))
+        {
             return;
         }
         let title = workflow
@@ -380,7 +390,7 @@ impl Inner {
             .is_none()
             .then(|| workflow.launch.name.as_deref().map(scrub))
             .flatten();
-        workflow.sent = Some(fingerprint);
+        workflow.sent = Some(fingerprint.map_or(SentRun::Unknown, SentRun::Fingerprinted));
         self.emit_subagent_update(
             workflow.turn_id.as_deref(),
             workflow.subagent_id.clone(),
