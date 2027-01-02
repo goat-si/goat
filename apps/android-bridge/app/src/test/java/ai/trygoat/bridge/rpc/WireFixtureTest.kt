@@ -68,7 +68,7 @@ class WireFixtureTest {
                 checkKeys("$name item", item, it, case.optJSONArray("optionalNotificationKeys"))
             }
         }
-        assertEquals(16, seen.size)
+        assertEquals(18, seen.size)
     }
 
     @Test
