@@ -147,6 +147,7 @@
   "usage.statusPopover.defaultAccount": "Predeterminada",
   "usage.statusPopover.empty": "Aún no se han informado límites de cuentas guardadas.",
   "usage.statusPopover.percentLeft": "{percent}% restante",
+  "usage.statusPopover.refresh": "Actualizar",
   "usage.statusPopover.title": "Límites de uso",
   "usage.statusPopover.triggerSummary": "Límites de uso: mínimo {percent}% en {accounts} cuentas guardadas",
   "usage.tokens.byModel": "Por modelo",

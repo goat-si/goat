@@ -147,6 +147,7 @@
   "usage.statusPopover.defaultAccount": "默认",
   "usage.statusPopover.empty": "暂未报告已保存账号的限额信息。",
   "usage.statusPopover.percentLeft": "剩余 {percent}%",
+  "usage.statusPopover.refresh": "刷新",
   "usage.statusPopover.title": "用量限额",
   "usage.statusPopover.triggerSummary": "用量限额：{accounts} 个已保存账号中最低剩余 {percent}%",
   "usage.tokens.byModel": "按模型",

@@ -147,6 +147,7 @@
   "usage.statusPopover.defaultAccount": "По умолчанию",
   "usage.statusPopover.empty": "Лимиты сохранённых аккаунтов пока не получены.",
   "usage.statusPopover.percentLeft": "осталось {percent}%",
+  "usage.statusPopover.refresh": "Обновить",
   "usage.statusPopover.title": "Лимиты использования",
   "usage.statusPopover.triggerSummary": "Лимиты использования: минимум {percent}% по {accounts} сохранённым аккаунтам",
   "usage.tokens.byModel": "По модели",

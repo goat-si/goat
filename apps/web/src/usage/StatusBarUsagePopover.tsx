@@ -297,7 +297,7 @@ export function StatusBarUsagePopover({
                       disabled={refreshing}
                       onClick={onRefresh}
                     >
-                      {t("settings.deviceSettings.refresh")}
+                      {t("usage.statusPopover.refresh")}
                     </button>
                   ) : null}
                   <button

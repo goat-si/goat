@@ -147,6 +147,7 @@
   "usage.statusPopover.defaultAccount": "Padrão",
   "usage.statusPopover.empty": "Nenhum limite de conta salva reportado ainda.",
   "usage.statusPopover.percentLeft": "{percent}% restantes",
+  "usage.statusPopover.refresh": "Atualizar",
   "usage.statusPopover.title": "Limites de uso",
   "usage.statusPopover.triggerSummary": "Limites de uso: mínimo {percent}% em {accounts} contas salvas",
   "usage.tokens.byModel": "Por modelo",

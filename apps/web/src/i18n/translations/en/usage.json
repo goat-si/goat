@@ -147,6 +147,7 @@
   "usage.statusPopover.defaultAccount": "Default",
   "usage.statusPopover.empty": "No saved account limits reported yet.",
   "usage.statusPopover.percentLeft": "{percent}% left",
+  "usage.statusPopover.refresh": "Refresh",
   "usage.statusPopover.title": "Usage limits",
   "usage.statusPopover.triggerSummary": "Usage limits: {percent}% lowest across {accounts} saved accounts",
   "usage.tokens.byModel": "By model",

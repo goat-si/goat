@@ -147,6 +147,7 @@
   "usage.statusPopover.defaultAccount": "기본",
   "usage.statusPopover.empty": "아직 보고된 계정 한도가 없습니다.",
   "usage.statusPopover.percentLeft": "{percent}% 남음",
+  "usage.statusPopover.refresh": "새로 고침",
   "usage.statusPopover.title": "사용량 한도",
   "usage.statusPopover.triggerSummary": "사용량 한도: 저장된 계정 {accounts}개 중 최저 {percent}%",
   "usage.tokens.byModel": "모델별",

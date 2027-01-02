@@ -147,6 +147,7 @@
   "usage.statusPopover.defaultAccount": "デフォルト",
   "usage.statusPopover.empty": "保存済みアカウントの上限情報はまだありません。",
   "usage.statusPopover.percentLeft": "残り {percent}%",
+  "usage.statusPopover.refresh": "更新",
   "usage.statusPopover.title": "使用量の上限",
   "usage.statusPopover.triggerSummary": "使用量の上限: 保存済み {accounts} アカウント中 最小 {percent}%",
   "usage.tokens.byModel": "モデル別",

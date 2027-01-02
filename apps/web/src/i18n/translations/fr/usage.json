@@ -147,6 +147,7 @@
   "usage.statusPopover.defaultAccount": "Par défaut",
   "usage.statusPopover.empty": "Aucune limite de compte enregistré signalée pour l’instant.",
   "usage.statusPopover.percentLeft": "{percent}% restants",
+  "usage.statusPopover.refresh": "Actualiser",
   "usage.statusPopover.title": "Limites d’utilisation",
   "usage.statusPopover.triggerSummary": "Limites d’utilisation : minimum {percent}% sur {accounts} comptes enregistrés",
   "usage.tokens.byModel": "Par modèle",
