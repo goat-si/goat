@@ -281,7 +281,9 @@ pub(crate) fn rotation_due(
         return routine_thread::rotation_due(host, card, session_ref);
     }
     let bot = registry::bot_of_thread(host, &card.id)?;
-    let reason = brief::rotation_reason(host, &bot, session_ref)?;
+    let Some(reason) = brief::rotation_reason(host, &bot, session_ref) else {
+        return routine_thread::rotation_due(host, card, session_ref);
+    };
     let usage = card.context_usage.as_deref();
     tracing::info!(target: "goat2_host_core::bot",
         bot = %bot.bot_id,
@@ -603,6 +605,7 @@ pub(crate) fn frame_turn(
     {
         first.prepend_context(&context);
     }
+    routine_thread::frame_turn(host, card, batch, inputs);
     if briefed {
         return standard;
     }

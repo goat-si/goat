@@ -216,14 +216,13 @@ fn derive_title_from_body(body: &str) -> String {
 }
 
 /// Promotes a user instruction from `source_input_id` in `thread_id` into an editable lasting
-/// rule. The rule body is derived verbatim from the verified person-composed `InputAccepted.text`
-/// in the durable thread log (never independent untrusted text); subsequent refinements must use
-/// [edit_lasting_rule].
+/// rule. Both title and body are derived verbatim from the verified person-composed
+/// `InputAccepted.text` in the durable thread log (never independent untrusted strings);
+/// subsequent refinements must use [edit_lasting_rule].
 pub fn promote_instruction_from_input(
     host: &Host,
     thread_id: &ThreadId,
     source_input_id: &InputId,
-    title: Option<&str>,
     now_ms: i64,
 ) -> Result<RoutineLastingRule, RoutineThreadError> {
     let lines = host
@@ -267,10 +266,7 @@ pub fn promote_instruction_from_input(
             "modified queued inputs cannot be promoted into lasting rules",
         ));
     }
-    let derived_title = match title {
-        Some(explicit) => explicit.to_owned(),
-        None => derive_title_from_body(&input.text),
-    };
+    let derived_title = derive_title_from_body(&input.text);
     let (validated_title, validated_body) = validate_rule_fields(&derived_title, &input.text)?;
     let store = host
         .bot_services()
@@ -334,19 +330,23 @@ pub fn remove_lasting_rule(
         .map_err(RoutineThreadError::Storage)
 }
 
-/// Resolves an enrolled single-thread routine record, auto-enrolling threads bound to an enabled
-/// `fresh_session` scheduled routine so live scheduler threads get isolation automatically.
+/// Resolves an active single-thread routine record:
+/// 1. Explicit enrollment (`enabled = true` in `routine-threads.sqlite`) takes precedence.
+/// 2. Otherwise dynamically checks live `fresh_session: true` tasks bound to `thread` without
+///    persisting `enabled = true`, so disabling `fresh_session` immediately stops isolation.
 fn active_enrolled_record(
     host: &Host,
     thread: &ThreadId,
 ) -> Option<(RoutineThreadStore, RoutineThreadRecord)> {
-    if let Some(store) = host
+    let existing_store = host
         .bot_services()
         .routine_threads
-        .store_if_initialized(host)
+        .store_if_initialized(host);
+    if let Some(ref store) = existing_store
         && let Ok(Some(record)) = store.get_mode(thread.as_str())
+        && record.enabled
     {
-        return record.enabled.then_some((store, record));
+        return Some((store.clone(), record));
     }
     let bound_task_id = {
         let sched = host.scheduled_tasks().store();
@@ -360,19 +360,59 @@ fn active_enrolled_record(
             .find(|t| t.enabled && t.fresh_session)
             .map(|t| t.id)
     }?;
-    let store = host.bot_services().routine_threads.store(host).ok()?;
+    let store = existing_store.or_else(|| host.bot_services().routine_threads.store(host).ok())?;
+    if let Ok(Some(mut record)) = store.get_mode(thread.as_str()) {
+        record.task_id = bound_task_id;
+        return Some((store, record));
+    }
     let now = goat2_host_kit::primitives::now_ms_i64();
+    // Persist with `enabled = false` (dynamic-only checkpoint carrier) so turning off
+    // `fresh_session` on the scheduled task immediately disables isolation.
     let record = store
-        .set_mode(thread.as_str(), &bound_task_id, true, now)
+        .set_mode(thread.as_str(), &bound_task_id, false, now)
         .ok()?;
     Some((store, record))
 }
 
+/// Checks whether a scheduled firing `client_request_id` is attributed to a different task on
+/// the same thread than `owned_task_id` (prevents cross-task contamination when multiple tasks
+/// share a thread).
+fn firing_belongs_to_task(
+    host: &Host,
+    thread: &ThreadId,
+    owned_task_id: &str,
+    client_request_id: &str,
+) -> bool {
+    if !is_scheduled_wake_id(client_request_id) {
+        return false;
+    }
+    let sched = host.scheduled_tasks().store();
+    let guard = sched
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(bound) = guard.list_tasks_by_bound_thread(thread.as_str()) else {
+        return true;
+    };
+    let other_owns_firing = bound.iter().any(|t| {
+        t.id != owned_task_id
+            && (t
+                .last_run
+                .as_ref()
+                .is_some_and(|r| r.firing_id == client_request_id)
+                || t.recent_runs
+                    .iter()
+                    .any(|r| r.firing_id == client_request_id))
+    });
+    !other_owns_firing
+}
+
 /// Paginates backwards through the durable thread log until every target `InputId` is resolved
-/// or the start of the log is reached. Returns true if any target input is a scheduled wake.
+/// or the start of the log is reached. Returns true if any target input is a scheduled wake
+/// belonging to `owned_task_id`.
 fn any_input_is_scheduled_wake(
     host: &Host,
     thread: &ThreadId,
+    owned_task_id: &str,
     target_ids: &HashSet<InputId>,
 ) -> bool {
     if target_ids.is_empty() {
@@ -396,7 +436,7 @@ fn any_input_is_scheduled_wake(
                 && remaining.remove(&input.input_id)
             {
                 if input.from == InputSource::System
-                    && is_scheduled_wake_id(&input.client_request_id)
+                    && firing_belongs_to_task(host, thread, owned_task_id, &input.client_request_id)
                 {
                     return true;
                 }
@@ -411,17 +451,22 @@ fn any_input_is_scheduled_wake(
     }
 }
 
-fn batch_has_scheduled_firing(host: &Host, thread: &ThreadId, batch: &[QueuedInput]) -> bool {
+fn batch_has_scheduled_firing(
+    host: &Host,
+    thread: &ThreadId,
+    owned_task_id: &str,
+    batch: &[QueuedInput],
+) -> bool {
     let system_ids: HashSet<InputId> = batch
         .iter()
         .filter(|q| q.source == InputSource::System)
         .map(|q| q.input_id.clone())
         .collect();
-    any_input_is_scheduled_wake(host, thread, &system_ids)
+    any_input_is_scheduled_wake(host, thread, owned_task_id, &system_ids)
 }
 
-/// Determines from the durable thread log whether `run` carried a scheduled firing.
-fn run_is_scheduled(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
+/// Determines from the durable thread log whether `run` carried a scheduled firing for `owned_task_id`.
+fn run_is_scheduled(host: &Host, thread: &ThreadId, owned_task_id: &str, run: &RunId) -> bool {
     let Some(last_seq) = host.store().last_seq(thread) else {
         return false;
     };
@@ -450,7 +495,7 @@ fn run_is_scheduled(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
     let Some(ids) = run_inputs else {
         return false;
     };
-    any_input_is_scheduled_wake(host, thread, &ids)
+    any_input_is_scheduled_wake(host, thread, owned_task_id, &ids)
 }
 
 /// Hook called by `bot::rotation_due`: rotates to a fresh provider session (`resume: None`)
@@ -466,7 +511,7 @@ pub(crate) fn rotation_due(
     if fold.active_run_id.is_some() {
         return None;
     }
-    if batch_has_scheduled_firing(host, &card.id, &fold.queued_inputs) {
+    if batch_has_scheduled_firing(host, &card.id, &record.task_id, &fold.queued_inputs) {
         return Some("routine_single_thread_clean_session");
     }
     if record.active_session_rule_revision < record.rule_revision {
@@ -518,8 +563,8 @@ fn reconcile_last_run_from_log(
     let mut scheduled_inputs: HashSet<InputId> = HashSet::new();
 
     let mut before = last_seq.saturating_add(1);
-    let mut pages = 0usize;
-    while pages < 16 {
+    let owned_task_id = record.task_id.clone();
+    loop {
         let Ok((lines, has_more)) = host.store().read_page(thread, before, LOG_PAGE_SIZE) else {
             return;
         };
@@ -527,7 +572,6 @@ fn reconcile_last_run_from_log(
             break;
         };
         before = first.seq;
-        pages += 1;
         for line in lines.iter().rev() {
             match &line.event {
                 LogEvent::RunFinished(done) => {
@@ -549,21 +593,25 @@ fn reconcile_last_run_from_log(
                 }
                 LogEvent::InputAccepted(input)
                     if input.from == InputSource::System
-                        && is_scheduled_wake_id(&input.client_request_id) =>
+                        && firing_belongs_to_task(
+                            host,
+                            thread,
+                            &owned_task_id,
+                            &input.client_request_id,
+                        ) =>
                 {
                     scheduled_inputs.insert(input.input_id.clone());
                 }
                 _ => {}
             }
         }
-        // Stop early once we have resolved the newest finished scheduled run and its inputs.
-        if let Some((run_id, _, _)) = finished_runs.iter().find(|(rid, _, _)| {
+        // Stop early as soon as the newest finished scheduled run's start + input are resolved.
+        if finished_runs.iter().any(|(rid, _, _)| {
             inputs_by_run
                 .get(rid)
                 .is_some_and(|ids| ids.iter().any(|id| scheduled_inputs.contains(id)))
-        }) && record.last_run_id.as_deref() == Some(run_id.as_str())
-        {
-            return;
+        }) {
+            break;
         }
         if !has_more {
             break;
@@ -620,7 +668,7 @@ pub(crate) fn frame_turn(
     let Some((store, mut record)) = active_enrolled_record(host, &card.id) else {
         return;
     };
-    let is_scheduled = batch_has_scheduled_firing(host, &card.id, batch);
+    let is_scheduled = batch_has_scheduled_firing(host, &card.id, &record.task_id, batch);
     if !is_scheduled && record.active_session_rule_revision >= record.rule_revision {
         return;
     }
@@ -675,10 +723,10 @@ pub(crate) fn run_finished(
     outcome: &RunOutcome,
     last_answer: &str,
 ) {
-    let Some((store, _)) = active_enrolled_record(host, thread) else {
+    let Some((store, record)) = active_enrolled_record(host, thread) else {
         return;
     };
-    if !run_is_scheduled(host, thread, run) {
+    if !run_is_scheduled(host, thread, &record.task_id, run) {
         return;
     }
     let silent = *outcome == RunOutcome::Completed && is_no_reply_placeholder(last_answer);

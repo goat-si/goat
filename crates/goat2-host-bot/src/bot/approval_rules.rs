@@ -41,6 +41,7 @@ pub struct ApprovalRulesState {
     locks: Mutex<HashMap<BotId, Arc<Mutex<()>>>>,
     watcher_shutdown: Arc<AtomicBool>,
     watcher_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    watcher_reconciled: Arc<tokio::sync::Notify>,
 }
 
 impl ApprovalRulesState {
@@ -57,8 +58,8 @@ impl ApprovalRulesState {
     }
 }
 
-/// Starts the live settings watcher that durably auto-pauses active bot approval rules
-/// immediately when host policy switches to Always-Ask (`final_confirm`), even before any card
+/// Starts the live settings and bot/thread card watcher that durably auto-pauses active bot
+/// approval rules immediately when live policy switches to Always-Ask, even before any card
 /// is evaluated.
 pub fn start(host: &Host) {
     let state = &host.bot_services().approval_rules;
@@ -72,23 +73,60 @@ pub fn start(host: &Host) {
     }
     let host_clone = host.clone();
     let shutdown = Arc::clone(&state.watcher_shutdown);
+    let reconciled = Arc::clone(&state.watcher_reconciled);
     let handle = tokio::spawn(async move {
-        let mut rx = host_clone.settings_store().watch();
-        if rx.borrow().final_confirm {
-            let _ = reconcile_all_bots_policy(&host_clone, goat2_host_kit::primitives::now_ms_i64());
-        }
+        let mut settings_rx = host_clone.settings_store().watch();
+        let mut cards_rx = host_clone.subscribe_card_updates();
+        let _ = reconcile_all_bots_policy(&host_clone, goat2_host_kit::primitives::now_ms_i64());
+        reconciled.notify_waiters();
         while !shutdown.load(Ordering::Acquire) {
-            if rx.changed().await.is_err() {
-                break;
-            }
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            if rx.borrow().final_confirm {
-                let _ = reconcile_all_bots_policy(
-                    &host_clone,
-                    goat2_host_kit::primitives::now_ms_i64(),
-                );
+            tokio::select! {
+                res = settings_rx.changed() => {
+                    if res.is_err() || shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let _ = reconcile_all_bots_policy(
+                        &host_clone,
+                        goat2_host_kit::primitives::now_ms_i64(),
+                    );
+                    reconciled.notify_waiters();
+                }
+                update = cards_rx.recv() => {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match update {
+                        Ok(crate::api::CardUpdate::BotChanged(bot)) => {
+                            let _ = reconcile_policy_for_bot(
+                                &host_clone,
+                                &bot.bot_id,
+                                Some(&bot.session_thread_id),
+                                goat2_host_kit::primitives::now_ms_i64(),
+                            );
+                            reconciled.notify_waiters();
+                        }
+                        Ok(crate::api::CardUpdate::Changed(card)) => {
+                            if let Some(bot_id) = card.bot_id.as_ref() {
+                                let _ = reconcile_policy_for_bot(
+                                    &host_clone,
+                                    bot_id,
+                                    Some(&card.id),
+                                    goat2_host_kit::primitives::now_ms_i64(),
+                                );
+                                reconciled.notify_waiters();
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let _ = reconcile_all_bots_policy(
+                                &host_clone,
+                                goat2_host_kit::primitives::now_ms_i64(),
+                            );
+                            reconciled.notify_waiters();
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        _ => {}
+                    }
+                }
             }
         }
     });

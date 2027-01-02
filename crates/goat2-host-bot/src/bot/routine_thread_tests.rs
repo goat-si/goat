@@ -236,30 +236,21 @@ async fn single_thread_routine_rotates_clean_session_remembers_last_run_and_edit
         "Unrelated chat reply that must not overwrite routine memory.",
     );
 
-    // Promote verified person-composed input; body comes verbatim from InputAccepted.text.
-    let promoted = promote_instruction_from_input(
-        &host,
-        &thread_id,
-        &human_input_id,
-        Some("Skip draft PRs"),
-        2_000,
-    )
-    .unwrap();
+    // Promote verified person-composed input; both title and body derive from InputAccepted.text.
+    let promoted =
+        promote_instruction_from_input(&host, &thread_id, &human_input_id, 2_000).unwrap();
     assert_eq!(promoted.version, 1);
+    assert_eq!(
+        promoted.title,
+        "Always skip draft PRs unless tagged urgent."
+    );
     assert_eq!(
         promoted.body,
         "Always skip draft PRs unless tagged urgent."
     );
 
     // Idempotent retry returns the same rule without creating a duplicate.
-    let retry = promote_instruction_from_input(
-        &host,
-        &thread_id,
-        &human_input_id,
-        Some("Skip draft PRs"),
-        2_100,
-    )
-    .unwrap();
+    let retry = promote_instruction_from_input(&host, &thread_id, &human_input_id, 2_100).unwrap();
     assert_eq!(retry.rule_id, promoted.rule_id);
 
     // Edit the lasting rule with optimistic CAS version check.
@@ -477,7 +468,7 @@ async fn rejects_untrusted_scheduled_child_and_modified_inputs_from_rule_promoti
     for bad_id in [&sched_id, &child_id, &tampered_id] {
         assert!(
             matches!(
-                promote_instruction_from_input(&host, &thread_id, bad_id, Some("Injected"), 2_000),
+                promote_instruction_from_input(&host, &thread_id, bad_id, 2_000),
                 Err(RoutineThreadError::UntrustedPromotionSource(_))
             ),
             "expected UntrustedPromotionSource for {bad_id}"

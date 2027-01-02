@@ -245,14 +245,36 @@ async fn live_policy_transition_to_always_ask_pauses_rules_even_without_card_dis
         PreDispatchDecision::AutoApprove { .. }
     ));
 
-    // Flip Always-Ask ON, reconcile on transition, then flip back OFF without dispatching any card.
+    // Flip Always-Ask ON and await the live background watcher's ready signal (without manual
+    // reconciliation or card dispatch), then flip Always-Ask back OFF.
+    let watcher_notify = std::sync::Arc::clone(&host.bot_services().approval_rules.watcher_reconciled);
+    let notified = watcher_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
     host.settings_store()
         .update(|s| {
             s.final_confirm = true;
         })
         .unwrap();
-    let paused = reconcile_all_bots_policy(&host, 3_000).unwrap();
-    assert!(paused >= 1);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let rules = list_rules(&host, &bot_id).unwrap();
+            if matches!(
+                rules.iter().find(|r| r.id == created.id).map(|r| &r.status),
+                Some(RuleStatus::Paused {
+                    reason: PauseReason::PolicySwitchedToAlwaysAsk,
+                    ..
+                })
+            ) {
+                break;
+            }
+            notified.as_mut().await;
+            notified.set(watcher_notify.notified());
+            notified.as_mut().enable();
+        }
+    })
+    .await
+    .expect("live settings watcher must durably pause active rules on Always-Ask transition");
     host.settings_store()
         .update(|s| {
             s.final_confirm = false;
