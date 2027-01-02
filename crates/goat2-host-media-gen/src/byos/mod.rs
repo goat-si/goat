@@ -127,12 +127,17 @@ impl ByosCliRunner for SystemByosCliRunner {
         // Always scrub inherited GOAT host runtime secrets/identity before spawning external CLIs.
         for (key, _) in std::env::vars_os() {
             if let Some(k) = key.to_str() {
-                let is_goat_host_var = k.starts_with("GOAT2_")
-                    || k == "ELECTRON_RUN_AS_NODE"
+                let upper = k.to_ascii_uppercase();
+                let is_goat_host_var = upper.starts_with("GOAT2_")
+                    || upper == "ELECTRON_RUN_AS_NODE"
                     || spec
                         .env_remove_prefixes
                         .iter()
-                        .any(|prefix| k.starts_with(prefix));
+                        .any(|prefix| upper.starts_with(&prefix.to_ascii_uppercase()))
+                    || spec
+                        .env_remove
+                        .iter()
+                        .any(|exact| exact.eq_ignore_ascii_case(k));
                 if is_goat_host_var {
                     cmd.env_remove(k);
                 }

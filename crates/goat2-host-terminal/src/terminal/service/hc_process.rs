@@ -320,9 +320,15 @@ async fn run_core_command_in(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     // The core inherits this environment and hands it to every terminal shell it starts: scrub
-    // GOAT 2's host-runtime wiring (data dir, port, owner id, bundled helpers, tokens) and any
+    // GOAT 2's host-runtime wiring (data dir, port, owner id, bundled helpers, tokens), inherited
+    // Antigravity gateway/auth overrides, OTEL_* (when telemetry export is disabled), and any
     // Node inspector options so user/agent drawer terminals stay isolated from this host.
+    let telemetry_export_enabled = goat2_engine_api::process::is_telemetry_export_env_enabled();
     goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
+    goat2_engine_api::process::scrub_inherited_agy_and_otel_env(
+        command.as_std_mut(),
+        telemetry_export_enabled,
+    );
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
     if cfg!(unix) {
         command.env("HC_SOCKET", socket);

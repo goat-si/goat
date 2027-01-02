@@ -47,6 +47,7 @@ struct Counters {
 /// Install the subscriber layer and call [Worker::spawn] once a runtime is available.
 pub fn exporter(config: Config) -> (OtlpLayer, Worker) {
     ON.store(true, Ordering::Relaxed);
+    goat2_engine_api::process::set_telemetry_export_enabled(true);
     let counters = Arc::new(Counters::default());
     let (sender, receiver) = tokio::sync::mpsc::channel(QUEUE_SPANS);
     (
