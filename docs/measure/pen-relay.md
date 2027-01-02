@@ -1,5 +1,8 @@
 # R-0: GOAT v1 Pen relay bytes (method)
 
+Status (2027-01-02): a record of the v1 measurement. Pen 2 is Rust now; the `pen/internal/` paths below are its former Go
+source, in the repository history at `7ec6721dc39`.
+
 How lane R-0 measures what crosses the GOAT v1 Pen relays, per kind of traffic and per day, so the owner can price the
 stage C free limit and plan (PRD `mesh-design`, 채널과 요금). Lane
 R-0, `docs/lanes/PART4.md`. v1 references are `path:line @ 916b5ccc1b2` (`goat-si/goat`); OpenCodex references are

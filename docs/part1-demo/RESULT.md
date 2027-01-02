@@ -1,5 +1,7 @@
 # Part 1 demo result
 
+Status (2027-01-02): a record of the 2026-11-29 run at the commit below, not a measurement of the current host.
+
 **PASS**: 7 of 7 done criteria (PRD part1/index.md "완료 조건") pass against a real goat2-host.
 
 Run: `scripts/part1-demo.sh --v1-root <v1 export>` (builds `goat2-host` and the parity binaries, then runs this demo) at `21228f45f9a7`, 60 s. The host is the real `goat2-host` binary with lane B's Codex driver; the Codex app-server is `goat2-parity-fake-codex` replaying GOAT v1 recordings (no model calls). Evidence per criterion: `evidence/c<N>.json` next to this file.

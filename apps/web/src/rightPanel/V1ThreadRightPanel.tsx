@@ -101,6 +101,7 @@ import { V1PullRequestDetailSurface } from "../forge/V1PullRequestDetailSurface"
 import { SpacesChip } from "../preview/SpacesChip";
 import type { Goat2BrowserAskPage } from "../browser/V1BrowserTab";
 import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
+import { useRightPanelGoatAppControls } from "../goat-apps/GoatAppsTabBar.tsx";
 
 const loadBrowserTab = () => import("../browser/V1BrowserTab");
 const loadDeviceTab = () => import("../device/V1DeviceTab");
@@ -110,8 +111,6 @@ const V1DeviceTab = lazy(() => loadDeviceTab().then((module) => ({ default: modu
 function prewarmRightPanelSurface(key: string): void {
   void runPerceivedPerfPrewarm("right-panel-tab", key, key.startsWith("preview:") ? loadBrowserTab : loadDeviceTab).catch(() => undefined);
 }
-
-const NO_PENDING: ReadonlySet<string> = new Set();
 
 type UnavailableKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "agents" | "device" | ContentSurface["kind"]>;
 
@@ -201,6 +200,9 @@ function sideChatParentLabel(parent: V1ThreadRightPanelProps["sideChatParent"], 
 
 const sideChatThreadId = (surface: RightPanelSurface): string | null =>
   surface.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
+
+const knownPullRequestDetailTab = (tab: string): "summary" | "guide" | "timeline" | "code" | null =>
+  tab === "summary" || tab === "guide" || tab === "timeline" || tab === "code" ? tab : null;
 
 const NO_CARDS: Readonly<Record<string, ThreadCard>> = {};
 
@@ -340,46 +342,47 @@ function PresentRightPanel(
   }));
   const [sideChatMenuOpen, setSideChatMenuOpen] = useState(false);
   const [archivedListExpanded, setArchivedListExpanded] = useState(false);
+  // A person's close of a Browser tab whose page lives in a host's browser closes that tab there too.
+  const closes = terminalSurfaceCloses(ref, terminals, (closed) => void closeHostBrowserTabs(client, ref, closed));
+  const indexOf = (surface: RightPanelSurface) => state.surfaces.findIndex((entry) => entry.id === surface.id);
+  const closeSurfaces = (closed: readonly RightPanelSurface[], closeOthers: () => void) => {
+    goatApp.clearClosedPermissions(closed);
+    if (!props.onCloseSideChats || !closed.some((surface) => sideChatThreadId(surface) !== null)) return closeOthers();
+    closes.closeSideChatsAfter(closed, props.onCloseSideChats);
+  };
+  const closeOne = (s: RightPanelSurface) => closeSurfaces([s], () => closes.closeSurface(s));
+  const closeOthers = (s: RightPanelSurface) => closeSurfaces(state.surfaces.filter((e) => e.id !== s.id), () => closes.closeOtherSurfaces(s));
+  const closeToRight = (s: RightPanelSurface) => closeSurfaces(state.surfaces.slice(indexOf(s) + 1), () => closes.closeSurfacesToRight(s));
+  const closeAll = () => closeSurfaces(state.surfaces, () => closes.closeAllSurfaces());
+  const goatApp = useRightPanelGoatAppControls({
+    place: scopedThreadKey(ref), surfaces: state.surfaces, activeSurface,
+    onActivateSurface: (id) => store().activateSurface(ref, id),
+    onCloseSurface: closeOne, onCloseOtherSurfaces: closeOthers, onCloseSurfacesToRight: closeToRight, onCloseAllSurfaces: closeAll,
+  });
   const handleRestoreArchivedSideChat = (threadId: string, label: string) => {
     setSideChatMenuOpen(false);
     setArchivedListExpanded(false);
-    if (props.onRestoreSideChat) {
-      props.onRestoreSideChat(threadId, label);
-      return;
-    }
-    if (client && parentCardId !== null) {
-      void restoreSideChat(client, parentCardId, threadId, label);
-    }
+    if (props.onRestoreSideChat) return props.onRestoreSideChat(threadId, label);
+    if (client && parentCardId !== null) void restoreSideChat(client, parentCardId, threadId, label);
   };
   const layoutControls = open ? (
     <div className="mr-px flex items-center gap-0.5">
       {maximized ? <JoinAsidePlace /> : null}
       {props.boardChip && !state.surfaces.some((surface) => surface.kind === "board") ? props.boardChip : null}
+      {goatApp.overflowControl}
       {props.fullPane ? null : <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />}
-      <PanelLayoutControls
-        showThreadPanelControl={false}
-        showTerminalControl={false}
-        terminalAvailable={terminalDrawer.available}
-        terminalOpen={terminalDrawer.open}
-        terminalShortcutLabel={terminalDrawer.shortcutLabel}
-        threadPanelOpen={false}
-        threadPanelPresentation="popover"
-        threadPanelShortcutLabel={null}
-        rightPanelAvailable
-        rightPanelOpen={open}
+      <PanelLayoutControls showThreadPanelControl={false} showTerminalControl={false}
+        terminalAvailable={terminalDrawer.available} terminalOpen={terminalDrawer.open}
+        terminalShortcutLabel={terminalDrawer.shortcutLabel} threadPanelOpen={false}
+        threadPanelPresentation="popover" threadPanelShortcutLabel={null}
+        rightPanelAvailable rightPanelOpen={open}
         rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
-        onToggleTerminal={terminalDrawer.toggle}
-        onToggleThreadPanel={() => {}}
-        onToggleRightPanel={panel.toggle}
-      />
+        onToggleTerminal={terminalDrawer.toggle} onToggleThreadPanel={() => {}} onToggleRightPanel={panel.toggle} />
     </div>
   ) : null;
   const activeSideChat = activeSurface ? sideChatThreadId(activeSurface) : null;
-  const hasTopSideChatActions = Boolean(
-    props.onNewSideChat || (props.onOpenSideChatThread && activeSideChat !== null),
-  );
-  const showSideChatOverflow =
-    hasTopSideChatActions || archivedSideChats.length > 0;
+  const hasTopSideChatActions = Boolean(props.onNewSideChat || (props.onOpenSideChatThread && activeSideChat !== null));
+  const showSideChatOverflow = hasTopSideChatActions || archivedSideChats.length > 0;
   const sideChatOverflowMenu =
     showSideChatOverflow && activeSideChat !== null ? (
       <div className="pointer-events-none absolute top-1.5 right-2 z-10 flex items-center">
@@ -642,10 +645,8 @@ function PresentRightPanel(
       onRevealSettled={(url) => store().settlePullRequestReveal(ref, activeSurface.id, url)}
       visible={open}
       onChangeDetailTab={(tab) => {
-        if (tab === "summary") store().setPullRequestDetailTab(ref, activeSurface.id, "summary");
-        else if (tab === "guide") store().setPullRequestDetailTab(ref, activeSurface.id, "guide");
-        else if (tab === "timeline") store().setPullRequestDetailTab(ref, activeSurface.id, "timeline");
-        else if (tab === "code") store().setPullRequestDetailTab(ref, activeSurface.id, "code");
+        const next = knownPullRequestDetailTab(tab);
+        if (next !== null) store().setPullRequestDetailTab(ref, activeSurface.id, next);
       }}
       onBackToList={() => store().open(ref, "pull-requests")}
       onOpenDiffTab={hasWorkspace ? () => store().open(ref, "diff") : undefined}
@@ -656,17 +657,6 @@ function PresentRightPanel(
   );
   // Whatever a tab draws (a side chat, an agent's transcript, a document) opens its links in this panel.
   const page = content === null ? null : <PanelThreadContext value={ref.threadId}>{content}</PanelThreadContext>;
-  // P3-T: side chat tabs among the closed ones are archived (onCloseSideChats removes each tab once its side chat is);
-  // the others close through terminalSurfaceCloses (terminal tabs close their host terminals; other kinds use v1's own
-  // store closes). Without a side chat among them, closeOthers is the whole close (a single terminal tab asks first).
-  const closeSurfaces = (closed: readonly RightPanelSurface[], closeOthers: () => void) => {
-    if (!props.onCloseSideChats || !closed.some((surface) => sideChatThreadId(surface) !== null)) {
-      closeOthers();
-      return;
-    }
-    closes.closeSideChatsAfter(closed, props.onCloseSideChats);
-  };
-  const indexOf = (surface: RightPanelSurface) => state.surfaces.findIndex((entry) => entry.id === surface.id);
   const addTerminal = () => {
     if (!terminals || !props.cwd) return;
     void terminals.launch(props.cwd, "panel", ({ terminalId }) => {
@@ -729,8 +719,6 @@ function PresentRightPanel(
       },
     );
   };
-  // A person's close of a Browser tab whose page lives in a host's browser closes that tab there too.
-  const closes = terminalSurfaceCloses(ref, terminals, (closed) => void closeHostBrowserTabs(client, ref, closed));
   // The registered closer calls the latest committed closes.
   const closesRef = useLatestRef(closes);
   useEffect(
@@ -738,7 +726,8 @@ function PresentRightPanel(
     [ref],
   );
   const tabs = (mode: "inline" | "sheet") => (
-    <RightPanelTabs
+    <div style={{ display: "contents" }} onContextMenuCapture={goatApp.onContextMenuCapture}>
+      <RightPanelTabs
       leadingControl={props.back && (
         <Tooltip>
           <TooltipTrigger render={
@@ -761,7 +750,7 @@ function PresentRightPanel(
       surfaces={state.surfaces}
       environmentId={ref.environmentId}
       activeSurfaceId={activeSurface?.id ?? null}
-      pendingSurfaceIds={NO_PENDING}
+      pendingSurfaceIds={goatApp.pendingSurfaceIds}
       unreadSurfaceIds={unreadSurfaceIds}
       previewSessions={previewSessions}
       desktopByTabId={browser.desktopByTabId}
@@ -776,12 +765,10 @@ function PresentRightPanel(
       }}
       onPrewarmSurface={prewarmRightPanelSurface}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
-      onCloseSurface={(surface) => closeSurfaces([surface], () => closes.closeSurface(surface))}
-      onCloseOtherSurfaces={(surface) =>
-        closeSurfaces(state.surfaces.filter((entry) => entry.id !== surface.id), () => closes.closeOtherSurfaces(surface))}
-      onCloseSurfacesToRight={(surface) =>
-        closeSurfaces(state.surfaces.slice(indexOf(surface) + 1), () => closes.closeSurfacesToRight(surface))}
-      onCloseAllSurfaces={() => closeSurfaces(state.surfaces, () => closes.closeAllSurfaces())}
+      onCloseSurface={closeOne}
+      onCloseOtherSurfaces={closeOthers}
+      onCloseSurfacesToRight={closeToRight}
+      onCloseAllSurfaces={closeAll}
       onMoveSurface={(surfaceId, toIndex) => store().moveSurface(ref, surfaceId, toIndex)}
       onCopyFilePath={copyFilePath}
       onDuplicateBrowser={duplicateBrowser}
@@ -832,7 +819,9 @@ function PresentRightPanel(
       }
     >
       {page}
+      {goatApp.contextMenu}
     </RightPanelTabs>
+    </div>
   );
   // v1 ChatRightPanel.tsx:19-50: inline beside the chat column, or a sheet below 980px.
   // One artifact on the Artifacts page shows without the tab chrome, still as the workspace's panel area so opening it

@@ -66,7 +66,7 @@ impl ScheduleStore {
         let mut stmt = self
             .conn
             .prepare(
-                "UPDATE scheduled_tasks SET enabled = 0, next_run_at_ms = NULL, updated_at_ms = ?1
+                "UPDATE scheduled_tasks SET enabled = 0, next_run_at_ms = NULL, coalesced_pending_at_ms = NULL, updated_at_ms = ?1
                  WHERE enabled = 1 AND expires_at_ms <= ?1
                    AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = scheduled_tasks.id)
                  RETURNING id",

@@ -1,5 +1,8 @@
 # GOAT 2 Part 5 lanes (projects, worktrees, thread actions, search, their MCP)
 
+> Status 2027-01-02: landing follows [landing speed](../operations/landing-speed.md). The merge-lock and direct-push steps named
+> below no longer apply.
+
 Design source of truth (read first): PRD `part5`.
 Source pages in the design PRD: `prd-src/part5/*.md` (`index`, `projects`,
 `worktree`, `thread-actions`, `mcp`); pull the latest design PRD first. Order and machines:

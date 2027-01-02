@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { handleLifecycleReqHelper } from "../backgroundRoutes.ts";
 import { DOWNLOAD_CORRELATION_WINDOW_MS } from "../downloadCorrelation.ts";
 import { AppModePopupFallbackManager } from "../uiPanelFallback.ts";
+import { VaultPermissionGate } from "../vaultPermissionGate.ts";
 import { OWN_EXT_ID, makeDebuggerHarness, makeDownloadGuard, makePanelApi, makeTab } from "./testHelpers.ts";
 
 describe("G2-EXT-4 P0: Respect user debugger cancel across restarts and withheld transitions", () => {
@@ -140,5 +142,36 @@ describe("G2-EXT-4 P1: App-mode window popup fallback (single de-duplicated wind
     expect(concurrent1).toEqual({ mode: "popup_created", windowId: 101 });
     expect(concurrent2).toEqual({ mode: "popup_created", windowId: 101 });
     expect(createWindow).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("DevTools close auto-recovery", () => {
+  const target = (attached: boolean): ChromeDebuggerTargetInfo => ({ id: "t10", type: "page", attached, tabId: 10, title: "App", url: "https://app.example.com/" });
+  it("recovers on close, revalidates targets inside queue, emits resume on PDF->HTML return, avoids duplicate resume, and revalidates vault", async () => {
+    const targets = [target(true)]; let reopenRace = false, detachDuringSetup = false, reopenAfterGetTab = false;
+    const h = makeDebuggerHarness({ targets, drivenTabs: new Set([10]), attachImpl: async () => { if (reopenRace) throw new Error("Another debugger is already attached to the tab with id: 10."); }, sendCommandImpl: async (_t, m) => { if (detachDuringSetup && m === "Page.enable") { detachDuringSetup = false; await h.dbg.handleDebuggerDetach({ tabId: 10 }, "replaced_with_devtools"); } return {}; } });
+    const { dbg, clock, humanYield, attachSpy, resumes, tabs, urlGuard } = h, detachDevtools = () => dbg.handleDebuggerDetach({ tabId: 10 }, "replaced_with_devtools"), origGet = tabs.get.bind(tabs);
+    tabs.get = (id: number) => { if (reopenAfterGetTab) { reopenAfterGetTab = false; targets[0] = target(true); } return origGet(id); };
+    await dbg.attachTab(10); attachSpy.mockClear(); await detachDevtools();
+    await expect(dbg.sendCommand(10, "Page.getNavigationHistory")).rejects.toMatchObject({ code: "devtools_open", nothingSent: true });
+    await clock.advanceAsync(3_000); expect([dbg.getTabState(10), attachSpy.mock.calls.length, resumes.length]).toEqual(["devtools_open", 0, 0]);
+    targets[0] = target(false); await expect(dbg.sendCommand(10, "Page.getNavigationHistory")).resolves.toMatchObject({ entries: [] });
+    expect([dbg.getTabState(10), dbg.getSurfaceGeneration(10), resumes.length]).toEqual(["attached", 1, 1]);
+    resumes.length = 0; detachDuringSetup = true; await detachDevtools();
+    await expect(dbg.attachTab(10)).rejects.toMatchObject({ code: "attach_failed" }); expect([dbg.getTabState(10), resumes.length]).toEqual(["devtools_open", 0]);
+    reopenAfterGetTab = true; targets[0] = target(false); await clock.advanceAsync(1_100); expect([dbg.getTabState(10), resumes.length]).toEqual(["devtools_open", 0]);
+    targets[0] = target(false); await clock.advanceAsync(1_100); expect([dbg.getTabState(10), humanYield.isMustLookAgain(10), resumes.length]).toEqual(["detached_idle", true, 1]);
+    await expect(dbg.sendCommand(10, "Input.insertText", { text: "hi" })).rejects.toMatchObject({ code: "stale_generation", nothingSent: true });
+    await expect(dbg.sendCommand(10, "Accessibility.getFullAXTree")).resolves.toEqual({});
+    resumes.length = 0; reopenRace = true; await detachDevtools();
+    await expect(dbg.attachTab(10)).rejects.toMatchObject({ code: "devtools_open", nothingSent: true }); expect([dbg.getTabState(10), resumes.length]).toEqual(["devtools_open", 0]);
+    reopenRace = false; await expect(dbg.attachTab(10)).resolves.toMatchObject({ externalTabId: 10 });
+    resumes.length = 0; targets[0] = target(true); await detachDevtools(); await humanYield.triggerYield(10, "take_over_button", { alreadyDetached: true });
+    dbg.resetTabControlStateAfterHandBack(10); humanYield.handBack(10); targets[0] = target(false); await clock.advanceAsync(1_100); expect([dbg.getTabState(10), resumes.length]).toEqual(["detached_idle", 0]);
+    tabs.set(10, makeTab(10, "https://app.example.com/doc.pdf")); await detachDevtools(); await clock.advanceAsync(1_100); expect([dbg.getTabState(10), resumes.length]).toEqual(["withheld", 1]);
+    const htmlTab = makeTab(10, "https://app.example.com/back"); tabs.set(10, htmlTab); await dbg.handleTabUrlChanged(10, htmlTab); expect(dbg.getTabState(10)).toBe("attached");
+    await detachDevtools(); const gate = new VaultPermissionGate(), api = { tabs: { get: vi.fn(async () => { await humanYield.triggerYield(10, "take_over_button", { alreadyDetached: true }); return htmlTab; }) } };
+    await expect(handleLifecycleReqHelper({ api, debuggerManager: dbg, urlGuard, vaultGate: gate } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "authorize_vault_session", payload: { sessionId: "s", externalTabId: 10, origin: "https://app.example.com", ownerAuthorized: true } })).rejects.toMatchObject({ code: "vault_permission_denied" });
+    expect(gate.activeGrantCount()).toBe(0);
   });
 });

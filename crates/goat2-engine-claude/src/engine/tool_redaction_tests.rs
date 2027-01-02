@@ -248,6 +248,7 @@ fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end()
                 ToolCall {
                     name: "Edit".into(),
                     input: edit_input.clone(),
+                    is_server_tool: false,
                     started: None,
                 },
             ),
@@ -256,6 +257,7 @@ fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end()
                 ToolCall {
                     name: "Edit".into(),
                     input: edit_input,
+                    is_server_tool: false,
                     started: None,
                 },
             ),

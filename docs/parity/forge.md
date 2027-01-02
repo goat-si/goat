@@ -12,14 +12,14 @@ so the refs resolve against either export.
 `packages/source-control-gitlab/src/server/GitLabPullRequestCli.ts:507`; a merge request or commit diff page up to
 8 MiB (`GitLabPullRequestCli.ts:144`, `:596`), and a larger diff page fails.
 
-**GOAT 2.** The raw output of one `glab` child is capped at exactly 8,000,000 bytes (exactly 8,000,000 is
-accepted). When a GET list page (`per_page=N&page=P`, N from 2 to 100) goes over the cap, the helper reads
+**GOAT 2.** GitLab is read over HTTP by the Rust host, not through `glab`. The raw body of one read is
+capped at exactly 8,000,000 bytes (exactly 8,000,000 is accepted). When a GET list page (`per_page=N&page=P`, N from 2 to 100) goes over the cap, the host reads
 the same item range again as aligned smaller pages (N/k items each, pages (P-1)k+1 to Pk, splitting again
-while a sub-page still overflows) and gives v1 the joined page, so v1's cursors and "more pages" checks are
-unchanged (P3G-PAGING, `apps/forge-helper/src/drivers/gitlab-paging.ts` @ `82fda87602`). Every sub-page child passes the same
-command check, binary proof and CLI-token re-read as the original call. Each child's timeout is cut to what is
-left of one budget of twice the original read's timeout (measured when it launches, so queueing for a process
-slot can add to it), and no child starts once the budget is spent. Like v1's own page-by-page reads, an item added or removed on GitLab between
+while a sub-page still overflows) and returns the joined page, so v1's cursors and "more pages" checks are
+unchanged (P3G-PAGING, first built as `apps/forge-helper/src/drivers/gitlab-paging.ts` @ `82fda87602`, now
+`crates/goat2-host-forge/src/forge/native/providers/gitlab/api.rs`). Every sub-page read passes the same checkout
+binding and dispatch fence as the original read, inside the one time budget of the whole operation. Like
+v1's own page-by-page reads, an item added or removed on GitLab between
 two requests can shift the offsets. A diff page therefore loads up to 16 MiB, where v1 stops at 8 MiB. Nothing
 is ever truncated: a single item above 8,000,000 bytes, a joined page above 16 MiB (v1's largest GitLab
 allowance), a read v1 itself capped lower, and an unpaged read (one merge request, GraphQL, the pre-15.7
@@ -33,8 +33,8 @@ refused as `transport`.
 credentials: `packages/source-control-github/src/server/GitHubHttpClient.ts:59-79`, expected by
 `packages/source-control-github/src/server/GitHubRest.test.ts:289-291`.
 
-**GOAT 2.** Every provider transport, ordinary HTTP, the `gh` socket path and each enabled `glab` command,
-handles redirects itself and refuses a cross-origin redirect before sending anything to that origin. A
+**GOAT 2.** Every provider transport handles redirects itself and refuses a cross-origin redirect before
+sending anything to that origin. A
 provider whose transport cannot prove this stays unavailable.
 
 ## F3. Cursor Origin shows no avatars and gates lists on a verified viewer (owner 2026-11-29)
@@ -46,8 +46,7 @@ request list needs that viewer (`apps/server/src/pullRequest/PullRequestService.
 
 **GOAT 2.** Those CLI reads cannot be bound to the credential the host admitted for a request, so they are
 removed. Actors carry `avatarUrl: null`. Origin summary and detail work; Origin list and list-backed search
-return `origin_viewer_unavailable` ("Cursor Origin pull request lists are unavailable until the account can be
-verified.") until a viewer source bound to the admitted credential exists. A mixed list keeps the other
+stay unavailable until a viewer source bound to the admitted credential exists. A mixed list keeps the other
 providers' results and marks Origin unreadable.
 
 ## F4. Review guides only read, and never ask (owner 2026-11-29, lane E rule)
@@ -55,7 +54,8 @@ providers' results and marks Origin unreadable.
 **v1.** A review guide is produced by a text-generation call inside the server:
 `apps/server/src/pullRequest/PullRequestReviewGuideService.ts:456-549`.
 
-**GOAT 2.** A guide is an internal ReviewGuide thread run through normal admission, read-only with a
+**GOAT 2.** The host has no review guide operation (checked 2027-01-02); this is the rule for one. A guide
+is an internal ReviewGuide thread run through normal admission, read-only with a
 never-approve runtime and no GOAT MCP access. Any approval or question the engine raises is refused at once,
 the run ends failed, and the PR view shows "The guide run asked for permission; guides only read. Try again
 or write the guide by hand" with a View log link. It never opens a dock request.
@@ -65,6 +65,6 @@ or write the guide by hand" with a View log link. It never opens a dock request.
 **v1.** An outside client with a granted `source-control:write` scope and live reauthorization may write:
 `apps/server/src/mcp/threadAccess.ts:89-101`, `apps/server/src/mcp/toolkits/pullRequests/writeHandlers.ts:34-54`.
 
-**GOAT 2.** Every PR write from an outside MCP client answers `capability_denied` with "Outside MCP clients
-get PR writes with accounts and client sessions, Part 10" before any reservation, dock request, log entry or
+**GOAT 2.** Every PR write from an outside MCP client answers `thread_credential_required`
+(`crates/goat2-host-mcp/src/mcp/outside_client.rs`) before any reservation, dock request, log entry or
 provider call. UI writes and agent-thread writes are complete.

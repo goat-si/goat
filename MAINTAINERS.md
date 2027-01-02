@@ -1,6 +1,6 @@
 # Maintainers
 
-This document defines GOAT 2's repository maintenance, review, contributor-attribution, batched-CI, and merge policies. It is authoritative for governance and integration; [`AGENTS.md`](./AGENTS.md) summarizes these rules for agents.
+This document defines GOAT 2's repository maintenance, review, contributor-attribution, batched-CI, and merge policies. It is authoritative for governance; [`docs/operations/landing-speed.md`](./docs/operations/landing-speed.md) is authoritative for how changes land, and [`AGENTS.md`](./AGENTS.md) summarizes these rules for agents.
 
 ## Maintainer responsibilities
 
@@ -10,38 +10,40 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
 ## Branch & integration model
 
 - **`goat2`** is the default branch and single active development and integration line for GOAT 2 (`dev` is retained for GOAT 1 maintenance releases only).
-- **Serial / batched local landing:** ready lane branches land via `scripts/lane-merge.sh` (or `scripts/lane-merge.sh --batch` for up to 6 branches per train), gating the combined tip locally before pushing to `goat2` (`docs/operations/landing-speed.md`). CI workflows, `scripts/lane-merge.sh`, `rust-toolchain.toml`, and workspace-wide `Cargo.lock` changes land alone (`rollup=never`).
+- **Three-stage landing:** each PR passes fast CI on its exact head, a coordinator batches 5–10 ready PRs into one `ci:train` PR and squash-merges it, and the full suite runs before a release or to recover a red base (`docs/operations/landing-speed.md`). Only docs-only changes, urgent hotfixes and CI repairs squash-merge directly. CI workflows, `scripts/lane-merge.sh`, `rust-toolchain.toml`, and workspace-wide `Cargo.lock` changes land alone (`rollup=never`).
 - **One branch, ordered commits, one PR:** for new batch/carry lanes, prefer one branch with ordered commits and one PR to `goat2` rather than multi-PR stacks unless review clarity explicitly calls for stacked PRs.
 - **No force-pushes to `goat2`:** fix forward or revert cleanly (`git revert --no-edit <sha>`).
 
 ## Compressed / batched CI policy (maintainer decision)
 
-- **Owner & contributor PR lifecycle (fast-only -> batched squash -> periodic full CI):**
+- **Owner & contributor PR lifecycle (fast-only -> train -> full CI before a release):**
   1. **Draft PRs (owner & contributor):** skip expensive TS/Rust compiles (`Repo Hygiene` + `Detect changed areas` + `PR Fast Gate` only) until marked **Ready for review** (`ready_for_review`) or explicitly opted in via a maintainer `ci:*` label.
-  2. **Ready PRs (owner & contributor):** run **fast-only** by default — `Repo Hygiene`, path-filtered `Fast TypeScript checks`, and changed-crate-scoped `Fast Rust check` (`scripts/ci-select-rust-crates.py` computes affected crates + workspace reverse dependents from `cargo metadata --no-deps --locked`, falling back fail-open to `--workspace` on root manifest/lockfile/toolchain/CI edits).
-  3. **Fork PR runner & cache isolation:** contributor fork PRs **never** run on self-hosted `lidge` runners (`github.event.pull_request.head.repo.full_name == github.repository` keeps forks strictly on `ubuntu-latest`). `warm-hosted-rust-cache` refreshes the hosted `ubuntu-latest` `shared-key: fast-check` cache on manual `lane=warm-hosted-cache` (dispatch it on `goat2` after Rust manifests/lockfile/toolchain change), while hosted PR runs set `save-if: false` so they read the warm cache without evicting the 10 GB repo cache LRU. The Rust opt-in jobs on lidge save into the namespaces they share with `lane=full` (`shared-key: rust-tests-<shard>-lidge` and `rust-lint-lidge`, #5582). Dependabot PRs skip all CI until a maintainer adds `ci:run` or `ci:full` and stay on hosted runners (#5570, `docs/operations/dependabot.md`).
-  4. **Batched squash landing -> manual full verification:** merge green owner and contributor PRs via squash (preserving contributor commits / `Co-authored-by:` per the attribution rules below) or local `scripts/lane-merge.sh --batch`, with the fast CI green on each exact head and the local test results in the PR body. The full suite (`scripts/ci-full.sh <tip-sha>`, `lane=full`) runs on the `goat2` tip before a release cut and to recover a red base, not continuously between releases. If the batch run turns red, pause merges on the broken surface, bisect by squash locally, fix `goat2`, and resume once green.
+  2. **Ready PRs (owner & contributor):** run **fast-only** by default — `Repo Hygiene`, `Repo Ratchets & Bloat Gate`, path-filtered `Fast TypeScript checks`, and changed-crate-scoped `Fast Rust check` (`cargo check --lib --bins`; `scripts/ci-select-rust-crates.py` computes affected crates + workspace reverse dependents from `cargo metadata --no-deps --locked`, falling back fail-open to `--workspace` on root manifest/lockfile/toolchain/CI edits). `Fast Windows Rust check` runs when Windows or platform code or Rust manifests change.
+  3. **Fork PR runner & cache isolation:** contributor fork PRs **never** run on self-hosted `lidge` runners (`github.event.pull_request.head.repo.full_name == github.repository` keeps forks strictly on `ubuntu-latest`). `fast-check-cache-refresh.yml` starts `lane=warm-fast-cache` on `goat2` when the hosted `fast-check` or `fast-check-windows` cache is missing or out of date, while hosted PR runs set `save-if: false` so they read the warm cache without evicting the 10 GB repo cache LRU. Rust jobs on lidge keep their target folder on the slot's own disk instead. Dependabot PRs skip the code checks until a maintainer adds `ci:run` or `ci:full` and stay on hosted runners (#5570, `docs/operations/dependabot.md`).
+  4. **Train -> manual full verification:** the coordinator batches green owner and contributor PRs into a `ci:train` PR, with the fast CI green on each exact head and the local test results in each PR body, and squash-merges the train (preserving contributor `Co-authored-by:` trailers per the attribution rules below). The full suite (`scripts/ci-full.sh <tip-sha>`, `lane=full`) runs on the `goat2` tip before a release cut and to recover a red base, not continuously between releases. If the full run turns red, pause merges on the broken surface, bisect by squash locally, fix `goat2`, and resume once green.
 - **Selective small-slice opt-in on PRs (maintainer-applied labels, standard `pull_request` — never `pull_request_target`):**
 
   | Label | Effect on Draft PR | Effect on Ready PR |
   |---|---|---|
   | `ci:run` | Run normal scoped `Fast TypeScript checks` + `Fast Rust check` | No-op (already runs) |
   | `ci:rust-test` | Run **only** `PR Rust tests (opt-in)`: one job per `lane=full` Rust test shard that holds a touched crate (`core`, `engines`, `host-crates`, `host-lib` for `goat2-host` sources, `host-it-<i>-of-3` for changed `goat2-host` integration tests; `smoke` for `Cargo.lock`/CI-only changes), each testing only its touched crates | Adds `PR Rust tests (opt-in)` |
-  | `ci:rust-full` | Run `--workspace` `Fast Rust check` + `PR Rust clippy (opt-in)` | Widens `Fast Rust check` to `--workspace` + adds Clippy |
+  | `ci:rust-full` | Run `--workspace --all-targets` `Fast Rust check` + `PR Rust tests (opt-in)` + `PR Rust clippy (opt-in)` | Widens the Rust checks to `--workspace --all-targets` + adds Rust tests and Clippy |
   | `ci:web` | Run **only** `PR Web & Desktop (opt-in)` (four parallel jobs: `build-desktop`, web unit Vitest shards `unit-1-of-3`..`unit-3-of-3`) | Adds `PR Web & Desktop (opt-in)` |
+  | `ci:macos` | Run **only** `PR macOS lint & tests (opt-in)` | Adds `PR macOS lint & tests (opt-in)` |
   | `ci:mobile` | Runs the full `native-ios.yml` and `native-android.yml` jobs (Android on `lidge`, iOS on `mac-studio`; fork and Dependabot PRs on hosted runners) when the PR touches their paths; starts nothing in `ci.yml` | Same |
-  | `ci:full` | Run all fast checks (`--workspace`) + all PR opt-in slices | Adds all PR opt-in slices (`rust-full`, `rust-test`, `web`) and the full native app jobs |
+  | `ci:full` | Run all fast checks (`--workspace`) + all PR opt-in slices | Adds all PR opt-in slices (`rust-full`, `rust-test`, `web`, `macos`, `PR Web browser (opt-in)`) and the full native app jobs |
+  | `ci:train` | For a coordinator's train PR only: tests of the changed areas, or the full PR matrix when shared contracts, lockfiles or core CI change | Same |
 
   All PR opt-in jobs use distinct names (`PR ... (opt-in)`) so they never satisfy release `REQUIRED_CI_JOBS` and are skipped on `lane=full`.
 
-  These labels are for a merge freeze or an explicit request by the owner or a maintainer, never a routine step of a PR (owner 2026-12-27). Before a squash-merge the maintainer checks that PR Fast Gate is green on the exact 40-character head SHA and that the PR body lists the local results and what was not run, then merges with `--match-head-commit <head>`. Details: `docs/operations/landing-speed.md` section 0.
+  Except for `ci:train`, these labels are for a merge freeze or an explicit request by the owner or a maintainer, never a routine step of a PR (owner 2026-12-27). Before a squash-merge the maintainer checks that `PR Fast Gate` and `Repo Ratchets & Bloat Gate` are green on the exact 40-character head SHA and that the PR body lists the local results and what was not run, then merges with `--match-head-commit <head>`. Details: `docs/operations/landing-speed.md`.
 - **Manual targeted & full-suite dispatches (`workflow_dispatch`):**
-  - Full release/batch verification: `scripts/ci-full.sh <sha> [--lane full|rust|web]` (required for releases; ignores `crates`).
+  - Full release/batch verification: `scripts/ci-full.sh <sha> [--lane full|rust|windows|macos|web]` (required for releases; ignores `crates`).
   - Tiny targeted Rust crate slice on any branch/PR ref:
     ```bash
     gh workflow run ci.yml -R goat-si/goat --ref <branch> -f lane=rust-crates -f crates=goat2-host-ws,goat2-contracts
     ```
-  - Manual fast-only or hosted-cache warm: `-f lane=fast [-f crates=...]` or `-f lane=warm-hosted-cache`.
+  - Manual fast-only or hosted-cache warm: `-f lane=fast [-f crates=...]`, `-f lane=warm-fast-cache` or `-f lane=warm-hosted-cache`.
 - **Concurrency asymmetry:**
   - `pull_request`: `cancel-in-progress: true` keyed on event + ref so superseded PR pushes stop immediately.
   - `goat2` branch pushes: `cancel-in-progress: false` so an in-flight push check finishes while newer pushes coalesce behind it. A push whose head commit is a PR merge (subject has `(#N)` or starts with `Merge pull request #`) skips every job in 0s; force pushes and direct pushes/branch merges run the fast subset (owner 2026-12-08).
@@ -51,7 +53,7 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
 
 ## Review policy
 
-- **Risk-tiered review (`AGENTS.md` "Review rules"):**
+- **Risk-tiered review (`AGENTS.md` "Review and landing"):**
   - Full independent review is required for risky and security-boundary surfaces: store/log/fold, secrets/redaction, auth/credentials, Pen 2 mesh/control, Computer Use/`screen_run`, keyed MCP, process/sandbox/permissions, contracts, GitHub Actions workflows, and release automation.
   - UI-only, test-only, docs-only, and trivial fix-forward slices get a light check or none.
   - At most two review rounds; only P0/P1 findings block, while P2/P3 fix forward.
@@ -71,7 +73,7 @@ Before modifying or carrying a contributor pull request `#<n>`:
    gh pr view <n> --json maintainerCanModify,isCrossRepository,headRefName,headRepositoryOwner,headRefOid,author
    ```
 2. **Case A — `maintainerCanModify == true` (contributor allowed maintainer edits):**
-   - When a small follow-up fix or rebase is needed and editing the contributor's PR branch is appropriate/authorized, push directly onto their fork branch while preserving their commits and git authorship (avoiding unnecessary `REQUEST_CHANGES` friction), or squash-merge their PR directly with `--match-head-commit <headRefOid>` keeping contributor attribution intact.
+   - When a small follow-up fix or a merge of the current base is needed and editing the contributor's PR branch is appropriate/authorized, push directly onto their fork branch while preserving their commits and git authorship (avoiding unnecessary `REQUEST_CHANGES` friction), then land it like any other PR, keeping contributor attribution intact.
    - Note: writing to someone else's fork is an external side effect. If pushing risks clobbering active work on their branch or is not authorized for the lane, treat it as Case B and leave their fork untouched.
 3. **Case B — `maintainerCanModify == false` (org fork, "Allow edits by maintainers" unchecked, read-only/deleted fork) or direct fork push is unauthorized/risky:**
    - Create a clean carry branch/PR from current `origin/goat2`.
@@ -101,7 +103,7 @@ Before modifying or carrying a contributor pull request `#<n>`:
 
 ## Release authority & branch cleanup
 
-- **Releases:** GOAT 2 Nightly and Stable releases are maintainer-controlled via `scripts/goat2-release.ts` and `.github/workflows/goat2-release.yml` (details in [`docs/RELEASE.md`](./docs/RELEASE.md)). Every production release requires exact-commit green `ci.yml` `lane=full` evidence (all 7 `REQUIRED_CI_JOBS`), local release gates, Ed25519 feed/`SHA256SUMS.sig` signing, and Developer ID macOS signing/notarization on `mac-studio`.
+- **Releases:** GOAT 2 Nightly and Stable releases are maintainer-controlled via `scripts/goat2-release.ts` and `.github/workflows/goat2-release.yml` (details in [`docs/RELEASE.md`](./docs/RELEASE.md)). Every production release requires exact-commit green `ci.yml` `lane=full` evidence (every job in `REQUIRED_CI_JOBS`), local release gates, Ed25519 feed/`SHA256SUMS.sig` signing, an ML-DSA-65 signature on Stable, and Developer ID macOS signing/notarization on `mac-studio`.
 - **Branch & worktree cleanup:** sweep finished local lane worktrees with `scripts/sweep-lane.sh`. Before deleting any remote branch manually, verify it is not protected, not an open PR head/base, and not holding unique unlanded product code (squash merges rewrite ancestry, so verify content equivalence rather than ancestry alone; keep a tip manifest/bundle backup when bulk-cleaning).
 
 ## Security reports

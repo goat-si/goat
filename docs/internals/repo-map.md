@@ -146,7 +146,7 @@ The steps:
 
 **Caching.** Tags are cached per file by `(mtime, size)`. The memory cache is an LRU of 50,000
 files. The disk copy lives under `<data dir>/cache/repo-map/`: one private file per workspace root,
-at most 64 MiB each and 32 files in all. A scoped or truncated walk updates the saved entries it saw and keeps the rest. A restarted
+at most 32 MiB each compressed and 32 files in all. A scoped or truncated walk updates the saved entries it saw and keeps the rest. A restarted
 host reads a warm tree without parsing it again.
 
 Measured on the GOAT 2 repository (2026-12-12, release build, about 17,700 source files): about

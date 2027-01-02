@@ -4,8 +4,8 @@ import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeyboardReport } from "../artifacts/ArtifactFrame.tsx";
-import { noteAppPageDead, noteAppPageFailed, noteAppPageHost, noteAppPageSettles, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
-import { finishGoatAppRender, setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
+import { noteAppPageDead, noteAppPageFailed, noteAppPageHeard, noteAppPageHost, noteAppPageSettles, noteAppPageVisibility, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
+import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
 import type { LastChange } from "../goat-apps/unsavedInput.ts";
@@ -200,21 +200,50 @@ describe("pinned apps on the rail", () => {
     noteAppPageDead(id, running()[0]!);
     await ask({ threadId: "thr-2", open: false }, () => expect(running()).toEqual([]));
     expect(useAppPages.getState().ended[id]?.unsaved).toBe("change");
-    // A quit waits for the same time, and says so once it lasts.
+    // A window that goes waits for the same time, and says so once it lasts.
     await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
-    const quits = async (at: number, ms: number) => {
-      settles(at);
+    let isDone = false;
+    const asks = (event: string) => {
       const waits: Promise<void>[] = [];
-      window.dispatchEvent(new CustomEvent("goat2:before-quit", { detail: { waits } }));
-      let isDone = false;
+      window.dispatchEvent(new CustomEvent(event, { detail: { waits } }));
+      isDone = false;
       void Promise.all(waits).then(() => { isDone = true; });
+    };
+    const quits = async (at: number, ms: number) => {
+      window.dispatchEvent(new Event("goat2:shown-again"));
+      settles(at);
+      asks("goat2:before-close");
       await passes(ms);
       return [isDone, useAppPages.getState().isSaving];
     };
-    expect(await quits(0, 0)).toEqual([true, false]);
+    expect(await quits(0, 200)).toEqual([false, false]);
+    expect(await quits(0, 400)).toEqual([true, false]);
     expect(await quits(Infinity, 500)).toEqual([false, true]);
     await passes(3_600);
     expect(useAppPages.getState().isSaving).toBe(false);
+    window.dispatchEvent(new Event("goat2:shown-again"));
+    // It tells its pages. They get no calls, and a moment to store what they kept until then.
+    settles(0);
+    const load2 = running()[0]!, sees: boolean[] = [];
+    noteAppPageVisibility(id, load2, (hidden) => { sees.push(hidden); });
+    asks("goat2:before-close");
+    // Its session can be there only now.
+    noteAppPageHost(id, load2, async (finishing) => { told.push(finishing); return true; });
+    await passes(900);
+    expect([isDone, sees, told.at(-1)]).toEqual([false, [true], true]);
+    const answered = answers.length;
+    await ask({ threadId: "thr-2" }, () => undefined);
+    await passes(600);
+    expect([isDone, answers.length], "no page of an older host ever says that it knows").toEqual([true, answered]);
+    window.dispatchEvent(new Event("goat2:shown-again"));
+    expect([running(), sees, told.at(-1)]).toEqual([[load2], [true, false], false]);
+    asks("goat2:before-close");
+    noteAppPageHeard(id, load2);
+    await passes(200);
+    expect(isDone).toBe(false);
+    await passes(150);
+    expect(isDone).toBe(true);
+    window.dispatchEvent(new Event("goat2:shown-again"));
     // An app whose rights changed ends its page at once.
     settles(0);
     await close(0);
@@ -228,10 +257,6 @@ describe("pinned apps on the rail", () => {
     act(() => goatAppsStore.show(installed!));
     stopClosing();
     vi.useRealTimers();
-    // Only a host that knows the page is gone makes it count as dead.
-    for (const [answer, isThere] of [[Response.json({ code: "unknown_op" }, { status: 400 }), true], [Response.json({ isThere: false }), false]] as const) {
-      expect(await finishGoatAppRender("notes", 1, false, { base: "http://127.0.0.1:4567", token: "t", fetcher: async () => answer })).toBe(isThere);
-    }
 
     // The addresses of pictures go with the connection, and the apps and their pages stay. Another account ends both, and the
     // thread says what was not saved.

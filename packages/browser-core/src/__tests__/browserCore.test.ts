@@ -43,6 +43,36 @@ describe("@goat2/browser-core", () => {
     expect(watching).toBe(false);
   });
 
+  it.each([
+    ["Electron", DOM_SETTLE_FUNCTION],
+    // discipline-allow: test-source-oracle runs the page script itself, which only exists as a file
+    ["direct engine", readFileSync(new URL("../page-scripts/dom_settle.js", import.meta.url), "utf8")],
+  ])("%s watches same-origin iframe contentDocument trees and ignores cross-origin iframes", async (_engine, script) => {
+    const observed: unknown[] = [];
+    const callbacks: Array<(records: readonly { addedNodes: readonly unknown[] }[]) => void> = [];
+    class Observer {
+      constructor(cb: (records: readonly { addedNodes: readonly unknown[] }[]) => void) { callbacks.push(cb); }
+      observe(target: unknown) { observed.push(target); }
+      disconnect() {}
+      takeRecords() { return []; }
+    }
+    const loads = new Set<() => void>();
+    const makeDoc = () => ({ nodeType: 9, readyState: "complete", defaultView: { origin: "https://app.example" }, documentElement: { nodeType: 1 }, createTreeWalker: () => ({ nextNode: () => null }) });
+    const innerDoc = makeDoc();
+    const sameOriginIframe = { nodeType: 1, tagName: "IFRAME", contentDocument: innerDoc, addEventListener: (_e: string, fn: () => void) => { loads.add(fn); }, removeEventListener: (_e: string, fn: () => void) => { loads.delete(fn); } };
+    const crossOriginIframe = { nodeType: 1, tagName: "IFRAME", get contentDocument(): never { throw new Error("SecurityError"); } };
+    const nodes = [sameOriginIframe, crossOriginIframe];
+    const page = { readyState: "complete", visibilityState: "hidden", nodeType: 9, createTreeWalker: () => { let i = 0; return { nextNode: () => nodes[i++] ?? null }; } };
+    const run = new Function("window", "document", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame", `return ${script};`)({ origin: "https://app.example" }, page, Observer, () => 1, () => undefined)({ quietMs: 25, noisyCeilingMs: 400, timeoutMs: 1_000 }) as Promise<unknown>;
+    expect(observed).toEqual([page, innerDoc]);
+    for (const cb of callbacks) cb([{ addedNodes: [] }]);
+    sameOriginIframe.contentDocument = makeDoc();
+    for (const fn of loads) fn();
+    expect(observed).toContain(sameOriginIframe.contentDocument);
+    expect(await run).toEqual({ status: "settled", mutations: 2 });
+    expect(loads.size).toBe(0);
+  });
+
   it("applies fixed 8-character password bullet masking across AX trees", () => {
     expect(FIXED_PASSWORD_MASK.length).toBe(8);
     expect(maskPasswordBullets("••")).toBe(FIXED_PASSWORD_MASK);

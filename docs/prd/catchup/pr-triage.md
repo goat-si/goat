@@ -1,5 +1,7 @@
 # GitHub Open PR Triage & GOAT 2 Adoption Map (51 PRs)
 
+> **Status 2027-01-02:** historical record of 2026-12-04. Paths and states below are from that date; open work is in the [backlog](../../backlog/README.md).
+>
 > **Snapshot**: 2026-12-04 (`goat-si/goat`, 51 open PRs, `#3988`–`#4088`).
 > **Key fact**: All 51 open PRs target `base: dev` (GOAT 1); zero open PRs target `goat2`. This document records both the GOAT 1 consolidation disposition and where each PR's design is absorbed into the GOAT 2 P0–P2 PRD.
 

@@ -1,9 +1,9 @@
 # GOAT Artifacts P1-C: render route, owner serving over Pen 2, storage bridge, blob GC
 
-Status: design for lane ART-C (branch `goat2_artifacts_p1c` and its slices). Source: the Artifacts PRD
+Status: shipped 2026-12-07 (lane ART-C, #4313). Source: the Artifacts PRD
 (`prd-src/artifacts/000_prd.md`, section "P1-C"). Builds on [P1-A](./artifacts-p1a.md) (store) and
-[P1-B](./artifacts-p1b.md) (tools, socket). Everything here stays behind the P1-A switch
-`GOAT2_ARTIFACTS_STORE` until P1-D wires a surface (PART1 rule 6): with the switch off the routes answer
+[P1-B](./artifacts-p1b.md) (tools, socket). The store is on by
+default since P1-D; with `GOAT2_ARTIFACTS_STORE=0` the routes answer
 404, the socket command answers `not_available` and no peer op is served.
 
 ## 1. What already existed and is reused

@@ -35685,6 +35685,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "holdMs": {
+              "description": "Keep the button down this long. Not with a count or checked.",
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
             "modifiers": {
               "items": {
                 "$ref": "#/$defs/ScreenTabModifier"
@@ -35776,6 +35783,13 @@
           "additionalProperties": false,
           "description": "Press a key with optional modifiers.",
           "properties": {
+            "holdMs": {
+              "description": "Keep the key down this long. The page sees one press and one release.",
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
             "key": {
               "$ref": "#/$defs/ScreenRelayKey"
             },

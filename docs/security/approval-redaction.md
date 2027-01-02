@@ -4,4 +4,4 @@ Owner-accepted residual: **approval text scrubbing covers host-held values only*
 
 The registry is process-wide: an active registered value is also redacted in another thread's approval if it occurs there. This can over-redact; it does not add a permission check or block the approval.
 
-P3-V `SecretRequests` is currently a standalone service and does not register its values with the host. Legacy references and files outside the host data directory are not inventoried or invalidated. The owner accepted this best-effort boundary and directed that approvals not be blocked by missing registry data. Do not represent the scrubber as covering those values.
+`SecretRequests` (P3-V) does not register its values with this registry. Legacy references and files outside the host data directory are not inventoried or invalidated. The owner accepted this best-effort boundary and directed that approvals not be blocked by missing registry data. Do not represent the scrubber as covering those values.

@@ -17,6 +17,10 @@ pub(super) const CALL_DEADLINE: Duration = Duration::from_secs(3);
 /// How long an adopted child may take to show up in its scope (the scope starts after the call).
 const JOIN_DEADLINE: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(2);
+/// How often [keep_detached] looks again for processes that were started while it moved their parents, and how
+/// long it goes on: the thread of the agent waits for it.
+const KEEP_ROUNDS: usize = 10;
+const KEEP_DEADLINE: Duration = Duration::from_secs(5);
 /// The `oom_score_adj` of a command in its own scope: when the whole machine runs out of memory, the
 /// kernel picks it before the agent (0).
 const TOOL_OOM_SCORE_ADJ: i32 = 500;
@@ -336,6 +340,13 @@ impl Probe {
         pid: u32,
         start_time: Option<u64>,
     ) -> Result<(AgentScope, usize), Failure> {
+        let scope = self.adopt_alone(pid, start_time)?;
+        let outside = self.capture(pid, &scope);
+        Ok((scope, outside))
+    }
+
+    /// [Self::adopt] without what the process started.
+    fn adopt_alone(&self, pid: u32, start_time: Option<u64>) -> Result<AgentScope, Failure> {
         let config = self.config.as_ref().ok_or("no memory limit configured")?;
         let unit = policy::unit_name(
             std::process::id(),
@@ -362,11 +373,12 @@ impl Probe {
             NEXT_UNIT.fetch_add(1, Ordering::Relaxed),
         );
         let (agent, bound) = (agent.map(AgentScope::unit), self.bound.as_deref());
-        let entered = self.enter(unit, pid, start_time, |unit, features| {
+        let scope = self.enter(unit, pid, start_time, |unit, features| {
             policy::tool_start_args(unit, pid, config, agent, bound, features)
         })?;
-        raise_oom_scores(&entered.0, pid, start_time);
-        Ok(entered)
+        let outside = self.capture(pid, &scope);
+        raise_oom_scores(&scope, pid, start_time);
+        Ok((scope, outside))
     }
 
     /// Place a command of the session in the scope `agent`: its own scope, else that session's
@@ -439,15 +451,14 @@ impl Probe {
         }
     }
 
-    /// Start the scope `unit` for `pid` with `args`, wait (bounded) until it is there, then bring
-    /// the processes it started meanwhile.
+    /// Start the scope `unit` for `pid` with `args` and wait (bounded) until it is there.
     fn enter(
         &self,
         unit: String,
         pid: u32,
         start_time: Option<u64>,
         args: impl Fn(&str, Features) -> Vec<String>,
-    ) -> Result<(AgentScope, usize), Failure> {
+    ) -> Result<AgentScope, Failure> {
         if !same_process(pid, start_time) {
             return Err(CHILD_GONE.into());
         }
@@ -470,9 +481,7 @@ impl Probe {
                 Some(_) => std::thread::sleep(POLL),
             }
         }
-        let scope = AgentScope { unit };
-        let outside = self.capture(pid, &scope);
-        Ok((scope, outside))
+        Ok(AgentScope { unit })
     }
 
     /// Put `pid` (and what it started meanwhile) into the existing `scope`.
@@ -516,6 +525,85 @@ impl Probe {
             }
         }
         outside().len()
+    }
+
+    /// Move what left the process tree of `agent` out of its scope into a new one. What one of its commands put into a
+    /// scope of its own stays there.
+    pub(super) fn keep_detached(&self, agent: u32) -> Result<Option<AgentScope>, String> {
+        let host = std::process::id();
+        let path = cgroup_of(agent).unwrap_or_default();
+        let Some(unit) = policy::scope_of(&path, host, agent) else {
+            return Ok(None);
+        };
+        // It ended by itself and is only still listed. Its stop is an ordinary one.
+        if ended(agent) {
+            return Ok(None);
+        }
+        let agent_started = start_time(agent);
+        let in_scope = |pid: &u32| {
+            cgroup_of(*pid).is_some_and(|path| path.split('/').any(|part| part == unit))
+        };
+        // Each with the start time it had while it was in the scope, so no later process is taken for it.
+        let waiting = || -> Vec<(u32, Option<u64>)> {
+            let rows = processes();
+            let members: Vec<u32> = (rows.iter().map(|(pid, ..)| *pid))
+                .filter(|pid| in_scope(pid) && !ended(*pid) && is_ours(*pid))
+                .collect();
+            (policy::detached(agent, host, &members, &rows).into_iter())
+                .map(|pid| (pid, start_time(pid)))
+                .filter(|(pid, _)| in_scope(pid))
+                .collect()
+        };
+        let deadline = Instant::now() + KEEP_DEADLINE;
+        let mut scope = None;
+        let mut why = "its commands keep starting processes".to_owned();
+        for _ in 0..KEEP_ROUNDS {
+            let left = waiting();
+            // Without the agent, its own programs look like something that it left running.
+            if ended(agent) || !same_process(agent, agent_started) {
+                return Err("the agent ended meanwhile".to_owned());
+            }
+            let Some(&(first, started)) = left.first() else {
+                return Ok(scope);
+            };
+            if Instant::now() >= deadline {
+                break;
+            }
+            let moved = match &scope {
+                Some(scope) => self.attach(scope, &left, deadline),
+                None => (self.adopt_alone(first, started)).map(|made| scope = Some(made)),
+            };
+            if let Err(failure) = moved {
+                // The process exited, or the new scope emptied and is gone. Look again.
+                why = failure.reason;
+                scope = None;
+            }
+        }
+        Err(why)
+    }
+
+    /// Attach `left` to `scope`, all at once, then one by one until `deadline` when that is refused, e.g. because
+    /// one of them exited. An error when none could be attached.
+    fn attach(
+        &self,
+        scope: &AgentScope,
+        left: &[(u32, Option<u64>)],
+        deadline: Instant,
+    ) -> Result<(), Failure> {
+        let all: Vec<u32> = left.iter().map(|(pid, _)| *pid).collect();
+        let mut answer = self.call(&policy::attach_args(scope.unit(), &all));
+        if answer.is_err() && left.len() > 1 {
+            for (pid, started) in left {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let one = policy::attach_args(scope.unit(), &[*pid]);
+                if same_process(*pid, *started) && self.call(&one).is_ok() {
+                    answer = Ok(());
+                }
+            }
+        }
+        answer
     }
 
     /// Stop scopes of hosts that are gone (their processes end with them).
@@ -815,6 +903,21 @@ pub(super) fn stop_in_background(scope: AgentScope) {
             .unwrap_or_else(PoisonError::into_inner)
             .push(unit);
     }
+}
+
+/// [super::keep_detached]. Without a kept answer this host has made no scope.
+pub(super) fn keep_detached(agent: u32) -> Result<Option<AgentScope>, String> {
+    // The answer keeps the bus details even while placing is suspended.
+    let probe = kept().as_ref().map(|k| Arc::clone(&k.probe));
+    probe.map_or(Ok(None), |probe| probe.keep_detached(agent))
+}
+
+/// Whether `pid` runs as this host's user. What a command runs as somebody else (`sudo`) is not for GOAT to move.
+fn is_ours(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|entry| entry.uid() == uid)
 }
 
 /// The start time of `pid` (clock ticks after boot), which tells it apart from a later process

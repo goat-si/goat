@@ -4,6 +4,10 @@ use super::*;
 
 const BILLING_GUIDANCE: &str = "Claude API billing blocked this request. Check your configured provider's balance and billing settings, then try again. If you connect directly to Anthropic, check your API credits in the Anthropic Console under Plans & Billing.";
 
+pub(super) fn billing_guidance() -> &'static str {
+    BILLING_GUIDANCE
+}
+
 const SCHEMA_ENFORCEMENT_FAILED: &str = "schema_enforcement_failed";
 
 /// Whether a stop reason, if there is one, says that the content policy ended the answer.
@@ -18,11 +22,23 @@ impl Turn {
     pub(super) fn note_stop_reason(&mut self, stop_reason: Option<&Value>) {
         if stop_reason.is_some_and(Value::is_string) {
             self.refused = names_policy_refusal(stop_reason);
+            self.resumption.note_stop_reason(stop_reason);
         }
+    }
+
+    /// Real model output resumed after an earlier retryable error/limit notice: clear sticky error
+    /// latches so a later mid-stream usage limit still emits `AccountSignal` and `UsageLimited`
+    /// for pool failover (mirroring host `waits.rs`), and a later failure is not misclassified.
+    pub(super) fn clear_recovered_errors(&mut self) {
+        self.usage_limit = false;
+        self.usage_limit_emitted = false;
+        self.usage_limit_reset_at = None;
+        self.billing_failure = false;
+        self.billing_spend_limit = false;
     }
 }
 
-fn is_credit_balance_error(text: &str) -> bool {
+pub(super) fn is_credit_balance_error(text: &str) -> bool {
     text.starts_with("Your credit balance is too low to access the Anthropic API.")
         || matches!(
             text,
@@ -30,21 +46,63 @@ fn is_credit_balance_error(text: &str) -> bool {
         )
 }
 
+fn value_has_enforced_spend_limit(value: &Value) -> bool {
+    match value {
+        Value::String(s) => goat2_engine_api::is_enforced_spend_limit(s),
+        Value::Array(items) => items.iter().any(value_has_enforced_spend_limit),
+        Value::Object(map) => map.values().any(value_has_enforced_spend_limit),
+        _ => false,
+    }
+}
+
+pub(super) fn has_enforced_spend_limit(message: &Value) -> bool {
+    message
+        .get("result")
+        .is_some_and(value_has_enforced_spend_limit)
+        || message
+            .get("errors")
+            .is_some_and(value_has_enforced_spend_limit)
+        || message
+            .get("error")
+            .is_some_and(value_has_enforced_spend_limit)
+}
+
 pub(super) fn is_billing_failure(message: &Value, assistant_billing_error: bool) -> bool {
     if message.get("is_error").and_then(Value::as_bool) != Some(true) {
         return false;
     }
-    match message.get("api_error_status").and_then(Value::as_u64) {
+    if assistant_billing_error {
+        return true;
+    }
+    let status = message.get("api_error_status").and_then(Value::as_u64);
+    let result_text = message.get("result").and_then(Value::as_str).unwrap_or("");
+    let is_api_error = status.is_some() || result_text.starts_with("API Error");
+    if is_api_error && has_enforced_spend_limit(message) {
+        return true;
+    }
+    match status {
         Some(402) => true,
-        Some(400) | None => {
-            assistant_billing_error
-                || message
-                    .get("result")
-                    .and_then(Value::as_str)
-                    .is_some_and(is_credit_balance_error)
-        }
+        Some(400) | None => is_credit_balance_error(result_text),
         _ => false,
     }
+}
+
+pub(super) fn is_limit_signal(signal: &goat2_engine_api::AccountSignal) -> bool {
+    use goat2_engine_api::AccountErrorCode as C;
+    matches!(signal.code, Some(C::RateLimit | C::UsageLimit))
+        || (signal.code.is_none() && signal.http_status == Some(429))
+}
+
+/// Inspects a `<synthetic>` assistant error frame for billing/spend-limit text.
+pub(super) fn synthetic_has_billing_text(body: &Value) -> bool {
+    body.get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .any(|text| {
+            goat2_engine_api::is_enforced_spend_limit(text) || is_credit_balance_error(text)
+        })
 }
 
 /// What Claude Code says is used up.
@@ -428,14 +486,31 @@ pub(super) fn api_retry(
     let context_full = compaction_taxonomy::classify_gateway_context_full(status, &retry_texts);
     let accepted_models = compaction_taxonomy::extract_accepted_models(&retry_texts, Some(message));
     let accepted_guidance = compaction_taxonomy::format_accepted_models_guidance(&accepted_models);
-    let billing = status != Some(429)
-        && (status == Some(402)
-            || error == "billing_error"
-            || (error == "invalid_request_error"
-                && detail
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .is_some_and(is_credit_balance_error)));
+    let enforced_spend_limit = value_has_enforced_spend_limit(raw_error);
+    let billing = enforced_spend_limit
+        || (status != Some(429)
+            && (status == Some(402)
+                || error == "billing_error"
+                || (error == "invalid_request_error"
+                    && detail
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_credit_balance_error))));
+    // HTTP 400 responses carrying a future usage-limit reset timestamp promote to UsageLimit.
+    let promoted_400_reset = (!billing && status == Some(400))
+        .then(|| {
+            let detail_msg = detail.get("message").and_then(Value::as_str).unwrap_or("");
+            let signal = goat2_engine_api::AccountSignal::from_error(
+                Some(400),
+                &[detail_msg],
+                Some(raw_error),
+                util::now_ms(),
+            )?;
+            (signal.code == Some(goat2_engine_api::AccountErrorCode::RateLimit))
+                .then(|| signal.reset_at_ms.map(util::rfc3339_ms))
+                .flatten()
+        })
+        .flatten();
     let count = |key: &str| {
         message
             .get(key)
@@ -443,14 +518,19 @@ pub(super) fn api_retry(
             .filter(|n| n.is_finite())
             .map(|n| n.trunc().clamp(0.0, f64::from(u32::MAX)) as u64)
     };
+    let is_rate_limited = !billing && (status == Some(429) || promoted_400_reset.is_some());
+    let is_context_full = !billing && !is_rate_limited && context_full.is_some();
     let failure = goat2_contracts::ProviderFailure {
-        class: match (status, billing, context_full.is_some()) {
-            (Some(429), _, _) => goat2_contracts::ProviderFailureClass::UsageLimit,
+        class: match (status, billing, is_rate_limited) {
+            (_, true, _) => goat2_contracts::ProviderFailureClass::ProviderError,
+            (_, false, true) => goat2_contracts::ProviderFailureClass::UsageLimit,
             (None, false, false) => goat2_contracts::ProviderFailureClass::TransportError,
             _ => goat2_contracts::ProviderFailureClass::ProviderError,
         },
         message: if billing {
             BILLING_GUIDANCE.to_owned()
+        } else if promoted_400_reset.is_some() {
+            "Claude API rate limit reached. Try again later.".to_owned()
         } else if let Some(ref full) = context_full {
             full.message()
         } else if let Some(guidance) = accepted_guidance {
@@ -458,14 +538,14 @@ pub(super) fn api_retry(
         } else {
             format!("Claude API {}.", error.replace('_', " "))
         },
-        code: Some(match (status, billing, context_full.is_some()) {
+        code: Some(match (status, billing, is_context_full) {
             (_, true, _) => "billing_error".to_owned(),
             (_, false, true) => "context_full".to_owned(),
             (Some(status), false, false) => format!("api_error_{status}"),
             (None, false, false) => error.to_owned(),
         }),
-        retryable: Some(!billing && context_full.is_none() && accepted_models.is_empty()),
-        reset_at: None,
+        retryable: Some(!billing && !is_context_full && accepted_models.is_empty()),
+        reset_at: promoted_400_reset.map(Some),
         log: None,
     };
     let retry = goat2_contracts::ProviderRetry {
@@ -474,4 +554,95 @@ pub(super) fn api_retry(
         retry_delay_ms: count("retry_delay_ms"),
     };
     (failure, retry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforced_spend_limit_is_non_retryable_billing_even_on_429() {
+        let (failure, _) = api_retry(&json!({
+            "attempt": 1, "error_status": 429,
+            "error": {"type": "rate_limit_error", "code": "enforced_spend_limit_reached"}
+        }));
+        assert_eq!(
+            failure.class,
+            goat2_contracts::ProviderFailureClass::ProviderError
+        );
+        assert_eq!(failure.code.as_deref(), Some("billing_error"));
+        assert_eq!(failure.retryable, Some(false));
+        assert_eq!(failure.reset_at, None);
+
+        let (inner, mut rx) = tool_redaction_tests::test_inner_with_events("fixture", &[]);
+        let mut state = inner.state.lock().unwrap();
+        state.turn = Some(Turn::new("turn-spend".into(), None, None, None));
+        inner.on_message(
+            &mut state,
+            &json!({
+                "type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 429,
+                "error": {"type": "rate_limit_error", "message": "enforced_spend_limit_reached"}
+            }),
+        );
+        inner.on_message(
+            &mut state,
+            &json!({
+                "type": "result", "subtype": "success", "is_error": true,
+                "api_error_status": 429, "result": "API Error: 429 enforced_spend_limit_reached"
+            }),
+        );
+        let events = tool_redaction_tests::drain_events(&mut rx);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::UsageLimited { .. }))
+        );
+        assert!(events.iter().any(|e| matches!(
+            e, EngineEvent::AccountSignal { signal } if signal.code == Some(goat2_engine_api::AccountErrorCode::SpendLimit)
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e, EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. } if reason.contains("billing")
+        )));
+        // A non-API error that merely quotes `enforced_spend_limit_reached` must not block the account.
+        let non_api = json!({"type": "result", "subtype": "success", "is_error": true, "result": "log mentioned enforced_spend_limit_reached"});
+        assert!(!is_billing_failure(&non_api, false));
+        assert_eq!(
+            account_signal(&non_api, false, false, 1_900_000_000_000),
+            None
+        );
+    }
+
+    #[test]
+    fn http_400_with_reset_timestamp_promotes_to_rate_limit_and_usage_limited() {
+        let future_ms = util::now_ms() + 3_600_000;
+        let future_rfc = util::rfc3339_ms(future_ms);
+        let (failure, _) = api_retry(&json!({
+            "attempt": 1, "error_status": 400,
+            "error": {"type": "invalid_request_error", "message": format!("Usage limit reached; resets at {future_rfc}")}
+        }));
+        assert_eq!(
+            failure.class,
+            goat2_contracts::ProviderFailureClass::UsageLimit
+        );
+        assert_eq!(failure.reset_at, Some(Some(future_rfc.clone())));
+
+        let (inner, mut rx) = tool_redaction_tests::test_inner_with_events("fixture", &[]);
+        let mut state = inner.state.lock().unwrap();
+        state.turn = Some(Turn::new("turn-400".into(), None, None, None));
+        inner.on_message(
+            &mut state,
+            &json!({
+                "type": "result", "subtype": "success", "is_error": true, "api_error_status": 400,
+                "result": format!("API Error: 400 Usage limit reached; resets at {future_rfc}")
+            }),
+        );
+        let events = tool_redaction_tests::drain_events(&mut rx);
+        assert!(events.iter().any(|e| matches!(
+            e, EngineEvent::AccountSignal { signal }
+                if signal.code == Some(goat2_engine_api::AccountErrorCode::RateLimit) && signal.reset_at_ms == Some(future_ms)
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e, EngineEvent::UsageLimited { reset_at, .. } if reset_at.as_deref() == Some(future_rfc.as_str())
+        )));
+    }
 }

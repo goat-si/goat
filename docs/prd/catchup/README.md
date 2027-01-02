@@ -1,5 +1,7 @@
 # GOAT 2 Catchup PRD (P0–P3)
 
+> **Status 2027-01-02:** historical record of 2026-12-04. Paths and states below are from that date; open work is in the [backlog](../../backlog/README.md).
+
 This directory captures the full commit-based catchup audit across upstream `pingdotgg/t3code` (MIT), GOAT 1 (`goat-si/goat` `dev`), and GOAT 2 (`goat-si/goat` `goat2`), together with the 100% triage of open GOAT 1 pull requests (51 PRs) and the complete ingestion of all 99 open `goat-si/goat` GitHub issues into prioritized P0–P3 GOAT 2 requirements.
 
 All requirements follow the severity discipline in [`docs/backlog/README.md`](../../backlog/README.md) and respect the `PART_HOT` Rust crate decomposition in [`docs/structure/41_host_crates.md`](../../structure/41_host_crates.md).

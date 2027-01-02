@@ -5593,23 +5593,19 @@ async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
         .filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from);
     let default_wt_dir = std::path::Path::new("/Users/test/.goat2-dev").join("worktrees");
-    let worktree_scratch = crate::worktree::directory::resolve_worktree_scratch_dir(
-        home.as_deref(),
-        &default_wt_dir,
-        std::path::Path::new(&worktree),
-    )
-    .unwrap()
-    .to_string_lossy()
-    .into_owned();
-    let root_scratch = crate::worktree::directory::resolve_worktree_scratch_dir(
-        home.as_deref(),
-        &default_wt_dir,
-        std::path::Path::new(&root),
-    )
-    .unwrap()
-    .to_string_lossy()
-    .into_owned();
+    let scratch_for = |path: &str| {
+        crate::worktree::directory::resolve_worktree_scratch_dir(
+            home.as_deref(),
+            &default_wt_dir,
+            std::path::Path::new(path),
+        )
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+    };
+    let (worktree_scratch, root_scratch) = (scratch_for(&worktree), scratch_for(&root));
     let worktree_env = json!({
+        "COLORTERM": "truecolor",
         "GOAT_PROJECT_ROOT": root,
         "GOAT_SCRATCH": worktree_scratch,
         "GOAT_WORKTREE_PATH": worktree,
@@ -5624,10 +5620,13 @@ async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
         vec![
             worktree_env.clone(),
             json!({
+                "COLORTERM": "truecolor",
                 "GOAT_PROJECT_ROOT": root,
                 "GOAT_SCRATCH": root_scratch,
             }),
-            json!({}),
+            json!({
+                "COLORTERM": "truecolor",
+            }),
             worktree_env,
         ],
         "worktree thread, local project thread, thread without a workspace, restarted worktree terminal"

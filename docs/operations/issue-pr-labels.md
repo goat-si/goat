@@ -59,13 +59,14 @@ workflows create a taxonomy label only when it is missing and never edit or dele
 
 ## Label events and CI
 
-`ci.yml` (which calls `wire-budget.yml`), `client-packages.yml` and `pr-evidence.yml` listen to `labeled` and `unlabeled`
-so that `ci:*` opt-ins and `ui-screenshot-waived` take effect, and a new run in a PR's concurrency group cancels
-the running one. Label changes made by the workflows use `GITHUB_TOKEN`, which by GitHub's rules starts no other
-workflow run, so the labeler never restarts CI. A label that a person or a personal token adds to an open PR
-(including `triage-backfill.cjs`) does restart that PR's CI run once. A run for an unrelated label cannot simply be
-moved to its own concurrency group, because its skipped jobs would still post a `PR Fast Gate` result on the same
-head commit before the real run finishes.
+`ci.yml` (which calls `wire-budget.yml`), `client-packages.yml`, `formal-verify.yml` and `pr-evidence.yml` listen to
+`labeled` and `unlabeled` (`native-ios.yml`, `native-android.yml` and `workflow-lint.yml` to `labeled` only) so that
+`ci:*` opt-ins and `ui-screenshot-waived` take effect, and a new run in a PR's concurrency group cancels the running
+one. Label changes made by the workflows use `GITHUB_TOKEN`, which by GitHub's rules starts no other workflow run, so
+the labeler never restarts CI. A label that a person or a personal token adds to an open PR (including
+`triage-backfill.cjs`) does restart that PR's CI run once. A run for an unrelated label cannot simply be moved to its
+own concurrency group, because its skipped jobs would still post a `PR Fast Gate` result on the same head commit
+before the real run finishes.
 
 ## Backfill and maintenance
 

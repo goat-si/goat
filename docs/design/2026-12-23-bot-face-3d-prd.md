@@ -1,5 +1,7 @@
 # One 3D bot face on every client: PRD
 
+> **Status 2027-01-02:** Built on web, desktop, iOS and Android. [MOTION.md](../MOTION.md) §2 describes what ships. Section 1 and the work split in section 5 show the state before the build.
+
 - Status: approved to build by the owner on 2026-12-23. Owner request: bring the 3D face prototype to web, desktop and the native apps, for GOAT and every member bot, with shared logic where possible.
 - Base: `origin/goat2` at 2bbf04d3eb.
 - Review: one independent review on 2026-12-23 (1 P0, 6 P1, 10 P2), then PASS in the second round. All findings are folded into this version.

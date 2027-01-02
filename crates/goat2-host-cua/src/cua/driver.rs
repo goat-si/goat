@@ -764,6 +764,7 @@ impl CuaDriver {
             return ToolParamSupport::Unverifiable;
         };
         match map.get(tool) {
+            Some(params) if params.is_empty() => ToolParamSupport::Unverifiable,
             Some(params) if params.contains(param) => ToolParamSupport::Supported,
             Some(_) => ToolParamSupport::Unsupported,
             None => ToolParamSupport::Unverifiable,
@@ -799,7 +800,6 @@ impl CuaDriver {
                         .input_schema
                         .get("properties")
                         .and_then(Value::as_object)
-                        .filter(|obj| !obj.is_empty())
                     else {
                         continue;
                     };
@@ -840,7 +840,6 @@ impl CuaDriver {
                         .or_else(|| entry.get("input_schema"))
                         .and_then(|s| s.get("properties"))
                         .and_then(Value::as_object)
-                        .filter(|obj| !obj.is_empty())
                     else {
                         continue;
                     };

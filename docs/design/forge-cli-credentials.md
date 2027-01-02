@@ -74,5 +74,5 @@ config, the rule the env helper already uses); test configs opt in with
 
 ## Verification
 
-See the devlog entry docs/design/devlog/2026-12-07-forge-gh-credential.md.
+See the retired devlog entry: `git show 1ad71be510c:docs/design/devlog/2026-12-07-forge-gh-credential.md`.
 

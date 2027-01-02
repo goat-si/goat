@@ -291,7 +291,10 @@ pub(super) fn handle_with_target(
             if let Some(tab) = tab_of_session_or_child(browser, session) {
                 let accepted = params.get("result").and_then(Value::as_bool) == Some(true);
                 dialog_ended(browser, &tab, accepted);
-                browser.with_tab(&tab, |t| t.dialog = None);
+                browser.with_tab(&tab, |t| {
+                    t.dialog = None;
+                    t.changed.notify_waiters();
+                });
             }
         }
         "Page.fileChooserOpened" => {
