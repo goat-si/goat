@@ -39,7 +39,7 @@ Dev app for such a build alone; a child's or a provider instance's environment c
 
 Owner decision 2026-12-01. Cleanup never deletes a worktree in place: it saves and verifies a snapshot,
 renames the folder into `<data dir>/trash/worktrees` (same filesystem only), prunes git's entry, re-hashes
-the moved folder and deletes it only when it still equals the snapshot (`crates/goat2-host/src/worktree/removal.rs`,
+the moved folder and deletes it only when it still equals the snapshot (`crates/goat2-host-worktree/src/worktree/removal.rs`,
 `docs/parity/worktree-removal.md`).
 
 - **Guaranteed:** nothing is moved without a verified snapshot ref; a process with a file open under the

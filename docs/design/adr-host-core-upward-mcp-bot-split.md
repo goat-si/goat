@@ -1,6 +1,8 @@
 # ADR: move the MCP host halves and the bot services up out of `goat2-host-core`
 
-- **Status:** proposed (docs only: this change edits no production code)
+- **Status:** accepted; both crates landed 2026-12-11 (`goat2-host-mcp-dispatch` #5179, `goat2-host-bot` #5241). Some bot
+  modules listed here stayed in host-core; [41_host_crates.md](../structure/41_host_crates.md) has the current split.
+  The text below is the 2026-12-10 proposal.
 - **Date:** 2026-12-10
 - **Base:** `origin/goat2` `e5d3e47385a`. Every count and `path:line` below refers to that commit. Paths are relative to
   `crates/goat2-host-core/src/` unless they start with `crates/`, `docs/` or `scripts/`.

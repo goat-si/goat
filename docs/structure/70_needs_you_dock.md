@@ -2,8 +2,7 @@
 
 Owner rule 2026-11-29: everything that needs the person is answered **at the bottom, in the composer**, never as a
 card inside the transcript. Lift GOAT v1 as-is (`~/Developer/goat` `origin/dev` `916b5ccc`); this page fixes the
-behaviour every lane builds against. Paper: the dock board `2TLS-3` and the bot home family, both on page p-1-0
-(`design/paper/part1/`).
+behaviour every lane builds against. Paper: the dock board `2TLS-3` and the bot home family, both on page p-1-0.
 
 ## What docks
 

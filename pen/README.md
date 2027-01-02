@@ -1,14 +1,14 @@
 # pen
 
 > **Pen 2, GOAT 2's own copy of Pen** (owner decision 2026-11-29, `docs/DECISIONS.md`), imported from GOAT v1
-> `apps/pen` @ `916b5ccc1b2` (`docs/PROVENANCE.md`). It never mixes with v1 Pen on one machine: binary `goat2-pen`, ssh aliases `goat2-pen-<name>`,
+> `apps/pen` @ `916b5ccc1b2` (`docs/PROVENANCE.md`) and since ported from Go to Rust (see Code). It never mixes with v1 Pen on one machine: binary `goat2-pen`, ssh aliases `goat2-pen-<name>`,
 > state `~/.goat2/pen` (`GOAT2_PEN_HOME`), `~/.ssh/goat2-pen`, services `si.goat.goat2.pen` / `goat2-pen.service` /
 > task `goat2-pen-<user>-<hash>`, every `PEN_*` variable read as `GOAT2_PEN_*`, protocol names `goat2-pen/1`,
 > `goat2-pen-mesh/1`, `goat2-pen-svc/1`, invites `goat2pen1_`, download relay `goat2-pen-relay.pos090001.workers.dev`.
 > The Dev program `goat2-dev-pen-rust` (`cargo build -p goat2-pen-cli --bin goat2-dev-pen-rust`) is the GOAT 2 (Dev)
 > node: `~/.goat2-dev/pen`, aliases `goat2-dev-pen-<name>`, `~/.ssh/goat2-dev-pen`, `si.goat.goat2.dev.pen`, `goat2-dev-pen.service`. `--login`
 > and `goat2-pen login` sign in through the GOAT login service (`https://auth.trygoat.ai`); `--login-url` or `GOAT2_PEN_LOGIN` names another.
-> Below, v1's text with its commands renamed `goat2-pen`; never run the bare `pen` for Pen 2, which is v1 Pen.
+> Never run the bare `pen` for Pen 2, which is v1 Pen.
 > Each state folder records its channel in a `channel` file; a node folder without one is taken over only as the
 > build's own default folder (`~/.goat2/pen` or `~/.goat2-dev/pen`), and neither build opens the other's default.
 > A Dev build reads every setting as `GOAT2_DEV_PEN_*` instead of `GOAT2_PEN_*` and signs under its own protocol
@@ -24,19 +24,19 @@ through relays that see only ciphertext. The wire rules are in [CONTRACT.md](pro
 [trygoat.ai/download](https://trygoat.ai/download/), or, on a machine without a screen, with the GOAT 2
 server installer from [goat-si/goat2-releases](https://github.com/goat-si/goat2-releases). That installer checks the
 signed release, installs `goat2-host` with its own `goat2-pen`, and adds a `goat2-pen` launcher beside `goat2-host`
-(`~/.local/bin`; Windows `%LOCALAPPDATA%\goat2-host\bin`) unless another Pen 2 install already owns that name. Only
-the Nightly channel is published so far, so name it:
+(`~/.local/bin`; Windows `%LOCALAPPDATA%\goat2-host\bin`) unless another Pen 2 install already owns that name. It
+installs the Stable channel; add `--channel nightly` (Windows `-Channel nightly`) for Nightly:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --channel nightly                  # install only
-curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --channel nightly --join <token>   # install and join by invite
+curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh                           # install only
+curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --join <token>   # install and join by invite
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.ps1 -OutFile install-goat2-server.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -Channel nightly -Join <token>
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -Join <token>
 ```
 
 By default the installer also registers and starts `goat2-host` as a service; add `--no-service` (Windows `-NoService`)
@@ -46,13 +46,14 @@ and `goat2-pen up` starts a new mesh (below).
 
 `pen/scripts/build.sh` also writes a Pen-only installer (`install.sh`, `install.ps1` and `dl/<version>/`, with
 `--join`, `--login`, `--up`, `--name` and `--relay`) for the Pen 2 download relay
-`https://goat2-pen-relay.pos090001.workers.dev`. That relay is deployed outside this repository and does not serve the
-installer yet: on 2026-12-17 it answered `/healthz` but 404 for `/install.sh`, `/install.ps1` and `/dl/`
-(goat-si/goat#5553). The install lines that `goat2-pen invite` and the desktop app's invite print are built on that
-relay, so until it answers, send the invitee the token and the server installer line above. Check the relay with:
+`https://goat2-pen-relay.pos090001.workers.dev`. That relay is deployed outside this repository and not by the
+release workflow, so its installer can be older than the current release: on 2027-01-02 it still installed
+`0.1.0-nightly.20261218.1`. The install lines that `goat2-pen invite` and the desktop
+app's invite print are built on that relay. To give the invitee a current build, send the token and the server installer
+line above. See what the relay installs with:
 
 ```sh
-curl -fsSI https://goat2-pen-relay.pos090001.workers.dev/install.sh   # HTTP 200 once the installer is deployed
+curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | grep '^VERSION='
 ```
 
 ## Mesh owner
@@ -69,7 +70,7 @@ Owner metadata is stored in a Pen 2 (`v: 2`) signed `"owner"` record (1–64 Uni
 
 ## Join a machine
 
-On a member: `goat2-pen invite` prints a single-use token with relay install lines that need the relay installer (see
+On a member: `goat2-pen invite` prints a single-use token with install lines for the relay's installer (see
 Install); `goat2-pen invite --auto` prints only the token. On the new machine, run `goat2-pen join <token>` when it
 already has `goat2-pen`, or the GOAT 2 server installer line above with `--join <token>` (Windows `-Join <token>`).
 
@@ -84,7 +85,7 @@ it for 7 days.
 
 `goat2-pen lock on` makes every new machine wait: its `goat2-pen login` names the member that queued it and prints its fingerprint,
 and you admit it there with `goat2-pen approve '<fingerprint>'` (`goat2-pen approve` alone lists requests, `goat2-pen deny` refuses one
-for 24 hours). `goat2-pen account unbind` turns Google sign-in off for the mesh, and `goat2-pen logout` removes this machine from the
+for 15 minutes, and for longer when repeated). `goat2-pen account unbind` turns Google sign-in off for the mesh, and `goat2-pen logout` removes this machine from the
 account's list without leaving the mesh. The login service is trusted to say which Google account a machine belongs to;
 lock mode means a member decides instead.
 
@@ -97,8 +98,8 @@ the member's name. `goat2-pen dashboard --stop` closes the page and ends every s
 
 ## Running without a service
 
-`goat2-pen up`, `goat2-pen join` and `goat2-pen login` install a systemd user service or a launchd agent where they can. With
-`--no-service`, or where neither exists, the daemon runs detached and owned by PID 1, so ending the shell or command that
+`goat2-pen up`, `goat2-pen join` and `goat2-pen login` install a systemd user service, a launchd agent or a Windows logon task where they can. With
+`--no-service`, or where none of them works, the daemon runs detached, so ending the shell or command that
 started it does not stop it. It does not come back after a reboot; run `goat2-pen up` again, or use the service. Where no
 service manager answered, `goat2-pen up` says so on stderr with the command to run at startup as the same user; under systemd
 with lingering off it prints the `loginctl enable-linger` line.
@@ -125,14 +126,18 @@ relay invites name for `install.sh`.
 `GOAT2_PEN_TRACE=1 goat2-pen pipe|forward ...` prints each stage of the relay race to stderr (socket, answer, winner, first byte, with
 milliseconds since the dial started); `GOAT2_PEN_RELAYS="<url> <url>"` pins the relays those two commands use.
 
-`goat2-pen relay serve` runs a relay that speaks the same contract as `infra/pen-relay`:
+The repository has two relays. `goat2-pen relay serve` (`crates/goat2-pen-relay`) is the full one: the multiplexed tunnel,
+entitlements, metering and webhooks are behind its flags. `infra/pen-relay` is a Cloudflare Worker that serves `/v1` only,
+can stand by for another relay and can host the Pen-only installer. To run your own:
 
 ```sh
 goat2-pen relay serve --listen <public-ip>:443 --autocert <host> --cache ~/goat2-pen-relay/acme
 ```
 
 `--autocert` gets a Let's Encrypt certificate for `<host>` over TLS-ALPN on port 443 (an sslip.io name of the public IP
-works without DNS). `install/goat2-pen-relay.service` runs it as a hardened system service. Behind a TLS terminator use
+works without DNS). `install/goat2-pen-relay.service` runs it as a hardened system service; it reads
+`/etc/goat2-pen-relay.env` and, as shipped, does not start without entitlement keys (the comment at its top lists the
+settings). Behind a TLS terminator use
 `--plain --public-origin wss://<host>`. `goat2-pen relay check <url>` checks any relay end to end and fails when its
 certificate expires within 14 days.
 

@@ -1,5 +1,7 @@
 # Automatic updates: each item stands on its own (2026-12-07)
 
+Status: record of the 2026-12-07 audit and fix. The current rules are in the two `auto_update.rs` files named below.
+
 Every GOAT 2 host updates only itself, every 10 minutes while idle (crates/goat2-fleet/src/auto_update.rs,
 crates/goat2-host-service/src/service/auto_update.rs). A round covers three kinds of item: provider CLIs,
 OpenCodex, and the machine's own GOAT 2 server. This document records the audit after release
