@@ -2,7 +2,6 @@
 //! next one, and version GC never removes what a launcher, a service or this process still names.
 
 use super::*;
-#[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
 /// Runs a program copied a moment ago. `cp` wrote it, so no fork of a sibling test holds it open for writing. Should
@@ -466,10 +465,18 @@ fn a_journal_whose_updater_still_runs_is_left_alone_until_it_is_stale() {
     );
 }
 
-#[cfg(unix)] // only the unix tests age files
 fn age(path: &Path, by: Duration) {
     let when = SystemTime::now() - by;
-    fs::File::open(path).unwrap().set_modified(when).unwrap();
+    #[cfg(unix)]
+    let f = fs::File::open(path).unwrap();
+    #[cfg(windows)]
+    let f = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let mut o = fs::OpenOptions::new();
+        o.access_mode(0x0012_0189).custom_flags(0x0200_0000);
+        o.open(path).unwrap()
+    };
+    f.set_modified(when).unwrap();
 }
 
 #[cfg(unix)]
@@ -513,6 +520,40 @@ fn gc_keeps_the_newest_and_everything_still_named_and_sweeps_stale_staging() {
         assert!(versions.join(v).is_dir(), "{v} kept");
     }
     assert!(live.is_dir(), "a staging folder in use is kept");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_gc_collects_stale_installer_staging_only() {
+    let p = prefix_with(&[]);
+    let versions = p.prefix.join("versions");
+    let cases = [
+        (".i-b637de0a", true, "SHA256SUMS"),
+        (".i-0123abcd", false, "SHA256SUMS"),
+        (".i-1234abcd", true, "goat2-host.exe"),
+        (".i-deadbeef", true, "SHA256SUMS"),
+        (".i-release", true, "SHA256SUMS"),
+    ];
+    for (dir, old, file) in cases {
+        let d = versions.join(dir);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(file), "").unwrap();
+        if old {
+            age(&d, STAGING_STALE + Duration::from_secs(60));
+        }
+    }
+    let contents = "..\\versions\\.i-deadbeef\\goat2-host.exe".into();
+    let entries = vec![("goat2-host".into(), LauncherState::File { contents })];
+    let prev = LauncherSnapshot {
+        bin: p.bin.clone(),
+        entries,
+    };
+    let protected = Protected::gather(&versions, &p.bin, Some(&prev), &[], &[]);
+    let done = collect_garbage(&versions, &protected, KEEP_NEWEST, SystemTime::now());
+    assert_eq!(done.removed, vec![versions.join(".i-b637de0a")]);
+    for kept in [".i-0123abcd", ".i-1234abcd", ".i-deadbeef", ".i-release"] {
+        assert!(versions.join(kept).is_dir(), "{kept} must stay");
+    }
 }
 
 #[test]

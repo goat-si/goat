@@ -675,6 +675,25 @@ mod windows {
         })
     }
 
+    /// Starts the interactive TUI child suspended (keeping the inherited ConPTY console), assigns
+    /// it to a kill-on-close Job Object, then resumes it so terminating this relay wrapper never
+    /// leaves an orphaned CLI process tree on Windows.
+    pub(super) fn spawn_cli_in_job(
+        command: &mut std::process::Command,
+    ) -> io::Result<(std::process::Child, std::os::windows::io::OwnedHandle)> {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(goat2_engine_api::spawn_guard::CREATE_SUSPENDED);
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())?;
+        match goat2_engine_api::windows_job::own_std_before_resume(&child) {
+            Ok(job) => Ok((child, job)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+
     pub fn exec(mut argv: impl Iterator<Item = OsString>) -> io::Error {
         let result = (|| -> io::Result<i32> {
             let program = argv.next().ok_or_else(|| io::Error::other("missing CLI"))?;
@@ -698,9 +717,8 @@ mod windows {
             unsafe {
                 SetConsoleCtrlHandler(Some(ignore_ctrl_c_for_child), 1);
             }
-            let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| {
-                cli_command(&program, payload, terminal).spawn()
-            })?;
+            let mut cmd = cli_command(&program, payload, terminal);
+            let (mut child, _job) = spawn_cli_in_job(&mut cmd)?;
             let status = child.wait()?;
             Ok(status.code().unwrap_or(1))
         })();
@@ -878,5 +896,37 @@ mod tests {
         let parsed =
             read_payload_bounded(io::Cursor::new(valid), Duration::from_secs(1), || {}).unwrap();
         assert_eq!(parsed.args.len(), 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_spawn_cli_in_job_kills_child_when_job_handle_drops() {
+        use std::io::BufRead as _;
+        use std::os::windows::io::AsRawHandle as _;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn WaitForSingleObject(h: *mut std::ffi::c_void, ms: u32) -> u32;
+        }
+        let mut cmd = std::process::Command::new("cmd.exe");
+        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+        cmd.args(["/C", "echo READY& ping -n 30 127.0.0.1 >NUL"]);
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let (mut child, job) = windows::spawn_cli_in_job(&mut cmd).unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = std::io::BufReader::new(out).read_line(&mut s);
+            let _ = tx.send(s);
+        });
+        let line = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(line.trim().starts_with("READY"));
+        drop(job);
+        // SAFETY: `child` keeps its process handle open until `wait()` returns.
+        let rc = unsafe { WaitForSingleObject(child.as_raw_handle().cast(), 5_000) };
+        assert_eq!(rc, 0);
+        let _ = child.wait();
     }
 }

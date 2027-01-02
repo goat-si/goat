@@ -461,7 +461,7 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
     };
     entries
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.'))
+        .filter(|name| !name.starts_with('.') || is_win_installer_staging_name(name))
         .filter(|name| {
             #[cfg(windows)]
             if old_versions::names(&[text.to_owned()], name) {
@@ -475,6 +475,50 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
             })
         })
         .collect()
+}
+
+fn is_win_installer_staging_name(name: &str) -> bool {
+    cfg!(windows)
+        && name
+            .strip_prefix(".i-")
+            .is_some_and(|hex| hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[cfg(windows)]
+fn is_win_installer_staging_dir(path: &Path, name: &str) -> bool {
+    if !is_win_installer_staging_name(name) {
+        return false;
+    }
+    // Fail closed on any published layout (root `goat2-host.exe`) or unreadable metadata.
+    if !matches!(
+        fs::symlink_metadata(path.join("goat2-host.exe")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound
+    ) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    let (mut empty, mut has_artifact) = (true, false);
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        empty = false;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if matches!(
+            name.as_ref(),
+            "SHA256SUMS" | "SHA256SUMS.sig" | "u" | "version"
+        ) || name.ends_with(".zip")
+        {
+            has_artifact = true;
+        }
+    }
+    empty || has_artifact
+}
+
+#[cfg(not(windows))]
+fn is_win_installer_staging_dir(_path: &Path, _name: &str) -> bool {
+    false
 }
 
 /// The texts of this user's GOAT service definitions that may name a version folder: systemd user
@@ -667,7 +711,11 @@ pub fn collect_garbage(
         if !meta.is_dir() || meta.file_type().is_symlink() {
             continue;
         }
-        let is_staging = name.starts_with(".update.") || name.starts_with(KEPT_PREFIX);
+        let is_win_installer_staging =
+            !protected.versions.contains(&name) && is_win_installer_staging_dir(&path, &name);
+        let is_staging = name.starts_with(".update.")
+            || name.starts_with(KEPT_PREFIX)
+            || is_win_installer_staging;
         if is_left_over(&name) || (is_staging && age(&meta) > STAGING_STALE) {
             if !take(path) {
                 return done;
