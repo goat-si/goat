@@ -29,41 +29,12 @@ pub struct FilteredPaths {
     pub withheld_count: usize,
 }
 
-const DIFF_PRIVATE_CLI_DIR_BASES: &[&str] = &[".pi", ".grok", ".hermes", ".devin", ".kimi"];
-
-fn matches_profile_variant(segment: &str, base: &str) -> bool {
-    let seg = segment.trim_end_matches(['.', ' ']).to_ascii_lowercase();
-    let Some(rest) = seg.strip_prefix(base) else {
-        return false;
-    };
-    if rest.is_empty() {
-        return true;
-    }
-    let bytes = rest.as_bytes();
-    if matches!(bytes[0], b'-' | b'_' | b'.') {
-        return bytes.len() > 1;
-    }
-    bytes.iter().all(u8::is_ascii_digit)
-}
-
 /// Returns `true` when `rel_path` (under `root`) matches the shared credential/secret denylist,
 /// including multi-account CLI homes/stores (`.omo/agent/auth.json`, `.pi/`, `.grok/`,
 /// `.config/gh/hosts.yml`, `.hermes/`, `.devin/`, `.kimi/`, `.config/github-copilot/`, and
-/// numbered/suffixed account-profile variants).
+/// numbered/suffixed account-profile variants), without inspecting `root`'s own parent directories.
 pub fn is_denied_local_diff_path(root: &Path, rel_path: &str) -> bool {
-    let trimmed = rel_path.trim().trim_start_matches("./");
-    if trimmed.is_empty() {
-        return false;
-    }
-    let normalized = trimmed.replace('\\', "/");
-    if let Some(first) = normalized.split('/').find(|seg| !seg.is_empty())
-        && DIFF_PRIVATE_CLI_DIR_BASES
-            .iter()
-            .any(|base| matches_profile_variant(first, base))
-    {
-        return true;
-    }
-    goat2_host_assets::files::policy::is_secret_path_strict(&root.join(&normalized))
+    goat2_host_assets::files::policy::is_secret_repo_relative_path(root, rel_path)
 }
 
 /// Screens untracked file paths against the shared credential denylist, returning kept paths and
@@ -141,18 +112,22 @@ fn unquote_git_path(raw: &str) -> String {
     }
 }
 
-fn strip_diff_side_prefix(raw: &str, prefix: &str) -> Option<String> {
+fn strip_git_diff_prefix(path: &str) -> &str {
+    for prefix in ["a/", "b/", "i/", "w/", "c/", "o/"] {
+        if let Some(stripped) = path.strip_prefix(prefix) {
+            return stripped;
+        }
+    }
+    path
+}
+
+fn strip_diff_side_prefix(raw: &str) -> Option<String> {
     let without_ts = raw.split('\t').next().unwrap_or(raw).trim();
     if without_ts == "/dev/null" {
         return None;
     }
     let unquoted = unquote_git_path(without_ts);
-    Some(
-        unquoted
-            .strip_prefix(prefix)
-            .unwrap_or(&unquoted)
-            .to_owned(),
-    )
+    Some(strip_git_diff_prefix(&unquoted).to_owned())
 }
 
 fn parse_diff_git_header_paths(rest: &str) -> Vec<String> {
@@ -181,14 +156,7 @@ fn parse_diff_git_header_paths(rest: &str) -> Vec<String> {
                     }
                 }
                 let unquoted = unquote_git_path(&trimmed[start..end]);
-                if let Some(p) = unquoted
-                    .strip_prefix("a/")
-                    .or_else(|| unquoted.strip_prefix("b/"))
-                {
-                    out.push(p.to_owned());
-                } else {
-                    out.push(unquoted);
-                }
+                out.push(strip_git_diff_prefix(&unquoted).to_owned());
             } else {
                 let mut end = trimmed.len();
                 for (idx, c) in chars.by_ref() {
@@ -198,20 +166,17 @@ fn parse_diff_git_header_paths(rest: &str) -> Vec<String> {
                     }
                 }
                 let tok = &trimmed[start..end];
-                if let Some(p) = tok.strip_prefix("a/").or_else(|| tok.strip_prefix("b/")) {
-                    out.push(p.to_owned());
-                } else {
-                    out.push(tok.to_owned());
-                }
+                out.push(strip_git_diff_prefix(tok).to_owned());
             }
         }
         return out;
     }
-    if let Some((left, right)) = trimmed.split_once(" b/") {
-        if let Some(from) = left.strip_prefix("a/") {
-            out.push(from.to_owned());
+    for sep in [" b/", " w/", " i/", " c/", " o/"] {
+        if let Some((left, right)) = trimmed.split_once(sep) {
+            out.push(strip_git_diff_prefix(left).to_owned());
+            out.push(right.to_owned());
+            return out;
         }
-        out.push(right.to_owned());
     }
     out
 }
@@ -227,15 +192,11 @@ fn section_mentions_denied_path(root: &Path, section: &str) -> bool {
                 return true;
             }
         } else if let Some(rest) = line.strip_prefix("--- ") {
-            if strip_diff_side_prefix(rest, "a/")
-                .is_some_and(|p| is_denied_local_diff_path(root, &p))
-            {
+            if strip_diff_side_prefix(rest).is_some_and(|p| is_denied_local_diff_path(root, &p)) {
                 return true;
             }
         } else if let Some(rest) = line.strip_prefix("+++ ") {
-            if strip_diff_side_prefix(rest, "b/")
-                .is_some_and(|p| is_denied_local_diff_path(root, &p))
-            {
+            if strip_diff_side_prefix(rest).is_some_and(|p| is_denied_local_diff_path(root, &p)) {
                 return true;
             }
         } else if let Some(rest) = ["rename from ", "rename to ", "copy from ", "copy to "]
@@ -250,9 +211,8 @@ fn section_mentions_denied_path(root: &Path, section: &str) -> bool {
             && let Some((left, right)) = rest.split_once(" and ")
         {
             let right = right.strip_suffix(" differ").unwrap_or(right);
-            if strip_diff_side_prefix(left, "a/")
-                .is_some_and(|p| is_denied_local_diff_path(root, &p))
-                || strip_diff_side_prefix(right, "b/")
+            if strip_diff_side_prefix(left).is_some_and(|p| is_denied_local_diff_path(root, &p))
+                || strip_diff_side_prefix(right)
                     .is_some_and(|p| is_denied_local_diff_path(root, &p))
             {
                 return true;
@@ -372,11 +332,33 @@ async fn read_empty_tree_hash(git: &Git, cwd: &Path) -> Option<String> {
 /// Lists individual untracked file paths under `root` (`git ls-files --others --exclude-standard -z`),
 /// bounded to [`MAX_UNTRACKED_FILES`] so large untracked directories never stall status reads.
 async fn list_untracked_files(git: &Git, root: &Path) -> Vec<String> {
+    list_untracked_files_in_dirs(git, root, &[]).await
+}
+
+/// Lists individual untracked file paths under `root`, optionally restricted to `dirs` (used to
+/// expand collapsed porcelain `--untracked-files=normal` directories for credential screening).
+pub(super) async fn list_untracked_files_in_dirs(
+    git: &Git,
+    root: &Path,
+    dirs: &[String],
+) -> Vec<String> {
+    let mut args: Vec<&str> = Vec::with_capacity(6 + dirs.len());
+    args.extend([
+        "--literal-pathspecs",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ]);
+    if !dirs.is_empty() {
+        args.push("--");
+        args.extend(dirs.iter().map(String::as_str));
+    }
     let Ok(out) = git
         .run(
             "git_actions.branch_changes.untracked",
             root,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
+            &args,
             GitOptions {
                 allow_non_zero_exit: true,
                 env: non_interactive_env(),
@@ -615,12 +597,18 @@ pub async fn read_file_diff_tier_summary(
             &[
                 "-c",
                 "diff.relative=false",
+                "-c",
+                "diff.noprefix=false",
+                "-c",
+                "diff.mnemonicPrefix=false",
                 "--literal-pathspecs",
                 "diff",
                 "--cached",
                 "--no-color",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
                 "-U3",
                 "--",
                 path,
@@ -643,12 +631,18 @@ pub async fn read_file_diff_tier_summary(
             &[
                 "-c",
                 "diff.relative=false",
+                "-c",
+                "diff.noprefix=false",
+                "-c",
+                "diff.mnemonicPrefix=false",
                 "--literal-pathspecs",
                 "diff-files",
                 "-p",
                 "--no-color",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
                 "-U3",
                 "--",
                 path,
@@ -833,11 +827,13 @@ mod tests {
 
     #[test]
     fn filter_unified_diff_screens_from_and_to_paths_against_denylist() {
-        let root = Path::new("/tmp/repo");
+        // Parent folder named `wallet` or `.cursor/worktrees` must NOT cause benign files to be
+        // withheld, nor should an in-repo `src/wallet/mod.rs` folder.
+        let root = Path::new("/home/alice/code/wallet/.cursor/worktrees/app");
         let raw_diff = concat!(
-            "diff --git a/src/lib.rs b/src/lib.rs\n",
-            "--- a/src/lib.rs\n",
-            "+++ b/src/lib.rs\n",
+            "diff --git a/src/wallet/mod.rs b/src/wallet/mod.rs\n",
+            "--- a/src/wallet/mod.rs\n",
+            "+++ b/src/wallet/mod.rs\n",
             "@@ -1 +1 @@\n",
             "-old\n",
             "+new\n",
@@ -857,16 +853,16 @@ mod tests {
             "@@ -1 +1 @@\n",
             "-x\n",
             "+y\n",
-            "diff --git a/.pi-work/token b/.pi-work/token\n",
-            "--- a/.pi-work/token\n",
-            "+++ b/.pi-work/token\n",
+            "diff --git i/nested/.pi-work/token w/nested/.pi-work/token\n",
+            "--- i/nested/.pi-work/token\n",
+            "+++ w/nested/.pi-work/token\n",
             "@@ -1 +1 @@\n",
             "-a\n",
             "+b\n",
         );
         let filtered = filter_unified_diff_paths(root, raw_diff);
         assert_eq!(filtered.withheld_count, 3);
-        assert!(filtered.diff.contains("src/lib.rs"));
+        assert!(filtered.diff.contains("src/wallet/mod.rs"));
         assert!(!filtered.diff.contains("hosts.yml"));
         assert!(!filtered.diff.contains("notes.txt"));
         assert!(!filtered.diff.contains(".omo-2"));
@@ -886,11 +882,14 @@ mod tests {
         run(&work, &["add", ".config/gh/hosts.yml", "safe.txt"]);
         run(&work, &["commit", "-q", "-m", "seed"]);
 
-        // Rename denied `from` path to a benign `to` path, plus add a denied untracked file and a
-        // safe untracked file.
+        // Rename denied `from` path to a benign `to` path, add collapsed untracked credential
+        // folders (`.hermes-2/`, `.omo/`), add an untracked `.env`, and add a safe untracked file.
         run(&work, &["mv", ".config/gh/hosts.yml", "renamed-out.txt"]);
         std::fs::create_dir_all(work.join(".hermes-2")).unwrap();
         std::fs::write(work.join(".hermes-2/auth.json"), "secret\nline2\n").unwrap();
+        std::fs::create_dir_all(work.join(".omo/agent")).unwrap();
+        std::fs::write(work.join(".omo/agent/auth.json"), "token\n").unwrap();
+        std::fs::write(work.join(".env"), "API_KEY=secret\n").unwrap();
         std::fs::write(work.join("visible.txt"), "hello\nworld\n").unwrap();
 
         let (status, withheld) = crate::forge::git_actions::read_git_status_with_withheld(
@@ -902,22 +901,50 @@ mod tests {
         )
         .await
         .expect("git status");
+        assert!(status.has_working_tree_changes);
         assert_eq!(
-            withheld, 2,
-            "denied rename and .hermes-2 untracked must be withheld"
+            withheld, 4,
+            "denied rename, collapsed .hermes-2/auth.json, collapsed .omo/agent/auth.json, and .env must be counted"
         );
-        let file_paths: Vec<&str> = status
+        // Denied files stay visible in `working_tree.files` with 0/0 counts so users can deselect
+        // `.env` in commit dialogs (never silently committed via `git add -A`).
+        let env_entry = status
             .working_tree
             .files
             .iter()
-            .map(|f| f.path.as_str())
-            .collect();
-        assert_eq!(file_paths, vec!["visible.txt"]);
+            .find(|f| f.path == ".env")
+            .expect(".env must remain visible in working_tree.files");
+        assert_eq!((env_entry.insertions, env_entry.deletions), (0, 0));
+        assert_eq!(
+            (
+                status.working_tree.insertions,
+                status.working_tree.deletions
+            ),
+            (0, 0),
+            "denied rename must contribute zero working_tree line counts"
+        );
         let branch = status.branch_changes.expect("branch_changes");
         assert_eq!(
             branch.insertions, 2,
             "only visible.txt lines should be counted"
         );
         assert_eq!(branch.deletions, 0);
+
+        // Even with `diff.mnemonicPrefix=true`, commit context strips denied `.env` and `.pi`
+        // hunks while retaining `visible.txt`.
+        run(&work, &["config", "diff.mnemonicPrefix", "true"]);
+        std::fs::create_dir_all(work.join(".pi")).unwrap();
+        std::fs::write(work.join(".pi/token"), "pi-secret\n").unwrap();
+        let ctx = crate::forge::git_actions::text_context::prepare_commit_context(
+            &Git::default(),
+            &work,
+            None,
+        )
+        .await
+        .expect("commit context")
+        .expect("non-empty commit context");
+        assert!(ctx.patch.contains("visible.txt"), "{}", ctx.patch);
+        assert!(!ctx.patch.contains("API_KEY=secret"), "{}", ctx.patch);
+        assert!(!ctx.patch.contains("pi-secret"), "{}", ctx.patch);
     }
 }

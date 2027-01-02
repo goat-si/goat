@@ -284,9 +284,12 @@ fn multi_account_cli_profiles_are_discovered_without_false_positives() {
         ".codex-2/auth.json",
         ".claude_work/.credentials.json",
         ".config/gh-work/hosts.yml",
+        ".config/gh-dash/config.yml",
         ".config/github-copilot-2/hosts.json",
         ".local/share/opencode-2/auth.json",
         ".pip/pip.conf",
+        ".pi-hole/setupVars.conf",
+        ".cursor/worktrees/repo/src/lib.rs",
         ".cursorrules",
     ] {
         write(&home.join(rel));
@@ -301,7 +304,6 @@ fn multi_account_cli_profiles_are_discovered_without_false_positives() {
         ".hermes2",
         ".devin-alt",
         ".kimi.work",
-        ".config/gh-work",
         ".config/github-copilot-2",
     ] {
         assert!(
@@ -324,12 +326,19 @@ fn multi_account_cli_profiles_are_discovered_without_false_positives() {
             "missing file target {expected_file}: {targets:?}"
         );
     }
-    assert!(
-        !targets.iter().any(|t| t.path == home.join(".pip")),
-        ".pip must not be masked as a .pi variant"
-    );
-    assert!(
-        !targets.iter().any(|t| t.path == home.join(".cursorrules")),
-        ".cursorrules must not be masked as a .cursor variant"
-    );
+    for must_not_mask_dir in [
+        ".pip",
+        ".pi-hole",
+        ".cursor",
+        ".cursorrules",
+        ".config/gh-work",
+        ".config/gh-dash",
+    ] {
+        assert!(
+            !targets
+                .iter()
+                .any(|t| t.path == home.join(must_not_mask_dir)),
+            "{must_not_mask_dir} must not be masked as a whole directory"
+        );
+    }
 }

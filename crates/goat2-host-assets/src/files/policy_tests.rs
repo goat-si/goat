@@ -55,6 +55,8 @@ fn coding_credentials_are_blocked_for_every_purpose() {
         "/repo/.cursor/rules/x.mdc",
         "/repo/.grok/config",
         "/Users/u/.pip/pip.conf",
+        "/Users/u/.pi-hole/config",
+        "/Users/u/.config/gh-dash/config.yml",
         "/Users/u/.cursorrules",
         "/tmp/.codex/settings.json",
         "/tmp/.gemini/other/oauth_creds.json",

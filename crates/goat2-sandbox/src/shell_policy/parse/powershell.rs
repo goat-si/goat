@@ -1,8 +1,8 @@
 //! PowerShell leading-invocation classifier for [super::super::ShellPolicy].
 //!
 //! Strips leading `<# ... #>` block comments and `# ...` line comments, recognizes `&` and `.`
-//! call operators, and unescapes single-quoted, double-quoted, and backtick-escaped executable
-//! names and arguments before rule evaluation.
+//! call operators, and unescapes single-quoted, double-quoted, curly-quoted, and backtick-escaped
+//! executable names and arguments before rule evaluation.
 
 use super::{Command, MAX_SCRIPT_BYTES, Read, Unreadable, Word};
 
@@ -10,8 +10,8 @@ use super::{Command, MAX_SCRIPT_BYTES, Read, Unreadable, Word};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PowerShellLeading {
     pub command: Option<Command>,
-    /// True when the script contains additional operators, pipelines, redirections, or statements
-    /// beyond the leading invocation.
+    /// True when the script contains additional operators, pipelines, redirections, subexpressions,
+    /// or statements beyond the leading invocation.
     pub has_trailing_syntax: bool,
 }
 
@@ -28,6 +28,16 @@ fn is_ps_horizontal_space(c: char) -> bool {
 
 fn is_ps_any_space(c: char) -> bool {
     c.is_whitespace() || is_ps_invisible(c)
+}
+
+/// PowerShell accepts ASCII single quote and Unicode single curly quotes as literal string delimiters.
+fn is_ps_single_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}')
+}
+
+/// PowerShell accepts ASCII double quote and Unicode double curly quotes as expandable string delimiters.
+fn is_ps_double_quote(c: char) -> bool {
+    matches!(c, '"' | '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}')
 }
 
 struct PsCursor<'a> {
@@ -131,10 +141,12 @@ impl<'a> PsCursor<'a> {
         is_ps_any_space(next)
             || next == '#'
             || after.starts_with("<#")
-            || matches!(next, '\'' | '"' | '&')
+            || is_ps_single_quote(next)
+            || is_ps_double_quote(next)
+            || next == '&'
     }
 
-    fn read_word(&mut self) -> Read<Option<Word>> {
+    fn read_word(&mut self, saw_subexpression: &mut bool) -> Read<Option<Word>> {
         let mut text = String::new();
         let mut fixed = true;
         let mut known = None;
@@ -144,7 +156,7 @@ impl<'a> PsCursor<'a> {
             if is_ps_any_space(ch)
                 || matches!(
                     ch,
-                    ';' | '|' | '\n' | '\r' | '<' | '>' | '(' | ')' | '{' | '}'
+                    ';' | '|' | '&' | '\n' | '\r' | '<' | '>' | '(' | ')' | '{' | '}'
                 )
             {
                 break;
@@ -155,89 +167,86 @@ impl<'a> PsCursor<'a> {
             if ch == '#' && !any {
                 break;
             }
-            if ch == '&' && !any {
-                break;
-            }
             any = true;
-            match ch {
-                '\'' => {
-                    self.at += 1;
-                    loop {
-                        match self.next_char() {
-                            None => {
-                                return Err(Unreadable("an unclosed PowerShell single quote"));
+            if is_ps_single_quote(ch) {
+                self.at += ch.len_utf8();
+                loop {
+                    match self.next_char() {
+                        None => {
+                            return Err(Unreadable("an unclosed PowerShell single quote"));
+                        }
+                        Some(q) if is_ps_single_quote(q) => {
+                            if self.peek().is_some_and(is_ps_single_quote) {
+                                let dup = self.next_char().unwrap_or('\'');
+                                text.push(dup);
+                            } else {
+                                break;
                             }
-                            Some('\'') => {
-                                if self.peek() == Some('\'') {
-                                    self.at += 1;
-                                    text.push('\'');
-                                } else {
-                                    break;
-                                }
-                            }
-                            Some(other) => {
-                                if !is_ps_invisible(other) {
-                                    text.push(other);
-                                }
+                        }
+                        Some(other) => {
+                            if !is_ps_invisible(other) {
+                                text.push(other);
                             }
                         }
                     }
                 }
-                '"' => {
-                    self.at += 1;
-                    loop {
-                        match self.next_char() {
-                            None => {
+            } else if is_ps_double_quote(ch) {
+                self.at += ch.len_utf8();
+                loop {
+                    match self.next_char() {
+                        None => {
+                            return Err(Unreadable("an unclosed PowerShell double quote"));
+                        }
+                        Some(q) if is_ps_double_quote(q) => {
+                            if self.peek().is_some_and(is_ps_double_quote) {
+                                let dup = self.next_char().unwrap_or('"');
+                                text.push(dup);
+                            } else {
+                                break;
+                            }
+                        }
+                        Some('`') => {
+                            let Some(escaped) = self.next_char() else {
                                 return Err(Unreadable("an unclosed PowerShell double quote"));
+                            };
+                            push_ps_escape(&mut text, escaped);
+                        }
+                        Some('$') => {
+                            if self.peek() == Some('(') {
+                                *saw_subexpression = true;
                             }
-                            Some('"') => {
-                                if self.peek() == Some('"') {
-                                    self.at += 1;
-                                    text.push('"');
-                                } else {
-                                    break;
-                                }
-                            }
-                            Some('`') => {
-                                let Some(escaped) = self.next_char() else {
-                                    return Err(Unreadable("an unclosed PowerShell double quote"));
-                                };
-                                push_ps_escape(&mut text, escaped);
-                            }
-                            Some('$') => {
-                                known.get_or_insert(text.len());
-                                fixed = false;
-                                text.push('$');
-                            }
-                            Some(other) => {
-                                if !is_ps_invisible(other) {
-                                    text.push(other);
-                                }
+                            known.get_or_insert(text.len());
+                            fixed = false;
+                            text.push('$');
+                        }
+                        Some(other) => {
+                            if !is_ps_invisible(other) {
+                                text.push(other);
                             }
                         }
                     }
                 }
-                '`' => {
-                    if self.starts_with("`\r\n") || self.starts_with("`\n") {
-                        break;
-                    }
-                    self.at += 1;
-                    let Some(escaped) = self.next_char() else {
-                        return Err(Unreadable("a trailing PowerShell backtick"));
-                    };
-                    push_ps_escape(&mut text, escaped);
+            } else if ch == '`' {
+                if self.starts_with("`\r\n") || self.starts_with("`\n") {
+                    break;
                 }
-                '$' | '@' | '*' | '?' | '[' | ']' => {
-                    self.at += ch.len_utf8();
-                    known.get_or_insert(text.len());
-                    fixed = false;
+                self.at += 1;
+                let Some(escaped) = self.next_char() else {
+                    return Err(Unreadable("a trailing PowerShell backtick"));
+                };
+                push_ps_escape(&mut text, escaped);
+            } else if matches!(ch, '$' | '@' | '*' | '?' | '[' | ']') {
+                if ch == '$' && self.rest().starts_with("$(") {
+                    *saw_subexpression = true;
+                }
+                self.at += ch.len_utf8();
+                known.get_or_insert(text.len());
+                fixed = false;
+                text.push(ch);
+            } else {
+                self.at += ch.len_utf8();
+                if !is_ps_invisible(ch) {
                     text.push(ch);
-                }
-                other => {
-                    self.at += other.len_utf8();
-                    if !is_ps_invisible(other) {
-                        text.push(other);
-                    }
                 }
             }
         }
@@ -296,7 +305,6 @@ pub(crate) fn parse_powershell_leading_invocation(script: &str) -> Read<PowerShe
         match cursor.peek() {
             None => break,
             Some('#') => {
-                // Comment to end of line; check if further statements exist on later lines.
                 while let Some(ch) = cursor.next_char() {
                     if ch == '\n' {
                         break;
@@ -316,10 +324,12 @@ pub(crate) fn parse_powershell_leading_invocation(script: &str) -> Read<PowerShe
                 break;
             }
             Some(_) => {
-                let Some(word) = cursor.read_word()? else {
+                let mut saw_subexpression = false;
+                let Some(word) = cursor.read_word(&mut saw_subexpression)? else {
                     has_trailing_syntax = true;
                     break;
                 };
+                has_trailing_syntax |= saw_subexpression;
                 words.push(word);
                 if words.len() > 4096 {
                     return Err(Unreadable("a PowerShell command has too many words"));
@@ -335,4 +345,90 @@ pub(crate) fn parse_powershell_leading_invocation(script: &str) -> Read<PowerShe
         }),
         has_trailing_syntax,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::shell_policy::ShellDecision::{Allow, Ask, Deny};
+    use crate::shell_policy::ShellPolicy;
+
+    fn policy() -> ShellPolicy {
+        let policy: ShellPolicy = serde_json::from_value(serde_json::json!({
+            "rules": [
+                {"program": "rm", "args": ["-rf"], "decision": "deny", "reason": "no recursive delete"},
+                {"program": "git", "args": ["push"], "decision": "ask", "reason": "pushes ask"},
+                {"program": "git", "args": ["push", "--force"], "decision": "deny", "reason": "no force push"},
+            ]
+        }))
+        .unwrap();
+        policy.validate().unwrap();
+        policy
+    }
+
+    #[test]
+    fn invisible_whitespace_u200b_and_u00a0_and_powershell_classifier_enforce_rules() {
+        let policy = policy();
+        let judge = |script: &str| {
+            policy
+                .judge_script(script, Some(Path::new("/work")), Allow)
+                .decision
+        };
+        let judge_ps = |script: &str| {
+            policy
+                .judge_powershell_script(script, Some(Path::new("/work")), Allow)
+                .decision
+        };
+
+        for script in [
+            "r\u{200b}m -rf /x",
+            "\u{200b}rm -rf /x",
+            "\u{00a0}rm -rf /x",
+            "rm\u{00a0} -rf /x",
+            "rm -\u{200b}rf /x",
+            "git pu\u{200b}sh --for\u{200b}ce",
+            "git -c core.fs\u{200b}monitor=./evil status",
+        ] {
+            assert_eq!(judge(script), Deny, "bypassed with {script:?}");
+        }
+        assert_eq!(judge("git pu\u{200b}sh origin"), Ask);
+
+        for script in [
+            "<# block comment #> rm -rf /x",
+            "# line comment\n<# second #>\n& 'rm' -rf /x",
+            ". 'rm' -rf /x",
+            "& <# hidden #> \"r`m\" -rf /x",
+            "& \"C:\\Windows\\System32\\rm.exe\" -rf /x",
+            "& 'git' push --force",
+            ". \"g`it.exe\" push --force",
+            "& 'git' -c core.fsmonitor=./evil status",
+            "\u{00a0}<# nbsp + zwsp #>\u{200b} & 'r\u{200b}m' -rf /x",
+            "r''m -rf /x",
+            "./rm -rf /x",
+            "git push --force& echo",
+            "& \u{2018}rm\u{2019} -rf /x",
+            "& \u{201c}git\u{201d} push --force",
+        ] {
+            assert_eq!(
+                judge_ps(script),
+                Deny,
+                "PowerShell script missed: {script:?}"
+            );
+        }
+
+        for script in [
+            "pwsh -NoProfile -Command \"<# c #> & 'rm' -rf /x\"",
+            "powershell.exe -NonInteractive -c \". 'git' push --force\"",
+            "pwsh -Command \"# note\n& 'git' -c core.hooksPath=./h status\"",
+        ] {
+            assert_eq!(judge(script), Deny, "shell invocation missed: {script:?}");
+        }
+        assert_eq!(judge("pwsh -NoProfile -Command \"echo hello\""), Ask);
+        assert_eq!(judge_ps("echo hello"), Allow);
+        assert_eq!(judge_ps("echo hello; rm -rf /x"), Ask);
+        assert_eq!(judge_ps("echo \"$(rm -rf /x)\""), Ask);
+        assert_eq!(judge_ps("iex 'rm -rf /x'"), Ask);
+        assert_eq!(judge_ps("Invoke-Expression 'rm -rf /x'"), Ask);
+    }
 }

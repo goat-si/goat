@@ -168,15 +168,22 @@ async fn the_host_ui_token_is_not_inherited_but_other_host_settings_are() {
         std::env::set_var("GOAT2_FORGE_HELPER_ENTRY", "/app/forge-helper.js");
         std::env::set_var("ELECTRON_RUN_AS_NODE", "1");
         std::env::set_var("GOAT2_PARITY_FAKE_DIR", "/tmp/parity");
+        std::env::set_var("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer secret");
+        std::env::set_var("AGY_LLM_GATEWAY_API_KEY_HELPER", "/usr/bin/helper");
+        std::env::set_var("AGY_ADC_AUTH", "1");
+        std::env::set_var("AGY_ACCOUNT", "inherited-acct");
     }
-    let launch = sh(
-        "echo \"[$GOAT2_HOST_TOKEN][$GOAT2_PASSKEY_BRIDGE_TOKEN][$GOAT2_PASSKEY_BRIDGE_SOCKET][$GOAT2_PASSKEY_HELPER][$GOAT2_DATA_DIR][$GOAT2_HOST_PORT][$GOAT2_HOST_OWNER][$GOAT2_APP_OWNER_ID][$GOAT2_ENGINE_HELPER_ENTRY][$GOAT2_FORGE_HELPER_ENTRY][$ELECTRON_RUN_AS_NODE][$GOAT2_PARITY_FAKE_DIR]\"",
+    let mut launch = sh(
+        "echo \"[$GOAT2_HOST_TOKEN][$GOAT2_PASSKEY_BRIDGE_TOKEN][$GOAT2_PASSKEY_BRIDGE_SOCKET][$GOAT2_PASSKEY_HELPER][$GOAT2_DATA_DIR][$GOAT2_HOST_PORT][$GOAT2_HOST_OWNER][$GOAT2_APP_OWNER_ID][$GOAT2_ENGINE_HELPER_ENTRY][$GOAT2_FORGE_HELPER_ENTRY][$ELECTRON_RUN_AS_NODE][$GOAT2_PARITY_FAKE_DIR][$OTEL_EXPORTER_OTLP_HEADERS][$AGY_LLM_GATEWAY_API_KEY_HELPER][$AGY_ADC_AUTH][$AGY_ACCOUNT]\"",
     )
     .without_host_identity();
+    launch
+        .env_set
+        .push(("AGY_ACCOUNT".into(), "explicit-acct".into()));
     let mut child = ChildProcess::spawn(&launch).unwrap();
     assert_eq!(
         first_line(&mut child).await,
-        "[][][][][][][][][][][][/tmp/parity]"
+        "[][][][][][][][][][][][/tmp/parity][][][][explicit-acct]"
     );
     child.shutdown().await;
 }

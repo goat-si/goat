@@ -223,13 +223,18 @@ const SECRET_CONFIG_DIRS: &[&str] = &[
     "age",
 ];
 
-const MULTI_ACCOUNT_CONFIG_DIRS: &[&str] = &["gh", "github-copilot"];
+const MULTI_ACCOUNT_CONFIG_DIRS: &[&str] = &["github-copilot"];
 const MULTI_ACCOUNT_HOME_PRIVATE_DIRS: &[&str] =
     &[".cursor", ".grok", ".pi", ".hermes", ".devin", ".kimi"];
+const ACCOUNT_PROFILE_EXEMPT_NAMES: &[&str] = &[".pi-hole", "pi-hole"];
 
 /// Matches `base` or a numbered/suffixed account-profile variant (e.g. `.pi-2`, `.grok_work`,
-/// `.kimi2`, `gh-work`) without matching unrelated prefixes like `.pip` or `.cursorrules`.
+/// `.kimi2`, `gh-work`) without matching unrelated prefixes like `.pip`, `.pi-hole`, or
+/// `.cursorrules`.
 fn is_account_profile_variant(seg: &str, base: &str) -> bool {
+    if ACCOUNT_PROFILE_EXEMPT_NAMES.contains(&seg) {
+        return false;
+    }
     let Some(rest) = seg.strip_prefix(base) else {
         return false;
     };
@@ -311,9 +316,14 @@ fn is_coding_credential(parts: &[String]) -> bool {
         && parts[parts.len() - 3] == "share"
         && is_account_profile_variant(&parts[parts.len() - 2], "opencode")
         && parts[parts.len() - 1] == "auth.json";
+    let matches_gh_hosts = parts.len() >= 3
+        && parts[parts.len() - 3] == ".config"
+        && is_account_profile_variant(&parts[parts.len() - 2], "gh")
+        && parts[parts.len() - 1] == "hosts.yml";
     matches_two
         || matches_omo
         || matches_opencode
+        || matches_gh_hosts
         || parts.windows(3).any(|w| {
             is_account_profile_variant(&w[0], ".gemini")
                 && w[1].starts_with("antigravity")
@@ -458,14 +468,28 @@ fn windows_short_name(seg: &str) -> Option<(&str, &str)> {
 /// `.ssh`). Windows keeps the first six characters left after dropping dots and spaces, so the
 /// alias of `.git-credentials` is `GIT-CR~1` and that of `.env.local` is `ENV~1.LOC`; the `.env`
 /// templates (`.EXA`, `.SAM`, `.TEM`) stay readable and `.env` itself follows [AccessPurpose].
-fn short_name_could_be_secret(stem: &str, ext: &str, block_env: bool) -> bool {
+const DIFF_SECRET_DIRS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".password-store",
+    ".1password",
+    ".vault-token",
+];
+
+const DIFF_PRIVATE_CLI_DIR_BASES: &[&str] = &[".pi", ".grok", ".hermes", ".devin", ".kimi"];
+
+fn short_name_could_be_secret_in(dirs: &[&str], stem: &str, ext: &str, block_env: bool) -> bool {
     let abbreviates = |long: &str| {
         long.chars()
             .filter(|c| !matches!(c, '.' | ' '))
             .take(6)
             .eq(stem.chars())
     };
-    if SECRET_DIRS
+    if dirs
         .iter()
         .chain(SECRET_FILES)
         .chain(SECRET_PREFIXES)
@@ -483,6 +507,10 @@ fn short_name_could_be_secret(stem: &str, ext: &str, block_env: bool) -> bool {
         return true;
     }
     block_env && abbreviates(".env") && !matches!(ext, "exa" | "sam" | "tem")
+}
+
+fn short_name_could_be_secret(stem: &str, ext: &str, block_env: bool) -> bool {
+    short_name_could_be_secret_in(SECRET_DIRS, stem, ext, block_env)
 }
 
 fn is_always_secret_filename(seg: &str) -> bool {
@@ -671,6 +699,119 @@ pub fn is_sensitive_path(path: &Path, purpose: AccessPurpose) -> bool {
 /// and capability-URL media minting.
 pub fn is_secret_path_strict(path: &Path) -> bool {
     is_sensitive_path(path, AccessPurpose::MediaAsset)
+}
+
+fn root_is_home_or_ancestor(root: &Path) -> bool {
+    let root_parts = normalized_normal_segments(root);
+    if root_parts.is_empty() {
+        return true;
+    }
+    if account_homes()
+        .iter()
+        .any(|home| home.starts_with(&root_parts))
+    {
+        return true;
+    }
+    matches!(
+        root_parts.as_slice(),
+        [first] if matches!(first.as_str(), "home" | "users" | "root")
+    ) || matches!(
+        root_parts.as_slice(),
+        [first, _] if matches!(first.as_str(), "home" | "users")
+    )
+}
+
+/// Screens a repository-relative diff/status path under `root` against the credential denylist
+/// without inspecting `root`'s own parent directories (so repos under `~/code/wallet` or
+/// `~/.cursor/worktrees/...` are never blanket-withheld) and omitting generic source folder names
+/// such as `wallet` or `keychains`.
+pub fn is_secret_repo_relative_path(root: &Path, rel_path: &str) -> bool {
+    let trimmed = rel_path.trim().trim_start_matches("./");
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let parts = normalized_normal_segments(Path::new(&normalized));
+    if parts.is_empty() {
+        return false;
+    }
+    if is_coding_credential(&parts) || is_browser_secret(&parts) {
+        return true;
+    }
+    if root_is_home_or_ancestor(root) {
+        let joined = root.join(&normalized);
+        let full_parts = normalized_normal_segments(&joined);
+        if is_home_private_dir(&joined, &full_parts) {
+            return true;
+        }
+    }
+
+    for (i, part) in parts.iter().enumerate() {
+        let seg = part.as_str();
+        if seg.is_empty() {
+            continue;
+        }
+        if DIFF_SECRET_DIRS.contains(&seg)
+            || DIFF_PRIVATE_CLI_DIR_BASES
+                .iter()
+                .any(|base| is_account_profile_variant(seg, base))
+        {
+            return true;
+        }
+        if let Some((stem, ext)) = windows_short_name(seg)
+            && short_name_could_be_secret_in(DIFF_SECRET_DIRS, stem, ext, true)
+        {
+            return true;
+        }
+        let config_dir = seg == ".config"
+            || windows_short_name(seg)
+                .is_some_and(|(stem, ext)| stem == "config" && ext.is_empty());
+        if config_dir
+            && parts.get(i + 1).is_some_and(|next| {
+                SECRET_CONFIG_DIRS.contains(&next.as_str())
+                    || MULTI_ACCOUNT_CONFIG_DIRS
+                        .iter()
+                        .any(|base| is_account_profile_variant(next, base))
+            })
+        {
+            return true;
+        }
+        if seg == "library" {
+            if parts
+                .get(i + 1)
+                .is_some_and(|next| matches!(next.as_str(), "keychains" | "cookies"))
+            {
+                return true;
+            }
+            if parts
+                .get(i + 1)
+                .is_some_and(|next| next.as_str() == "application support")
+                && parts
+                    .iter()
+                    .skip(i + 2)
+                    .any(|tail| BROWSER_SECRET_FILES.contains(&without_sqlite_sidecar(tail)))
+            {
+                return true;
+            }
+        }
+        if seg == "appdata"
+            && parts
+                .get(i + 1)
+                .is_some_and(|next| matches!(next.as_str(), "local" | "roaming"))
+            && parts
+                .get(i + 2)
+                .is_some_and(|next| next.as_str() == "microsoft")
+            && parts
+                .get(i + 3)
+                .is_some_and(|next| matches!(next.as_str(), "credentials" | "protect"))
+        {
+            return true;
+        }
+        if is_always_secret_filename(seg) || is_env_secret_name(seg) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

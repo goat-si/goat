@@ -412,8 +412,9 @@ impl Git {
         }
         // Reject FIFOs, devices, oversized admin files, and /proc or /dev/fd symlink chains
         // before spawning host-side git.
+        let matched_bare = hardening::bare_git_dir_for(self.bare_root.as_deref(), cwd);
         if let Err(error) =
-            super::git_admin_guard::verify_git_admin_files(cwd, self.bare_root.as_deref())
+            super::git_admin_guard::verify_git_admin_files(cwd, matched_bare.as_deref())
         {
             return Err(fail(
                 GitFailureReason::Spawn,

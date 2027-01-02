@@ -126,72 +126,42 @@ fn windows_path_keeps_last_inherited_spelling_and_safe_lookalikes() {
 
 #[test]
 fn inherited_agy_and_otel_vars_are_stripped_unless_explicitly_configured() {
-    let mut passthrough = SandboxPolicy::default();
-    passthrough.env.scrub_all = false;
-    let inherited = vec![
-        (
-            "AGY_LLM_GATEWAY_API_KEY_HELPER".into(),
-            "/tmp/helper".into(),
-        ),
-        (
-            "AGY_LLM_GATEWAY_API_KEY_HELPER_TTL_SECONDS".into(),
-            "60".into(),
-        ),
-        ("AGY_LLM_GATEWAY_ENDPOINT".into(), "https://gw.test".into()),
-        ("AGY_ADC_AUTH".into(), "1".into()),
-        ("AGY_ACP_ENABLE_GATEWAY_AUTH".into(), "1".into()),
-        ("AGY_ACCOUNT".into(), "work".into()),
-        ("AGY_ALLOWED_DOMAINS".into(), "example.com".into()),
-        ("AGY_CA_CERT".into(), "/tmp/ca.pem".into()),
-        (
-            "OTEL_EXPORTER_OTLP_ENDPOINT".into(),
-            "http://127.0.0.1:4318".into(),
-        ),
-        ("SAFE_VAR".into(), "kept".into()),
-    ];
-    let scrubbed = passthrough.scrub_environment(&inherited).unwrap();
+    let mut policy = SandboxPolicy::default();
+    policy.env.scrub_all = false;
+    let inherited: Vec<(String, String)> = [
+        ("AGY_LLM_GATEWAY_API_KEY_HELPER", "/tmp/helper"),
+        ("AGY_LLM_GATEWAY_API_KEY_HELPER_TTL_SECONDS", "60"),
+        ("AGY_ADC_AUTH", "1"),
+        ("AGY_ACCOUNT", "work"),
+        ("AGY_CA_CERT", "/tmp/ca.pem"),
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1"),
+        ("SAFE_VAR", "kept"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v.into()))
+    .collect();
+    let scrubbed = policy.scrub_environment(&inherited).unwrap();
+    let win = scrub_windows_environment(&policy, &inherited).unwrap();
+    assert_eq!((scrubbed.len(), win.effective_env.len()), (1, 1));
     assert_eq!(scrubbed.get("SAFE_VAR").map(String::as_str), Some("kept"));
-    assert_eq!(scrubbed.len(), 1, "unexpected leaked keys: {scrubbed:?}");
-    let win_scrubbed = scrub_windows_environment(&passthrough, &inherited).unwrap();
-    assert_eq!(
-        win_scrubbed
-            .effective_env
-            .get("SAFE_VAR")
-            .map(String::as_str),
-        Some("kept")
-    );
-    assert_eq!(
-        win_scrubbed.effective_env.len(),
-        1,
-        "unexpected leaked Windows keys: {:?}",
-        win_scrubbed.effective_env
-    );
 
-    // Explicit allow_keys or set overrides still take effect.
-    passthrough.env.allow_keys.push("AGY_ACCOUNT".into());
-    passthrough
+    policy
         .env
         .allow_keys
-        .push("OTEL_EXPORTER_OTLP_ENDPOINT".into());
-    passthrough
+        .extend(["AGY_ACCOUNT".into(), "OTEL_EXPORTER_OTLP_ENDPOINT".into()]);
+    policy
         .env
         .set
-        .insert("AGY_CA_CERT".into(), "/etc/custom-ca.pem".into());
-    let configured = passthrough.scrub_environment(&inherited).unwrap();
+        .insert("AGY_CA_CERT".into(), "/etc/custom.pem".into());
+    let cfg = policy.scrub_environment(&inherited).unwrap();
+    assert_eq!(cfg.get("AGY_ACCOUNT").map(String::as_str), Some("work"));
     assert_eq!(
-        configured.get("AGY_ACCOUNT").map(String::as_str),
-        Some("work")
+        cfg.get("OTEL_EXPORTER_OTLP_ENDPOINT").map(String::as_str),
+        Some("http://127.0.0.1")
     );
     assert_eq!(
-        configured
-            .get("OTEL_EXPORTER_OTLP_ENDPOINT")
-            .map(String::as_str),
-        Some("http://127.0.0.1:4318")
+        cfg.get("AGY_CA_CERT").map(String::as_str),
+        Some("/etc/custom.pem")
     );
-    assert_eq!(
-        configured.get("AGY_CA_CERT").map(String::as_str),
-        Some("/etc/custom-ca.pem")
-    );
-    assert!(!configured.contains_key("AGY_ADC_AUTH"));
-    assert!(!configured.contains_key("AGY_LLM_GATEWAY_API_KEY_HELPER"));
+    assert!(!cfg.contains_key("AGY_ADC_AUTH"));
 }

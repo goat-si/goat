@@ -661,6 +661,7 @@ async fn scan(
     let mut has_working_tree_changes = false;
     let filter_root = root_path.as_deref().map(Path::new).unwrap_or(cwd);
     let mut withheld_paths: BTreeSet<String> = BTreeSet::new();
+    let mut collapsed_untracked_dirs: Vec<String> = Vec::new();
     let mut status_paths: BTreeSet<String> = BTreeSet::new();
     let mut tracked_paths: BTreeSet<String> = BTreeSet::new();
 
@@ -691,6 +692,7 @@ async fn scan(
             upstream_live = true;
         }
         if !line.is_empty() && !line.starts_with('#') {
+            has_working_tree_changes = true;
             let is_tracked = !line.starts_with("? ");
             let path = parse_porcelain_path(line);
             let orig = if line.starts_with("2 ") {
@@ -700,18 +702,22 @@ async fn scan(
             } else {
                 None
             };
-            let denied = path
-                .is_some_and(|p| branch_changes::is_denied_local_diff_path(filter_root, p))
-                || orig.is_some_and(|o| branch_changes::is_denied_local_diff_path(filter_root, o));
-            if denied {
-                if let Some(p) = path {
-                    withheld_paths.insert(p.to_owned());
-                } else if let Some(o) = orig {
-                    withheld_paths.insert(o.to_owned());
+            let is_collapsed_dir = !is_tracked && path.is_some_and(|p| p.ends_with('/'));
+            if is_collapsed_dir && let Some(dir) = path {
+                collapsed_untracked_dirs.push(dir.to_owned());
+            } else {
+                let denied = path
+                    .is_some_and(|p| branch_changes::is_denied_local_diff_path(filter_root, p))
+                    || orig
+                        .is_some_and(|o| branch_changes::is_denied_local_diff_path(filter_root, o));
+                if denied {
+                    if let Some(p) = path {
+                        withheld_paths.insert(p.to_owned());
+                    } else if let Some(o) = orig {
+                        withheld_paths.insert(o.to_owned());
+                    }
                 }
-                continue;
             }
-            has_working_tree_changes = true;
             if let Some(path) = path {
                 status_paths.insert(path.to_owned());
                 if is_tracked {
@@ -721,6 +727,33 @@ async fn scan(
             if let Some(orig) = orig {
                 status_paths.insert(orig.to_owned());
                 tracked_paths.insert(orig.to_owned());
+            }
+        }
+    }
+
+    if !collapsed_untracked_dirs.is_empty() {
+        let expanded = branch_changes::list_untracked_files_in_dirs(
+            git,
+            filter_root,
+            &collapsed_untracked_dirs,
+        )
+        .await;
+        let mut matched_any_dir: BTreeSet<&str> = BTreeSet::new();
+        for file in expanded {
+            if branch_changes::is_denied_local_diff_path(filter_root, &file) {
+                for dir in &collapsed_untracked_dirs {
+                    if file.starts_with(dir.as_str()) {
+                        matched_any_dir.insert(dir.as_str());
+                    }
+                }
+                withheld_paths.insert(file);
+            }
+        }
+        for dir in &collapsed_untracked_dirs {
+            if !matched_any_dir.contains(dir.as_str())
+                && branch_changes::is_denied_local_diff_path(filter_root, dir)
+            {
+                withheld_paths.insert(dir.clone());
             }
         }
     }

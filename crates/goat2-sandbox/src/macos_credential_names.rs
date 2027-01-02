@@ -7,10 +7,10 @@ use super::push_with_macos_firmlinks;
 use super::workspace::regex_text;
 use crate::credential_scan::USER_CONTENT_FOLDERS;
 use crate::credentials::{
-    MULTI_ACCOUNT_CONFIG_CREDENTIAL_DIRS, MULTI_ACCOUNT_HOME_CREDENTIAL_DIRS,
-    MULTI_ACCOUNT_HOME_CREDENTIAL_FILES, MULTI_ACCOUNT_LOCAL_SHARE_FILES,
-    SENSITIVE_CREDENTIAL_FILE_PATTERNS, SENSITIVE_CREDENTIAL_FILE_SUBSTRINGS,
-    UNIX_CREDENTIAL_FILES, WINDOWS_CREDENTIAL_FILES,
+    MULTI_ACCOUNT_CONFIG_CREDENTIAL_DIRS, MULTI_ACCOUNT_CONFIG_CREDENTIAL_FILES,
+    MULTI_ACCOUNT_HOME_CREDENTIAL_DIRS, MULTI_ACCOUNT_HOME_CREDENTIAL_FILES,
+    MULTI_ACCOUNT_LOCAL_SHARE_FILES, SENSITIVE_CREDENTIAL_FILE_PATTERNS,
+    SENSITIVE_CREDENTIAL_FILE_SUBSTRINGS, UNIX_CREDENTIAL_FILES, WINDOWS_CREDENTIAL_FILES,
 };
 use crate::error::SandboxError;
 use crate::policy::is_unix_absolute;
@@ -66,6 +66,14 @@ fn multi_account_home_conditions(home_prefix: &str) -> Result<Vec<String>, Sandb
     for (dir, file) in MULTI_ACCOUNT_HOME_CREDENTIAL_FILES {
         file_parts.push(format!(
             "{}{SUFFIX}/{}",
+            regex_text(dir, true)?,
+            regex_text(file, true)?
+        ));
+    }
+    for (dir, file) in MULTI_ACCOUNT_CONFIG_CREDENTIAL_FILES {
+        file_parts.push(format!(
+            "{}/{}{SUFFIX}/{}",
+            regex_text(".config", true)?,
             regex_text(dir, true)?,
             regex_text(file, true)?
         ));

@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn inherited_agy_and_otel_key_predicates_and_git_defaults_behave_as_expected() {
-        for key in [
+        let agy_keys = [
             "AGY_LLM_GATEWAY_API_KEY_HELPER",
             "AGY_LLM_GATEWAY_API_KEY_HELPER_TTL_SECONDS",
             "AGY_LLM_GATEWAY_URL",
@@ -213,12 +213,12 @@ mod tests {
             "AGY_ACCOUNT",
             "AGY_ALLOWED_DOMAINS",
             "AGY_CA_CERT",
-        ] {
-            assert!(super::is_inherited_agy_env_key(key), "{key}");
-            assert!(
-                super::is_default_stripped_inherited_agent_env_key(key, true),
-                "{key}"
-            );
+        ];
+        for key in agy_keys {
+            assert!(super::is_inherited_agy_env_key(key));
+            assert!(super::is_default_stripped_inherited_agent_env_key(
+                key, true
+            ));
         }
         assert!(super::is_otel_env_key("OTEL_EXPORTER_OTLP_ENDPOINT"));
         assert!(super::is_otel_env_key("otel_service_name"));
@@ -230,19 +230,18 @@ mod tests {
             "OTEL_EXPORTER_OTLP_HEADERS",
             true
         ));
-        assert!(!super::is_inherited_agy_env_key("PATH"));
-        assert!(!super::is_otel_env_key("HOTEL_NAME"));
+        assert!(!super::is_inherited_agy_env_key("PATH") && !super::is_otel_env_key("HOTEL_NAME"));
 
         let mut cmd = std::process::Command::new("echo");
         cmd.env("AGY_ACCOUNT", "explicit-account");
         super::scrub_inherited_agent_env(&mut cmd, false);
         super::apply_non_interactive_git_env(&mut cmd);
-        let envs: std::collections::BTreeMap<String, Option<String>> = cmd
+        let envs: std::collections::BTreeMap<_, _> = cmd
             .get_envs()
             .map(|(k, v)| {
                 (
                     k.to_string_lossy().into_owned(),
-                    v.map(|val| val.to_string_lossy().into_owned()),
+                    v.map(|x| x.to_string_lossy().into_owned()),
                 )
             })
             .collect();

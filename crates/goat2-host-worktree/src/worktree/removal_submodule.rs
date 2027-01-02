@@ -6,14 +6,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::super::git::{Git, GitOptions, complete};
 use super::super::git_admin_guard::{MAX_ADMIN_CONFIG_BYTES, read_regular_admin_file};
+
+/// Bounded timeout for non-interactive `git ls-remote --tags` against a network remote.
+const LS_REMOTE_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct RefRecord {
     refname: String,
     oid: String,
     commit_oid: Option<String>,
+    needs_peel: bool,
+}
+
+fn non_interactive_git_env() -> Vec<(String, String)> {
+    vec![
+        ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
+        ("GIT_ASKPASS".to_owned(), "true".to_owned()),
+        ("SSH_ASKPASS".to_owned(), "true".to_owned()),
+        ("SSH_ASKPASS_REQUIRE".to_owned(), "force".to_owned()),
+        ("GCM_INTERACTIVE".to_owned(), "never".to_owned()),
+    ]
 }
 
 async fn read_git(git: &Git, cwd: &Path, args: &[&str], stdin: Option<String>) -> Option<String> {
@@ -25,6 +40,7 @@ async fn read_git(git: &Git, cwd: &Path, args: &[&str], stdin: Option<String>) -
             GitOptions {
                 allow_non_zero_exit: true,
                 stdin,
+                env: non_interactive_git_env(),
                 ..Default::default()
             },
         )
@@ -53,34 +69,72 @@ fn parse_ref_records(output: &str) -> Vec<RefRecord> {
         if refname.is_empty() || oid.is_empty() {
             continue;
         }
-        let commit_oid = if peeled_type == "commit" && !peeled_oid.is_empty() {
-            Some(peeled_oid.to_owned())
+        let (commit_oid, needs_peel) = if peeled_type == "commit" && !peeled_oid.is_empty() {
+            (Some(peeled_oid.to_owned()), false)
         } else if obj_type == "commit" {
-            Some(oid.to_owned())
+            (Some(oid.to_owned()), false)
+        } else if obj_type == "tag" || peeled_type == "tag" {
+            (None, true)
         } else {
-            None
+            (None, false)
         };
         records.push(RefRecord {
             refname: refname.to_owned(),
             oid: oid.to_owned(),
             commit_oid,
+            needs_peel,
         });
     }
     records
 }
 
+async fn resolve_nested_tag_commits(git: &Git, cwd: &Path, records: &mut [RefRecord]) {
+    for rec in records.iter_mut().filter(|r| r.needs_peel) {
+        let spec = format!("{}^{{commit}}", rec.refname);
+        if let Some(oid) =
+            read_git(git, cwd, &["rev-parse", "--verify", "--quiet", &spec], None).await
+            && !oid.trim().is_empty()
+        {
+            rec.commit_oid = Some(oid.trim().to_owned());
+        }
+        rec.needs_peel = false;
+    }
+}
+
 /// Resolve a remote URL to a local filesystem path when it refers to a local repository (never
-/// performing network I/O for `http(s)://`, `ssh://`, `git://`, or SCP-style `host:path` URLs).
+/// performing network I/O or Windows UNC/SMB probes).
 fn local_remote_path(submodule_path: &Path, raw_url: &str) -> Option<PathBuf> {
     let url = raw_url.trim();
     if url.is_empty() {
         return None;
     }
+    // Never probe Windows UNC or network share paths (`\\server\share`, `//server/share`).
+    if url.starts_with(r"\\") || url.starts_with("//") {
+        return None;
+    }
     if let Some(rest) = url.strip_prefix("file://") {
-        // Strip optional `localhost` host part in `file://localhost/path`.
-        let local = rest.strip_prefix("localhost").unwrap_or(rest);
-        let path = PathBuf::from(local);
-        return path.is_dir().then_some(path);
+        let local = if let Some(after_local) = rest
+            .strip_prefix("localhost/")
+            .or_else(|| rest.strip_prefix("LOCALHOST/"))
+        {
+            format!("/{after_local}")
+        } else if rest.starts_with('/') {
+            rest.to_owned()
+        } else {
+            // Non-localhost `file://<host>/...` is a remote network share; never call `is_dir()`.
+            return None;
+        };
+        let local_path = if cfg!(windows)
+            && local.len() >= 3
+            && local.as_bytes()[0] == b'/'
+            && local.as_bytes()[1].is_ascii_alphabetic()
+            && local.as_bytes()[2] == b':'
+        {
+            PathBuf::from(&local[1..])
+        } else {
+            PathBuf::from(local)
+        };
+        return local_path.is_dir().then_some(local_path);
     }
     if url.contains("://") {
         return None;
@@ -105,13 +159,20 @@ fn local_remote_path(submodule_path: &Path, raw_url: &str) -> Option<PathBuf> {
     candidate.is_dir().then_some(candidate)
 }
 
-async fn collect_local_remote_tags(
-    git: &Git,
-    submodule_path: &Path,
-) -> (bool, bool, BTreeMap<String, BTreeSet<String>>) {
-    let mut has_local_remote = false;
-    let mut has_network_remote = false;
-    let mut remote_tags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+struct RemoteSummary {
+    local_remote_tags: BTreeMap<String, BTreeSet<String>>,
+    network_remotes: Vec<String>,
+    all_local_remotes_queried: bool,
+    has_any_remote: bool,
+}
+
+async fn collect_local_remote_tags(git: &Git, submodule_path: &Path) -> RemoteSummary {
+    let mut summary = RemoteSummary {
+        local_remote_tags: BTreeMap::new(),
+        network_remotes: Vec::new(),
+        all_local_remotes_queried: true,
+        has_any_remote: false,
+    };
 
     let Some(raw_remotes) = read_git(
         git,
@@ -121,25 +182,33 @@ async fn collect_local_remote_tags(
     )
     .await
     else {
-        return (false, false, remote_tags);
+        summary.all_local_remotes_queried = false;
+        return summary;
     };
 
     for line in raw_remotes.lines() {
-        let Some((_, url)) = line.split_once(' ') else {
+        let Some((key, url)) = line.split_once(' ') else {
             continue;
         };
+        let Some(remote_name) = key
+            .strip_prefix("remote.")
+            .and_then(|rest| rest.strip_suffix(".url"))
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        summary.has_any_remote = true;
         let Some(remote_dir) = local_remote_path(submodule_path, url) else {
-            has_network_remote = true;
+            summary.network_remotes.push(remote_name.to_owned());
             continue;
         };
-        has_local_remote = true;
         let bare = !remote_dir.join(".git").exists() && remote_dir.join("HEAD").is_file();
         let runner = if bare {
             git.for_bare_repo(&remote_dir)
         } else {
             git.clone()
         };
-        if let Some(output) = read_git(
+        let Some(output) = read_git(
             &runner,
             &remote_dir,
             &[
@@ -150,17 +219,79 @@ async fn collect_local_remote_tags(
             None,
         )
         .await
-        {
-            for rec in parse_ref_records(&output) {
-                let entry = remote_tags.entry(rec.refname).or_default();
-                entry.insert(rec.oid);
-                if let Some(commit) = rec.commit_oid {
-                    entry.insert(commit);
-                }
+        else {
+            summary.all_local_remotes_queried = false;
+            continue;
+        };
+        let mut records = parse_ref_records(&output);
+        resolve_nested_tag_commits(&runner, &remote_dir, &mut records).await;
+        for rec in records {
+            let entry = summary.local_remote_tags.entry(rec.refname).or_default();
+            entry.insert(rec.oid);
+            if let Some(commit) = rec.commit_oid {
+                entry.insert(commit);
             }
         }
     }
-    (has_local_remote, has_network_remote, remote_tags)
+    summary
+}
+
+/// Query a network remote's tags via bounded non-interactive `git ls-remote --tags`.
+/// Returns `(tags_map, all_succeeded)`. Never prompts or hangs; failures fail closed.
+async fn query_network_remote_tags(
+    git: &Git,
+    submodule_path: &Path,
+    remotes: &[String],
+) -> (BTreeMap<String, BTreeSet<String>>, bool) {
+    let mut tags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut all_succeeded = true;
+
+    for remote in remotes {
+        let out = git
+            .run(
+                "worktree.removal.submodule.ls_remote_tags",
+                submodule_path,
+                &["ls-remote", "--tags", "--", remote],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    env: non_interactive_git_env(),
+                    timeout: Some(LS_REMOTE_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await;
+        let Ok(out) = out else {
+            all_succeeded = false;
+            continue;
+        };
+        if !out.success()
+            || complete(
+                "worktree.removal.submodule.ls_remote_tags",
+                submodule_path,
+                &out,
+            )
+            .is_err()
+        {
+            all_succeeded = false;
+            continue;
+        }
+        for line in out.stdout.lines() {
+            let Some((oid, raw_ref)) = line.split_once('\t') else {
+                continue;
+            };
+            let oid = oid.trim();
+            let raw_ref = raw_ref.trim();
+            if oid.is_empty() || !raw_ref.starts_with("refs/tags/") {
+                continue;
+            }
+            let refname = raw_ref.strip_suffix("^{}").unwrap_or(raw_ref);
+            tags.entry(refname.to_owned())
+                .or_default()
+                .insert(oid.to_owned());
+        }
+    }
+
+    (tags, all_succeeded)
 }
 
 fn parse_fetch_head_tags(git_dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
@@ -187,65 +318,6 @@ fn parse_fetch_head_tags(git_dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
     tags
 }
 
-fn parse_packed_tags(git_dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
-    let mut tags: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let Ok(Some(text)) =
-        read_regular_admin_file(&git_dir.join("packed-refs"), MAX_ADMIN_CONFIG_BYTES)
-    else {
-        return tags;
-    };
-    let mut last_tag: Option<String> = None;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some(peeled) = trimmed.strip_prefix('^') {
-            if let Some(refname) = last_tag.as_deref() {
-                tags.entry(refname.to_owned())
-                    .or_default()
-                    .insert(peeled.trim().to_owned());
-            }
-            continue;
-        }
-        if let Some((oid, refname)) = trimmed.split_once(' ')
-            && refname.starts_with("refs/tags/")
-        {
-            tags.entry(refname.to_owned())
-                .or_default()
-                .insert(oid.to_owned());
-            last_tag = Some(refname.to_owned());
-        } else {
-            last_tag = None;
-        }
-    }
-    tags
-}
-
-async fn collect_locally_created_commits(git: &Git, path: &Path) -> BTreeSet<String> {
-    let mut created = BTreeSet::new();
-    let Some(output) = read_git(git, path, &["log", "-g", "--all", "--format=%H\t%gs"], None).await
-    else {
-        return created;
-    };
-    for line in output.lines() {
-        let Some((oid, subject)) = line.split_once('\t') else {
-            continue;
-        };
-        let lower = subject.trim().to_ascii_lowercase();
-        let is_local_creation = lower.starts_with("commit")
-            || lower.starts_with("rebase")
-            || lower.starts_with("cherry-pick")
-            || lower.starts_with("merge")
-            || lower.starts_with("revert")
-            || lower.starts_with("pull");
-        if is_local_creation && !oid.is_empty() {
-            created.insert(oid.to_owned());
-        }
-    }
-    created
-}
-
 fn tag_matches_map(map: &BTreeMap<String, BTreeSet<String>>, rec: &RefRecord) -> bool {
     map.get(&rec.refname).is_some_and(|oids| {
         oids.contains(&rec.oid)
@@ -259,37 +331,30 @@ fn tag_matches_map(map: &BTreeMap<String, BTreeSet<String>>, rec: &RefRecord) ->
 /// Verify a submodule has no unpushed commits (on `HEAD`, local branches, other local refs, or
 /// local-only tags) and no local-only tags, without falsely blocking on fetched remote release
 /// tags pointing to detached commits.
+///
+/// Remote-tag provenance requires positive evidence only (a matching local remote ref, a matching
+/// `FETCH_HEAD` tag entry, or a bounded non-interactive `git ls-remote --tags` match). Packing or
+/// reflog state is never treated as proof of remote existence.
 pub(super) async fn check_unpushed_commits_and_tags(
     git: &Git,
     path: &Path,
     relative: &str,
 ) -> Result<(), String> {
-    let git_dirs_raw = read_git(
+    let git_dir_raw = read_git(
         git,
         path,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-            "--git-common-dir",
-        ],
+        &["rev-parse", "--path-format=absolute", "--git-dir"],
         None,
     )
     .await
     .ok_or_else(|| format!("submodule {relative} commits could not be inspected"))?;
-    let mut dir_lines = git_dirs_raw
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let git_dir = PathBuf::from(
-        dir_lines
-            .next()
+        git_dir_raw
+            .lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
             .ok_or_else(|| format!("submodule {relative} commits could not be inspected"))?,
     );
-    let common_dir = dir_lines
-        .next()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| git_dir.clone());
 
     let refs_raw = read_git(
         git,
@@ -302,13 +367,28 @@ pub(super) async fn check_unpushed_commits_and_tags(
     )
     .await
     .ok_or_else(|| format!("submodule {relative} commits could not be inspected"))?;
-    let refs = parse_ref_records(&refs_raw);
+    let mut refs = parse_ref_records(&refs_raw);
+    resolve_nested_tag_commits(git, path, &mut refs).await;
 
-    let (has_local_remote, has_network_remote, local_remote_tags) =
-        collect_local_remote_tags(git, path).await;
+    let remote_summary = collect_local_remote_tags(git, path).await;
     let fetch_head_tags = parse_fetch_head_tags(&git_dir);
-    let packed_tags = parse_packed_tags(&common_dir);
-    let locally_created_commits = collect_locally_created_commits(git, path).await;
+
+    let has_unproven_tag = refs.iter().any(|rec| {
+        rec.refname.starts_with("refs/tags/")
+            && !tag_matches_map(&remote_summary.local_remote_tags, rec)
+            && !tag_matches_map(&fetch_head_tags, rec)
+    });
+
+    let (network_remote_tags, network_remotes_queried) =
+        if has_unproven_tag && !remote_summary.network_remotes.is_empty() {
+            query_network_remote_tags(git, path, &remote_summary.network_remotes).await
+        } else {
+            (BTreeMap::new(), remote_summary.network_remotes.is_empty())
+        };
+
+    let all_remotes_queried = remote_summary.has_any_remote
+        && remote_summary.all_local_remotes_queried
+        && network_remotes_queried;
 
     let mut positive_tips: BTreeSet<String> = BTreeSet::new();
     let mut remote_exclusions: BTreeSet<String> = BTreeSet::new();
@@ -337,19 +417,9 @@ pub(super) async fn check_unpushed_commits_and_tags(
             continue;
         }
         if rec.refname.starts_with("refs/tags/") {
-            let loose_exists =
-                common_dir.join(&rec.refname).exists() || git_dir.join(&rec.refname).exists();
-            let is_locally_created = rec
-                .commit_oid
-                .as_deref()
-                .is_some_and(|commit| locally_created_commits.contains(commit));
-            let proven_remote = tag_matches_map(&local_remote_tags, &rec)
+            let proven_remote = tag_matches_map(&remote_summary.local_remote_tags, &rec)
                 || tag_matches_map(&fetch_head_tags, &rec)
-                || (!has_local_remote
-                    && has_network_remote
-                    && !loose_exists
-                    && !is_locally_created
-                    && tag_matches_map(&packed_tags, &rec));
+                || tag_matches_map(&network_remote_tags, &rec);
             if proven_remote {
                 if let Some(commit) = rec.commit_oid {
                     remote_exclusions.insert(commit);
@@ -392,7 +462,7 @@ pub(super) async fn check_unpushed_commits_and_tags(
         }
     }
 
-    if has_local_remote && !has_network_remote && !local_only_tags.is_empty() {
+    if all_remotes_queried && !local_only_tags.is_empty() {
         return Err(format!("submodule {relative} has unpushed local-only tags"));
     }
 
@@ -540,5 +610,60 @@ mod tests {
             .await
             .expect_err("unpushed branch must block");
         assert!(err.contains("unpushed commits"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn blocks_packed_local_tag_and_nested_annotated_tag_on_unpushed_commit() {
+        let (_dir, _origin, sub) = setup_submodule_with_detached_remote_tag();
+        let git = Git::default();
+
+        // Point origin to an unreachable network URL so local-remote inspection cannot answer.
+        run_git(
+            &sub,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://127.0.0.1:1/unreachable.git",
+            ],
+        );
+
+        // Create a detached local commit, tag it with a nested annotated tag (tag -> tag -> commit),
+        // return to main, expire reflogs, and pack all refs. This MUST remain blocked (fail-closed).
+        run_git(&sub, &["checkout", "-q", "--detach", "main"]);
+        std::fs::write(sub.join("secret_work.txt"), "precious\n").unwrap();
+        run_git(&sub, &["add", "secret_work.txt"]);
+        run_git(&sub, &["commit", "-q", "-m", "unpushed work"]);
+        run_git(&sub, &["tag", "-a", "inner-tag", "-m", "inner"]);
+        run_git(
+            &sub,
+            &["tag", "-a", "nested-tag", "-m", "outer", "inner-tag"],
+        );
+        run_git(&sub, &["tag", "-d", "inner-tag"]);
+        run_git(&sub, &["checkout", "-q", "main"]);
+        run_git(&sub, &["reflog", "expire", "--expire=now", "--all"]);
+        run_git(&sub, &["pack-refs", "--all"]);
+
+        let err = check_unpushed_commits_and_tags(&git, &sub, "vendor/lib")
+            .await
+            .expect_err("packed nested local tag on unpushed commit must block");
+        assert!(err.contains("unpushed commits"), "{err}");
+    }
+
+    #[test]
+    fn local_remote_path_rejects_unc_and_non_localhost_file_urls() {
+        let base = Path::new("/tmp/sub");
+        for remote in [
+            r"\\server\share\repo.git",
+            "//server/share/repo.git",
+            "file://server/share/repo.git",
+            "https://example.com/org/repo.git",
+            "git@github.com:org/repo.git",
+        ] {
+            assert!(
+                local_remote_path(base, remote).is_none(),
+                "must reject remote path {remote}"
+            );
+        }
     }
 }

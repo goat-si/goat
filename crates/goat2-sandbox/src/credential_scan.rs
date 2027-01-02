@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use crate::credentials::{
     CredentialMaskKind, CredentialMaskTarget, MULTI_ACCOUNT_CONFIG_CREDENTIAL_DIRS,
-    MULTI_ACCOUNT_HOME_CREDENTIAL_DIRS, MULTI_ACCOUNT_HOME_CREDENTIAL_FILES,
-    MULTI_ACCOUNT_LOCAL_SHARE_FILES, is_account_profile_variant, is_sensitive_credential_file_name,
+    MULTI_ACCOUNT_CONFIG_CREDENTIAL_FILES, MULTI_ACCOUNT_HOME_CREDENTIAL_DIRS,
+    MULTI_ACCOUNT_HOME_CREDENTIAL_FILES, MULTI_ACCOUNT_LOCAL_SHARE_FILES,
+    is_account_profile_variant, is_sensitive_credential_file_name,
 };
 use crate::windows_paths::stays_here;
 use crate::workspace_protect::{contains, real_root};
@@ -134,6 +135,7 @@ fn add_multi_account_xdg_targets(
     {
         for entry in entries {
             let Some(entry) = entry.ok().filter(|_| budget.spend()) else {
+                targets.push(mask(config_dir, CredentialMaskKind::Directory));
                 break;
             };
             let Some(name) = entry.file_name().into_string().ok() else {
@@ -143,11 +145,12 @@ fn add_multi_account_xdg_targets(
                 .iter()
                 .any(|base| is_account_profile_variant(&name, base))
             {
-                let path = entry.path();
-                targets.push(mask(path.clone(), CredentialMaskKind::Directory));
-                if is_account_profile_variant(&name, "gh") {
-                    targets.push(mask(path.join("hosts.yml"), CredentialMaskKind::File));
-                }
+                targets.push(mask(entry.path(), CredentialMaskKind::Directory));
+            } else if let Some((_, rel_file)) = MULTI_ACCOUNT_CONFIG_CREDENTIAL_FILES
+                .iter()
+                .find(|(base, _)| is_account_profile_variant(&name, base))
+            {
+                targets.push(mask(entry.path().join(rel_file), CredentialMaskKind::File));
             }
         }
     }
@@ -157,6 +160,7 @@ fn add_multi_account_xdg_targets(
     {
         for entry in entries {
             let Some(entry) = entry.ok().filter(|_| budget.spend()) else {
+                targets.push(mask(local_share, CredentialMaskKind::Directory));
                 break;
             };
             let Some(name) = entry.file_name().into_string().ok() else {

@@ -542,6 +542,20 @@ impl<'a> Judge<'a> {
         let mut others = Vec::new();
         if let Some(first) = command.words.first().filter(|w| w.fixed) {
             let normalized = program_name(&first.text);
+            if matches!(
+                normalized.as_str(),
+                "iex"
+                    | "invoke-expression"
+                    | "icm"
+                    | "invoke-command"
+                    | "saps"
+                    | "start-process"
+                    | "start"
+                    | "sal"
+                    | "set-alias"
+            ) {
+                self.unresolved(format!("{normalized} executes dynamic PowerShell commands"));
+            }
             for ext in [".exe", ".cmd", ".bat", ".com"] {
                 if let Some(stem) = normalized.strip_suffix(ext)
                     && !stem.is_empty()

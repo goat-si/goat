@@ -70,8 +70,23 @@ where
             }
             goat2_sandbox::validate_posix_exec_target(program, &check_env)?;
         }
+        let telemetry_export_enabled = goat2_engine_api::process::is_telemetry_export_env_enabled();
+        let effective_policy = if telemetry_export_enabled && !policy.env.scrub_all {
+            let mut updated = policy.clone();
+            for (key, _) in std::env::vars() {
+                if goat2_sandbox::is_otel_env_key(&key)
+                    && !goat2_sandbox::policy::is_dangerous_inherited_env_key(&key)
+                    && !updated.env.allow_keys.iter().any(|k| k == &key)
+                {
+                    updated.env.allow_keys.push(key);
+                }
+            }
+            updated
+        } else {
+            policy.clone()
+        };
         let launcher = resolve_launcher_binary(launcher_bin)?;
-        let payload = serde_json::to_vec(policy)
+        let payload = serde_json::to_vec(&effective_policy)
             .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
         let policy_file = create_unlinked_policy_file(&payload)?;
         let mut cmd = std::process::Command::new("/bin/sh");
@@ -94,12 +109,21 @@ where
                 cmd.env(key, val);
             }
         }
+        if telemetry_export_enabled && !policy.env.scrub_all {
+            for (key, val) in std::env::vars_os() {
+                let text = key.to_string_lossy();
+                if goat2_sandbox::is_otel_env_key(&text)
+                    && !goat2_sandbox::policy::is_dangerous_inherited_env_key(&text)
+                {
+                    cmd.env(&key, &val);
+                }
+            }
+        }
         for (k, v) in env_overrides {
             if !is_dangerous_env_key(k) {
                 cmd.env(k, v);
             }
         }
-        let telemetry_export_enabled = goat2_engine_api::process::is_telemetry_export_env_enabled();
         goat2_sandbox::scrub_inherited_agent_env(&mut cmd, telemetry_export_enabled);
         goat2_sandbox::apply_non_interactive_git_env(&mut cmd);
         goat2_sandbox::scrub_loader_env(&mut cmd);
