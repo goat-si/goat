@@ -167,6 +167,8 @@ fn update_diff(old: &AppRecord, new: &Fetched) -> Value {
         "fromVersion": old.manifest.version,
         "toVersion": manifest.version,
         "fromBundleId": old.bundle_id,
+        // Another commit can have the same files.
+        "fromSource": old.source.info(),
         "isDowngrade": is_downgrade(&old.manifest, manifest),
         "hasOwnChanges": !old.modified.is_empty(),
         "addedFiles": files.keys().filter(is_new).collect::<Vec<_>>(),
@@ -184,9 +186,7 @@ fn update_diff(old: &AppRecord, new: &Fetched) -> Value {
         "revokesOwnerAgents": paused.iter().any(|name| matches!(*name, "localAgent" | "bots")),
         "pausedGrants": paused,
     });
-    // Somebody can have chosen another commit with the same files since.
-    let compared = json!([diff, old.source.info()]);
-    diff["id"] = json!(sha256_hex(compared.to_string().as_bytes()));
+    diff["id"] = json!(sha256_hex(diff.to_string().as_bytes()));
     diff
 }
 

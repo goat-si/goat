@@ -42,7 +42,7 @@ Baseline `1775cca9437` (2027-01-02). GOAT 1 has no apps, so there is no v1 behav
 | An import that replaces an installed app asks the open pages to store first, like any update, also for the same code or the same release, and for a folder on an older host | The source or the consent changes, and with it the pages load again. A page of the version before can still be open |
 | Once a preview compared the release with an installed app, the window only ever sends an update | An update installs nothing anew when the app was removed meanwhile, on an older host either |
 | The comparison of an older host, which lacks the new fields and the `id`, is read for what it says | Updates work there as they did, and the card names the paused grants afterwards |
-| The `id` of the comparison also covers what the app was installed from | Another commit can have the same files, and an offer for the one before must not replace it |
+| The comparison names what the app was installed from, and its `id` covers that. The window takes an offer only when that is the version on its card | Another commit can have the same files. Somebody can choose it while the host downloads the offer, or after |
 | The consent for a program ends with an update to other files | Consent is for one exact bundle. The dialog says the program stays off, also when an earlier version comes back |
 | What a person agreed to ends with the session of the host it was asked about. It is compared again right before the change | The window can move to another host while a question is open |
 | A tag that no preview takes, for example with build metadata, is never offered | The offer would only lead to a refusal |
@@ -99,6 +99,9 @@ A third review, of `ce65010f3649`, found three P1, all fixed: updates that an ol
 left out the installed source, and an app called `constructor` whose open pages were not held. Of its P2, these are fixed: an
 install from the catalog when another window installed the app meanwhile, `Up to date` that stayed after a failed check, a
 page that did not load again after its program was allowed, and a consent that came back with an earlier version.
+
+A fourth review, of `7dba8fd1a7c5`, found one P1, fixed: a version that somebody chose while the host downloaded the offer
+was compared as if the person had seen it.
 
 Against a scratch host with the published Canvas release, in Light and Dark:
 

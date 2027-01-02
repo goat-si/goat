@@ -1,7 +1,12 @@
+import type { InstalledGoatApp } from "./types.ts";
+
 /** What an update changes in an installed app, as the host compared them. */
 export interface AppUpdateDiff {
   /** Stands for everything below. The host refuses an update when something else would change by then. An older one has none. */
   readonly id?: string | undefined;
+  /** What the host compared with. An older one names only the files. */
+  readonly fromBundleId?: string | undefined;
+  readonly fromSource?: InstalledGoatApp["source"] | undefined;
   readonly fromVersion: string;
   readonly toVersion: string;
   readonly isDowngrade: boolean;
@@ -31,6 +36,11 @@ export function readUpdateDiff({ updateDiff }: Record<string, unknown>): AppUpda
   return LISTS.every((name) => isList(diff[name])) && FLAGS.every((name) => typeof diff[name] === "boolean") &&
     TEXTS.every((name) => typeof diff[name] === "string") && ["string", "undefined"].includes(typeof diff.id) ? diff as unknown as AppUpdateDiff : null;
 }
+
+/** Whether the host compared the update with the app as this window shows it. Somebody can choose another version while the host downloads. */
+export const isComparedWith = ({ bundleId, source }: InstalledGoatApp, { fromBundleId, fromSource }: AppUpdateDiff) =>
+  (fromBundleId === undefined || fromBundleId === bundleId) &&
+  (!fromSource || (["kind", "commitSha", "releaseTag", "assetSha256"] as const).every((name) => fromSource[name] === source[name]));
 
 /** Whether a person has to read the changes first. Tools that are only gone, and other files, are no reason. */
 export const needsConsent = (diff: AppUpdateDiff) => diff.isDowngrade || diff.sidecarChanged || diff.revokesOwnerAgents ||

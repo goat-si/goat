@@ -346,6 +346,7 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
         preview["updateDiff"],
         json!({
             "fromVersion": "1.0.0", "toVersion": "1.10.0", "fromBundleId": before["bundleId"],
+            "fromSource": before["source"],
             "isDowngrade": false, "hasOwnChanges": false,
             "addedFiles": [], "changedFiles": ["dist/index.html"], "removedFiles": [],
             "addedTools": ["wipe"], "changedTools": ["read_layers"], "removedTools": [],

@@ -289,3 +289,13 @@ it("updates an app on an older host, which compares less and gives the compariso
   await press("Update", dialog()!);
   expect(callsOf("update_release")).toEqual([{ appId: "notes", ...next, bundleId: "two" }]);
 });
+
+it("replaces no version that somebody chose while the host downloaded the update", async () => {
+  const page = await show();
+  const { source } = installed;
+  for (const [from, updates] of [[{ ...source, kind: "github", commitSha: "f".repeat(40) }, 0], [source, 1]] as const) {
+    answers.preview_release = { preview: { ...preview, updateDiff: { ...nothingNew, fromBundleId: "one", fromSource: from } } };
+    await press("Update", page);
+    expect(callsOf("update_release")).toHaveLength(updates);
+  }
+});

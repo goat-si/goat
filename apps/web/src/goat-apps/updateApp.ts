@@ -3,7 +3,7 @@ import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { webT } from "../i18n/index.ts";
 import { storesBeforeChange, unsavedInputOfApp } from "./appPages.ts";
 import type { AppsApiResult } from "./appsApi.ts";
-import { needsConsent, type AppUpdateDiff } from "./appUpdateDiff.ts";
+import { isComparedWith, needsConsent, type AppUpdateDiff } from "./appUpdateDiff.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { previewReleaseApp, type ReleasePreview } from "./releaseApi.ts";
 import type { CatalogEntry, GoatAppRelease, InstalledGoatApp } from "./types.ts";
@@ -65,6 +65,10 @@ export function updateApp(app: InstalledGoatApp, to: AppUpdateTarget): Promise<U
     if (!preview.ok) return preview;
     const { value } = preview;
     if (!value.updateDiff) return goatAppsStore.refused({ ok: false, code: "release_changed", message: webT("goatApps.update.releaseChanged") });
+    if (!isComparedWith(app, value.updateDiff)) {
+      void goatAppsStore.refresh();
+      return goatAppsStore.refused({ ok: false, code: "app_changed", message: webT("goatApps.update.releaseChanged") });
+    }
     return takes(app, value.updateDiff, isSameHost, () => goatAppsStore.updateRelease(id, value));
   });
 }
