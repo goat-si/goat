@@ -20,10 +20,11 @@ use sha2::{Digest, Sha256};
 
 use crate::artifacts::disk;
 use fs_ops::{
-    blob_sha_of_name, check_no_symlink, clear_held_tree, create_private_snapshot,
-    ensure_held_child_dir, ensure_real_dir, existing_ancestor, map_open_err, open_blob_under_app,
-    open_child_dir, publish_held_temp, remove_empty_child, resolve_root_ancestors, scan_app_usage,
-    sweep_app_tmp_dir, validate_app_id, validate_sha256, visit_blobs,
+    HeldTempGuard, SNAPSHOTS_DIR, blob_sha_of_name, check_no_symlink, clear_held_tree,
+    create_private_snapshot, ensure_held_child_dir, ensure_real_dir, existing_ancestor,
+    map_open_err, open_blob_under_app, open_child_dir, publish_held_temp, remove_empty_child,
+    resolve_root_ancestors, scan_app_usage, sweep_app_tmp_dir, validate_app_id, validate_sha256,
+    visit_blobs,
 };
 
 /// Folder of per-app asset blobs under `<dataDir>/apps/`.
@@ -37,7 +38,7 @@ const FREE_SPACE_CHECK_INTERVAL_BYTES: u64 = 1024 * 1024;
 pub struct AppAssetLimits {
     /// Maximum total bytes stored across all blobs for a single app.
     pub quota_bytes: u64,
-    /// Minimum free bytes required on the volume before accepting a write (fail-closed).
+    /// Minimum free bytes required on the volume before accepting a write or snapshot (fail-closed).
     pub min_free_disk_bytes: u64,
 }
 
@@ -72,6 +73,25 @@ pub struct AppAssetGcReport {
     pub retained_bytes: u64,
 }
 
+#[derive(Debug)]
+struct SnapshotReservation {
+    coord: Arc<RootCoord>,
+    bytes: u64,
+}
+
+impl Drop for SnapshotReservation {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            let mut reserved = self
+                .coord
+                .snapshot_reserved_bytes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            *reserved = reserved.saturating_sub(self.bytes);
+        }
+    }
+}
+
 /// Verified, app-scoped handle to a disk asset backed by a private immutable snapshot
 /// (unlinked on Unix, exclusive delete-on-close on Windows) for O(1)-RAM streaming reads.
 #[derive(Debug)]
@@ -79,6 +99,7 @@ pub struct OpenedAppAsset {
     file: File,
     sha256: String,
     size_bytes: u64,
+    _reservation: SnapshotReservation,
 }
 
 impl OpenedAppAsset {
@@ -88,10 +109,6 @@ impl OpenedAppAsset {
 
     pub fn size_bytes(&self) -> u64 {
         self.size_bytes
-    }
-
-    pub fn into_file(self) -> File {
-        self.file
     }
 }
 
@@ -131,11 +148,12 @@ pub enum AppAssetError {
     Io(#[from] io::Error),
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct RootCoord {
     /// Mutations and reads hold a shared lock; temp sweeps hold the exclusive lock.
     sweep_gate: RwLock<()>,
     apps: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    snapshot_reserved_bytes: Mutex<u64>,
 }
 
 impl RootCoord {
@@ -151,32 +169,6 @@ fn root_coord(canonical_root: &Path) -> Arc<RootCoord> {
     let registry = ROOT_COORDS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = registry.lock().unwrap_or_else(|p| p.into_inner());
     Arc::clone(map.entry(canonical_root.to_path_buf()).or_default())
-}
-
-struct HeldTempGuard<'a> {
-    dir: &'a HeldFolder,
-    name: Option<String>,
-}
-
-impl<'a> HeldTempGuard<'a> {
-    fn new(dir: &'a HeldFolder, name: String) -> Self {
-        Self {
-            dir,
-            name: Some(name),
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.name = None;
-    }
-}
-
-impl Drop for HeldTempGuard<'_> {
-    fn drop(&mut self) {
-        if let Some(name) = self.name.take() {
-            let _ = self.dir.remove(OsStr::new(&name));
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -347,8 +339,8 @@ impl AppAssetStore {
     }
 
     /// Opens an asset strictly scoped to `app_id`, returning `AppAssetError::NotFound` for unknown
-    /// or cross-app hashes. Copies into a private immutable snapshot and verifies SHA-256 before
-    /// exposing bytes so concurrent on-disk tampering cannot corrupt readers.
+    /// or cross-app hashes. Reserves volume headroom, copies bounded bytes into a private snapshot
+    /// under `<root>/.snapshots/` (outside per-app cleanup), and verifies SHA-256 before returning.
     pub fn open_asset_for_app(
         &self,
         app_id: &str,
@@ -367,12 +359,19 @@ impl AppAssetStore {
             return Err(AppAssetError::NotFound);
         };
         let mut blob_file = open_blob_under_app(&app_held, sha256)?;
-        let tmp_held = ensure_held_child_dir(&app_held, "tmp")?;
-        let mut snap = create_private_snapshot(&self.root, &app_dir_name, &tmp_held)?;
+        let declared_len = blob_file.metadata()?.len();
+        if declared_len > self.limits.quota_bytes {
+            return Err(AppAssetError::Invalid("stored asset exceeds app quota"));
+        }
+        let reservation = self.reserve_snapshot_space(declared_len)?;
+
+        let snaps_held = ensure_held_child_dir(&root_held, SNAPSHOTS_DIR)?;
+        let mut snap = create_private_snapshot(&self.root, &snaps_held)?;
 
         let mut hasher = Sha256::new();
         let mut buf = [0u8; STREAM_CHUNK_BYTES];
         let mut size_bytes: u64 = 0;
+        let max_copy = declared_len.min(self.limits.quota_bytes);
         loop {
             let n = match blob_file.read(&mut buf) {
                 Ok(0) => break,
@@ -380,9 +379,15 @@ impl AppAssetStore {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(AppAssetError::Io(e)),
             };
+            let next = size_bytes.saturating_add(n as u64);
+            if next > max_copy {
+                return Err(AppAssetError::Invalid(
+                    "stored asset grew beyond its declared size during snapshot",
+                ));
+            }
             snap.write_all(&buf[..n])?;
             hasher.update(&buf[..n]);
-            size_bytes = size_bytes.saturating_add(n as u64);
+            size_bytes = next;
         }
         let actual = hex_encode(&hasher.finalize());
         if actual != sha256 {
@@ -396,13 +401,17 @@ impl AppAssetStore {
             file: snap,
             sha256: sha256.to_owned(),
             size_bytes,
+            _reservation: reservation,
         })
     }
 
-    /// Opens a verified private file handle for an app-scoped blob.
-    pub fn open_verified(&self, app_id: &str, sha256: &str) -> Result<File, AppAssetError> {
+    /// Opens a verified private handle for an app-scoped blob (retains disk headroom reservation).
+    pub fn open_verified(
+        &self,
+        app_id: &str,
+        sha256: &str,
+    ) -> Result<OpenedAppAsset, AppAssetError> {
         self.open_asset_for_app(app_id, sha256)
-            .map(OpenedAppAsset::into_file)
     }
 
     /// Verifies a stored blob's SHA-256 in O(1) memory without exposing unverified bytes.
@@ -718,11 +727,47 @@ impl AppAssetStore {
         Ok(removed)
     }
 
+    fn reserve_snapshot_space(&self, bytes: u64) -> Result<SnapshotReservation, AppAssetError> {
+        let mut reserved = self
+            .coord
+            .snapshot_reserved_bytes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let next_reserved = reserved
+            .checked_add(bytes)
+            .ok_or(AppAssetError::DiskSpaceLow)?;
+        if self.limits.min_free_disk_bytes > 0 {
+            let required = self
+                .limits
+                .min_free_disk_bytes
+                .saturating_add(next_reserved);
+            let probe = existing_ancestor(&self.root);
+            match disk::available_bytes(&probe) {
+                Some(free) if free >= required => {}
+                _ => return Err(AppAssetError::DiskSpaceLow),
+            }
+        }
+        *reserved = next_reserved;
+        Ok(SnapshotReservation {
+            coord: Arc::clone(&self.coord),
+            bytes,
+        })
+    }
+
     fn check_free_space(&self, needed_bytes: u64) -> Result<(), AppAssetError> {
         if self.limits.min_free_disk_bytes == 0 {
             return Ok(());
         }
-        let required = self.limits.min_free_disk_bytes.saturating_add(needed_bytes);
+        let reserved = *self
+            .coord
+            .snapshot_reserved_bytes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let required = self
+            .limits
+            .min_free_disk_bytes
+            .saturating_add(reserved)
+            .saturating_add(needed_bytes);
         let probe = existing_ancestor(&self.root);
         match disk::available_bytes(&probe) {
             Some(free) if free >= required => Ok(()),

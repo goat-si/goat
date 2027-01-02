@@ -241,9 +241,19 @@ fn detects_corrupt_hash_isolates_snapshot_and_refuses_invalid_inputs() {
         ));
     }
 
-    // Free-space floor fails closed when above available volume space.
+    // Free-space floor fails closed on both put and snapshot open when above available volume space.
+    let strict_root = dir.path().join("strict-assets");
+    let open_loose = AppAssetStore::open(
+        &strict_root,
+        AppAssetLimits {
+            quota_bytes: 1024,
+            min_free_disk_bytes: 0,
+        },
+    )
+    .unwrap();
+    let seeded = open_loose.put("my-app", &b"seeded"[..]).unwrap();
     let strict = AppAssetStore::open(
-        dir.path().join("strict-assets"),
+        &strict_root,
         AppAssetLimits {
             quota_bytes: 1024,
             min_free_disk_bytes: u64::MAX,
@@ -252,6 +262,10 @@ fn detects_corrupt_hash_isolates_snapshot_and_refuses_invalid_inputs() {
     .unwrap();
     assert!(matches!(
         strict.put("my-app", &b"x"[..]),
+        Err(AppAssetError::DiskSpaceLow)
+    ));
+    assert!(matches!(
+        strict.open_asset_for_app("my-app", &seeded.sha256),
         Err(AppAssetError::DiskSpaceLow)
     ));
 }
@@ -278,7 +292,15 @@ fn startup_sweeps_orphan_tmp_files_and_remove_app_clears_all() {
     assert!(!stale.exists());
     assert_eq!(reopened.get("sweep-app", &meta.sha256).unwrap(), b"hello");
 
+    // Live open snapshot stays isolated across gc, sweep_tmp, and remove_app.
+    let mut live_snap = reopened
+        .open_asset_for_app("sweep-app", &meta.sha256)
+        .unwrap();
+    assert_eq!(reopened.sweep_tmp().unwrap(), 0);
     reopened.remove_app("sweep-app").unwrap();
+    let mut snap_out = Vec::new();
+    live_snap.read_to_end(&mut snap_out).unwrap();
+    assert_eq!(snap_out, b"hello");
     assert!(matches!(
         reopened.get("sweep-app", &meta.sha256),
         Err(AppAssetError::NotFound)
@@ -347,4 +369,20 @@ fn refuses_symlinks_at_root_app_dir_shard_and_blob_levels() {
         ),
         Err(AppAssetError::SymlinkRefused)
     ));
+
+    // Cross-mount EXDEV fallback stages in destination dir, syncs, and atomically publishes.
+    let src_dir = dir.path().join("exdev-src");
+    let dst_dir = dir.path().join("exdev-dst");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+    fs::write(src_dir.join("in.tmp"), b"cross-mount-bytes").unwrap();
+    let src_held = HeldFolder::at(&src_dir).unwrap();
+    let dst_held = HeldFolder::at(&dst_dir).unwrap();
+    fs_ops::stage_and_rename_in_dir(&src_held, "in.tmp", &dst_held, "final.blob").unwrap();
+    assert_eq!(
+        fs::read(dst_dir.join("final.blob")).unwrap(),
+        b"cross-mount-bytes"
+    );
+    assert!(!src_dir.join("in.tmp").exists());
+    assert_eq!(fs::read_dir(&dst_dir).unwrap().count(), 1);
 }

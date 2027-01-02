@@ -4,6 +4,8 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
+#[cfg(unix)]
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use goat2_host_kit::anchored::{EntryKind, HeldFolder};
@@ -12,7 +14,35 @@ use goat2_host_kit::primitives::is_sha256_lower_hex;
 
 use super::AppAssetError;
 
+/// Dedicated snapshot staging directory under `<root>/.snapshots/`, isolated from per-app cleanup.
+pub(super) const SNAPSHOTS_DIR: &str = ".snapshots";
 const MAX_APP_ID_LEN: usize = 64;
+
+pub(super) struct HeldTempGuard<'a> {
+    dir: &'a HeldFolder,
+    name: Option<String>,
+}
+
+impl<'a> HeldTempGuard<'a> {
+    pub(super) fn new(dir: &'a HeldFolder, name: String) -> Self {
+        Self {
+            dir,
+            name: Some(name),
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.name = None;
+    }
+}
+
+impl Drop for HeldTempGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(name) = self.name.take() {
+            let _ = self.dir.remove(OsStr::new(&name));
+        }
+    }
+}
 
 pub(super) struct UsageScan {
     pub(super) blob_count: u64,
@@ -114,22 +144,20 @@ pub(super) fn open_blob_under_app(
 #[cfg(unix)]
 pub(super) fn create_private_snapshot(
     _root: &Path,
-    _app_dir_name: &str,
-    tmp_held: &HeldFolder,
+    snaps_held: &HeldFolder,
 ) -> Result<File, AppAssetError> {
     let snap_name = format!(".snap-{}.tmp", uuid::Uuid::new_v4().simple());
-    let file = tmp_held
+    let file = snaps_held
         .create_new(OsStr::new(&snap_name), true)
         .map_err(map_open_err)?;
-    tmp_held.remove(OsStr::new(&snap_name))?;
+    snaps_held.remove(OsStr::new(&snap_name))?;
     Ok(file)
 }
 
 #[cfg(windows)]
 pub(super) fn create_private_snapshot(
     root: &Path,
-    app_dir_name: &str,
-    _tmp_held: &HeldFolder,
+    _snaps_held: &HeldFolder,
 ) -> Result<File, AppAssetError> {
     use std::os::windows::fs::OpenOptionsExt as _;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -137,7 +165,7 @@ pub(super) fn create_private_snapshot(
     };
 
     let snap_name = format!(".snap-{}.tmp", uuid::Uuid::new_v4().simple());
-    let path = root.join(app_dir_name).join("tmp").join(snap_name);
+    let path = root.join(SNAPSHOTS_DIR).join(snap_name);
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -151,18 +179,131 @@ pub(super) fn create_private_snapshot(
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)] // -- keeps Unix/Windows publish signatures identical
 pub(super) fn publish_held_temp(
-    _root: &Path,
-    _app_dir_name: &str,
+    root: &Path,
+    app_dir_name: &str,
     tmp_held: &HeldFolder,
     cd_held: &HeldFolder,
     tmp_name: &str,
-    _ab: &str,
-    _cd: &str,
+    ab: &str,
+    cd: &str,
     blob_name: &str,
 ) -> Result<(), AppAssetError> {
+    let app_path = root.join(app_dir_name);
+    let tmp_path = app_path.join("tmp");
+    let cd_path = app_path.join("sha256").join(ab).join(cd);
+    match try_renameat_verified(&tmp_path, tmp_held, tmp_name, &cd_path, cd_held, blob_name) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+            stage_and_rename_in_dir(tmp_held, tmp_name, cd_held, blob_name)
+        }
+        Err(err) => Err(map_open_err(err)),
+    }
+}
+
+/// Opens `dir_path` with `O_DIRECTORY | O_NOFOLLOW` and proves its `(dev, ino)` matches `held`
+/// before issuing `renameat`, so a concurrent directory swap can never redirect the rename.
+#[cfg(unix)]
+fn try_renameat_verified(
+    tmp_path: &Path,
+    tmp_held: &HeldFolder,
+    tmp_name: &str,
+    cd_path: &Path,
+    cd_held: &HeldFolder,
+    blob_name: &str,
+) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+
+    let tmp_dir = open_verified_dir_file(tmp_path, tmp_held)?;
+    let cd_dir = open_verified_dir_file(cd_path, cd_held)?;
+    let from_c =
+        CString::new(tmp_name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let to_c = CString::new(blob_name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: both fds are open verified directory descriptors and both names are NUL-terminated.
+    let rc = unsafe {
+        libc::renameat(
+            tmp_dir.as_raw_fd(),
+            from_c.as_ptr(),
+            cd_dir.as_raw_fd(),
+            to_c.as_ptr(),
+        )
+    };
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn open_verified_dir_file(path: &Path, expected: &HeldFolder) -> io::Result<File> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    use goat2_host_kit::anchored::PlaceId;
+
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: `c_path` is NUL-terminated; O_DIRECTORY | O_NOFOLLOW refuses symlinks.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd >= 0` is a freshly opened descriptor owned by `file`.
+    let file = unsafe { File::from_raw_fd(fd) };
+    if PlaceId::of_file(&file)? != expected.id()? {
+        return Err(io::Error::from(io::ErrorKind::NotADirectory));
+    }
+    Ok(file)
+}
+
+/// Cross-mount (`EXDEV`) publish fallback: stages into a sibling temp inside `cd_held`, sets
+/// read-only permissions, flushes durably, atomically renames over `blob_name`, then unlinks `tmp_name`.
+#[cfg(unix)]
+pub(super) fn stage_and_rename_in_dir(
+    tmp_held: &HeldFolder,
+    tmp_name: &str,
+    cd_held: &HeldFolder,
+    blob_name: &str,
+) -> Result<(), AppAssetError> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let stage_name = format!(".stage-{}.tmp", uuid::Uuid::new_v4().simple());
+    let mut src = tmp_held
+        .open_file(OsStr::new(tmp_name))
+        .map_err(map_open_err)?;
+    let mut staged = cd_held
+        .create_new(OsStr::new(&stage_name), true)
+        .map_err(map_open_err)?;
+    let mut stage_guard = HeldTempGuard::new(cd_held, stage_name.clone());
+
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = match src.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(AppAssetError::Io(e)),
+        };
+        staged.write_all(&buf[..n])?;
+    }
+    staged.set_permissions(fs::Permissions::from_mode(0o400))?;
+    goat2_host_kit::durable_fs::sync_file_durable(&staged)?;
+    drop(staged);
+    drop(src);
+
     cd_held
-        .take(tmp_held, OsStr::new(tmp_name), OsStr::new(blob_name))
-        .map_err(map_open_err)
+        .rename_over(OsStr::new(&stage_name), OsStr::new(blob_name))
+        .map_err(map_open_err)?;
+    stage_guard.disarm();
+    let _ = tmp_held.remove(OsStr::new(tmp_name));
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -262,7 +403,7 @@ pub(super) fn sweep_app_tmp_dir(app_held: &HeldFolder) -> Result<usize, AppAsset
         let Some(name) = name_os.to_str() else {
             continue;
         };
-        if !name.ends_with(".tmp") {
+        if !name.ends_with(".tmp") || name.starts_with(".snap-") {
             continue;
         }
         if let Some(entry) = tmp_held.entry(OsStr::new(name))? {
