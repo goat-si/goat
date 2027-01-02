@@ -425,24 +425,24 @@ pub fn strip_leaked_turn_echo(text: &str) -> std::borrow::Cow<'_, str> {
             Envelope::Close => None,
         }
     }
-    let mut out = String::with_capacity(text.len());
-    let mut removed = false;
+    let mut out: Option<String> = None;
     let mut fence: Option<(char, usize)> = None;
     let mut mode = Mode::Normal;
-    // Where the pending role line starts in `out` (it and the blank lines after it are the
-    // echo's when an envelope or a wake comes next).
+    // Where the pending role line starts in `out` once allocated, else in `text` (it and the
+    // blank lines after it are the echo's when an envelope or a wake comes next).
     let mut role_at: Option<usize> = None;
     let mut offset = 0;
     let mut carried: Option<&str> = None;
     loop {
-        let raw = match carried.take() {
-            Some(tail) => tail,
+        let (raw, line_start) = match carried.take() {
+            Some(tail) => (tail, offset),
             None => {
+                let start = offset;
                 let Some(line) = text[offset..].split_inclusive('\n').next() else {
                     break;
                 };
                 offset += line.len();
-                line
+                (line, start)
             }
         };
         let trimmed = raw.trim();
@@ -458,7 +458,9 @@ pub fn strip_leaked_turn_echo(text: &str) -> std::borrow::Cow<'_, str> {
         }
         if mode == Mode::Normal && fenced(&mut fence, trimmed) {
             role_at = None;
-            out.push_str(raw);
+            if let Some(buf) = out.as_mut() {
+                buf.push_str(raw);
+            }
             continue;
         }
         let envelope = envelope_line(trimmed).filter(|e| match e {
@@ -479,7 +481,9 @@ pub fn strip_leaked_turn_echo(text: &str) -> std::borrow::Cow<'_, str> {
             }
         }
         if trimmed.is_empty() {
-            out.push_str(raw);
+            if let Some(buf) = out.as_mut() {
+                buf.push_str(raw);
+            }
             continue;
         }
         let antigravity = matches!(
@@ -489,20 +493,37 @@ pub fn strip_leaked_turn_echo(text: &str) -> std::borrow::Cow<'_, str> {
         let after_role =
             role_at.is_some() && (envelope.and_then(opens).is_some() || is_goat_wake_line(trimmed));
         if after_role || antigravity {
-            if let Some(at) = role_at.take().filter(|_| after_role) {
-                out.truncate(at);
+            let cut_role = role_at.take().filter(|_| after_role);
+            match out.as_mut() {
+                Some(buf) => {
+                    if let Some(at) = cut_role {
+                        buf.truncate(at);
+                    }
+                }
+                None => {
+                    let cut_at = cut_role.unwrap_or(line_start);
+                    let mut buf = String::with_capacity(text.len());
+                    buf.push_str(&text[..cut_at]);
+                    out = Some(buf);
+                }
             }
-            removed = true;
             mode = envelope.and_then(opens).unwrap_or(Mode::After);
             continue;
         }
-        role_at = is_turn_echo_role_line(trimmed).then_some(out.len());
-        out.push_str(raw);
+        let current_pos = out.as_ref().map_or(line_start, String::len);
+        role_at = is_turn_echo_role_line(trimmed).then_some(current_pos);
+        if let Some(buf) = out.as_mut() {
+            buf.push_str(raw);
+        }
     }
-    if !removed {
-        return std::borrow::Cow::Borrowed(text);
+    match out {
+        None => std::borrow::Cow::Borrowed(text),
+        Some(mut buf) => {
+            let trimmed_len = buf.trim_end().len();
+            buf.truncate(trimmed_len);
+            std::borrow::Cow::Owned(buf)
+        }
     }
-    std::borrow::Cow::Owned(out.trim_end().to_owned())
 }
 
 /// Whether a bot's whole final message says nothing for the person: a silent marker

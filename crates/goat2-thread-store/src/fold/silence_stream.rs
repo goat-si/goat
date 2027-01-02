@@ -36,7 +36,7 @@ impl BotNoReplyStreamHold {
         self.buffer.push_str(chunk);
         if starts_with_confirmed_silent(&self.buffer) {
             self.confirmed_silent = true;
-            self.buffer.clear();
+            self.buffer = String::new();
             return StreamHoldAction::Holding;
         }
         if could_be_no_reply_placeholder_prefix(&self.buffer) {
