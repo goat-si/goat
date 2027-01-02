@@ -792,6 +792,14 @@ async fn start_inner(
         .merge(
             fleet_control_router(host.clone(), ui_token.clone(), http_guard.clone()).layer(wire()),
         )
+        .merge(
+            goat2_host_scheduler::auto_resume_http::router(
+                host.clone(),
+                ui_token.clone(),
+                http_guard.clone(),
+            )
+            .layer(wire()),
+        )
         .merge(goat2_host_ws::auth_routing_router(
             (Arc::new(host.clone()), host.settings_store().clone()),
             (data_dir.clone(), ui_token.clone(), http_guard.clone()),

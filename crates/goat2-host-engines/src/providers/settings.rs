@@ -43,6 +43,9 @@ pub const REFUSAL_FALLBACK_MODELS: &str = "refusalFallbackModels";
 pub const COMPUTER_USE_ARBITRATION: &str = "computerUseArbitration";
 /// Per-provider Universal Code Mode preference (`"auto"` or `"off"`, D-2026-12-01-R).
 pub const CODE_MODE: &str = "codeMode";
+/// Per-host, per-provider automatic account switching opt-out (`"false"` opts out; `"true"` or
+/// absent inherits `HostSettings.automatic_account_switching`, Spec L4-P2-04).
+pub const AUTO_SWITCH_ACCOUNT: &str = "autoSwitchAccount";
 // Grok Build × Cursor dual-slot auth & Private Inference settings (Q1=A-1, Q2-Q6=A).
 /// Toggle Slot B (`"true"` = `grok-legacy-sub`, `"false"`/absent = `grok-unified`).
 pub const GROK_LEGACY_SUB: &str = goat2_engine_acp::agents::grok_slots::GROK_LEGACY_SUB_CONFIG_KEY;
@@ -77,7 +80,7 @@ const MAX_VARIABLES: usize = 32;
 /// Whether another value of a config key can mean another sign-in, or other limits than the ones held. A key nobody
 /// listed here can.
 pub fn may_change_sign_in(key: &str) -> bool {
-    !matches!(key, CODE_MODE | AUTO_COMPACT_WINDOW)
+    !matches!(key, CODE_MODE | AUTO_COMPACT_WINDOW | AUTO_SWITCH_ACCOUNT)
 }
 
 /// Whether a provider config patch touches an Antigravity authentication key (mode, storage, or
@@ -112,6 +115,7 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             SHADOW_HOME_PATH,
             LAUNCH_ARGS,
             CODE_MODE,
+            AUTO_SWITCH_ACCOUNT,
         ],
         "claudeAgent" => &[
             BINARY_PATH,
@@ -119,6 +123,7 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             LAUNCH_ARGS,
             AUTO_COMPACT_WINDOW,
             CODE_MODE,
+            AUTO_SWITCH_ACCOUNT,
         ],
         "opencode" => &[
             BINARY_PATH,
@@ -126,6 +131,7 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             SERVER_URL,
             SERVER_PASSWORD,
             CODE_MODE,
+            AUTO_SWITCH_ACCOUNT,
         ],
         "antigravity" => &[
             BINARY_PATH,
@@ -136,11 +142,13 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             GCP_LOCATION,
             USE_SYSTEM_LOGIN,
             CODE_MODE,
+            AUTO_SWITCH_ACCOUNT,
         ],
         "grok" => &[
             BINARY_PATH,
             LAUNCH_ARGS,
             CODE_MODE,
+            AUTO_SWITCH_ACCOUNT,
             GROK_LEGACY_SUB,
             GROK_LEGACY_BINARY_PATH,
             GROK_PRIVATE_INFERENCE,
@@ -157,6 +165,7 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             ASIDE_HOST,
             ASIDE_SHARE_ACTIVE_THREAD_MCP,
             CODE_MODE,
+            AUTO_SWITCH_ACCOUNT,
         ],
         "acpRegistry" => &[
             BINARY_PATH,
@@ -170,8 +179,22 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             REFUSAL_FALLBACK_MODELS,
             COMPUTER_USE_ARBITRATION,
             CODE_MODE,
+            AUTO_SWITCH_ACCOUNT,
         ],
-        _ => &[BINARY_PATH, LAUNCH_ARGS, CODE_MODE],
+        _ => &[BINARY_PATH, LAUNCH_ARGS, CODE_MODE, AUTO_SWITCH_ACCOUNT],
+    }
+}
+
+/// Resolve the stored per-provider `autoSwitchAccount` override (`Some(false)` when explicitly
+/// opted out, `Some(true)` when explicitly opted in, `None` when inheriting host default).
+pub fn auto_switch_account_of(config: &BTreeMap<String, String>) -> Option<bool> {
+    let raw = config.get(AUTO_SWITCH_ACCOUNT)?.trim();
+    if raw.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else if raw.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else {
+        None
     }
 }
 
@@ -431,6 +454,15 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
                 Ok("off".to_owned())
             } else {
                 Err(format!("config key {key}: must be auto or off"))
+            }
+        }
+        (_, AUTO_SWITCH_ACCOUNT) => {
+            if value.eq_ignore_ascii_case("true") {
+                Ok("true".to_owned())
+            } else if value.eq_ignore_ascii_case("false") {
+                Ok("false".to_owned())
+            } else {
+                Err(format!("config key {key}: must be true or false"))
             }
         }
         _ => Ok(value.to_owned()),

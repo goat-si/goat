@@ -6,6 +6,8 @@
   "providers.policy.extraCredits": "Allow Codex extra credits",
   "providers.policy.extraCreditsNote": "When this is off, GOAT doesn't choose an account that is past its plan limit. A thread already on that account can still spend credits.",
   "providers.policy.movePrompt": "Move threads to the new account?\nRunning or stopped at a limit: {count}. They go on there where they left off.",
+  "providers.policy.providerAutoSwitch": "Auto-switch accounts for this provider",
+  "providers.policy.providerAutoSwitchNote": "Turn off to keep interactive chats, background workers, and scheduled tasks on this provider’s chosen account on this host.",
   "providers.policy.running": "Threads already running",
   "providers.policy.runningAsk": "Ask me",
   "providers.policy.runningKeep": "Stay on their account",

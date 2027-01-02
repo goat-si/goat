@@ -171,6 +171,7 @@ function StartedThreadTelemetryActive({ card, showMachineLoad }: { readonly card
     quotaWindows={quota.windows}
     quotaSummary={quota.summary}
     quotaAccountLabel={quota.accountLabel}
+    savedAccountEntries={card.machine == null && feed?.status === "live" ? entries : null}
     machineNodeId={card.machine?.nodeId ?? null}
     showMachineLoad={showMachineLoad}
     now={now}

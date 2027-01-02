@@ -6,6 +6,8 @@
   "providers.policy.extraCredits": "Codex 추가 크레딧 사용 허용",
   "providers.policy.extraCreditsNote": "끄면 요금제 한도를 넘긴 계정을 GOAT가 고르지 않아요. 이미 그 계정을 쓰는 스레드는 크레딧을 쓸 수 있어요.",
   "providers.policy.movePrompt": "스레드를 새 계정으로 옮길까요?\n실행 중이거나 한도로 멈춘 스레드가 {count}개 있어요. 하던 작업을 새 계정에서 이어서 해요.",
+  "providers.policy.providerAutoSwitch": "이 프로바이더의 계정 자동 전환",
+  "providers.policy.providerAutoSwitchNote": "끄면 이 호스트의 대화, 백그라운드 워커, 예약 작업이 이 프로바이더의 선택된 계정에 머무릅니다.",
   "providers.policy.running": "이미 실행 중인 스레드",
   "providers.policy.runningAsk": "물어보기",
   "providers.policy.runningKeep": "쓰던 계정 유지",

@@ -203,7 +203,7 @@ describe("account rules", () => {
 
   it("starts at the host's defaults and saves each with one click", async () => {
     host.render(<Page id="codex" />);
-    expect(rows()).toBe(4);
+    expect(rows()).toBe(5);
     // The host leaves automatic switching out of its settings while it is on.
     expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("true");
     expect($("[data-account-policy]")?.textContent).toContain("On by default.");
@@ -216,6 +216,21 @@ describe("account rules", () => {
     expect(host.updateSettings.mock.calls).toEqual([[{ automaticAccountSwitching: false }], [{ excludeApiKeysFromAutoSwitch: false }], [{ codexAllowExtraCredits: true }]]);
     expect(toggle("Allow Codex extra credits").getAttribute("aria-checked")).toBe("true");
     expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("sends one provider autoSwitchAccount write so toggling off on A and on from B works without restarting siblings", async () => {
+    host.render(<Page id="codex" />);
+    await click(toggle("Auto-switch accounts for this provider"));
+    expect(host.sent("goat2.setProviderInstance").map((p) => [p.instanceId, (p.config as Record<string, string>)?.autoSwitchAccount]))
+      .toEqual([["codex", "false"]]);
+    const list = host.fake.list.bind(host.fake);
+    vi.spyOn(host.fake, "list").mockImplementation(() => list().map((e) => (e.driver === "codex" ? { ...e, config: [...(e.config ?? []), "autoSwitchAccountOff"] } : e)));
+    await act(async () => { host.fake.run({ type: "refresh_providers" }); });
+    host.render(<Page id="codex-2" />);
+    expect(toggle("Auto-switch accounts for this provider").getAttribute("aria-checked")).toBe("false");
+    await click(toggle("Auto-switch accounts for this provider"));
+    expect(host.sent("goat2.setProviderInstance").slice(-1).map((p) => [p.instanceId, (p.config as Record<string, string>)?.autoSwitchAccount]))
+      .toEqual([["codex-2", "true"]]);
   });
 
   it.each([
@@ -247,7 +262,7 @@ describe("account rules", () => {
     expect(rows()).toBe(0);
     await act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "claudeAgent-2", driver: "claudeAgent", enabled: true, displayName: "Team" }); });
     host.render(<Page id="claudeAgent" />);
-    expect([...document.querySelectorAll("[data-account-policy-row] [role=switch]")].map((b) => b.getAttribute("aria-label"))).toEqual(["Switch to the next account at a limit", "Leave out API key accounts"]);
+    expect([...document.querySelectorAll("[data-account-policy-row] [role=switch]")].map((b) => b.getAttribute("aria-label"))).toEqual(["Switch to the next account at a limit", "Auto-switch accounts for this provider", "Leave out API key accounts"]);
   });
 });
 

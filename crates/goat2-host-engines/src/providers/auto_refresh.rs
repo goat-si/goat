@@ -457,32 +457,39 @@ impl Providers {
                 .collect()
         };
 
-        for (instance_id, expected_gen, decision) in due {
-            if *stop_rx.borrow() {
-                break;
-            }
-            let Some((targets, _in_flight_guard)) =
-                self.try_begin_auto_refresh(&instance_id, expected_gen)
-            else {
-                tracing::debug!(
+        let mut runs: futures_util::stream::FuturesUnordered<_> = due
+            .into_iter()
+            .filter_map(|(instance_id, expected_gen, decision)| {
+                if *stop_rx.borrow() {
+                    return None;
+                }
+                let Some((targets, in_flight_guard)) =
+                    self.try_begin_auto_refresh(&instance_id, expected_gen)
+                else {
+                    tracing::debug!(
+                        target: "goat2_host_engines::providers",
+                        instance = %instance_id,
+                        expected_gen,
+                        "skipping auto-refresh because a newer refresh or settings write is active"
+                    );
+                    return None;
+                };
+                tracing::info!(
                     target: "goat2_host_engines::providers",
                     instance = %instance_id,
-                    expected_gen,
-                    "skipping auto-refresh because a newer refresh or settings write is active"
+                    reason = ?decision.reason,
+                    refresh_models = decision.refresh_models,
+                    skip_heavy_spawn = decision.skip_heavy_spawn,
+                    "auto-refreshing provider catalog"
                 );
-                continue;
-            };
-            tracing::info!(
-                target: "goat2_host_engines::providers",
-                instance = %instance_id,
-                reason = ?decision.reason,
-                refresh_models = decision.refresh_models,
-                skip_heavy_spawn = decision.skip_heavy_spawn,
-                "auto-refreshing provider catalog"
-            );
-            self.probe_targets(host, targets, None, decision.probe_options())
-                .await;
-        }
+                let opts = decision.probe_options();
+                Some(async move {
+                    let _guard = in_flight_guard;
+                    self.probe_targets(host, targets, None, opts).await;
+                })
+            })
+            .collect();
+        while futures_util::StreamExt::next(&mut runs).await.is_some() {}
     }
 }
 

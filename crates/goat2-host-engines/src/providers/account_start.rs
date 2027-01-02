@@ -150,7 +150,12 @@ impl Providers {
         let cut_id = uuid::Uuid::new_v4().to_string();
         let decision = self.resolve_driver_account(selector, model, &cut_id);
         self.end_account_walk(&cut_id);
-        self.selected_account(&selector.driver, model, decision)
+        self.selected_account(
+            &selector.driver,
+            selector.acp_agent_id.as_deref(),
+            model,
+            decision,
+        )
     }
 
     /// [Self::select_omitted_account] for the instances of driver that among names
@@ -164,12 +169,23 @@ impl Providers {
         let cut_id = uuid::Uuid::new_v4().to_string();
         let decision = self.resolve_account_among(driver, model, &cut_id, among);
         self.end_account_walk(&cut_id);
-        self.selected_account(driver, model, decision)
+        let acp_agent_id = if driver == ACP_REGISTRY {
+            let state = self.locked();
+            state
+                .instances
+                .iter()
+                .find(|i| among(i))
+                .and_then(|i| i.acp_agent_id.clone())
+        } else {
+            None
+        };
+        self.selected_account(driver, acp_agent_id.as_deref(), model, decision)
     }
 
     pub(super) fn selected_account(
         &self,
         driver: &str,
+        acp_agent_id: Option<&str>,
         model: Option<&str>,
         decision: AccountSelectionDecision,
     ) -> Result<String, AccountRefusal> {
@@ -198,11 +214,12 @@ impl Providers {
             message.push_str(&format!(" The first one opens again at {at}."));
         }
         let limited = decision.skipped.iter().any(|(_, reason)| is_limit(reason));
-        if (limited || !decision.being_checked.is_empty())
-            && !self.listing_settings().automatic_account_switching
-        {
+        let settings = self.listing_settings();
+        let switching_allowed =
+            self.effective_switching_for_driver(&settings, driver, acp_agent_id, None);
+        if (limited || !decision.being_checked.is_empty()) && !switching_allowed {
             message.push_str(
-                " GOAT moves work to another account only while automaticAccountSwitching is on.",
+                " GOAT moves work to another account only while automaticAccountSwitching and the provider's autoSwitchAccount toggle are on.",
             );
         }
         message.push_str(" Name an account with providerInstanceId, or see provider.list.");

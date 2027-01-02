@@ -117,6 +117,7 @@ const ROUTES: &[(&str, Wire)] = &[
         "/api/threads/{thread_id}/code-cell-scripts/{blob_id}",
         Wire::NoStore,
     ),
+    ("/api/threads/auto-resume", Wire::NoStore),
     ("/s/{token}", Wire::NoStore),
     // B-08 external bot API: replies and refusals per caller, never cached.
     ("/v1/bots/{bot_id}/messages", Wire::NoStore),
@@ -1299,18 +1300,10 @@ fn immutable_caching_outside_an_immutable_or_media_class_fails() {
     assert_eq!(problems.len(), 6, "{problems:#?}");
     assert!(problems[0].starts_with("crates/goat2-host-x/src/spelled.rs: spells out"));
     assert!(problems[1].starts_with("crates/goat2-host-x/src/split.rs: spells out"));
-    assert!(
-        problems[2]
-            .starts_with("crates/goat2-host-x/src/library.rs: sends IMMUTABLE_CACHE_CONTROL but")
-    );
-    assert!(
-        problems[3]
-            .starts_with("crates/goat2-host-x/src/spelled.rs: sends IMMUTABLE_CACHE_CONTROL but")
-    );
-    assert!(
-        problems[4]
-            .starts_with("crates/goat2-host-x/src/split.rs: sends IMMUTABLE_CACHE_CONTROL but")
-    );
+    let bad = "sends IMMUTABLE_CACHE_CONTROL but";
+    assert!(problems[2].starts_with(&format!("crates/goat2-host-x/src/library.rs: {bad}")));
+    assert!(problems[3].starts_with(&format!("crates/goat2-host-x/src/spelled.rs: {bad}")));
+    assert!(problems[4].starts_with(&format!("crates/goat2-host-x/src/split.rs: {bad}")));
     assert!(problems[5].contains("/api/bots/avatars/{filename} is Immutable but"));
     // Each literal on its own: a sentence that mentions the word is not a directive.
     assert!(spells_immutable(" Immutable "));

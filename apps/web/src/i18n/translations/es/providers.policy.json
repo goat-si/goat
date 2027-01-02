@@ -6,6 +6,8 @@
   "providers.policy.extraCredits": "Permitir créditos adicionales de Codex",
   "providers.policy.extraCreditsNote": "Si está desactivado, GOAT no elige una cuenta que superó el límite de su plan. Un hilo que ya usa esa cuenta puede seguir gastando créditos.",
   "providers.policy.movePrompt": "¿Mover los hilos a la cuenta nueva?\nEn curso o detenidos por un límite: {count}. Continúan allí donde lo dejaron.",
+  "providers.policy.providerAutoSwitch": "Cambiar cuentas automáticamente para este proveedor",
+  "providers.policy.providerAutoSwitchNote": "Desactívalo para mantener los chats, trabajadores en segundo plano y tareas programadas en la cuenta elegida en este host.",
   "providers.policy.running": "Hilos ya en curso",
   "providers.policy.runningAsk": "Preguntarme",
   "providers.policy.runningKeep": "Seguir en su cuenta",

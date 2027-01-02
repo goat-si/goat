@@ -407,15 +407,20 @@ impl Providers {
                                     | settings::GROK_OCX_PASSTHROUGH
                                     | settings::USE_SYSTEM_LOGIN
                                     | settings::ASIDE_SHARE_ACTIVE_THREAD_MCP
+                                    | settings::AUTO_SWITCH_ACCOUNT
                             ) || (!matches!(
                                 k.as_str(),
                                 settings::USE_SYSTEM_LOGIN
                                     | settings::ASIDE_SHARE_ACTIVE_THREAD_MCP
+                                    | settings::AUTO_SWITCH_ACCOUNT
                             ) && v.trim().eq_ignore_ascii_case("true"))
                         })
                         .map(|(k, _)| k.clone())
                         .collect();
                     names.extend(instance.secret_config.iter().cloned());
+                    if auto_switch_policy::is_config_opted_out(&instance.config) {
+                        names.insert(auto_switch_policy::AUTO_SWITCH_ACCOUNT_OFF_MARKER.to_owned());
+                    }
                     if instance.driver == crate::engine::acp::ANTIGRAVITY
                         && instance.instance_id == instance.driver
                         && crate::engine::acp::antigravity_uses_system_login(

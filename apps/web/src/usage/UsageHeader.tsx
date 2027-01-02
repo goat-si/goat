@@ -1,4 +1,6 @@
+import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
+import { StatusBarUsagePopover } from "./StatusBarUsagePopover.tsx";
 import type { UsageProviderKind } from "@goat2/contracts";
 import { formatCount } from "./usageNumberFormat";
 import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
@@ -40,6 +42,8 @@ export interface UsageHeaderProps {
   readonly hideNavigationControls?: boolean;
   readonly fleetSummary?: string | null;
   readonly scopeLabel?: string | null;
+  readonly statusBarEntries?: ReadonlyArray<ServerProviderEntry> | null;
+  readonly now?: number;
 }
 
 export function UsageHeader({
@@ -62,6 +66,8 @@ export function UsageHeader({
   hideNavigationControls = false,
   fleetSummary = null,
   scopeLabel = null,
+  statusBarEntries = null,
+  now = Date.now(),
 }: UsageHeaderProps) {
   const t = useWebT();
   const providerSummary = loading
@@ -169,6 +175,10 @@ export function UsageHeader({
               </Menu>
             </div>
           </>
+        ) : null}
+
+        {statusBarEntries && statusBarEntries.length > 0 ? (
+          <StatusBarUsagePopover entries={statusBarEntries} now={now} refreshing={refreshing} onRefresh={onRefresh} />
         ) : null}
 
         <Button

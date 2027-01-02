@@ -6,6 +6,8 @@
   "providers.policy.extraCredits": "允许使用 Codex 额外额度",
   "providers.policy.extraCreditsNote": "关闭后，GOAT 不会选择已超出套餐限额的账户。已在使用该账户的线程仍可能消耗额度。",
   "providers.policy.movePrompt": "要把线程转移到新账户吗?\n正在运行或因限额停止：{count} 个。它们会在新账户上从中断处继续。",
+  "providers.policy.providerAutoSwitch": "为此提供方自动切换账号",
+  "providers.policy.providerAutoSwitchNote": "关闭后，此主机上的交互聊天、后台工作任务和定时任务将保持使用该提供方所选账号。",
   "providers.policy.running": "正在运行的线程",
   "providers.policy.runningAsk": "询问我",
   "providers.policy.runningKeep": "保持原账户",

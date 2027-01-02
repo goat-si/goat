@@ -6,6 +6,8 @@
   "providers.policy.extraCredits": "Codexの追加クレジットを許可",
   "providers.policy.extraCreditsNote": "オフの場合、プランの上限を超えたアカウントをGOATは選びません。すでにそのアカウントを使っているスレッドはクレジットを使うことがあります。",
   "providers.policy.movePrompt": "スレッドを新しいアカウントに移動しますか?\n実行中または上限で停止中: {count}件。新しいアカウントで続きから進めます。",
+  "providers.policy.providerAutoSwitch": "このプロバイダーのアカウント自動切替",
+  "providers.policy.providerAutoSwitchNote": "オフにすると、このホストの対話チャット、バックグラウンドワーカー、定期タスクでアカウントを自動切替しません。",
   "providers.policy.running": "実行中のスレッド",
   "providers.policy.runningAsk": "確認する",
   "providers.policy.runningKeep": "今のアカウントのまま",

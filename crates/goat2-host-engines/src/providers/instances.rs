@@ -214,6 +214,29 @@ impl Providers {
                 Some(existing) => *existing = next.clone(),
                 None => instances.push(next.clone()),
             }
+            // `autoSwitchAccount` is a per-host, per-provider preference: propagate explicit
+            // updates across sibling accounts of the same provider so toggling off on account A
+            // and back on from account B never leaves a stale opt-out behind, and removing A
+            // preserves the provider's setting on B.
+            if config.0.contains_key(settings::AUTO_SWITCH_ACCOUNT) {
+                let synced = next.config.get(settings::AUTO_SWITCH_ACCOUNT).cloned();
+                for sibling in &mut instances {
+                    if sibling.instance_id != next.instance_id
+                        && account_select::same_provider(&next, sibling)
+                    {
+                        match &synced {
+                            Some(val) => {
+                                sibling
+                                    .config
+                                    .insert(settings::AUTO_SWITCH_ACCOUNT.to_owned(), val.clone());
+                            }
+                            None => {
+                                sibling.config.remove(settings::AUTO_SWITCH_ACCOUNT);
+                            }
+                        }
+                    }
+                }
+            }
             // Values first, then the instance that names them; both atomic. Nothing changes in
             // memory unless both are saved.
             let mut combined_secrets = env_values;
@@ -784,17 +807,21 @@ fn sign_in_may_differ(
         || state.secrets.get(id) != secrets.get(id)
 }
 
-/// Whether a write changes nothing but where Claude compacts. No check reads that window, so what the last one found
-/// (models, commands, sign-in) still describes the instance, and the composer that offers the window keeps reading it.
+/// Whether a write changes nothing but metadata settings (`autoCompactWindow` or
+/// `autoSwitchAccount`) that no CLI probe reads, so the existing probe row stays intact.
 fn only_auto_compact_window_differs(now: &ProviderInstance, next: &ProviderInstance) -> bool {
-    let without_window = |instance: &ProviderInstance| {
+    let without_meta = |instance: &ProviderInstance| {
         let mut instance = instance.clone();
         instance.config.remove(settings::AUTO_COMPACT_WINDOW);
+        instance.config.remove(settings::AUTO_SWITCH_ACCOUNT);
         instance.auto_enabled = None;
         instance
     };
-    now.config.get(settings::AUTO_COMPACT_WINDOW) != next.config.get(settings::AUTO_COMPACT_WINDOW)
-        && without_window(now) == without_window(next)
+    let meta_changed = now.config.get(settings::AUTO_COMPACT_WINDOW)
+        != next.config.get(settings::AUTO_COMPACT_WINDOW)
+        || now.config.get(settings::AUTO_SWITCH_ACCOUNT)
+            != next.config.get(settings::AUTO_SWITCH_ACCOUNT);
+    meta_changed && without_meta(now) == without_meta(next)
 }
 
 /// The instance's row starts over after a settings write, and its account too when that may be another one now.

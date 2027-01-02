@@ -6,6 +6,8 @@
   "providers.policy.extraCredits": "Codex-Zusatzguthaben erlauben",
   "providers.policy.extraCreditsNote": "Wenn aus, wählt GOAT kein Konto, das über seinem Tariflimit liegt. Ein Thread, der dieses Konto schon nutzt, kann weiterhin Guthaben verbrauchen.",
   "providers.policy.movePrompt": "Threads zum neuen Konto verschieben?\nLaufend oder durch ein Limit gestoppt: {count}. Sie machen dort weiter, wo sie aufgehört haben.",
+  "providers.policy.providerAutoSwitch": "Konten für diesen Anbieter automatisch wechseln",
+  "providers.policy.providerAutoSwitchNote": "Ausschalten, damit Chats, Hintergrund-Worker und geplante Aufgaben auf diesem Host beim gewählten Konto bleiben.",
   "providers.policy.running": "Bereits laufende Threads",
   "providers.policy.runningAsk": "Nachfragen",
   "providers.policy.runningKeep": "Beim bisherigen Konto bleiben",

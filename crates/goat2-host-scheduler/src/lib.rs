@@ -18,6 +18,8 @@ use goat2_host_core::scheduled_tasks::{
 };
 
 pub mod app_events;
+pub mod auto_resume;
+pub mod auto_resume_http;
 pub mod email_trigger;
 pub mod gate_script;
 mod gate_test;
@@ -50,6 +52,8 @@ impl SchedulerPort for SchedulerDispatch {
         runner.start_background(host);
         // B-15: `mcp_event` routines fire from the host's `goat://mcp/events` bus.
         mcp_event_trigger::start(&runner, host);
+        // L1-P2-03: opt-in thread auto-resume with fire-time standing verification.
+        auto_resume::start(host);
     }
 
     fn start_webhook_consumer(

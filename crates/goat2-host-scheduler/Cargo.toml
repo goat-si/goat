@@ -30,6 +30,7 @@ goat2-host-store.workspace = true
 goat2-secret-redaction.workspace = true
 goat2-thread-store.workspace = true
 async-trait.workspace = true
+axum.workspace = true
 chrono.workspace = true
 regex.workspace = true
 serde.workspace = true
@@ -40,7 +41,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-axum.workspace = true
 goat2-engine-api = { workspace = true, features = ["test-support"] }
 goat2-host-core = { workspace = true, features = ["test-support"] }
 # The fake Vault fence (fenced_start::test_support).
