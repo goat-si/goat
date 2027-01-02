@@ -4,7 +4,7 @@ use super::*;
 use crate::api::CardUpdate;
 use goat2_host_kit::idle_reclaim::{
     IdleEngine, IdleTtl, IdleVerdict, dropped_work_line, idle_verdict_for_driver,
-    memory_pressure_active,
+    memory_pressure_active, spare_detached,
 };
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -426,6 +426,7 @@ impl Actor {
             memory_pressure_active(&self.host.pressure()),
             self.host.inner.opts.idle_stop_env_overridden,
         );
+        let verdict = spare_detached(verdict, session.session.as_ref(), self.idle_ttl()).await;
         match verdict {
             IdleVerdict::Reclaim => {
                 self.stop_session_inner("idle", true).await;
