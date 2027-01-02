@@ -1,6 +1,6 @@
-//! Automatic pre-program-call dirty worktree snapshots stored under isolated refs
-//! (`refs/goat/pre-program/<unix_ms>[-<seq>]`), completely separate from turn-boundary
-//! checkpoints and revert markers.
+//! Automatic pre-program-call dirty worktree snapshots stored under per-worktree isolated refs
+//! (`refs/goat/pre-program/<worktree_id>/<unix_ms>[-<seq>]`), completely separate from
+//! turn-boundary checkpoints and revert markers.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -20,6 +20,7 @@ use super::git::{Git, GitError, Overflow};
 use super::index_files::IndexFiles;
 use super::restore::now_unix_ms;
 use super::{CheckpointService, folder_key, shadow, until_stopped};
+use restore_ops::{latest_worktree_snapshot_tree, prune_worktree_pre_program_refs};
 
 #[path = "pre_program_restore.rs"]
 mod restore_ops;
@@ -28,23 +29,36 @@ mod restore_ops;
 pub const PRE_PROGRAM_REF_PREFIX: &str = "refs/goat/pre-program/";
 /// Default per-repo capture timeout so a slow secondary repo never stalls tool execution.
 pub const DEFAULT_PRE_PROGRAM_TIMEOUT: Duration = Duration::from_secs(3);
-/// Default cap on retained pre-program snapshot refs per repository.
+/// Default cap on retained pre-program snapshot refs per linked worktree.
 pub const PRE_PROGRAM_RETENTION_MAX_COUNT: usize = 32;
 /// Default age retention window (7 days) for pre-program snapshot refs.
 pub const PRE_PROGRAM_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Fixed fallback label used whenever a caller-supplied tool name fails strict validation.
 pub const PRE_PROGRAM_FALLBACK_TOOL: &str = "program";
-/// Commit trailer carrying the strictly sanitized tool name.
+/// Commit trailer carrying the strictly validated tool name.
 pub const PRE_PROGRAM_TOOL_TRAILER: &str = "GOAT-Pre-Program-Tool";
+/// Commit trailer carrying the opaque per-worktree identifier.
+pub const PRE_PROGRAM_WORKTREE_TRAILER: &str = "GOAT-Pre-Program-Worktree";
 
 const MAX_TOOL_LABEL_BYTES: usize = 64;
 const MAX_CONCURRENT_REPOS: usize = 4;
 pub(super) const MAX_LIST_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_COLLISION_RETRIES: u32 = 1_000;
+/// Skip post-capture pruning below this remaining budget so a timeout cannot SIGKILL `update-ref`.
+pub(super) const MIN_PRUNE_BUDGET: Duration = Duration::from_millis(500);
 
-/// Strict tool-name-only sanitizer. Rejects any string outside `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`
-/// (or containing `..` / ending in `.` or `.lock`) and discards the entire input to the fixed
-/// fallback so raw commands, arguments, paths, env vars, or secrets can never leak into git.
+/// Fixed GOAT identity passed to commit and reflog writes so user Git config never leaks.
+const GOAT_IDENTITY_ENV: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "GOAT"),
+    ("GIT_AUTHOR_EMAIL", "checkpoint@goat.invalid"),
+    ("GIT_COMMITTER_NAME", "GOAT"),
+    ("GIT_COMMITTER_EMAIL", "checkpoint@goat.invalid"),
+];
+
+/// Validate a caller-supplied tool identifier against `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` (no `..`,
+/// not ending in `.` or `.lock`). Any string outside that grammar (such as command lines,
+/// arguments, paths, env assignments, or multi-line text) is discarded whole to the fixed fallback;
+/// production callers pass static tool names only.
 pub fn sanitize_tool_label(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let valid = !bytes.is_empty()
@@ -63,13 +77,17 @@ pub fn sanitize_tool_label(raw: &str) -> String {
     }
 }
 
+pub(super) fn worktree_ref_prefix(worktree_id: &str) -> String {
+    format!("{PRE_PROGRAM_REF_PREFIX}{worktree_id}/")
+}
+
 fn format_label_line(tool_label: &str) -> String {
     format!("goat pre-program snapshot tool={tool_label}")
 }
 
-fn format_commit_message(tool_label: &str) -> String {
+fn format_commit_message(tool_label: &str, worktree_id: &str) -> String {
     format!(
-        "{}\n\n{PRE_PROGRAM_TOOL_TRAILER}: {tool_label}",
+        "{}\n\n{PRE_PROGRAM_TOOL_TRAILER}: {tool_label}\n{PRE_PROGRAM_WORKTREE_TRAILER}: {worktree_id}",
         format_label_line(tool_label)
     )
 }
@@ -91,7 +109,7 @@ pub(super) fn parse_pre_program_ref_key(suffix: &str) -> Option<(u64, u32)> {
     Some((ts_ms, seq))
 }
 
-fn remaining_budget(deadline: Instant) -> Option<Duration> {
+pub(super) fn remaining_budget(deadline: Instant) -> Option<Duration> {
     let now = Instant::now();
     (deadline > now).then(|| deadline.saturating_duration_since(now))
 }
@@ -131,12 +149,30 @@ pub struct PreProgramSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RepoSnapshotOutcome {
     Captured(PreProgramSnapshot),
-    SkippedClean { repo_root: PathBuf },
-    SkippedNotRepo { path: PathBuf },
-    SkippedDuplicate { repo_root: PathBuf },
-    SkippedUnsupported { repo_root: PathBuf, reason: String },
-    TimedOut { path: PathBuf },
-    Failed { path: PathBuf, reason: String },
+    SkippedClean {
+        repo_root: PathBuf,
+    },
+    SkippedUnchanged {
+        repo_root: PathBuf,
+        ref_name: String,
+    },
+    SkippedNotRepo {
+        path: PathBuf,
+    },
+    SkippedDuplicate {
+        repo_root: PathBuf,
+    },
+    SkippedUnsupported {
+        repo_root: PathBuf,
+        reason: String,
+    },
+    TimedOut {
+        path: PathBuf,
+    },
+    Failed {
+        path: PathBuf,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -169,14 +205,20 @@ pub struct RestoredPreProgramSnapshot {
     pub rescue_ref: Option<String>,
 }
 
-/// Probe `candidate` strictly against real git repositories (never shadow repos).
-pub(super) async fn resolve_real_toplevel(
+/// Probe `candidate` strictly against real git worktrees (never shadow repos) and return
+/// `(worktree_root, opaque_worktree_id)` derived from hashing the per-worktree `--git-dir`.
+pub(super) async fn resolve_real_worktree(
     candidate: &Path,
     timeout: Duration,
-) -> Result<Option<PathBuf>, GitError> {
+) -> Result<Option<(PathBuf, String)>, GitError> {
     let out = Git::new(
         candidate,
-        ["rev-parse", "--path-format=absolute", "--show-toplevel"],
+        [
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-dir",
+        ],
     )
     .real_only()
     .allow_nonzero()
@@ -184,9 +226,19 @@ pub(super) async fn resolve_real_toplevel(
     .run()
     .await?;
     if out.code == 0 {
-        let root = out.line();
-        if !root.is_empty() {
-            return Ok(Some(PathBuf::from(root)));
+        let text = out.text();
+        let mut lines = text.lines();
+        if let (Some(root), Some(git_dir)) = (lines.next(), lines.next())
+            && !root.is_empty()
+            && !git_dir.is_empty()
+        {
+            let git_dir_path = PathBuf::from(git_dir);
+            let canonical_git_dir = folder_key(&git_dir_path).await.unwrap_or(git_dir_path);
+            let hash = goat2_host_kit::primitives::sha256_hex(
+                canonical_git_dir.as_os_str().as_encoded_bytes(),
+            );
+            let worktree_id = hash[..16].to_owned();
+            return Ok(Some((PathBuf::from(root), worktree_id)));
         }
     }
     if out.code == 128 && out.stderr.contains("not a git repository") {
@@ -296,6 +348,7 @@ pub(super) async fn resolve_real_commit(
 
 async fn publish_pre_program_ref(
     repo_root: &Path,
+    wt_prefix: &str,
     commit: &str,
     tool_label: &str,
     now_ms: u64,
@@ -303,14 +356,18 @@ async fn publish_pre_program_ref(
 ) -> Result<String, GitError> {
     let durable = durable_write();
     let reflog_msg = format_label_line(tool_label);
+    let identity_env: Vec<(OsString, OsString)> = GOAT_IDENTITY_ENV
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect();
     for seq in 0u32..=MAX_COLLISION_RETRIES {
         let rem = remaining_budget(deadline).ok_or_else(|| GitError::Timeout {
             command: "update-ref".into(),
         })?;
         let ref_name = if seq == 0 {
-            format!("{PRE_PROGRAM_REF_PREFIX}{now_ms}")
+            format!("{wt_prefix}{now_ms}")
         } else {
-            format!("{PRE_PROGRAM_REF_PREFIX}{now_ms}-{seq}")
+            format!("{wt_prefix}{now_ms}-{seq}")
         };
         let mut args = durable.clone();
         args.extend([
@@ -325,6 +382,7 @@ async fn publish_pre_program_ref(
         ]);
         let out = Git::new(repo_root, args)
             .real_only()
+            .envs(&identity_env)
             .allow_nonzero()
             .timeout(rem)
             .run()
@@ -356,88 +414,11 @@ async fn publish_pre_program_ref(
     })
 }
 
-/// Prune pre-program refs exceeding count cap or age window in a single batched `update-ref --stdin`.
-pub async fn prune_pre_program_refs(
+/// Stage the working tree privately and return `(tree_oid, head_oid)`.
+async fn stage_dirty_tree(
     repo_root: &Path,
-    now_ms: u64,
-    max_retained: usize,
-    retention_ms: u64,
-    keep_ref: Option<&str>,
-    timeout: Duration,
-) -> usize {
-    let Ok(out) = Git::new(
-        repo_root,
-        [
-            "for-each-ref",
-            "--format=%(refname)",
-            PRE_PROGRAM_REF_PREFIX,
-        ],
-    )
-    .real_only()
-    .allow_nonzero()
-    .max_output(MAX_LIST_OUTPUT_BYTES, Overflow::Truncate)
-    .timeout(timeout)
-    .run()
-    .await
-    else {
-        return 0;
-    };
-    if out.code != 0 || out.stdout.is_empty() {
-        return 0;
-    }
-    let mut parsed: Vec<(String, u64, u32)> = out
-        .text()
-        .lines()
-        .filter_map(|line| {
-            let ref_name = line.trim();
-            let suffix = ref_name.strip_prefix(PRE_PROGRAM_REF_PREFIX)?;
-            let (ts_ms, seq) = parse_pre_program_ref_key(suffix)?;
-            Some((ref_name.to_owned(), ts_ms, seq))
-        })
-        .collect();
-    parsed.sort_by_key(|b| std::cmp::Reverse((b.1, b.2)));
-
-    let mut to_delete: Vec<String> = Vec::new();
-    for (idx, (ref_name, ts_ms, _)) in parsed.into_iter().enumerate() {
-        if keep_ref.is_some_and(|keep| keep == ref_name) {
-            continue;
-        }
-        let over_count = idx >= max_retained;
-        let expired = now_ms.saturating_sub(ts_ms) > retention_ms;
-        if over_count || expired {
-            to_delete.push(ref_name);
-        }
-    }
-    if to_delete.is_empty() {
-        return 0;
-    }
-    let count = to_delete.len();
-    let mut script = String::new();
-    for ref_name in &to_delete {
-        script.push_str("delete ");
-        script.push_str(ref_name);
-        script.push('\n');
-    }
-    let deleted = Git::new(repo_root, ["update-ref", "--no-deref", "--stdin"])
-        .real_only()
-        .stdin(script)
-        .allow_nonzero()
-        .timeout(timeout)
-        .run()
-        .await;
-    if matches!(deleted, Ok(res) if res.code == 0) {
-        count
-    } else {
-        0
-    }
-}
-
-/// Capture the working tree of a confirmed real dirty repository into an unpublished commit.
-pub(super) async fn capture_dirty_commit(
-    repo_root: &Path,
-    tool_label: &str,
     deadline: Instant,
-) -> Result<String, CaptureError> {
+) -> Result<(String, Option<String>), CaptureError> {
     let files = IndexFiles::of(repo_root);
     let index_cfg = index_config();
     let durable = durable_write();
@@ -452,16 +433,15 @@ pub(super) async fn capture_dirty_commit(
 
     let temp = common.join(format!("goat-pre-program-index-{}", uuid::Uuid::new_v4()));
     let cleanup = Arc::new(TempIndex(temp.clone()));
-    let env: Vec<(OsString, OsString)> = [
-        ("GIT_INDEX_FILE", temp.as_os_str()),
-        ("GIT_AUTHOR_NAME", "GOAT".as_ref()),
-        ("GIT_AUTHOR_EMAIL", "checkpoint@goat.invalid".as_ref()),
-        ("GIT_COMMITTER_NAME", "GOAT".as_ref()),
-        ("GIT_COMMITTER_EMAIL", "checkpoint@goat.invalid".as_ref()),
-    ]
-    .into_iter()
-    .map(|(k, v)| (OsString::from(k), v.to_os_string()))
-    .collect();
+    let mut env: Vec<(OsString, OsString)> = vec![(
+        OsString::from("GIT_INDEX_FILE"),
+        temp.as_os_str().to_os_string(),
+    )];
+    env.extend(
+        GOAT_IDENTITY_ENV
+            .into_iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v))),
+    );
 
     if let Some(head) = &head
         && !reuse_index(
@@ -518,17 +498,35 @@ pub(super) async fn capture_dirty_commit(
             detail: "git write-tree returned an empty tree oid.".into(),
         }));
     }
+    Ok((tree, head))
+}
 
+async fn commit_staged_tree(
+    repo_root: &Path,
+    tree: &str,
+    head: Option<&str>,
+    tool_label: &str,
+    worktree_id: &str,
+    deadline: Instant,
+) -> Result<String, CaptureError> {
+    let durable = durable_write();
+    let env: Vec<(OsString, OsString)> = GOAT_IDENTITY_ENV
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect();
     let rem = remaining_budget(deadline).ok_or_else(|| {
         CaptureError::Git(GitError::Timeout {
             command: "commit-tree".into(),
         })
     })?;
-    let mut args = cat(&[&durable], &["commit-tree", tree.as_str()]);
-    if let Some(head) = &head {
-        args.extend(["-p".to_owned(), head.clone()]);
+    let mut args = cat(&[&durable], &["commit-tree", tree]);
+    if let Some(head) = head {
+        args.extend(["-p".to_owned(), head.to_owned()]);
     }
-    args.extend(["-m".to_owned(), format_commit_message(tool_label)]);
+    args.extend([
+        "-m".to_owned(),
+        format_commit_message(tool_label, worktree_id),
+    ]);
     let commit = Git::new(repo_root, args)
         .real_only()
         .envs(&env)
@@ -546,8 +544,27 @@ pub(super) async fn capture_dirty_commit(
     Ok(commit)
 }
 
+/// Capture the working tree of a confirmed real repository into an unpublished commit.
+pub(super) async fn capture_dirty_commit(
+    repo_root: &Path,
+    tool_label: &str,
+    worktree_id: &str,
+    deadline: Instant,
+) -> Result<String, CaptureError> {
+    let (tree, head) = stage_dirty_tree(repo_root, deadline).await?;
+    commit_staged_tree(
+        repo_root,
+        &tree,
+        head.as_deref(),
+        tool_label,
+        worktree_id,
+        deadline,
+    )
+    .await
+}
+
 impl CheckpointService {
-    /// Capture lightweight dirty-worktree snapshots for each unique real git repository among
+    /// Capture lightweight dirty-worktree snapshots for each unique real git worktree among
     /// `req.candidate_paths`, enforcing an independent timeout per repository so a slow or hung
     /// secondary repo never blocks the primary repo or stalls tool execution.
     pub async fn capture_pre_program(
@@ -604,7 +621,6 @@ impl CheckpointService {
         }
 
         let outcomes = futures_join_ordered(futures).await;
-
         PreProgramCaptureReport {
             tool_name: tool_label,
             outcomes,
@@ -666,8 +682,8 @@ impl CheckpointService {
                 path: candidate.to_path_buf(),
             };
         };
-        let repo_root = match resolve_real_toplevel(candidate, rem).await {
-            Ok(Some(root)) => root,
+        let (repo_root, worktree_id) = match resolve_real_worktree(candidate, rem).await {
+            Ok(Some(pair)) => pair,
             Ok(None) => {
                 return RepoSnapshotOutcome::SkippedNotRepo {
                     path: candidate.to_path_buf(),
@@ -691,12 +707,11 @@ impl CheckpointService {
             .unwrap_or_else(|| repo_root.clone());
         {
             let mut seen = seen_roots.lock().unwrap_or_else(|e| e.into_inner());
-            if !seen.insert(canonical_root.clone()) {
+            if !seen.insert(canonical_root) {
                 return RepoSnapshotOutcome::SkippedDuplicate { repo_root };
             }
         }
 
-        // Detach any stale shadow entry now that we proved a real git repository exists here.
         shadow::detach(&repo_root);
         if let Some(root_str) = repo_root.to_str() {
             self.wait_while_restoring(root_str).await;
@@ -757,13 +772,47 @@ impl CheckpointService {
             }
         }
 
-        let commit = match capture_dirty_commit(&repo_root, tool_label, deadline).await {
-            Ok(commit) => commit,
+        let (tree, head) = match stage_dirty_tree(&repo_root, deadline).await {
+            Ok(pair) => pair,
             Err(err) if err.is_timeout() => {
                 return RepoSnapshotOutcome::TimedOut { path: repo_root };
             }
             Err(CaptureError::Unsupported(reason)) => {
                 return RepoSnapshotOutcome::SkippedUnsupported { repo_root, reason };
+            }
+            Err(err) => {
+                return RepoSnapshotOutcome::Failed {
+                    path: repo_root,
+                    reason: super::classify_checkpoint_error(&err.to_string()).to_owned(),
+                };
+            }
+        };
+
+        let wt_prefix = worktree_ref_prefix(&worktree_id);
+        if let Some(rem) = remaining_budget(deadline)
+            && let Some((existing_ref, latest_tree)) =
+                latest_worktree_snapshot_tree(&repo_root, &wt_prefix, rem).await
+            && latest_tree == tree
+        {
+            return RepoSnapshotOutcome::SkippedUnchanged {
+                repo_root,
+                ref_name: existing_ref,
+            };
+        }
+
+        let commit = match commit_staged_tree(
+            &repo_root,
+            &tree,
+            head.as_deref(),
+            tool_label,
+            &worktree_id,
+            deadline,
+        )
+        .await
+        {
+            Ok(commit) => commit,
+            Err(err) if err.is_timeout() => {
+                return RepoSnapshotOutcome::TimedOut { path: repo_root };
             }
             Err(err) => {
                 return RepoSnapshotOutcome::Failed {
@@ -781,7 +830,7 @@ impl CheckpointService {
         }
 
         let ref_name = match publish_pre_program_ref(
-            &repo_root, &commit, tool_label, now_ms, deadline,
+            &repo_root, &wt_prefix, &commit, tool_label, now_ms, deadline,
         )
         .await
         {
@@ -797,14 +846,18 @@ impl CheckpointService {
             }
         };
 
-        if let Some(prune_rem) = remaining_budget(deadline) {
-            let _ = prune_pre_program_refs(
+        // Only prune when enough budget remains to avoid SIGKILL while git holds packed-refs.lock.
+        if let Some(prune_rem) = remaining_budget(deadline)
+            && prune_rem >= MIN_PRUNE_BUDGET
+        {
+            let _ = prune_worktree_pre_program_refs(
                 &repo_root,
+                &wt_prefix,
                 now_ms,
                 max_retained,
                 retention_ms,
                 Some(&ref_name),
-                prune_rem,
+                deadline,
             )
             .await;
         }

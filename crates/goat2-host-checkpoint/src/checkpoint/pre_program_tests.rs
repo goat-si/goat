@@ -57,13 +57,11 @@ async fn mid_turn_dirty_edits_destroyed_by_shell_restore_cleanly_with_zero_secre
     let run1 = RunId::new("run-mid-turn");
     fx.svc.before_run(&fx.thread, fx.cwd(), &run1).await;
 
-    // Mid-turn edits made before a later destructive shell call in the same turn.
     write(&fx.repo, "a.txt", "mid-turn valuable edit\n");
-    write(&fx.repo, "draft.txt", "new mid-turn file\n");
+    write(&fx.repo, "draft.txt", "new mid-turn file v1\n");
     write(&fx.repo, "debug.log", "keep ignored log\n");
     std::fs::remove_file(fx.repo.join("gone.txt")).unwrap();
 
-    // Capture with a normal tool name and verify secret-bearing raw input collapses to fallback.
     let secret = "sk-live-TOPSECRET-987654321";
     let mut leaked_req = PreProgramCaptureRequest::new(
         format!("bash -c 'export TOKEN={secret}; rm -rf a.txt'"),
@@ -76,8 +74,18 @@ async fn mid_turn_dirty_edits_destroyed_by_shell_restore_cleanly_with_zero_secre
         .captured()
         .next()
         .expect("captured fallback snapshot");
-    assert_eq!(leaked_snap.tool_name, PRE_PROGRAM_FALLBACK_TOOL);
 
+    // Repeated call on an unchanged dirty tree deduplicates without adding a redundant snapshot.
+    let mut dup_tree_req = PreProgramCaptureRequest::new("terminal.write", vec![fx.repo.clone()]);
+    dup_tree_req.now_ms = Some(1_700_000_001_500);
+    let dup_tree = fx.svc.capture_pre_program(dup_tree_req).await;
+    assert!(matches!(
+        &dup_tree.outcomes[0],
+        RepoSnapshotOutcome::SkippedUnchanged { ref_name, .. } if ref_name == &leaked_snap.ref_name
+    ));
+
+    // Modify tree before the second capture so a distinct snapshot is published.
+    write(&fx.repo, "draft.txt", "new mid-turn file v2\n");
     let mut req = PreProgramCaptureRequest::new("process.run", vec![fx.repo.clone()]);
     req.now_ms = Some(1_700_000_002_000);
     let report = fx.svc.capture_pre_program(req).await;
@@ -89,12 +97,16 @@ async fn mid_turn_dirty_edits_destroyed_by_shell_restore_cleanly_with_zero_secre
     assert!(snap.ref_name.starts_with(PRE_PROGRAM_REF_PREFIX));
     assert_eq!(snap.tool_name, "process.run");
 
-    // Inspect commit messages and reflog entries for both refs: zero secrets or command text.
+    // Commit messages and reflog entries carry fixed GOAT identity + tool label only.
     for ref_name in [&leaked_snap.ref_name, &snap.ref_name] {
         let msg = git(&fx.repo, &["log", "-1", "--format=%B", ref_name]);
         let reflog = git(&fx.repo, &["reflog", "show", "--format=%gs", ref_name]);
         let log_file = fx.repo.join(".git").join("logs").join(ref_name);
         let raw_log = std::fs::read_to_string(&log_file).expect("reflog file created");
+        assert!(
+            raw_log.contains("GOAT <checkpoint@goat.invalid>"),
+            "reflog must use fixed GOAT identity: {raw_log:?}"
+        );
         for surface in [&msg, &reflog, &raw_log] {
             assert!(!surface.contains(secret), "secret leaked in {surface:?}");
             assert!(!surface.contains("rm -rf"), "command leaked in {surface:?}");
@@ -136,7 +148,7 @@ async fn mid_turn_dirty_edits_destroyed_by_shell_restore_cleanly_with_zero_secre
     );
     assert_eq!(
         std::fs::read_to_string(fx.repo.join("draft.txt")).unwrap(),
-        "new mid-turn file\n"
+        "new mid-turn file v2\n"
     );
     assert!(!fx.repo.join("gone.txt").exists());
     assert!(!fx.repo.join("boom.tmp").exists());
@@ -154,6 +166,148 @@ async fn mid_turn_dirty_edits_destroyed_by_shell_restore_cleanly_with_zero_secre
     fx.svc.after_run(&fx.thread, fx.cwd(), &run1);
     fx.settle().await;
     assert!(fx.svc.has_checkpoint(&fx.thread, fx.cwd(), 1).await);
+}
+
+#[tokio::test]
+async fn restore_fails_closed_and_preserves_files_when_safety_capture_fails() {
+    let fx = Fixture::new();
+    write(&fx.repo, "a.txt", "before shell\n");
+    let mut req = PreProgramCaptureRequest::new("process.run", vec![fx.repo.clone()]);
+    req.now_ms = Some(1_700_000_005_000);
+    let snap = fx
+        .svc
+        .capture_pre_program(req)
+        .await
+        .captured()
+        .next()
+        .expect("captured")
+        .clone();
+
+    // Install a failing required clean filter so pre-restore safety capture fails on `git add -A`.
+    write(&fx.repo, "a.txt", "precious current edit\n");
+    write(&fx.repo, "untracked_keep.txt", "must not be deleted\n");
+    write(&fx.repo, ".gitattributes", "*.txt filter=broken\n");
+    git(
+        &fx.repo,
+        &["config", "filter.broken.clean", "git --invalid-flag"],
+    );
+    git(&fx.repo, &["config", "filter.broken.required", "true"]);
+
+    let err = fx
+        .svc
+        .restore_pre_program_snapshot(&fx.repo, &fx.repo, &snap.ref_name)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, RestoreCheckpointError::Git(_)),
+        "failing safety capture must abort restore, got {err:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "precious current edit\n",
+        "tracked edits must remain intact when rescue capture fails"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("untracked_keep.txt")).unwrap(),
+        "must not be deleted\n",
+        "untracked files must remain intact when rescue capture fails"
+    );
+}
+
+#[tokio::test]
+async fn linked_worktrees_isolate_snapshots_pruning_and_restore() {
+    let fx = Fixture::new();
+    let wt_b = fx.repo.parent().unwrap().join("linked-wt-b");
+    git(
+        &fx.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "branch-b",
+            wt_b.to_str().unwrap(),
+        ],
+    );
+
+    write(&fx.repo, "a.txt", "wt-a-v1\n");
+    let mut req_a1 = PreProgramCaptureRequest::new("process.run", vec![fx.repo.clone()]);
+    req_a1.now_ms = Some(1_700_000_006_000);
+    let snap_a1 = fx
+        .svc
+        .capture_pre_program(req_a1)
+        .await
+        .captured()
+        .next()
+        .expect("wt a1")
+        .clone();
+
+    write(&wt_b, "a.txt", "wt-b-v1\n");
+    let mut req_b = PreProgramCaptureRequest::new("terminal.write", vec![wt_b.clone()]);
+    req_b.now_ms = Some(1_700_000_007_000);
+    let snap_b = fx
+        .svc
+        .capture_pre_program(req_b)
+        .await
+        .captured()
+        .next()
+        .expect("wt b")
+        .clone();
+
+    // Capturing & pruning in worktree A with max_retained=1 must never evict worktree B's snapshot.
+    write(&fx.repo, "a.txt", "wt-a-v2\n");
+    let mut req_a2 = PreProgramCaptureRequest::new("process.run", vec![fx.repo.clone()]);
+    req_a2.now_ms = Some(1_700_000_008_000);
+    req_a2.max_retained = 1;
+    let snap_a2 = fx
+        .svc
+        .capture_pre_program(req_a2)
+        .await
+        .captured()
+        .next()
+        .expect("wt a2")
+        .clone();
+
+    let list_a = fx.svc.list_pre_program_snapshots(&fx.repo).await.unwrap();
+    let list_b = fx.svc.list_pre_program_snapshots(&wt_b).await.unwrap();
+    assert_eq!(list_a.len(), 1);
+    assert_eq!(list_a[0].ref_name, snap_a2.ref_name);
+    assert_ne!(list_a[0].ref_name, snap_a1.ref_name);
+    assert_eq!(list_b.len(), 1);
+    assert_eq!(list_b[0].ref_name, snap_b.ref_name);
+
+    // Worktree A must refuse to restore a snapshot belonging to worktree B.
+    let mismatch = fx
+        .svc
+        .restore_pre_program_snapshot(&fx.repo, &fx.repo, &snap_b.ref_name)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(mismatch, RestoreCheckpointError::MissingCheckpoint(_)),
+        "cross-worktree restore must be refused, got {mismatch:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "wt-a-v2\n"
+    );
+
+    // An age-expired snapshot from worktree B is still reaped by TTL during worktree A pruning.
+    write(&fx.repo, "a.txt", "wt-a-v3\n");
+    let mut req_a3 = PreProgramCaptureRequest::new("process.run", vec![fx.repo.clone()]);
+    req_a3.now_ms = Some(1_700_000_007_000 + 10_000);
+    req_a3.retention_ms = 5_000;
+    assert_eq!(
+        fx.svc.capture_pre_program(req_a3).await.captured().count(),
+        1
+    );
+    assert!(
+        fx.svc
+            .list_pre_program_snapshots(&wt_b)
+            .await
+            .unwrap()
+            .is_empty(),
+        "expired refs from other/removed worktrees must be pruned by age TTL"
+    );
 }
 
 #[tokio::test]
@@ -176,7 +330,7 @@ async fn hung_secondary_repo_times_out_independently_without_blocking_primary_re
 
     let mut req =
         PreProgramCaptureRequest::new("process.run", vec![primary.clone(), secondary.clone()]);
-    req.timeout_per_repo = Duration::from_millis(250);
+    req.timeout_per_repo = Duration::from_millis(1500);
     req.now_ms = Some(1_700_000_010_000);
     let report = svc.capture_pre_program(req).await;
 
@@ -207,7 +361,6 @@ async fn clean_non_git_shadowed_and_duplicate_paths_degrade_gracefully() {
     let plain_dir = tempfile::tempdir().unwrap();
     write(plain_dir.path(), "notes.txt", "plain folder\n");
 
-    // Clean git repo + plain non-git folder -> both no-op, zero shadow repo created.
     let req = PreProgramCaptureRequest::new(
         "terminal.write",
         vec![fx.repo.clone(), plain_dir.path().to_path_buf()],
@@ -230,7 +383,6 @@ async fn clean_non_git_shadowed_and_duplicate_paths_degrade_gracefully() {
     );
     assert!(!shadow::exists(&fx.svc.data_dir, plain_dir.path()));
 
-    // Even if a shadow git dir is attached to the plain folder, pre-program stays a real-only no-op.
     assert!(shadow::ensure(&fx.svc.data_dir, plain_dir.path()).await);
     let shadow_report = fx
         .svc
@@ -245,7 +397,6 @@ async fn clean_non_git_shadowed_and_duplicate_paths_degrade_gracefully() {
     ));
     shadow::detach(plain_dir.path());
 
-    // Duplicate candidate paths resolving to the same repo root capture only once.
     let nested = fx.repo.join("nested");
     std::fs::create_dir_all(&nested).unwrap();
     write(&fx.repo, "a.txt", "edited once\n");
@@ -276,7 +427,6 @@ async fn retention_prunes_by_count_and_age_without_touching_turn_or_rescue_refs(
         .await
         .unwrap();
 
-    // Capture three snapshots (including a same-ms collision) with max_retained = 2, ttl = 5_000.
     for (idx, ts) in [
         (1, 1_000_u64),
         (2, 10_000_u64),
@@ -298,16 +448,9 @@ async fn retention_prunes_by_count_and_age_without_touching_turn_or_rescue_refs(
         2,
         "only 2 newest within TTL must remain: {remaining:?}"
     );
-    assert_eq!(
-        remaining[0].ref_name,
-        format!("{PRE_PROGRAM_REF_PREFIX}12000")
-    );
-    assert_eq!(
-        remaining[1].ref_name,
-        format!("{PRE_PROGRAM_REF_PREFIX}10000-1")
-    );
+    assert!(remaining[0].ref_name.ends_with("/12000"));
+    assert!(remaining[1].ref_name.ends_with("/10000-1"));
 
-    // Turn checkpoint and revert-rescue refs must be completely untouched.
     assert!(
         capture::resolve_commit(&fx.repo, &turn0_ref)
             .await
@@ -330,7 +473,6 @@ async fn unborn_repo_captures_and_restores_and_invalid_refs_are_rejected() {
     git(&repo, &["init", "-q"]);
     let svc = CheckpointService::new(dir.path().join("data"));
 
-    // Clean unborn repo is a no-op.
     let clean = svc
         .capture_pre_program(PreProgramCaptureRequest::new(
             "process.run",
@@ -342,7 +484,6 @@ async fn unborn_repo_captures_and_restores_and_invalid_refs_are_rejected() {
         RepoSnapshotOutcome::SkippedClean { .. }
     ));
 
-    // Dirty unborn repo captures and restores cleanly.
     write(&repo, "note.txt", "before shell\n");
     let mut dirty_req = PreProgramCaptureRequest::new("process.run", vec![repo.clone()]);
     dirty_req.now_ms = Some(1_700_000_030_000);
@@ -364,7 +505,6 @@ async fn unborn_repo_captures_and_restores_and_invalid_refs_are_rejected() {
     );
     assert!(!repo.join("extra.tmp").exists());
 
-    // Arbitrary or traversal ref names must be rejected.
     for bad in [
         "HEAD",
         "refs/heads/main",

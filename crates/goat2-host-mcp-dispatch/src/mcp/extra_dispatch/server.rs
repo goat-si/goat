@@ -73,6 +73,9 @@ async fn run(
                 &extra,
             )
             .await;
+            if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+                return Err(refusal);
+            }
             let request = StartRequest {
                 project_id: project,
                 thread_id: caller.thread_id.clone(),
@@ -130,6 +133,9 @@ async fn run(
                 &extra,
             )
             .await;
+            if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+                return Err(refusal);
+            }
             let server = servers.restart(&args.server_id, Some(&project)).await;
             answer(&server.map_err(refused)?)
         }

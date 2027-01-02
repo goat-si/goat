@@ -266,6 +266,9 @@ pub(super) async fn handle_workflow_run(
             std::slice::from_ref(&workspace_root),
         )
         .await;
+        if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+            return refusal;
+        }
     }
 
     let req = WorkflowRunRequest {

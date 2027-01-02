@@ -42,8 +42,8 @@ pub use pr_scope::{LinkedPullRequestBranches, LinkedPullRequests};
 pub use pre_program::{
     DEFAULT_PRE_PROGRAM_TIMEOUT, PRE_PROGRAM_FALLBACK_TOOL, PRE_PROGRAM_REF_PREFIX,
     PRE_PROGRAM_RETENTION_MAX_COUNT, PRE_PROGRAM_RETENTION_MS, PRE_PROGRAM_TOOL_TRAILER,
-    PreProgramCaptureReport, PreProgramCaptureRequest, PreProgramSnapshot, RepoSnapshotOutcome,
-    RestoredPreProgramSnapshot, sanitize_tool_label,
+    PRE_PROGRAM_WORKTREE_TRAILER, PreProgramCaptureReport, PreProgramCaptureRequest,
+    PreProgramSnapshot, RepoSnapshotOutcome, RestoredPreProgramSnapshot, sanitize_tool_label,
 };
 pub use restore::{RestoreCheckpointError, RestoredCheckpoint};
 pub use restore_plan::CheckpointPlanError;

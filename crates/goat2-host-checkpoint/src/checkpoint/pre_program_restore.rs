@@ -1,18 +1,151 @@
-//! Listing and restoring isolated pre-program-call dirty worktree snapshots.
+//! Listing and restoring per-worktree isolated pre-program-call dirty worktree snapshots.
 
 use std::path::Path;
+use std::time::Duration;
 
 use tokio::time::Instant;
 
 use super::{
     MAX_LIST_OUTPUT_BYTES, PRE_PROGRAM_FALLBACK_TOOL, PRE_PROGRAM_REF_PREFIX,
     PRE_PROGRAM_TOOL_TRAILER, PreProgramSnapshot, RestoredPreProgramSnapshot, capture_dirty_commit,
-    parse_pre_program_ref_key, resolve_real_commit, resolve_real_toplevel, sanitize_tool_label,
+    parse_pre_program_ref_key, resolve_real_commit, resolve_real_worktree, sanitize_tool_label,
+    worktree_ref_prefix,
 };
 use crate::checkpoint::capture;
-use crate::checkpoint::git::{Git, Overflow};
+use crate::checkpoint::git::{Git, GitError, Overflow};
 use crate::checkpoint::restore::{self, RestoreCheckpointError, now_unix_ms};
-use crate::checkpoint::{CheckpointService, RestoringGuard, folder_key, overlaps_key, shadow};
+use crate::checkpoint::{
+    CheckpointService, RestoringGuard, classify_checkpoint_error, folder_key, overlaps_key, shadow,
+};
+
+/// Return `(ref_name, tree_oid)` of this worktree's newest pre-program snapshot, if any.
+pub(super) async fn latest_worktree_snapshot_tree(
+    repo_root: &Path,
+    wt_prefix: &str,
+    timeout: Duration,
+) -> Option<(String, String)> {
+    let out = Git::new(
+        repo_root,
+        ["for-each-ref", "--format=%(refname)%00%(tree)", wt_prefix],
+    )
+    .real_only()
+    .allow_nonzero()
+    .max_output(MAX_LIST_OUTPUT_BYTES, Overflow::Truncate)
+    .timeout(timeout)
+    .run()
+    .await
+    .ok()?;
+    if out.code != 0 || out.stdout.is_empty() {
+        return None;
+    }
+    out.text()
+        .lines()
+        .filter_map(|line| {
+            let (ref_name, tree) = line.split_once('\0')?;
+            let suffix = ref_name.strip_prefix(wt_prefix)?;
+            let key = parse_pre_program_ref_key(suffix)?;
+            (!tree.is_empty()).then(|| (key, ref_name.to_owned(), tree.to_owned()))
+        })
+        .max_by_key(|(key, _, _)| *key)
+        .map(|(_, ref_name, tree)| (ref_name, tree))
+}
+
+/// Prune pre-program refs in a single batched `update-ref --stdin`: enforces `max_retained`
+/// strictly within `wt_prefix` (so busy worktrees never evict each other) while applying the
+/// `retention_ms` age TTL across all of `PRE_PROGRAM_REF_PREFIX` (so removed worktrees expire).
+pub(super) async fn prune_worktree_pre_program_refs(
+    repo_root: &Path,
+    wt_prefix: &str,
+    now_ms: u64,
+    max_retained: usize,
+    retention_ms: u64,
+    keep_ref: Option<&str>,
+    deadline: Instant,
+) -> usize {
+    let Some(list_rem) = super::remaining_budget(deadline) else {
+        return 0;
+    };
+    let Ok(out) = Git::new(
+        repo_root,
+        [
+            "for-each-ref",
+            "--format=%(refname)",
+            PRE_PROGRAM_REF_PREFIX,
+        ],
+    )
+    .real_only()
+    .allow_nonzero()
+    .max_output(MAX_LIST_OUTPUT_BYTES, Overflow::Truncate)
+    .timeout(list_rem)
+    .run()
+    .await
+    else {
+        return 0;
+    };
+    if out.code != 0 || out.stdout.is_empty() {
+        return 0;
+    }
+    let mut own: Vec<(String, u64, u32)> = Vec::new();
+    let mut to_delete: Vec<String> = Vec::new();
+    for line in out.text().lines() {
+        let ref_name = line.trim();
+        let Some(rest) = ref_name.strip_prefix(PRE_PROGRAM_REF_PREFIX) else {
+            continue;
+        };
+        if let Some(suffix) = ref_name.strip_prefix(wt_prefix) {
+            if let Some((ts_ms, seq)) = parse_pre_program_ref_key(suffix) {
+                own.push((ref_name.to_owned(), ts_ms, seq));
+            }
+            continue;
+        }
+        // Other (or removed) worktrees: apply age TTL only, never this worktree's count cap.
+        let Some((_, suffix)) = rest.split_once('/') else {
+            continue;
+        };
+        if let Some((ts_ms, _)) = parse_pre_program_ref_key(suffix)
+            && now_ms.saturating_sub(ts_ms) > retention_ms
+        {
+            to_delete.push(ref_name.to_owned());
+        }
+    }
+    own.sort_by_key(|b| std::cmp::Reverse((b.1, b.2)));
+    for (idx, (ref_name, ts_ms, _)) in own.into_iter().enumerate() {
+        if keep_ref.is_some_and(|keep| keep == ref_name) {
+            continue;
+        }
+        if idx >= max_retained || now_ms.saturating_sub(ts_ms) > retention_ms {
+            to_delete.push(ref_name);
+        }
+    }
+    if to_delete.is_empty() {
+        return 0;
+    }
+    let Some(delete_rem) = super::remaining_budget(deadline) else {
+        return 0;
+    };
+    if delete_rem < super::MIN_PRUNE_BUDGET {
+        return 0;
+    }
+    let count = to_delete.len();
+    let mut script = String::new();
+    for ref_name in &to_delete {
+        script.push_str("delete ");
+        script.push_str(ref_name);
+        script.push('\n');
+    }
+    let deleted = Git::new(repo_root, ["update-ref", "--no-deref", "--stdin"])
+        .real_only()
+        .stdin(script)
+        .allow_nonzero()
+        .timeout(delete_rem)
+        .run()
+        .await;
+    if matches!(deleted, Ok(res) if res.code == 0) {
+        count
+    } else {
+        0
+    }
+}
 
 fn parse_tool_from_body(body: &str) -> String {
     if let Some(trailer) = body.lines().find_map(|line| {
@@ -31,22 +164,23 @@ fn parse_tool_from_body(body: &str) -> String {
 }
 
 impl CheckpointService {
-    /// List isolated pre-program snapshots for the real git repository containing `cwd`, newest first.
+    /// List isolated pre-program snapshots belonging to the worktree containing `cwd`, newest first.
     pub async fn list_pre_program_snapshots(
         &self,
         cwd: &Path,
     ) -> Result<Vec<PreProgramSnapshot>, RestoreCheckpointError> {
-        let Some(repo_root) =
-            resolve_real_toplevel(cwd, crate::checkpoint::git::DEFAULT_TIMEOUT).await?
+        let Some((repo_root, worktree_id)) =
+            resolve_real_worktree(cwd, crate::checkpoint::git::DEFAULT_TIMEOUT).await?
         else {
             return Err(RestoreCheckpointError::NotRepository);
         };
+        let wt_prefix = worktree_ref_prefix(&worktree_id);
         let out = Git::new(
             &repo_root,
             [
                 "for-each-ref",
                 "--format=%(refname)%00%(objectname)%00%(contents)%00%00",
-                PRE_PROGRAM_REF_PREFIX,
+                wt_prefix.as_str(),
             ],
         )
         .real_only()
@@ -66,7 +200,7 @@ impl CheckpointService {
             else {
                 continue;
             };
-            let Some(suffix) = ref_name.strip_prefix(PRE_PROGRAM_REF_PREFIX) else {
+            let Some(suffix) = ref_name.strip_prefix(&wt_prefix) else {
                 continue;
             };
             let Some((captured_at_ms, seq)) = parse_pre_program_ref_key(suffix) else {
@@ -91,8 +225,8 @@ impl CheckpointService {
         Ok(entries.into_iter().map(|(_, _, snap)| snap).collect())
     }
 
-    /// Restore `cwd` (bounded inside `expected_root`) to an isolated pre-program snapshot ref.
-    /// Captures a rescue snapshot of the current worktree first under `refs/goat/revert-rescue/`
+    /// Restore `cwd` (bounded inside `expected_root`) to a pre-program snapshot owned by this
+    /// worktree. Fails closed if the pre-restore rescue snapshot cannot be captured or persisted,
     /// and never mutates turn-boundary checkpoint refs or `index.json`.
     pub async fn restore_pre_program_snapshot(
         &self,
@@ -100,11 +234,7 @@ impl CheckpointService {
         expected_root: &Path,
         snapshot_ref: &str,
     ) -> Result<RestoredPreProgramSnapshot, RestoreCheckpointError> {
-        let valid_ref = snapshot_ref
-            .strip_prefix(PRE_PROGRAM_REF_PREFIX)
-            .and_then(parse_pre_program_ref_key)
-            .is_some();
-        if !valid_ref {
+        if !snapshot_ref.starts_with(PRE_PROGRAM_REF_PREFIX) {
             return Err(RestoreCheckpointError::MissingCheckpoint(format!(
                 "Invalid pre-program snapshot ref '{snapshot_ref}'."
             )));
@@ -152,12 +282,23 @@ impl CheckpointService {
             ));
         }
 
-        let Some(repo_root) =
-            resolve_real_toplevel(cwd, crate::checkpoint::git::DEFAULT_TIMEOUT).await?
+        let Some((repo_root, worktree_id)) =
+            resolve_real_worktree(cwd, crate::checkpoint::git::DEFAULT_TIMEOUT).await?
         else {
             return Err(RestoreCheckpointError::NotRepository);
         };
         shadow::detach(&repo_root);
+
+        let wt_prefix = worktree_ref_prefix(&worktree_id);
+        let belongs_to_worktree = snapshot_ref
+            .strip_prefix(&wt_prefix)
+            .and_then(parse_pre_program_ref_key)
+            .is_some();
+        if !belongs_to_worktree {
+            return Err(RestoreCheckpointError::MissingCheckpoint(format!(
+                "Pre-program snapshot '{snapshot_ref}' does not belong to this worktree."
+            )));
+        }
 
         let Some(target_commit) = resolve_real_commit(
             &repo_root,
@@ -171,43 +312,29 @@ impl CheckpointService {
             )));
         };
 
-        // Preserve current state in revert-rescue before overwriting files so restore is lossless.
+        // Fail closed before mutating any file if the pre-restore rescue snapshot cannot be saved.
         let now_ms = now_unix_ms();
         let rescue_deadline = Instant::now() + crate::checkpoint::git::DEFAULT_TIMEOUT;
-        let rescue_commit =
-            capture_dirty_commit(&repo_root, "pre_program_restore", rescue_deadline)
-                .await
-                .ok();
-        let rescue_ref = if let Some(ref safety_oid) = rescue_commit {
-            match restore::write_rescue_ref(&repo_root, safety_oid, now_ms).await {
-                Ok(r) => {
-                    restore::prune_expired_rescue_refs(&repo_root, now_ms).await;
-                    Some(r)
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        target: "goat2_host_checkpoint::checkpoint",
-                        error = %err,
-                        "pre-program restore rescue ref write failed"
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let safety_oid = capture_dirty_commit(
+            &repo_root,
+            "pre_program_restore",
+            &worktree_id,
+            rescue_deadline,
+        )
+        .await?;
+        let rescue_ref = restore::write_rescue_ref(&repo_root, &safety_oid, now_ms).await?;
+        restore::prune_expired_rescue_refs(&repo_root, now_ms).await;
 
         let restore_result =
             restore_worktree_including_unborn(cwd, expected_root, &repo_root, &target_commit).await;
         if let Err(err) = restore_result {
-            if let Some(ref safety_oid) = rescue_commit
-                && let Err(rec_err) =
-                    restore_worktree_including_unborn(cwd, expected_root, &repo_root, safety_oid)
-                        .await
+            if let Err(rec_err) =
+                restore_worktree_including_unborn(cwd, expected_root, &repo_root, &safety_oid).await
             {
+                let reason = classify_checkpoint_error(&rec_err.to_string());
                 tracing::warn!(
                     target: "goat2_host_checkpoint::checkpoint",
-                    error = %rec_err,
+                    reason,
                     "pre-program restore recovery to safety snapshot also failed"
                 );
             }
@@ -225,7 +352,7 @@ impl CheckpointService {
             repo_root,
             snapshot_ref: snapshot_ref.to_owned(),
             commit: target_commit,
-            rescue_ref,
+            rescue_ref: Some(rescue_ref),
         })
     }
 }
@@ -270,14 +397,41 @@ async fn restore_worktree_including_unborn(
         "--".to_owned(),
         ".".to_owned(),
     ]);
-    let _ = Git::new(cwd, clean_args)
+    let cleaned = Git::new(cwd, clean_args)
         .real_only()
         .allow_nonzero()
         .run()
         .await?;
+    if cleaned.code != 0 {
+        let stderr_trimmed = cleaned.stderr.trim();
+        let is_empty_dot_warning = cleaned.code == 1
+            && stderr_trimmed.starts_with("warning: failed to remove ./: ")
+            && !stderr_trimmed.contains('\n');
+        let emptied = is_empty_dot_warning && {
+            let probe_cwd = cwd.to_path_buf();
+            goat2_engine_api::fs_gate::probe(cwd, move || {
+                std::fs::read_dir(&probe_cwd)
+                    .map(|mut entries| entries.next().is_none())
+                    .unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false)
+        };
+        if !emptied {
+            return Err(RestoreCheckpointError::Git(GitError::Exit {
+                command: "clean".into(),
+                code: cleaned.code,
+                detail: if stderr_trimmed.is_empty() {
+                    "Could not clean the checkpoint workspace.".into()
+                } else {
+                    stderr_trimmed.to_owned()
+                },
+            }));
+        }
+    }
 
     // Unstage restored files so an unborn branch stays unborn with the restored working files.
-    let _ = Git::new(
+    let unstaged = Git::new(
         cwd,
         ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", "."],
     )
@@ -285,5 +439,12 @@ async fn restore_worktree_including_unborn(
     .allow_nonzero()
     .run()
     .await?;
+    if unstaged.code != 0 {
+        return Err(RestoreCheckpointError::Git(GitError::Exit {
+            command: "rm".into(),
+            code: unstaged.code,
+            detail: unstaged.stderr.trim().to_owned(),
+        }));
+    }
     Ok(())
 }

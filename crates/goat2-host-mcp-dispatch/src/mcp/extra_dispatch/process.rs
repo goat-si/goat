@@ -130,6 +130,9 @@ pub(super) async fn handle_process_run(host: &Host, caller: &Caller, args: Value
         std::slice::from_ref(&cwd),
     )
     .await;
+    if let Some(refusal) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refusal;
+    }
     let params = BgProcessStartParams {
         thread_id: caller.thread_id.clone(),
         data_dir: host.options().data_dir.clone(),
