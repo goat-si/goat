@@ -201,6 +201,9 @@ function sideChatParentLabel(parent: V1ThreadRightPanelProps["sideChatParent"], 
 const sideChatThreadId = (surface: RightPanelSurface): string | null =>
   surface.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
 
+const knownPullRequestDetailTab = (tab: string): "summary" | "guide" | "timeline" | "code" | null =>
+  tab === "summary" || tab === "guide" || tab === "timeline" || tab === "code" ? tab : null;
+
 const NO_CARDS: Readonly<Record<string, ThreadCard>> = {};
 
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
@@ -642,9 +645,8 @@ function PresentRightPanel(
       onRevealSettled={(url) => store().settlePullRequestReveal(ref, activeSurface.id, url)}
       visible={open}
       onChangeDetailTab={(tab) => {
-        if (tab === "summary" || tab === "guide" || tab === "timeline" || tab === "code") {
-          store().setPullRequestDetailTab(ref, activeSurface.id, tab);
-        }
+        const next = knownPullRequestDetailTab(tab);
+        if (next !== null) store().setPullRequestDetailTab(ref, activeSurface.id, next);
       }}
       onBackToList={() => store().open(ref, "pull-requests")}
       onOpenDiffTab={hasWorkspace ? () => store().open(ref, "diff") : undefined}
