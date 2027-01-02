@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio one suite walks the store, the cards, the dialogs and the import together, whose code is in files of other names
 // @vitest-environment jsdom
 import { act, createElement, Fragment } from "react";
 import { afterEach, beforeEach, expect, it } from "vitest";

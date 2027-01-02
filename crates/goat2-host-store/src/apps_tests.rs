@@ -229,7 +229,10 @@ fn a_remix_keeps_the_pin_and_other_code_ends_the_consent() {
         .unwrap();
     assert!(!updated.sidecar_consented());
     assert!(updated.permissions.storage && !updated.permissions.local_agent);
-    assert_eq!(updated.info().not_granted, ["localAgent", "sidecar"]);
+    assert_eq!(
+        updated.info().not_granted,
+        ["localAgent", "bots", "sidecar"]
+    );
     let text = |app: &AppRecord, path: &str| store.read_file(&app.files[path]).unwrap();
     assert_eq!(text(&updated, "index.html"), b"v2");
     assert_eq!(text(&updated, "server.js"), b"run mine");
