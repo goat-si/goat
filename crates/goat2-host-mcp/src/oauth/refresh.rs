@@ -729,56 +729,50 @@ pub(in crate::oauth) mod tests {
         refresh_override: Mutex<Option<(u16, String, Option<String>)>>,
     }
 
+    async fn token_ep(
+        State(s): State<Arc<MockAuth>>,
+        Form(_f): Form<HashMap<String, String>>,
+    ) -> impl IntoResponse {
+        s.refreshes.fetch_add(1, Ordering::SeqCst);
+        let gate = s.refresh_gate.lock().unwrap().take();
+        s.refresh_entered.notify_one();
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
+        if let Some((code, body, ra)) = s.refresh_override.lock().unwrap().clone() {
+            let mut resp = (StatusCode::from_u16(code).unwrap(), body).into_response();
+            if let Some(ra) = ra {
+                resp.headers_mut().insert(
+                    header::RETRY_AFTER,
+                    header::HeaderValue::from_str(&ra).unwrap(),
+                );
+            }
+            return resp;
+        }
+        let seq = 1 + s.token_seq.fetch_add(1, Ordering::SeqCst);
+        Json(json!({
+            "access_token": format!("at-new-{seq}"),
+            "token_type": "Bearer",
+            "refresh_token": format!("rt-new-{seq}"),
+            "expires_in": 3600
+        }))
+        .into_response()
+    }
+
     async fn spawn_mock_auth() -> Arc<MockAuth> {
         let s = Arc::new(MockAuth::default());
-        let app =
-            Router::new()
-                .route(
-                    "/token",
-                    post(
-                        |State(s): State<Arc<MockAuth>>,
-                         Form(_f): Form<HashMap<String, String>>| async move {
-                            s.refreshes.fetch_add(1, Ordering::SeqCst);
-                            let gate = s.refresh_gate.lock().unwrap().take();
-                            s.refresh_entered.notify_one();
-                            if let Some(gate) = gate {
-                                let _ = gate.await;
-                            }
-                            if let Some((code, body, ra)) =
-                                s.refresh_override.lock().unwrap().clone()
-                            {
-                                let mut resp =
-                                    (StatusCode::from_u16(code).unwrap(), body).into_response();
-                                if let Some(ra) = ra {
-                                    resp.headers_mut().insert(
-                                        header::RETRY_AFTER,
-                                        header::HeaderValue::from_str(&ra).unwrap(),
-                                    );
-                                }
-                                return resp;
-                            }
-                            let seq = 1 + s.token_seq.fetch_add(1, Ordering::SeqCst);
-                            Json(json!({
-                                "access_token": format!("at-new-{seq}"),
-                                "token_type": "Bearer",
-                                "refresh_token": format!("rt-new-{seq}"),
-                                "expires_in": 3600
-                            }))
-                            .into_response()
-                        },
-                    ),
-                )
-                .route(
-                    "/revoke",
-                    post(|State(s): State<Arc<MockAuth>>| async move {
-                        s.revocations.fetch_add(1, Ordering::SeqCst);
-                        StatusCode::OK
-                    }),
-                )
-                .with_state(s.clone());
+        let app = Router::new()
+            .route("/token", post(token_ep))
+            .route(
+                "/revoke",
+                post(|State(s): State<Arc<MockAuth>>| async move {
+                    s.revocations.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }),
+            )
+            .with_state(s.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        *s.base.lock().unwrap() = format!("http://{addr}");
+        *s.base.lock().unwrap() = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
