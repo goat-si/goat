@@ -2,6 +2,7 @@
 // check then freeze would drop a keystroke typed while the other windows were answering.
 import type { WebContents } from "electron";
 import { finishWindows, goesOn } from "../finishWindows.ts";
+import { staysInPopups } from "../preview/leavePopups.ts";
 
 type DraftWindow = Pick<WebContents, "isDestroyed" | "executeJavaScript">;
 let nextTicket = 0;
@@ -20,6 +21,7 @@ async function run(contents: DraftWindow, script: string): Promise<boolean> {
 }
 
 export async function cancelRendererRestart(contents: readonly DraftWindow[]): Promise<void> {
+  staysInPopups();
   await Promise.all([...new Set([...held.keys(), ...contents])].map(async (target) => {
     const ticket = held.get(target);
     if (ticket === undefined) return;

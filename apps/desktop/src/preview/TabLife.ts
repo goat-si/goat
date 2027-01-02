@@ -980,7 +980,6 @@ export const createTabLife = (deps: {
     clearOpenLinkListeners: () => openLinkListeners.clear(),
     popupRegistry,
     listPopups: (openerTabId?: string) => popupRegistry.listPopups(openerTabId),
-    asksPerson: jsDialogs.asksPerson,
     getPopup: (popupTabId: string) => popupRegistry.getPopup(popupTabId),
     adoptPopup: (popupTabId: string): boolean => adoptManagedPopupTab(popupTabId, popupRegistry, popupLifecycles),
     withTabLifecycleLock,

@@ -180,6 +180,8 @@ export interface MainQuitContext {
   /** The main window first. */
   readonly appWindows: () => readonly BrowserWindow[];
   readonly putWindowsAway: typeof import("./finishWindows.ts").putWindowsAway;
+  /** Asks about the popups of websites with unsaved input. False: the person stays. */
+  readonly leavesPopups: () => Promise<boolean>;
   readonly powerGuard: DesktopPowerGuard;
   readonly backgroundThrottling: { releaseAll(): void };
   readonly updater: () => {
@@ -200,7 +202,7 @@ export interface MainQuitContext {
   readonly browserDownloads: () => { dispose(): void };
   readonly macSnapShot: () => { dispose(): void };
   readonly localPreview: () => { revokeAll(): void };
-  readonly previewManager: () => { destroy(): Promise<void>; readonly popupLeave: { leave(mayAsk: boolean): Promise<boolean>; stay(): void } };
+  readonly previewManager: () => { destroy(): Promise<void> };
   readonly desktopRuntime?: () => { dispose(): void } | undefined;
   // Reject new agent tabs during quit so they cannot spawn hidden windows.
   readonly onQuittingChange?: (quitting: boolean) => void;
@@ -222,6 +224,12 @@ function showBoxOf(ctx: MainQuitContext, opts: Electron.MessageBoxOptions) {
   return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
 }
 
+type QuitAnswer = "stop" | "keep" | "cancel";
+/** GOAT closes the popups of websites last, when the host has stopped and Cancel would change nothing any more. */
+async function afterPopups(ctx: MainQuitContext, mayAsk: boolean, answer: QuitAnswer, isCurrent: () => boolean): Promise<QuitAnswer> {
+  return answer === "cancel" || !mayAsk || !isCurrent() || await ctx.leavesPopups() ? answer : "cancel";
+}
+
 export function createMainQuit(ctx: MainQuitContext): {
   finishWillQuit(event: Electron.Event): void;
   registerBeforeQuit(): void;
@@ -240,7 +248,6 @@ export function createMainQuit(ctx: MainQuitContext): {
   const bringBack = () => {
     showWindows();
     showWindows = () => {};
-    if (ctx.isInstalled()) ctx.previewManager().popupLeave.stay();
   };
   const inst = ctx.isInstalled, sup = ctx.supervisor;
   const cleanupCrashpad = () => cleanupCrashpadOf(ctx, platform);
@@ -370,11 +377,8 @@ export function createMainQuit(ctx: MainQuitContext): {
       fromSignal = false;
       void (async () => {
         if (ask) awaitingConfirm = true;
-        const confirmed = await confirmQuit(ask);
+        const answer = await afterPopups(ctx, ask, await confirmQuit(ask), () => myGen === gen);
         if (myGen !== gen) return;
-        const leaves = !ask || confirmed === "cancel" || !ctx.isInstalled() || await ctx.previewManager().popupLeave.leave(true);
-        if (myGen !== gen) return;
-        const answer = leaves ? confirmed : "cancel";
         awaitingConfirm = false;
         trace.mark("confirm-quit", fromTcc ? "skipped:tcc" : answer);
         if (answer === "cancel") {

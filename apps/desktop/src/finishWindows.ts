@@ -1,5 +1,6 @@
 // A window that goes, closed or in a quit or an update, ends only when the apps in it stored what was done in them last (appPages.ts).
 import type { BrowserWindow, WebContents } from "electron";
+import { staysInPopups } from "./preview/leavePopups.ts";
 
 /** Longer than a window waits for its apps. */
 const ANSWER_MS = 4_500;
@@ -28,7 +29,7 @@ const BEFORE_CLOSE = `(async () => {
   await Promise.all(waits);
 })()`;
 
-export async function atMost(ms: number, done: Promise<unknown>, late?: () => void): Promise<void> {
+async function atMost(ms: number, done: Promise<unknown>, late?: () => void): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([done, new Promise<void>((resolve) => { timer = setTimeout(() => { late?.(); resolve(); }, ms); })]);
   clearTimeout(timer);
@@ -108,6 +109,7 @@ export async function putWindowsAway(windows: () => readonly AppWindow[]): Promi
   await wait;
   return () => {
     clearInterval(watch);
+    staysInPopups();
     for (const win of new Set([...live, ...seen])) {
       if (win.isDestroyed()) continue;
       quitting.delete(win.webContents);

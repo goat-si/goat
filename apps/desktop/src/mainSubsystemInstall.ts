@@ -25,7 +25,7 @@ import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { guardBackgroundPointer, isBackgroundWindow } from "./preview/backgroundPointerGuard.ts";
-import { asksToLeave, leavesPage } from "./preview/leaveQuestion.ts";
+import { leavesPage, leavesPopups } from "./preview/leaveQuestion.ts";
 import {
   PREVIEW_AGENT_TAB_READY_CHANNEL,
   PREVIEW_PERMISSION_REQUEST_CHANNEL,
@@ -220,11 +220,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
           .then((res) => answer({ accept: res.response === 0, promptText: info.defaultPromptText }))
           .catch(() => answer({ accept: false }));
       },
-      onBeforeUnload: () => deps.onUnloadAnswered(leavesPage(mainWindow())),
-      askToLeave: (webContentsId) => {
-        const popup = webContents.fromId(webContentsId);
-        return asksToLeave(popup ? BrowserWindow.fromWebContents(popup) : null);
-      },
+      onBeforeUnload: (page) => deps.onUnloadAnswered(leavesPage(page.webContentsId, mainWindow())),
       artifacts: {
         directory: join(app.getPath("userData"), "browser-artifacts"),
         makeDirectory: async (directory) => {
@@ -300,11 +296,8 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     windows.filter((win) => isAppUrl(win.webContents.getURL())).map((win) => win.webContents);
   const updater = {
     rendererRestart: {
-      prepare: async (automatic: boolean) => (await import("./updates/updateRendererDrafts.ts")).prepareRendererRestart(appUpdateTargets(), () => previewManager.popupLeave.leave(!automatic)),
-      cancel: async () => {
-        previewManager.popupLeave.stay();
-        await (await import("./updates/updateRendererDrafts.ts")).cancelRendererRestart(appUpdateTargets());
-      },
+      prepare: async (automatic: boolean) => (await import("./updates/updateRendererDrafts.ts")).prepareRendererRestart(appUpdateTargets(), () => leavesPopups(previewManager.listPopups(), !automatic)),
+      cancel: async () => (await import("./updates/updateRendererDrafts.ts")).cancelRendererRestart(appUpdateTargets()),
     },
     appVersion: app.getVersion(),
     isPackaged: app.isPackaged,

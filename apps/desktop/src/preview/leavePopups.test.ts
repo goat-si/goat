@@ -1,41 +1,34 @@
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import { afterEach, it } from "node:test";
 import type { WebContents } from "electron";
-import { createPopupLeave } from "./leavePopups.ts";
+import { hasLeft, leavePopups, staysInPopups } from "./leavePopups.ts";
 
-/** Each popup by the answers of its frames. */
-function popups(answers: Record<number, readonly (() => Promise<unknown>)[]>, says: (id: number) => boolean) {
-  const asked: number[] = [];
-  const open = Object.entries(answers).map(([id, frames]) => ({
-    id: Number(id), isDestroyed: () => false, mainFrame: { framesInSubtree: frames.map((executeJavaScript) => ({ executeJavaScript })) },
-  })) as unknown as WebContents[];
-  const leave = createPopupLeave({ popups: () => open, asksPerson: (id) => id !== 9, ask: async (id) => { asked.push(id); return says(id); } });
-  return { leave, asked: () => asked.splice(0) };
-}
-const yes = async () => true, no = async () => false;
+/** A popup by the answers of its frames. */
+const popup = (id: number, frames: readonly (() => Promise<unknown>)[], asksPerson = true) => ({
+  asksPerson: () => asksPerson,
+  webContents: { id, isDestroyed: () => false, mainFrame: { framesInSubtree: frames.map((executeJavaScript) => ({ executeJavaScript })) } } as unknown as WebContents,
+});
+const yes = async () => true, no = async () => false, hangs = () => new Promise(() => {});
+const asked: number[] = [];
+const answers = (...stays: number[]) => async ({ id }: WebContents) => { asked.push(id); return !stays.includes(id); };
+afterEach(staysInPopups);
 
 it("asks about each popup with unsaved input once, and about all of them again after somebody stayed", async () => {
-  let stays = true;
-  const { leave, asked } = popups({ 1: [no, yes], 2: [no], 3: [yes], 9: [yes] }, (id) => id !== 3 || !stays);
-  assert.deepEqual([await leave.leave(true), asked(), leave.hasLeft(1)], [false, [1, 3], false]);
-  stays = false;
-  assert.deepEqual([await leave.leave(true), asked(), [1, 2, 3].map(leave.hasLeft)], [true, [1, 3], [true, false, true]]);
+  const open = [popup(1, [no, yes]), popup(2, [no]), popup(3, [yes]), popup(4, [yes], false)];
+  assert.deepEqual([await leavePopups(open, answers(3)), asked.splice(0), hasLeft(1)], [false, [1, 3], false]);
+  assert.deepEqual([await leavePopups(open, answers()), asked.splice(0), [1, 2, 3, 4].map(hasLeft)], [true, [1, 3], [true, false, true, false]]);
   // An update looks twice before it goes.
-  assert.deepEqual([await leave.leave(true), asked()], [true, []]);
-  leave.stay();
-  assert.deepEqual([await leave.leave(true), asked()], [true, [1, 3]]);
+  assert.deepEqual([await leavePopups(open, answers()), asked.splice(0)], [true, []]);
 });
 
 it("asks nobody in an automatic update, which waits for a popup with unsaved input", async () => {
-  const { leave, asked } = popups({ 1: [no], 2: [yes] }, () => true);
-  assert.deepEqual([await leave.leave(false), asked(), leave.hasLeft(2)], [false, [], false]);
+  assert.deepEqual([await leavePopups([popup(1, [no]), popup(2, [yes])]), await leavePopups([popup(1, [no])])], [false, true]);
 });
 
 it("does not wait for good for a page that hangs or is gone", async (test) => {
   test.mock.timers.enable({ apis: ["setTimeout"] });
-  const { leave, asked } = popups({ 1: [() => new Promise(() => {})], 2: [() => Promise.reject(new Error("gone"))], 3: [() => new Promise(() => {}), yes] }, () => true);
-  const left = leave.leave(true);
+  const left = leavePopups([popup(1, [hangs]), popup(2, [() => Promise.reject(new Error("gone"))]), popup(3, [hangs, yes])], answers());
   await new Promise((turn) => setImmediate(turn));
   test.mock.timers.tick(1_000);
-  assert.deepEqual([await left, asked()], [true, [3]]);
+  assert.deepEqual([await left, asked.splice(0)], [true, [3]]);
 });
