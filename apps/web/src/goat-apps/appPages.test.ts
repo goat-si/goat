@@ -116,6 +116,15 @@ it("lets the pages of an app store what was done in them last before its version
   expect(isChanging()).toBe(false);
 });
 
+it("holds the pages of an app that is called like something every object has", async () => {
+  const ends = Promise.withResolvers<void>();
+  const change = storesBeforeChange("constructor", () => ends.promise);
+  expect([useAppPages.getState().changing.constructor, useAppPages.getState().changing.toString]).toEqual([1, undefined]);
+  ends.resolve();
+  await change;
+  expect(useAppPages.getState().changing.constructor).toBe(0);
+});
+
 it("asks before an update, and once more for a change that was not stored, also of somebody who agreed to lose other words", async () => {
   const asks = vi.spyOn(window, "confirm").mockReturnValue(false).mockReturnValueOnce(true);
   for (const [unsaved, lastChange] of [["yes", "refused"], ["no", "stored"]] as const) {

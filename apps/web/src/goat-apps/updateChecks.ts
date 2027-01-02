@@ -109,7 +109,8 @@ export async function checkForUpdates({ appIds, force }: { readonly appIds?: rea
   // A repository without a release is an answer too.
   const hasFailed = !res.ok || news.some(([, { state, error }]) => state === "unknown" && error !== "release_not_found");
   useUpdateChecks.setState(({ results, checking, outcome }) => ({
-    results: new Map([...results, ...news]),
+    // Without an answer nobody knows any more whether a version is the newest one.
+    results: new Map([...[...results].filter(([id, { state }]) => res.ok || state !== "current" || !ids.includes(id)), ...news]),
     ...(force && { checking: changed(checking, ids, false) }),
     outcome: force ? (hasFailed ? "failed" : "found") : outcome,
   }));

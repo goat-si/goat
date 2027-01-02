@@ -304,7 +304,7 @@ class GoatAppsStore {
     if (!input.bundleId || input.bundleId !== app.bundleId) {
       return { ok: false, code: "bundle_changed", message: webT("rail.more.sidebar.error") };
     }
-    return generation === this.owner ? this.approveSidecarConsent(app.manifest.id, input.bundleId, false, transport) : stale;
+    return generation === this.owner ? this.approveSidecarConsent(app.manifest.id, input.bundleId, agreed, transport) : stale;
   }
 
   approveSidecarConsent(appId: string, bundleId: string | undefined, agreed: boolean, transport?: AppsHttpTransport | null) {

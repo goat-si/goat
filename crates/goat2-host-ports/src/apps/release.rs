@@ -184,7 +184,9 @@ fn update_diff(old: &AppRecord, new: &Fetched) -> Value {
         "revokesOwnerAgents": paused.iter().any(|name| matches!(*name, "localAgent" | "bots")),
         "pausedGrants": paused,
     });
-    diff["id"] = json!(sha256_hex(diff.to_string().as_bytes()));
+    // Somebody can have chosen another commit with the same files since.
+    let compared = json!([diff, old.source.info()]);
+    diff["id"] = json!(sha256_hex(compared.to_string().as_bytes()));
     diff
 }
 

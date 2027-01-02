@@ -66,7 +66,10 @@ interface AppPagesState {
   readonly changing: Readonly<Record<string, number>>;
 }
 
-export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {}, back: {}, isSaving: false, changing: {} }));
+/** Without the names that every object has, because an app can be called "constructor". */
+const countsOf = (counts: Readonly<Record<string, number>> = {}): Record<string, number> => Object.assign(Object.create(null), counts);
+
+export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {}, back: {}, isSaving: false, changing: countsOf() }));
 const isChanging = (appId: string) => (useAppPages.getState().changing[appId] ?? 0) > 0;
 
 export const appPageId = (place: string, appId: string) => "goat-app:" + place + ":" + appId;
@@ -338,12 +341,12 @@ let session = goatAppsStore.generation;
 goatAppsStore.subscribe(() => {
   if (session === goatAppsStore.generation) return;
   session = goatAppsStore.generation;
-  useAppPages.setState({ changing: {} });
+  useAppPages.setState({ changing: countsOf() });
 });
 
 /** A change of an app that loads its pages again. They store first what was done in them last, and get no calls and no input until it is over. */
 export async function storesBeforeChange<T>(appId: string, change: (isAllStored: boolean) => Promise<T>): Promise<T> {
-  const counts = (by: number) => useAppPages.setState(({ changing }) => ({ changing: { ...changing, [appId]: (changing[appId] ?? 0) + by } }));
+  const counts = (by: number) => useAppPages.setState(({ changing }) => ({ changing: countsOf({ ...changing, [appId]: (changing[appId] ?? 0) + by }) }));
   const { generation } = goatAppsStore;
   counts(1);
   settle();

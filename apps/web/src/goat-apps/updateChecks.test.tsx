@@ -149,6 +149,9 @@ it("installs the catalog's release as GOAT knows it, and another file of it neve
   answers.install_release = { app: { ...installed, manifest: canvas.manifest } };
   const catalog = render(createElement(AppsCatalog, { installed: new Map() }));
   await press("Install", catalog.querySelector('[data-catalog-app="goat-canvas"]')!);
+  // Another window installed it meanwhile.
+  answers.preview_release = { preview: { manifest: canvas.manifest, releaseTag: tag, ...file, updateDiff: diff } };
+  await press("Install", catalog.querySelector('[data-catalog-app="goat-canvas"]')!);
   expect(callsOf("install_release")).toEqual([]);
   answers.preview_release = { preview: { manifest: canvas.manifest, releaseTag: tag, ...file } };
   await press("Install", catalog.querySelector('[data-catalog-app="goat-canvas"]')!);
@@ -244,13 +247,15 @@ it("asks with an older host too, and never installs an app anew that was removed
   answers.list = { apps: [{ ...installed, source: { kind: "local_dir" } }], revision: 2 };
   await goatAppsStore.refresh();
   answers.preview_local = { manifest: preview.manifest, bundleId: "two" };
+  const older = { fromVersion: "1.0.0", toVersion: "1.1.0", isDowngrade: false, addedPermissions: [], addedTools: [], changedTools: [], removedTools: [] };
   answers.install_local = { app: { ...updated, source: { kind: "local_dir" } } };
   await confirmsImport("local_dir");
   expect([whileStoring.mock.calls.length, callsOf("install_local")]).toEqual([1, [{ path: "/demo/notes", bundleId: "two" }]]);
   cleanup();
 
-  answers.preview_release = { preview: { ...preview, updateDiff: { fromVersion: "1.0.0", toVersion: "1.1.0" } } };
+  answers.preview_release = { preview: { ...preview, updateDiff: older } };
   answers.uninstall = { appId: "notes", revision: 9 };
+  answers.update_release = { code: "app_not_found", message: "This app is not installed." };
   await confirmsImport("release");
   expect(callsOf("update_release")).toEqual([{ appId: "notes", ...next, bundleId: "two" }]);
   cleanup();
@@ -273,4 +278,14 @@ it("offers the catalog's release until GitHub has a later one", async () => {
   answers.check_updates = { checkedAtMs: 6, updates: [{ appId: id, state: "available", release: { ...next, tag: "v0.10.0" } }] };
   await press("Check for updates", page);
   expect(page.textContent).toContain("Version 0.10.0 is available.");
+});
+
+it("updates an app on an older host, which compares less and gives the comparison no id", async () => {
+  const older = { fromVersion: "1.0.0", toVersion: "1.1.0", isDowngrade: false, addedPermissions: [], addedTools: ["wipe_notes"], changedTools: [], removedTools: [] };
+  answers.preview_release = { preview: { ...preview, updateDiff: older } };
+  const page = await show();
+  await press("Update", page);
+  expect([...dialog()!.querySelectorAll("[data-update-change]")].map((each) => each.textContent)).toEqual(["New tools1wipe_notes"]);
+  await press("Update", dialog()!);
+  expect(callsOf("update_release")).toEqual([{ appId: "notes", ...next, bundleId: "two" }]);
 });

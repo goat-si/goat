@@ -38,7 +38,7 @@ function ImportForm(props: ImportProps) {
     clearPreview, chooseFolder, fetchPreview, attachModalLifecycle, sidecarSpec, handleInstall,
     onInputKeyDown, changeMode, setRepoUrl, setSidecarConsent } = useImportSource(props);
   const local = mode === "local_dir", { hint, field, label, example } = MODES[mode];
-  const isUpdate = preview !== null && "isInstalled" in preview && preview.isInstalled === true;
+  const isUpdate = preview !== null && "updateDiff" in preview && preview.updateDiff !== undefined;
   return (
     <div className="goat-app-modal-backdrop" role="presentation" onClick={props.onClose}>
       <div
@@ -386,16 +386,15 @@ function useImportSource(props: ImportProps) {
 async function takePreview(preview: Preview, acceptSidecarConsent: boolean) {
   const { id } = preview.manifest, { generation } = goatAppsStore, transport = resolveAppsHttpTransport();
   const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === id);
-  // It was removed since the preview. Nobody agreed to install it anew.
-  const isInstalled = "isInstalled" in preview && preview.isInstalled === true;
-  if (isInstalled && !app) return { ok: false, code: "app_changed", message: "" } as const;
   const diff = "updateDiff" in preview ? preview.updateDiff : undefined;
+  // It was removed since the preview. Nobody agreed to install it anew.
+  if (diff && !app) return { ok: false, code: "app_changed", message: "" } as const;
   // An older host replaces the app of a folder without a word about it.
-  const isReplaced = isInstalled || ("path" in preview && !preview.isNew && app?.source.kind === "local_dir");
+  const isReplaced = diff !== undefined || ("path" in preview && !preview.isNew && app?.source.kind === "local_dir");
   const take = async () => {
     // Also when another window removed it and this one did not hear of it: an update installs nothing anew.
-    if (!isInstalled || !("assetSha256" in preview)) {
-      return goatAppsStore.install({ ...preview, acceptSidecarConsent, ...(diff && { updateDiffId: diff.id }) }, transport, isReplaced);
+    if (!diff || !("assetSha256" in preview)) {
+      return goatAppsStore.install({ ...preview, acceptSidecarConsent, ...(diff?.id && { updateDiffId: diff.id }) }, transport, isReplaced);
     }
     const updated = await goatAppsStore.updateRelease(id, preview, transport);
     if (!updated.ok || !acceptSidecarConsent) return updated;

@@ -276,6 +276,13 @@ impl AppStore {
                 [&manifest.id],
             )?;
             put_base(tx, &manifest.id, stored)?;
+            // A person who takes an earlier version again is asked about its program again.
+            if load(tx, &manifest.id)?.bundle_id != old.bundle_id {
+                tx.execute(
+                    "UPDATE apps SET sidecar_consent = NULL WHERE app_id = ?1",
+                    [&manifest.id],
+                )?;
+            }
             checked(changed(tx, &manifest.id)?)
         })
     }

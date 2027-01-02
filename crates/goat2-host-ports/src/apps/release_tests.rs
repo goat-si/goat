@@ -1,5 +1,4 @@
-// discipline-allow: test-bloat-ratio covers manage.rs, source.rs and requests.rs of the same previews too
-// discipline-allow: test-bloat-ratio the releases an author can change between preview and install need a source of their own
+// discipline-allow: test-bloat-ratio covers manage.rs and source.rs too, and releases that change after a preview need a source of their own
 //! Apps from the files of GitHub releases.
 
 use async_trait::async_trait;
@@ -9,7 +8,7 @@ use goat2_host_forge::host::{GitHubRelease, GitHubReleaseAsset};
 use goat2_host_kit::primitives::sha256_hex;
 use goat2_host_store::apps::storage_id;
 
-use super::super::manage::tests::{Rig, SHA_1, folder, hub, web_app};
+use super::super::manage::tests::{Rig, SHA_1, SHA_2, folder, hub, web_app};
 use super::super::source::{AppRelease, AppSource, LatestRelease, NoLatest};
 use super::super::*;
 
@@ -356,6 +355,19 @@ async fn an_update_is_newer_unchanged_here_and_of_the_same_app() {
         })
     );
 
+    // Another window chooses another commit with the same files after the preview.
+    let pin = async |sha: &str| {
+        let body = json!({"appId": "goat-canvas", "commitSha": sha});
+        r.rpc("update_sha", body).await.unwrap()
+    };
+    let pinned = pin(SHA_2).await;
+    assert_eq!(pinned["app"]["bundleId"], before["bundleId"]);
+    let mut offered = update_to(&preview);
+    offered["updateDiffId"] = diff_id.clone();
+    let refused = r.rpc("update_release", offered).await;
+    assert_eq!(refused, Err("app_changed".into()));
+    pin(SHA_1).await;
+
     // The person allows more after the preview, which did not say that the update takes it away again.
     let allow = json!({"appId": "goat-canvas", "permissions": {"externalAcp": true}});
     r.rpc("set_permissions", allow).await.unwrap();
@@ -488,6 +500,14 @@ async fn a_folder_says_what_its_next_version_reaches_and_runs() {
     install["updateDiffId"] = diff["id"].clone();
     let installed = r.rpc("install_local", install.clone()).await.unwrap();
     assert_eq!(installed["app"]["bundleId"], next["bundleId"]);
+    // The version whose program was allowed comes back without that.
+    folder(&at, &program(), "v1");
+    let back = json!({"path": path, "bundleId": first["bundleId"]});
+    let back = r.rpc("install_local", back).await.unwrap();
+    assert_eq!(back["app"]["sidecarConsentAccepted"], false);
+    folder(&at, &wider, "v2");
+    let again = json!({"path": path, "bundleId": next["bundleId"]});
+    r.rpc("install_local", again).await.unwrap();
 
     // Another window removes the app, or installs another version of it, after the preview.
     let gone = json!({"appId": "sheets"});

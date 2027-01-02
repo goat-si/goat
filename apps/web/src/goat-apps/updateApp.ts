@@ -77,5 +77,9 @@ export function updateFromPreview(app: InstalledGoatApp, diff: AppUpdateDiff | u
 export async function installFromCatalog({ id, repoUrl, pinnedSha, release }: CatalogEntry): Promise<AppsApiResult<InstalledGoatApp>> {
   if (!release) return goatAppsStore.install({ repoUrl, commitSha: pinnedSha });
   const preview = await offeredRelease(id, repoUrl, release);
-  return preview.ok ? goatAppsStore.install(preview.value) : preview;
+  if (!preview.ok) return preview;
+  if (!preview.value.updateDiff) return goatAppsStore.install(preview.value);
+  // Another window installed it meanwhile.
+  void goatAppsStore.refresh();
+  return { ok: false, code: "app_changed", message: "" };
 }

@@ -73,6 +73,6 @@ export function installReleaseApp(input: GoatAppRelease & { readonly repoUrl: st
 /** Takes the previewed release, also an older one when the preview said so. */
 export function updateReleaseApp(appId: string, preview: ReleasePreview, transport?: AppsHttpTransport | null): Promise<AppsApiResult<InstalledGoatApp>> {
   const { updateDiff: diff } = preview;
-  const body = { appId, ...shown(preview), ...(diff && { updateDiffId: diff.id }), ...(diff?.isDowngrade && { allowDowngrade: true }) };
+  const body = { appId, ...shown(preview), ...(diff?.id && { updateDiffId: diff.id }), ...(diff?.isDowngrade && { allowDowngrade: true }) };
   return requestChange("update_release", body, json => readApp(json, appId), transport);
 }
