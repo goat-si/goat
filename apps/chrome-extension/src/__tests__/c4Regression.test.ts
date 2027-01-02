@@ -118,7 +118,14 @@ describe("Input and pictures of the page the agent looked at", () => {
     const commands = [["Input.insertText", { text: "a" }], ["Input.dispatchMouseEvent", press], ["Runtime.evaluate", { expression: "x.value = 1" }]] as const;
     const goSub = () => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "sub", parentId: "main", loaderId: "S", url: "https://app.example.com/s" } });
     const emit = (method: string, params: Record<string, unknown>) => () => h.dbg.handleDebuggerEvent({ tabId: 10 }, method, params);
-    const looks = () => h.sent.filter(({ method, params }) => method === "Runtime.evaluate" && params?.["contextId"] === 1).length;
+    const looks = () =>
+      h.sent.filter(
+        ({ method, params }) =>
+          method === "Runtime.evaluate" &&
+          params?.["contextId"] === 1 &&
+          typeof params?.["expression"] === "string" &&
+          params["expression"].includes("__goat2SensitiveSurfaceProbe"),
+      ).length;
     // A frame that moves on once, such as an ad, needs another look. One that never stops is refused.
     for (const move of [goSub, emit("Page.navigatedWithinDocument", { frameId: "main", url: "https://app.example.com/login" }), emit("Page.frameDetached", { frameId: "sub", reason: "swap" }), emit("Target.attachedToTarget", { sessionId: "s", targetInfo: { targetId: "sub", type: "iframe", url: "https://b.test/" } })]) {
       for (const [method, params] of commands) {
@@ -580,6 +587,8 @@ describe("Dialogs and late commands of an attached tab", () => {
     const h = makeDebuggerHarness({
       sendCommandImpl: async (_target, method) => {
         if (method === "Network.getCookies") await new Promise<void>((resolve) => { answer = resolve; });
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
         return {};
       },
     });
@@ -788,18 +797,24 @@ describe("C4 Round-1 Regressions: P1 #5, #6, #7, #8", () => {
     expect(h.dbg.getTabState(10)).toBe("user_in_control");
   });
 
-  it("P1 #6: SW restart orphan recovery refuses to adopt tracked tabs on SSRF/blocked URLs", async () => {
-    const h = makeDebuggerHarness({
-      tabs: new Map([[10, makeTab(10, "http://127.0.0.1:8080/internal")]]),
-      targets: [
-        { id: "t10", type: "page", attached: true, tabId: 10, extensionId: OWN_EXT_ID, title: "SSRF", url: "http://127.0.0.1:8080/internal" },
-      ],
-    });
+  it("P1 #6: SW restart orphan recovery refuses to adopt tracked tabs on SSRF/metadata or GOAT self-origin URLs", async () => {
+    for (const blockedUrl of [
+      "http://169.254.169.254/latest/meta-data/",
+      "http://127.0.0.1:3873/",
+      "https://app.trygoat.ai/threads",
+    ]) {
+      const h = makeDebuggerHarness({
+        tabs: new Map([[10, makeTab(10, blockedUrl)]]),
+        targets: [
+          { id: "t10", type: "page", attached: true, tabId: 10, extensionId: OWN_EXT_ID, title: "Blocked", url: blockedUrl },
+        ],
+      });
 
-    const res = await h.dbg.reconcileOrphanAttachments(new Set([10]), () => true, 0);
-    expect(res.adopted).toEqual([]);
-    expect(res.detached).toEqual([10]);
-    expect(h.dbg.isAttached(10)).toBe(false);
+      const res = await h.dbg.reconcileOrphanAttachments(new Set([10]), () => true, 0);
+      expect(res.adopted, blockedUrl).toEqual([]);
+      expect(res.detached, blockedUrl).toEqual([10]);
+      expect(h.dbg.isAttached(10), blockedUrl).toBe(false);
+    }
   });
 
   it("P1 #7: correlated download from an unarmed tab is NOT misattributed to another tab's guard window", async () => {

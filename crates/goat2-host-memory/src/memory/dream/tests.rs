@@ -691,7 +691,7 @@ fn sites_route_by_parsed_hostname_only() {
         (
             &["dev server (http://localhost:3000/x)"],
             None,
-            "sites/localhost.md",
+            "concepts/inbox.md",
         ),
         (
             &["router at https://192.168.0.1/admin"],

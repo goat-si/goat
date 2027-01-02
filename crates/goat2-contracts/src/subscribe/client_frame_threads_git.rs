@@ -42,6 +42,12 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "crate::ProjectCardRequest")]
                 project_page: Option<crate::ProjectCardRequest>,
+                /// Per-boot host event-log lineage ID paired with `after` for backup-restore-safe
+                /// cursor validation. Absent on legacy clients during rolling upgrades.
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                event_log_id: Option<String>,
             },
             /// This connection's push policy (capability [crate::PUSH_CAPABILITY]): `coalesceMs` 0 (off,
             /// the default) or [crate::PUSH_COALESCE_MIN_MS]..=[crate::PUSH_COALESCE_MAX_MS]. While on, every
@@ -149,6 +155,12 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 allow_replay_gap: Option<bool>,
+                /// Per-boot host event-log lineage ID paired with `after` for backup-restore-safe
+                /// cursor validation. Absent on legacy clients during rolling upgrades.
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                event_log_id: Option<String>,
             },
             Unsubscribe {
                 #[serde(deserialize_with = "client_frame_id")]

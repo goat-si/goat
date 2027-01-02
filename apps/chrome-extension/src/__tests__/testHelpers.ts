@@ -175,6 +175,9 @@ export function makeDebuggerHarness(options: {
   readonly windowType?: "popup";
   /** Runs the scripts of the control bar and the watchers through sendCommandImpl. */
   readonly isWatched?: boolean;
+  readonly selfOriginProbeResult?: unknown;
+  readonly selfOriginProbeError?: boolean;
+  readonly selfOriginProbePassThrough?: boolean;
   readonly sendCommandImpl?: (target: ChromeDebuggee, method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
 } = {}) {
   const clock = new FakeClock();
@@ -197,6 +200,10 @@ export function makeDebuggerHarness(options: {
     detach: detachSpy,
     sendCommand: vi.fn(async (target, method, params) => {
       sent.push({ target, method, ...(params !== undefined ? { params } : {}) });
+      if (method === "Runtime.evaluate" && typeof params?.["expression"] === "string" && params["expression"].includes("__goat2SelfOriginDomProbe") && !options.selfOriginProbePassThrough) {
+        if (options.selfOriginProbeError === true) throw new Error("self-origin probe unavailable");
+        return { result: { value: options.selfOriginProbeResult ?? { isGoatControlUi: false, marker: null, frameUrls: [], locationHref: null } } };
+      }
       if (options.sendCommandImpl) return options.sendCommandImpl(target, method, params);
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };

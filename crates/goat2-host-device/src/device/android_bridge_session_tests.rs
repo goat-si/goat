@@ -113,3 +113,71 @@ async fn nothing_that_started_before_a_pause_acts_after_the_resume() {
     answer(&mut phone, &drag, json!({})).await;
     running.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn pinch_and_rotate_validate_both_finger_paths_and_dispatch() {
+    let (session, mut phone) = pair();
+    let looked = tokio::spawn({
+        let s = session.clone();
+        async move { s.observe().await }
+    });
+    show(&mut phone).await;
+    looked.await.unwrap().unwrap();
+
+    let ms = Duration::from_millis(250);
+    let pinched = tokio::spawn({
+        let s = session.clone();
+        async move { s.pinch((540.0, 1200.0), 1.5, Some(200.0), ms, 1).await }
+    });
+    show(&mut phone).await;
+    let req = next(&mut phone, "pinch").await;
+    assert_eq!(
+        (&req["params"]["scale"], &req["params"]["spanPt"]),
+        (&json!(1.5), &json!(200.0))
+    );
+    answer(&mut phone, &req, json!({})).await;
+    pinched.await.unwrap().unwrap();
+
+    let rotated = tokio::spawn({
+        let s = session.clone();
+        async move {
+            s.rotate(
+                (540.0, 1200.0),
+                std::f64::consts::FRAC_PI_4,
+                Some(120.0),
+                ms,
+                1,
+            )
+            .await
+        }
+    });
+    show(&mut phone).await;
+    let req = next(&mut phone, "rotate").await;
+    assert_eq!(req["params"]["radiusPt"], json!(120.0));
+    answer(&mut phone, &req, json!({})).await;
+    rotated.await.unwrap().unwrap();
+
+    // Password field intersecting only finger 2 (center is clear) is refused unsent.
+    let blocked = tokio::spawn({
+        let s = session.clone();
+        async move { s.pinch((540.0, 1200.0), 2.0, Some(200.0), ms, 1).await }
+    });
+    let look = next(&mut phone, "observe").await;
+    let mut screen = chat_screen();
+    screen["snapshotId"] = json!("s1");
+    screen["nodes"].as_array_mut().unwrap().push(json!({
+        "ref": "@e9", "role": "edit_text", "bounds": { "x": 660, "y": 1180, "width": 100, "height": 40 },
+        "enabled": true, "editable": true, "focused": false, "passwordField": true,
+    }));
+    answer(&mut phone, &look, screen).await;
+    let err = blocked.await.unwrap().unwrap_err();
+    assert_eq!(
+        (err.code.as_str(), err.maybe_sent),
+        ("secure_element_blocked", false)
+    );
+    paused_midway!(
+        session,
+        phone,
+        session.pinch((540.0, 1200.0), 1.5, Some(200.0), ms, 1)
+    );
+}

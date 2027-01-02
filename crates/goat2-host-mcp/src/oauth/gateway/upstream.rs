@@ -81,7 +81,9 @@ impl<'a> Upstream<'a> {
             }
         };
         let server = server_label(&self.grant.server);
+        let req_url = req.url().clone();
         client.execute(req).await.map_err(|error| {
+            let _ = goat2_host_kit::outbound::observe_reqwest_error(&req_url, &error, None);
             if let Some(lost) = self.lost.filter(|_| may_have_arrived(&error)) {
                 return lost.response();
             }

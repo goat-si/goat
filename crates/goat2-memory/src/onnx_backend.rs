@@ -163,7 +163,7 @@ impl OrtBekkoInferenceBackend {
 
 fn validate_regular_non_symlink(path: &Path) -> Result<u64, MemoryError> {
     let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
+    if crate::paths::is_symlink_or_reparse_point(&meta) {
         return Err(MemoryError::SymlinkRefused {
             path: path.display().to_string(),
         });

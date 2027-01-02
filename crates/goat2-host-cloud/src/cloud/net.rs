@@ -50,7 +50,7 @@ pub async fn pin(
 
 /// Connects to the checked addresses only, directly, and follows no redirect.
 fn client(target: &PinnedTarget) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+    goat2_host_kit::outbound::hardened_client_builder_for(&target.url, None)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs(&target.host, &target.addrs)
@@ -87,6 +87,9 @@ impl CloudHttp {
     /// [Self::send] for a driver that has to know the status of a refusal.
     pub async fn try_send(&self, request: RequestBuilder) -> Result<CloudResponse, Failure> {
         let response = request.send().await.map_err(|error| {
+            if let Some(url) = error.url() {
+                let _ = goat2_host_kit::outbound::observe_reqwest_error(url, &error, None);
+            }
             let error = if error.is_connect() || error.is_builder() {
                 DriverError::Refused("The provider could not be reached.".into())
             } else {

@@ -2802,16 +2802,19 @@ dependencies = [
  "jiff 1.1.1",
  "libc",
  "rand 0.9.5",
+ "rcgen",
  "regex",
  "reqwest",
  "ring",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid",
@@ -2849,6 +2852,7 @@ dependencies = [
  "goat2-host-store",
  "goat2-host-testkit",
  "goat2-mesh",
+ "goat2-pen-net",
  "goat2-sandbox",
  "goat2-secret-redaction",
  "hmac 0.12.1",
@@ -3769,6 +3773,7 @@ dependencies = [
 name = "goat2-pen-net"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "goat2-engine-api",
@@ -3778,6 +3783,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rand 0.9.5",
+ "rcgen",
  "rustls",
  "serde",
  "serde_json",
@@ -3790,6 +3796,7 @@ dependencies = [
  "tracing",
  "url",
  "webpki-roots 0.26.11",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6141,6 +6148,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
+ "h2",
  "http",
  "http-body",
  "http-body-util",

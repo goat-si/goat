@@ -7,6 +7,7 @@ import type { DebuggerManager } from "./debugger.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { KeptPauses } from "./takeoverGuards.ts";
 import type { NativePortManager } from "./nativePort.ts";
+import { attachPopupPortHub, notifyPopupPorts } from "./popupPortHub.ts";
 import {
   NATIVE_HOST_NAME,
   PROTOCOL_VERSION,
@@ -104,6 +105,7 @@ export function updateActionBadgeHelper(deps: Pick<BridgeStateDeps, "api" | "nat
   } catch {
     // Ignore action updates in headless/minimal contexts.
   }
+  notifyPopupPorts(deps.api);
 }
 
 /** Every tab the agent has, or had until the person took it. */
@@ -198,6 +200,20 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
 }
 
 export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promise<void> {
+  let resolveReady: () => void = () => {};
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  // Registered synchronously before the first await so MV3 service worker wakeup delivers onConnect.
+  attachPopupPortHub(deps.api, ready, () => buildUiSnapshotHelper(deps));
+  try {
+    await rehydrateSessionStateBody(deps);
+  } finally {
+    resolveReady();
+  }
+}
+
+async function rehydrateSessionStateBody(deps: BridgeStateDeps): Promise<void> {
   // A pause that cannot be read may be there, so it counts as one.
   const kept = await deps.api.storage.local.get([AGENT_PAUSED_KEY]).catch(() => {
     deps.humanYield.isAgentPauseSaved = false;
@@ -279,6 +295,7 @@ export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promis
 }
 
 export async function persistSessionStateHelper(deps: BridgeStateDeps): Promise<void> {
+  notifyPopupPorts(deps.api);
   const sessionArea = deps.api.storage.session;
   if (!sessionArea) return;
   const lifecycle = deps.tabLifecycle.getSessionSnapshot();

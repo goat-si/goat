@@ -249,7 +249,7 @@ describe("A person who takes over where the page does not show it", () => {
       drivenTabs: new Set([10]),
       ...(windowType ? { windowType } : {}),
       sendCommandImpl: async (target, method, params) => {
-        if (stuck.is && ((method === "Page.getFrameTree" && target.sessionId) || (params?.["contextId"] === 2 && !params["awaitPromise"]))) return new Promise(() => {});
+        if (stuck.is && ((method === "Page.getFrameTree" && target.sessionId && params === undefined) || (params?.["contextId"] === 2 && !params["awaitPromise"]))) return new Promise(() => {});
         if (stuck.page && params?.["contextId"] === 1) return new Promise(() => {});
         if (method === "Page.getFrameTree") return { frameTree: target.sessionId ? { frame: { id: target.sessionId } } : { frame: { id: "main" }, childFrames: [{ frame: { id: "sub" } }] } };
         if (method === "Page.createIsolatedWorld") return { executionContextId: worlds[String(params?.["frameId"])] };

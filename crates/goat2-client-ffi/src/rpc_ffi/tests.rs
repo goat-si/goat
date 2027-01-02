@@ -143,6 +143,7 @@ fn host_ws_structured_cursors_and_resume_after_round_trip_all_four_contract_fram
                 cursor: card_cursor.clone(),
                 remotes_truncated: Vec::new(),
                 delta: false,
+                event_log_id: None,
             })
             .unwrap(),
         )
@@ -208,6 +209,7 @@ fn host_ws_structured_cursors_and_resume_after_round_trip_all_four_contract_fram
                 fold: None,
                 folded_turns: Vec::new(),
                 replay_gap: None,
+                event_log_id: None,
             })
             .unwrap(),
         )
@@ -615,6 +617,7 @@ fn structured_host_command_error_and_subscription_replay_survive_rpc_ffi() {
                 fold: None,
                 folded_turns: Vec::new(),
                 replay_gap: None,
+                event_log_id: None,
             })
             .unwrap(),
         )

@@ -36,8 +36,12 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 /// Idle limit when the host passes none.
 pub const DEFAULT_WORKER_IDLE_EXIT: Duration = Duration::from_secs(120);
-/// Default footprint/RSS recycle ceiling (384 MiB: safely above normal ~200-310 MiB steady-state
-/// footprint on macOS/Linux while catching runaway ONNX arena or allocator growth).
+/// Default footprint/RSS recycle ceiling (576 MiB on macOS where ONNX CPU_MEMORY_ARENA holds
+/// ~515 MiB steady-state after indexing; 384 MiB on Linux; Windows currently relies on idle/age
+/// recycling because `current_process_footprint_bytes` is unimplemented there).
+#[cfg(target_os = "macos")]
+pub const DEFAULT_WORKER_MAX_RSS_BYTES: u64 = 576 * 1024 * 1024;
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT_WORKER_MAX_RSS_BYTES: u64 = 384 * 1024 * 1024;
 /// Default maximum worker lifetime (10 minutes) so periodic turns cannot pin a worker forever.
 pub const DEFAULT_WORKER_MAX_AGE: Duration = Duration::from_secs(600);
@@ -256,10 +260,16 @@ where
         let mut input = input;
         loop {
             let line = read_bounded_line(&mut input);
-            if exit_process_on_eof && matches!(line, Ok(None)) {
+            let is_eof = matches!(line, Ok(None));
+            let stop = !matches!(line, Ok(Some(_)));
+            if exit_process_on_eof && is_eof {
+                // Non-blocking try_send so a hung inference with a queued request can never block
+                // EOF teardown; give an idle main loop 150 ms to unload cleanly before exiting.
+                if tx.try_send(line).is_ok() {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
                 std::process::exit(0);
             }
-            let stop = !matches!(line, Ok(Some(_)));
             if tx.send(line).is_err() || stop {
                 return;
             }
@@ -274,6 +284,7 @@ where
             .idle_exit
             .saturating_sub(now.saturating_duration_since(last_activity));
         if idle_remaining.is_zero() {
+            emit_clean_recycle(&mut output);
             backend.unload();
             goat2_host_kit::heap::release_free_heap();
             return 0;
@@ -282,6 +293,7 @@ where
         if let Some(max_age) = limits.max_age {
             let age_remaining = max_age.saturating_sub(now.saturating_duration_since(started));
             if age_remaining.is_zero() {
+                emit_clean_recycle(&mut output);
                 backend.unload();
                 goat2_host_kit::heap::release_free_heap();
                 return 0;
@@ -296,6 +308,7 @@ where
                 goat2_host_kit::heap::release_free_heap();
                 needs_idle_trim = false;
                 if rss_exceeded(limits.max_rss_bytes, &rss_reader) {
+                    emit_clean_recycle(&mut output);
                     backend.unload();
                     goat2_host_kit::heap::release_free_heap();
                     return 0;
@@ -349,6 +362,16 @@ where
             return 0;
         }
     }
+}
+
+fn emit_clean_recycle(output: &mut impl Write) {
+    let notice = Response {
+        id: 0,
+        ok: true,
+        recycling: true,
+        ..Response::default()
+    };
+    let _ = write_line(output, &notice);
 }
 
 fn rss_exceeded(max_rss_bytes: u64, rss_reader: &impl Fn() -> Option<u64>) -> bool {

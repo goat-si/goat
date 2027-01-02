@@ -419,6 +419,7 @@ impl HostClient {
             include_remote: None,
             options: None,
             project_page: None,
+            event_log_id: None,
         })
         .await?;
 

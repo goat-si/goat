@@ -42,7 +42,9 @@ pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
 pub use goat2_thread_store::rollups::{ReadState, RollupIndex, RollupRows, is_news, is_news_for};
 /// Removing a connector's data from a thread (lane A `Store::purge_connector_data`).
 pub use goat2_thread_store::{
-    Asked, ConnectorPurge, ConnectorPurgeReport, read_copied_log, sqlite_space,
+    Asked, ConnectorPurge, ConnectorPurgeReport, DrainReport, EventLogLineage, EventLogRun,
+    LINEAGE_LRU_CAPACITY, MAX_EVENT_LOG_RUNS, PrunedStep, SHUTDOWN_DRAIN_BUDGET,
+    StepRetentionPolicy, StepRetentionReport, ThreadLineage, read_copied_log, sqlite_space,
 };
 /// Cold storage of idle threads (lane A `Store::compact_cold_thread`).
 pub use goat2_thread_store::{ColdPolicy, ColdReport};
@@ -149,6 +151,60 @@ pub trait ThreadStore: Send + Sync + 'static {
     }
     /// Card index generation, new on every start.
     fn index_epoch(&self) -> Epoch;
+    /// Active boot's cryptographically random 64-bit hex event-log lineage ID, when persisted.
+    fn event_log_id(&self) -> Option<String> {
+        None
+    }
+    /// Returns `true` when the store still holds global `(sequence, event_log_id)` without rollback.
+    fn holds_cursor(&self, _sequence: u64, _event_log_id: Option<&str>) -> bool {
+        true
+    }
+    /// Returns `true` when `(sequence, event_log_id)` is valid for thread `id` without rollback.
+    fn holds_thread_cursor(
+        &self,
+        id: &ThreadId,
+        sequence: u64,
+        _event_log_id: Option<&str>,
+    ) -> bool {
+        self.last_seq(id).is_some_and(|last| sequence <= last)
+    }
+    /// Changed cards after `(after, event_log_id)`, forcing a full reset if `holds_cursor` fails.
+    fn cards_after_with_event_log(
+        &self,
+        after: Option<&CardCursor>,
+        event_log_id: Option<&str>,
+    ) -> CardsAfter {
+        if let Some(cursor) = after
+            && !self.holds_cursor(cursor.card_seq, event_log_id)
+        {
+            let mut full = self.cards_after(None);
+            full.reset = Some(ResetReason::EpochChanged);
+            return full;
+        }
+        self.cards_after(after)
+    }
+    /// Resolve a thread's immutable lineage via the bounded LRU cache when supported.
+    fn thread_lineage(&self, _id: &ThreadId) -> Option<ThreadLineage> {
+        None
+    }
+    /// Prune eligible completed tool outputs/reasoning under recursive protection.
+    fn prune_old_steps(
+        &self,
+        _policy: &StepRetentionPolicy,
+        _now_ms: i64,
+        _max_batches: u32,
+        _stop: &dyn Fn() -> bool,
+    ) -> StoreResult<StepRetentionReport> {
+        Ok(StepRetentionReport::default())
+    }
+    /// Drain pending writes within `budget` during host shutdown so completed answers flush cleanly.
+    fn drain_write_pipeline(&self, _budget: std::time::Duration) -> DrainReport {
+        let ok = self.flush().is_ok();
+        DrainReport {
+            completed_in_budget: ok,
+            ..DrainReport::default()
+        }
+    }
     /// Create the folder and write the header plus `thread.created` (seq 1).
     fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended>;
     /// Append events in order; the store assigns seq and `at`, validates and folds. Batches with

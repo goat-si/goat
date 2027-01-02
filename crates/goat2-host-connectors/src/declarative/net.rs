@@ -193,7 +193,7 @@ impl Network {
         #[cfg(any(test, feature = "test-support"))]
         let url = self.stand_in_for(url);
         let (host, addresses) = self.addresses(&url).await?;
-        let client = reqwest::Client::builder()
+        let client = goat2_host_kit::outbound::hardened_client_builder_for(&url, None)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .https_only(!self.guard.allows_http())
@@ -219,7 +219,9 @@ impl Network {
 impl Outgoing {
     /// Sends the request once and reads the answer up to the limit.
     pub async fn send(self) -> Result<Answer, NetError> {
+        let req_url = self.request.url().clone();
         let failed = |e: reqwest::Error| {
+            let _ = goat2_host_kit::outbound::observe_reqwest_error(&req_url, &e, None);
             if e.is_timeout() {
                 NetError::TimedOut
             } else {

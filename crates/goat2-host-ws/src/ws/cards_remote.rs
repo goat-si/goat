@@ -730,6 +730,7 @@ impl RemoteSide {
                     sub_id: sub_id.to_owned(),
                     cursor: wire_cursor,
                     delta,
+                    event_log_id: client.event_log_id.clone(),
                 },
             );
             if tx.behind() {

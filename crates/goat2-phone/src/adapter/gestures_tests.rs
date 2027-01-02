@@ -510,3 +510,233 @@ async fn fallback_scroll_that_ends_on_a_protected_screen_is_no_normal_miss() {
         assert_eq!(got.error_code.as_deref(), Some(code), "{flag}");
     }
 }
+
+fn screen_with_kb(snapshot: &str, elements: Value, kb: Value) -> Value {
+    let mut s = screen(snapshot, elements);
+    s["result"]["detail"]["keyboardSummary"] = kb;
+    s
+}
+
+#[tokio::test]
+async fn fallback_scroll_continues_past_keyboard_occluded_match_and_confirms_once_clear() {
+    let kb = json!({
+        "visible": true,
+        "bounds": { "x": 0.0, "y": 500.0, "width": 400.0, "height": 300.0 },
+        "omittedKeyCount": 26,
+    });
+    let frames = [
+        // Step 0: match at y=600 is completely under keyboard (500..800), ratio=0.0 < 0.5.
+        screen_with_kb("snap_0", json!([row("@e1", "Submit", 600.0)]), kb.clone()),
+        // Step 1: match moved up to y=490 (height 40 -> 10px visible above 500, ratio=0.25 < 0.5).
+        screen_with_kb("snap_1", json!([row("@e2", "Submit", 490.0)]), kb.clone()),
+        // Step 2: match moved to y=300 (fully clear above keyboard, ratio=1.0 >= 0.5).
+        screen_with_kb("snap_2", json!([row("@e3", "Submit", 300.0)]), kb),
+    ];
+    let swipes = Arc::new(AtomicUsize::new(0));
+    let swiped = Arc::clone(&swipes);
+    let side = sidecar(move |method, _| match method {
+        "status" => status(),
+        "observe" => {
+            let n = swiped.load(Ordering::SeqCst);
+            frames[n.min(frames.len() - 1)].clone()
+        }
+        "act" => {
+            swiped.fetch_add(1, Ordering::SeqCst);
+            landed()
+        }
+        _ => unknown_method(),
+    });
+    let got = side
+        .adapter
+        .act(
+            CommandTarget::with_epoch(DEVICE, 1),
+            scroll(for_text("Submit", 5)),
+        )
+        .await;
+    assert_eq!(got.verdict, CommandVerdict::Confirmed, "{got:?}");
+    assert_eq!(got.detail["found"], json!(true));
+    assert_eq!(got.detail["matchedRef"], json!("@e3"));
+    assert_eq!(swipes.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn fallback_scroll_fails_with_keyboard_occludes_target_when_stalled_under_keyboard() {
+    let kb = json!({
+        "visible": true,
+        "bounds": { "x": 0.0, "y": 500.0, "width": 400.0, "height": 300.0 },
+        "omittedKeyCount": 26,
+    });
+    let swipes = Arc::new(AtomicUsize::new(0));
+    let swiped = Arc::clone(&swipes);
+    let side = sidecar(move |method, _| match method {
+        "status" => status(),
+        "observe" => screen_with_kb("snap_kb", json!([row("@e1", "Submit", 600.0)]), kb.clone()),
+        "act" => {
+            swiped.fetch_add(1, Ordering::SeqCst);
+            landed()
+        }
+        _ => unknown_method(),
+    });
+    let got = side
+        .adapter
+        .act(
+            CommandTarget::with_epoch(DEVICE, 1),
+            scroll(for_text("Submit", 5)),
+        )
+        .await;
+    assert_eq!(got.verdict, CommandVerdict::Refused, "{got:?}");
+    assert_eq!(got.error_code.as_deref(), Some("keyboard_occludes_target"));
+    assert_eq!(got.effect, ActionEffect::Done);
+    assert!(!got.nothing_sent);
+    assert_eq!(swipes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn fallback_scroll_does_not_treat_ghost_keyboard_as_occluding_match() {
+    let ghost_kb = json!({ "visible": true, "bounds": null, "omittedKeyCount": 0 });
+    let side = sidecar(move |method, _| match method {
+        "status" => status(),
+        "observe" => screen_with_kb(
+            "snap_ghost",
+            json!([row("@e1", "Submit", 600.0)]),
+            ghost_kb.clone(),
+        ),
+        _ => unknown_method(),
+    });
+    let got = side
+        .adapter
+        .act(
+            CommandTarget::with_epoch(DEVICE, 1),
+            scroll(for_text("Submit", 3)),
+        )
+        .await;
+    assert_eq!(got.verdict, CommandVerdict::Confirmed, "{got:?}");
+    assert_eq!(got.detail["found"], json!(true));
+    assert_eq!(got.detail["matchedRef"], json!("@e1"));
+    assert_eq!(got.detail["swipesPerformed"], json!(0));
+}
+
+#[tokio::test]
+async fn native_scroll_never_confirms_keyboard_occluded_match_and_fails_typed_when_stalled() {
+    let kb = json!({
+        "visible": true,
+        "bounds": { "x": 0.0, "y": 500.0, "width": 400.0, "height": 300.0 },
+        "omittedKeyCount": 26,
+    });
+    let side = sidecar(move |method, _| match method {
+        "status" => status(),
+        "observe" => screen_with_kb("snap_obs", json!([row("@e1", "Submit", 600.0)]), kb.clone()),
+        "scroll_until_visible" => receipt(
+            "confirmed",
+            "done",
+            Some("snap_nat"),
+            None,
+            json!({
+                "found": true,
+                "matchedRef": "@e1",
+                "matchedBounds": { "x": 0.0, "y": 600.0, "width": 400.0, "height": 40.0 },
+                "viewportWidth": 400.0,
+                "viewportHeight": 800.0,
+                "keyboardSummary": kb,
+                "visibleRatio": 0.0,
+                "swipesPerformed": 1,
+            }),
+        ),
+        "act" => landed(),
+        _ => unknown_method(),
+    });
+    let got = side
+        .adapter
+        .act(
+            CommandTarget::with_epoch(DEVICE, 1),
+            scroll(for_text("Submit", 3)),
+        )
+        .await;
+    assert_eq!(got.verdict, CommandVerdict::Refused, "{got:?}");
+    assert_eq!(got.error_code.as_deref(), Some("keyboard_occludes_target"));
+}
+
+#[tokio::test]
+async fn pinch_and_rotate_refuse_when_either_finger_path_crosses_a_secure_element() {
+    let side = sidecar(move |method, _| match method {
+        "status" => status(),
+        "observe" => screen(
+            "snap_sec",
+            json!([
+                {
+                    "elementRef": { "refId": "@e1" },
+                    "role": "secure_text_field",
+                    "label": "PIN",
+                    "isSecure": true,
+                    "bounds": { "x": 270.0, "y": 380.0, "width": 80.0, "height": 40.0 },
+                }
+            ]),
+        ),
+        "act" => landed(),
+        _ => unknown_method(),
+    });
+    let target = || CommandTarget::with_epoch(DEVICE, 1);
+    side.adapter.observe(target()).await;
+
+    // Center (200, 400) is clear, but finger 2 moves from x=250 to x=300, crossing secure @e1.
+    let pinched = side
+        .adapter
+        .act(
+            target(),
+            PhoneCommand::Pinch {
+                center_x: 200.0,
+                center_y: 400.0,
+                scale: 2.0,
+                span_pt: Some(100.0),
+                duration_ms: 250,
+            },
+        )
+        .await;
+    assert_eq!(pinched.verdict, CommandVerdict::Refused, "{pinched:?}");
+    assert_eq!(pinched.effect, ActionEffect::NotSent);
+    assert_eq!(
+        crate::refusal::extract_embedded_policy_subcode(&pinched.detail),
+        Some("secure_element_blocked"),
+        "{pinched:?}"
+    );
+
+    // Rotate centered at (200, 400) with radius 100 sweeps finger 1 across (300, 400) inside @e1.
+    let rotated = side
+        .adapter
+        .act(
+            target(),
+            PhoneCommand::Rotate {
+                center_x: 200.0,
+                center_y: 400.0,
+                angle_radians: std::f64::consts::FRAC_PI_2,
+                radius_pt: Some(100.0),
+                duration_ms: 250,
+            },
+        )
+        .await;
+    assert_eq!(rotated.verdict, CommandVerdict::Refused, "{rotated:?}");
+    assert_eq!(rotated.effect, ActionEffect::NotSent);
+    assert_eq!(
+        crate::refusal::extract_embedded_policy_subcode(&rotated.detail),
+        Some("secure_element_blocked"),
+        "{rotated:?}"
+    );
+
+    // Non-finite derived endpoints (e.g. span * scale overflow) refuse cleanly as invalid_argument.
+    let overflow = side
+        .adapter
+        .act(
+            target(),
+            PhoneCommand::Pinch {
+                center_x: 200.0,
+                center_y: 400.0,
+                scale: 1e308,
+                span_pt: Some(100.0),
+                duration_ms: 250,
+            },
+        )
+        .await;
+    assert_eq!(overflow.verdict, CommandVerdict::Refused, "{overflow:?}");
+    assert_eq!(overflow.effect, ActionEffect::NotSent);
+    assert_eq!(overflow.error_code.as_deref(), Some("invalid_argument"));
+}

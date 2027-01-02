@@ -104,7 +104,7 @@ async fn request(
     addresses: Vec<SocketAddr>,
 ) -> Result<Hop<reqwest::Response>, FetchError> {
     let host = url.host_str().ok_or(FetchError::InvalidUrl)?;
-    let client = reqwest::Client::builder()
+    let client = crate::outbound::hardened_client_builder_for(&url, None)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(NoLookup))
@@ -112,11 +112,10 @@ async fn request(
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| FetchError::Transport)?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| FetchError::Transport)?;
+    let response = client.get(url.clone()).send().await.map_err(|err| {
+        let _ = crate::outbound::observe_reqwest_error(&url, &err, None);
+        FetchError::Transport
+    })?;
     if !response.status().is_redirection() {
         return Ok(Hop::Done(response));
     }

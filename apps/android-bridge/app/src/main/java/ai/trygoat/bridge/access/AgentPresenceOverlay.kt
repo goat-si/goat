@@ -270,12 +270,14 @@ class AgentPresenceOverlay(
     }
 
     /** The pill always takes touches, so the person can stop the host at any moment. It moves, or the touch is refused. */
-    override suspend fun keepClear(path: TouchPath) = withContext(Dispatchers.Main.immediate) {
-        if (!attached) return@withContext
+    override suspend fun keepClear(path: TouchPath) = keepClear(listOf(path))
+
+    override suspend fun keepClear(paths: List<TouchPath>) = withContext(Dispatchers.Main.immediate) {
+        if (!attached || paths.isEmpty()) return@withContext
         val screen = screenSize()
         val width = if (pill.width > 0) pill.width else screen.width
-        val next = PillPlacement(screen, width, dp(PILL_HEIGHT_DP), dp(INSET_DP), dp(8)).edgeFor(edge, path)
-            ?: throw BridgeException(ErrorCode.INVALID_PARAMS, "The swipe runs over the control bar at both edges. Make it shorter.")
+        val next = PillPlacement(screen, width, dp(PILL_HEIGHT_DP), dp(INSET_DP), dp(8)).edgeFor(edge, paths)
+            ?: throw BridgeException(ErrorCode.INVALID_PARAMS, "The gesture runs over the control bar at both edges. Make it shorter.")
         if (next == edge) return@withContext
         edge = next
         windows.updateViewLayout(pill, pillParams.apply { place(this) })

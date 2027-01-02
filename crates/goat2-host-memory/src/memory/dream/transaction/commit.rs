@@ -70,7 +70,7 @@ impl MemoryDreamEngine {
         }
 
         // Fencing check right before staging/commit: verify we are still Home leader and epoch is monotonic!
-        let recheck_leader = self.leader_status().await;
+        let recheck_leader = self.leader_status_bounded().await;
         let fresh_cursor = {
             let cs = cursor_store.clone();
             tokio::task::spawn_blocking(move || cs.load())

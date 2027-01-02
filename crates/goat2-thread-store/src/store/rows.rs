@@ -18,6 +18,7 @@ impl Store {
         health: Health,
     ) -> Slot {
         strip_wire_only(&mut card);
+        let boot_applied_seq = card.applied_seq;
         Slot {
             dir: self.thread_dir(&id),
             id,
@@ -44,6 +45,8 @@ impl Store {
             log_snapshots: Arc::default(),
             cold_seq: None,
             native_loaded: true,
+            boot_applied_seq,
+            recorded_boot_bound: false,
             subs: Vec::new(),
         }
     }

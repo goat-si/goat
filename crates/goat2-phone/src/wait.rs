@@ -14,6 +14,15 @@ use unicode_normalization::UnicodeNormalization;
 use crate::guards::CurtainSnapshot;
 use crate::protocol::{ActionEffect, CommandReceipt, CommandVerdict, SnapshotId};
 
+#[path = "wait_stable_diff.rs"]
+mod stable_diff;
+
+use stable_diff::{ChangingNodeTracker, CompiledIgnore, StableFrame, extract_stable_frame};
+pub use stable_diff::{
+    MAX_WAIT_CHANGING_NODES, MAX_WAIT_IGNORE_ENTRIES, WaitStableBounds, WaitStableChangingNode,
+    WaitStableIgnore,
+};
+
 /// Poll quickly after input, then repeat the final interval.
 pub(crate) const WAIT_POLL_RAMP: [Duration; 4] = [
     Duration::from_millis(50),
@@ -505,10 +514,35 @@ pub fn wait_stable_receipt_is_curtained(detail: &Value) -> bool {
 /// `stable_ms == timeout_ms` is possible, tolerating up to one capture's latency. At the deadline
 /// require an unchanged host curtain and a last frame no older than one poll interval plus its
 /// capture latency.
+#[cfg(test)]
 pub(crate) async fn wait_until_stable<O, OF, C>(
     method: &'static str,
     stable_ms: u64,
     timeout_ms: u64,
+    observe: O,
+    curtain: C,
+) -> CommandReceipt
+where
+    O: FnMut() -> OF,
+    OF: Future<Output = CommandReceipt>,
+    C: Fn() -> CurtainSnapshot,
+{
+    wait_until_stable_filtered(
+        method,
+        stable_ms,
+        timeout_ms,
+        &WaitStableIgnore::default(),
+        observe,
+        curtain,
+    )
+    .await
+}
+
+pub(crate) async fn wait_until_stable_filtered<O, OF, C>(
+    method: &'static str,
+    stable_ms: u64,
+    timeout_ms: u64,
+    ignore: &WaitStableIgnore,
     mut observe: O,
     curtain: C,
 ) -> CommandReceipt
@@ -527,6 +561,13 @@ where
             json!({ "method": method, "reason": "stableMs must be 1..=timeoutMs and timeoutMs must be 1..=60000" }),
         );
     }
+    if let Err(reason) = ignore.validate() {
+        return refused(
+            "invalid_argument",
+            json!({ "method": method, "reason": reason }),
+        );
+    }
+    let compiled_ignore = CompiledIgnore::compile(ignore);
     let mut poll_started = Instant::now();
     let started = poll_started;
     let deadline = started + Duration::from_millis(timeout_ms);
@@ -534,6 +575,8 @@ where
     let poll_interval = Duration::from_millis(stable_ms.clamp(25, 100));
     let mut polls: u64 = 0;
     let mut run: Option<StableRun> = None;
+    let mut prev_frame: Option<StableFrame> = None;
+    let mut diff_tracker = ChangingNodeTracker::default();
     let mut elementless_polls: u64 = 0;
     let mut saw_unresolved_transient_curtain = false;
     // Unresolved security flags yield a curtain refusal instead of a timeout.
@@ -575,14 +618,19 @@ where
                     saw_unresolved_not_clear = false;
                     saw_unresolved_transition_code = None;
                     unattested = None;
-                    match wait_stable_fingerprint(&receipt.detail) {
+                    match extract_stable_frame(&receipt.detail, &compiled_ignore) {
                         None => {
                             run = None;
                             elementless_polls += 1;
                         }
-                        Some(fingerprint) => {
+                        Some(frame) => {
+                            if let Some(prev) = prev_frame.as_ref()
+                                && prev.fingerprint != frame.fingerprint
+                            {
+                                diff_tracker.record_diff(prev, &frame);
+                            }
                             let current = match run.take() {
-                                Some(prev) if prev.fingerprint == fingerprint => StableRun {
+                                Some(prev) if prev.fingerprint == frame.fingerprint => StableRun {
                                     frames: prev.frames + 1,
                                     last_seen: now,
                                     last_latency: latency,
@@ -591,7 +639,7 @@ where
                                     ..prev
                                 },
                                 _ => StableRun {
-                                    fingerprint,
+                                    fingerprint: frame.fingerprint.clone(),
                                     since: poll_started,
                                     frames: 1,
                                     last_seen: now,
@@ -600,6 +648,7 @@ where
                                     curtain: after,
                                 },
                             };
+                            prev_frame = Some(frame);
                             if current.frames >= 2
                                 && now.saturating_duration_since(current.since) >= stable
                             {
@@ -676,6 +725,13 @@ where
     if elementless_polls > 0 {
         detail["elementlessPolls"] = json!(elementless_polls);
     }
+    let changing_nodes = diff_tracker.top_nodes(MAX_WAIT_CHANGING_NODES);
+    if !changing_nodes.is_empty() {
+        detail["changingNodes"] = json!(changing_nodes);
+    }
+    if diff_tracker.surface_changed {
+        detail["surfaceChanged"] = json!(true);
+    }
     refused("wait_timeout", detail)
 }
 
@@ -742,62 +798,6 @@ const WAIT_STABLE_CHROME_ROLES: &[&str] = &[
     "activity_indicator",
     "progress_indicator",
 ];
-
-/// Compare app, orientation and content roles, labels, text, non-secure values and rounded bounds.
-/// Missing, malformed or chrome-only trees cannot establish equality, even in consecutive frames.
-fn wait_stable_fingerprint(detail: &Value) -> Option<Vec<String>> {
-    if detail.get("elementsMalformed").and_then(Value::as_bool) == Some(true) {
-        return None;
-    }
-    let items = detail.get("elements")?.as_array()?;
-    let fg = detail
-        .get("foregroundBundle")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let orient = detail
-        .get("orientation")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let mut parts = vec![format!("meta|{fg}|{orient}")];
-    for item in items.iter().filter(|item| item.is_object()) {
-        let role = item.get("role").and_then(Value::as_str).unwrap_or("");
-        if WAIT_STABLE_CHROME_ROLES.contains(&role) {
-            continue;
-        }
-        let label = item.get("label").and_then(Value::as_str).unwrap_or("");
-        let text = item.get("text").and_then(Value::as_str).unwrap_or("");
-        let secure = item
-            .get("isSecure")
-            .or_else(|| item.get("is_secure"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let value = if secure {
-            String::new()
-        } else {
-            item.get("value")
-                .filter(|v| !v.is_null())
-                .map(Value::to_string)
-                .unwrap_or_default()
-        };
-        let bounds = item.get("bounds");
-        let q = |key: &str| {
-            bounds
-                .and_then(|b| b.get(key))
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-                .map(|v| v.round() as i64)
-                .unwrap_or(0)
-        };
-        parts.push(format!(
-            "el|{role}|{label}|{text}|{value}|{}|{}|{}|{}",
-            q("x"),
-            q("y"),
-            q("width"),
-            q("height")
-        ));
-    }
-    (parts.len() > 1).then_some(parts)
-}
 
 /// Absence requires explicit false hiding flags and a nonempty, complete tree. Each object needs a
 /// string label or text, and all present label, text and value fields must be strings or null.
