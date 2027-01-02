@@ -12,6 +12,7 @@ pub mod stall_watchdog;
 pub use coordinator::{
     HostMaintenanceRuntime, LiveDiskGcEnv, WatchdogSiteRecorder, WorkspaceLeaseAcquirer,
     active_worktrees_from_cards, disk_gc_summary_json, host_gc_roots, spawn_disk_gc_loop,
+    start_host,
 };
 pub use disk_gc::{
     DEFAULT_GC_INITIAL_DELAY, DEFAULT_GC_SCHEDULE_INTERVAL, DEFAULT_LOW_DISK_FREE_BYTES,

@@ -13,6 +13,7 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
+same_layer_deps = ["goat2-host-diagnostics", "goat2-host-worktree"]
 
 [features]
 # Test helpers for goat2-host tests, filled in by this crate lane.
@@ -25,7 +26,10 @@ goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-fleet.workspace = true
 goat2-secret-redaction.workspace = true
+goat2-host-diagnostics.workspace = true
 goat2-host-kit.workspace = true
+goat2-host-store.workspace = true
+goat2-host-worktree.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 futures-util.workspace = true

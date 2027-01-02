@@ -189,6 +189,7 @@ pub struct HostMaintenanceRuntime {
     watchdog: Option<StallWatchdogHandle>,
     disk_gc_cancel: CancellationToken,
     disk_gc_task: Option<JoinHandle<()>>,
+    diagnostics: Option<goat2_host_diagnostics::HostDiagnostics>,
 }
 
 impl HostMaintenanceRuntime {
@@ -248,7 +249,45 @@ impl HostMaintenanceRuntime {
             watchdog: Some(watchdog),
             disk_gc_cancel,
             disk_gc_task,
+            diagnostics: None,
         }
+    }
+
+    /// Start the host maintenance runtime wired to the host's thread store, worktree lease guard,
+    /// and optional diagnostics collector.
+    ///
+    /// Diagnostics probes are attached immediately and automatically cleared when the runtime
+    /// shuts down or is dropped.
+    pub fn start_host(
+        data_dir: &Path,
+        enable_disk_gc: bool,
+        store: &Arc<dyn goat2_host_store::ThreadStore>,
+        diagnostics: Option<&goat2_host_diagnostics::HostDiagnostics>,
+    ) -> Self {
+        let store = store.clone();
+        let diag = diagnostics.cloned();
+        let gc_diag = diag.clone();
+        let mut rt = Self::start(
+            data_dir.to_path_buf(),
+            enable_disk_gc,
+            Arc::new(move || store.cards()),
+            Arc::new(|wt| {
+                goat2_host_worktree::lease::try_lease(wt)
+                    .map(|g| Some(Box::new(g) as _))
+                    .ok_or_else(|| "worktree lease held".to_owned())
+            }),
+            Arc::new(move |v| {
+                if let Some(d) = &gc_diag {
+                    d.report_disk_gc_json(v);
+                }
+            }),
+        );
+        if let Some(d) = &diag {
+            d.attach_event_loop_watchdog_json(rt.watchdog_json_probe());
+            d.attach_slow_op_observer(rt.watchdog_site_recorder());
+        }
+        rt.diagnostics = diag;
+        rt
     }
 
     #[must_use]
@@ -276,6 +315,9 @@ impl HostMaintenanceRuntime {
 
     /// Cancel and await all running maintenance tasks.
     pub async fn shutdown(mut self) {
+        if let Some(diag) = self.diagnostics.take() {
+            diag.clear_event_loop_watchdog();
+        }
         self.disk_gc_cancel.cancel();
         if let Some(watchdog) = self.watchdog.take() {
             let _ = watchdog.stop().await;
@@ -288,6 +330,9 @@ impl HostMaintenanceRuntime {
 
 impl Drop for HostMaintenanceRuntime {
     fn drop(&mut self) {
+        if let Some(diag) = self.diagnostics.take() {
+            diag.clear_event_loop_watchdog();
+        }
         self.disk_gc_cancel.cancel();
         if let Some(watchdog) = self.watchdog.take() {
             watchdog.cancel();
@@ -296,6 +341,16 @@ impl Drop for HostMaintenanceRuntime {
             task.abort();
         }
     }
+}
+
+/// Convenience entrypoint for [`HostMaintenanceRuntime::start_host`].
+pub fn start_host(
+    data_dir: &Path,
+    enable_disk_gc: bool,
+    store: &Arc<dyn goat2_host_store::ThreadStore>,
+    diagnostics: Option<&goat2_host_diagnostics::HostDiagnostics>,
+) -> HostMaintenanceRuntime {
+    HostMaintenanceRuntime::start_host(data_dir, enable_disk_gc, store, diagnostics)
 }
 
 /// Default managed root scoped strictly to this host's own `<data_dir>/worktrees`.
