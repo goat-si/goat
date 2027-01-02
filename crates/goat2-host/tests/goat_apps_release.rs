@@ -1,4 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file these apps come from a source of releases, which the rig of goat_apps.rs does not have
+// discipline-allow: test-bloat-ratio only this crate has the HTTP route and the MCP router, whose production code lies in other crates
 //! GOAT apps from GitHub releases on the live host: the person's HTTP route and an agent's call through the MCP router.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
