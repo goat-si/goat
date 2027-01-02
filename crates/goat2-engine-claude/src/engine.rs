@@ -89,6 +89,7 @@ mod flag_settings;
 mod io;
 mod requests;
 mod results;
+mod resumption;
 mod scheduled_tasks;
 mod session_controls;
 mod subagent_trace;
@@ -115,6 +116,7 @@ use io::*;
 use requests::*;
 pub use results::signed_out_message;
 use results::*;
+pub use resumption::{MAX_SAME_TURN_CONTINUATIONS, RESUMPTION_BETA};
 use scheduled_tasks::ScheduledTasks;
 pub use session_controls::TaskOutput;
 use subagent_trace::*;
@@ -185,6 +187,9 @@ struct Steer {
 struct ToolCall {
     name: String,
     input: Value,
+    /// True for Anthropic server-side tools (`server_tool_use`), which may remain open across a
+    /// `pause_turn` continuation until their server result arrives.
+    is_server_tool: bool,
     /// Set once the call went out as a running item (`ItemStarted`): its ordinal and start time,
     /// which the completion keeps.
     started: Option<(u32, String)>,
@@ -236,6 +241,7 @@ struct Turn {
     last_text: Option<results::LastText>,
     auth_failure: bool,
     billing_failure: bool,
+    billing_spend_limit: bool,
     usage_limit: bool,
     usage_limit_reset_at: Option<String>,
     usage_limit_emitted: bool,
@@ -254,6 +260,7 @@ struct Turn {
     /// Repeated identical tool calls of this turn (a stuck loop): one warning notice per streak.
     call_guard: goat2_engine_api::IdenticalCallTracker,
     empty: empty_reply::EmptyReply,
+    resumption: resumption::SameTurnResumption,
     thinking: thinking_stop::ThinkingWatch,
     /// The content policy ended the newest model message.
     refused: bool,
@@ -305,6 +312,7 @@ impl Turn {
             last_text: None,
             auth_failure: false,
             billing_failure: false,
+            billing_spend_limit: false,
             usage_limit: false,
             usage_limit_reset_at: None,
             usage_limit_emitted: false,
@@ -316,6 +324,7 @@ impl Turn {
             started_reported: false,
             call_guard: goat2_engine_api::IdenticalCallTracker::default(),
             empty: Default::default(),
+            resumption: Default::default(),
             thinking: Default::default(),
             refused: false,
         }
