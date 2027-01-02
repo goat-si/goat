@@ -9,12 +9,12 @@ import { clipToWindow, createAppPageViews, FREE_FOR_MS, STILL_THERE_MS } from ".
 import { addressMask, appAddress } from "./appPageAddress.ts";
 import { appPageContents } from "./appPageContents.ts";
 import { isAppPageUrl } from "./appPageRules.ts";
-import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_TAB_IN } from "./channels.ts";
+import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_SCHEME, APP_PAGE_TAB_IN } from "./channels.ts";
 import { namesApp, servedOp } from "./appPageRelay.ts";
 import { joinAutomation } from "./joinAutomation.ts";
 
 const URL_OF_APP = "http://127.0.0.1:4100/api/artifacts/render/abc";
-const REQUEST = { page: "goat-app:goat2-local:thr_1:notes", app: "notes", name: "Notes", thread: "goat2-local:thr_1", url: URL_OF_APP, allowForms: false };
+const REQUEST = { page: "goat-app:goat2-local:thr_1:notes", app: "notes", name: "Notes", thread: "goat2-local:thr_1", url: URL_OF_APP, allowForms: false, scheme: "dark" };
 const RECT = { x: 10, y: 20, width: 300, height: 200 };
 
 class Contents extends EventEmitter {
@@ -61,7 +61,7 @@ async function setup() {
     await new Promise(setImmediate);
     return isOpen;
   };
-  const place = (free: boolean, sender = owner, keyboard = false) => ipcMain.emit(APP_PAGE_PLACE, { sender }, { page: REQUEST.page, rect: RECT, free, keyboard });
+  const place = (free: boolean, sender = owner, keyboard = false, scheme = "dark") => ipcMain.emit(APP_PAGE_PLACE, { sender }, { page: REQUEST.page, rect: RECT, free, keyboard, scheme });
   const loads = (details: object) => {
     let cancelled: unknown;
     session.webRequest.onBeforeRequest.mock.calls[0]!.arguments[0]({ webContentsId: page.id, ...details }, (answer: { cancel: boolean }) => { cancelled = answer.cancel; });
@@ -121,6 +121,18 @@ describe("the pages of apps", () => {
     assert.equal(now.view.visible, true);
     t.mock.timers.tick(1);
     assert.equal(now.view.visible, false, "a window that hangs says nothing");
+  });
+
+  it("are light or dark as GOAT, from the first moment and after every change", async () => {
+    await now.open(now.owner);
+    const shell: Response = now.session.protocol.handle.mock.calls[0]!.arguments[1]({ url: now.page.url });
+    assert.match(await shell.text(), /:root\{color-scheme:dark\}/);
+    const told = () => now.page.send.mock.calls.filter(({ arguments: [channel] }) => channel === APP_PAGE_SCHEME).map((call) => call.arguments[1]);
+    now.place(true);
+    assert.deepEqual(told(), [], "it is dark already");
+    // The menu that switches it can lie over the page.
+    for (const scheme of ["light", "light", "dark"]) now.place(false, now.owner, false, scheme);
+    assert.deepEqual(told(), ["light", "dark"]);
   });
 
   it("stay inside the panel and the window", () => {
@@ -263,7 +275,7 @@ describe("the pages of apps", () => {
     assert.equal(now.owner.focus.mock.callCount(), 1, "the person goes on in the page that is free");
     now.place(true, now.owner, true);
     assert.equal(now.owner.focus.mock.callCount(), 2, "until a command of GOAT wants the keyboard");
-    const goBack = () => now.ipcMain.emit(APP_PAGE_PLACE, { sender: now.owner }, { page: REQUEST.page, rect: RECT, free: true, keyboard: false, back: true });
+    const goBack = () => now.ipcMain.emit(APP_PAGE_PLACE, { sender: now.owner }, { page: REQUEST.page, rect: RECT, free: true, keyboard: false, scheme: "dark", back: true });
     now.page.focused = now.owner.focused = false;
     goBack();
     assert.equal(now.page.focused, false, "not out of another place");

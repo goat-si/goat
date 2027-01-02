@@ -3,7 +3,7 @@
 // shows only while the window keeps saying that its rectangle is free.
 import { randomBytes } from "node:crypto";
 import type { BrowserWindow, IpcMain, IpcMainEvent, Session, WebContents, WebContentsView, WebContentsViewConstructorOptions } from "electron";
-import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
+import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_SCHEME, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
 import { isInputOverCdp, PERSON_ACTS } from "../preview/cdpInput.ts";
 import { isImeComposingInput } from "../preview/Input.ts";
 import type { PreviewManager } from "../preview/Manager.ts";
@@ -29,6 +29,7 @@ interface Page extends AgentPage {
   readonly request: AppPageRequest;
   readonly view: WebContentsView;
   readonly shell: string;
+  scheme: AppPagePlace["scheme"];
   shown: boolean;
   /** When the person last pressed Tab in the page. */
   tabbedAt: number;
@@ -292,7 +293,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     const url = appAddress(request.app);
     const mask = addressMask([shellOrigin + "/app-page", new URL(request.url).origin + "/"], url);
     const guest = appPageContents(contents, { owner, url, title: request.name, mask });
-    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, finishing: false, isAgents: false, tabbedAt: 0, lease: undefined };
+    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), scheme: request.scheme, tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, finishing: false, isAgents: false, tabbedAt: 0, lease: undefined };
     pages.set(key, page);
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
@@ -321,10 +322,14 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     return isOpen();
   };
 
-  const place = (owner: WebContents, { page: id, rect, free, keyboard, back }: AppPagePlace) => {
+  const place = (owner: WebContents, { page: id, rect, free, keyboard, back, scheme }: AppPagePlace) => {
     const page = pages.get(keyOf(owner, id));
     const win = deps.windowOf(owner);
     if (!page || !win) return;
+    if (page.loaded && page.scheme !== scheme) {
+      page.scheme = scheme;
+      page.view.webContents.send(APP_PAGE_SCHEME, scheme);
+    }
     const bounds = clipToWindow(rect, owner.getZoomFactor(), win.contentView.getBounds());
     if (!free || !bounds) {
       const was = page.shown;

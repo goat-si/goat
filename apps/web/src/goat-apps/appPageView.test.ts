@@ -2,6 +2,7 @@
 // discipline-allow: test-bloat-ratio The slot decides when the page of an app may cover GOAT's window, and who gets the keyboard.
 // The slot of an app's page: when it says that its place is free, and how Tab goes through it.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setAppearanceMode } from "../hooks/useTheme.ts";
 import { attachAppPageView, type AppPageViews } from "./appPageView.ts";
 
 const desktop = vi.hoisted(() => {
@@ -89,6 +90,15 @@ it("passes on an agent's steps to the page's bridge, and to main that the page o
   expect(steps).toEqual(["stepStarts", "personActs", "stepEnds"]);
   for (const detail of [true, false]) frame!.dispatchEvent(new CustomEvent("goat:page-finishes", { detail }));
   expect(views.finish.mock.calls).toEqual([["p", true], ["p", false]]);
+});
+
+it("says whether GOAT is light or dark, also while something lies over it", () => {
+  expect(views.open.mock.calls[0]?.[0].scheme).toBe("light");
+  sees({ isVisible: false, intersectionRatio: 1 });
+  setAppearanceMode("dark");
+  expect(views.place.mock.calls.at(-1)?.[0]).toMatchObject({ free: false, scheme: "dark" });
+  setAppearanceMode("light");
+  expect(views.place.mock.calls.at(-1)?.[0].scheme).toBe("light");
 });
 
 const lastSaid = () => views.place.mock.calls.at(-1)?.[0].free as boolean | undefined;

@@ -10,6 +10,7 @@ export interface AppPageRequest {
   readonly thread: string | null;
   readonly url: string;
   readonly allowForms: boolean;
+  readonly scheme: "light" | "dark";
 }
 export interface AppPagePlace {
   readonly page: string;
@@ -20,6 +21,8 @@ export interface AppPagePlace {
   readonly keyboard: boolean;
   /** The person was in the page before something of GOAT took the keyboard, which is done now. */
   readonly back?: boolean;
+  /** As GOAT is now, whatever the system is. */
+  readonly scheme: "light" | "dark";
 }
 /** An agent's step in the page that can change something, and that the person came in between. */
 type AgentStep = "stepStarts" | "stepEnds" | "personActs";

@@ -448,9 +448,9 @@ export interface Goat2DesktopBridge {
   readonly docViewer?: DesktopDocViewerBridge;
   /** The pages of GOAT Apps in views of their own (apps/desktop/src/appPages); given only to a page main trusts. */
   readonly appPages?: {
-    readonly open: (request: { readonly page: string; readonly app: string; readonly name: string; readonly thread: string | null; readonly url: string; readonly allowForms: boolean }) => Promise<boolean>;
+    readonly open: (request: { readonly page: string; readonly app: string; readonly name: string; readonly thread: string | null; readonly url: string; readonly allowForms: boolean; readonly scheme: "light" | "dark" }) => Promise<boolean>;
     readonly close: (page: string) => void;
-    readonly place: (place: { readonly page: string; readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly free: boolean; readonly keyboard: boolean; readonly back?: boolean }) => void;
+    readonly place: (place: { readonly page: string; readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly free: boolean; readonly keyboard: boolean; readonly back?: boolean; readonly scheme: "light" | "dark" }) => void;
     readonly finish: (page: string, finishing: boolean) => void;
     readonly tabIn: (page: string, backward: boolean) => void;
     readonly tabOn: (page: string, backward: boolean) => void;

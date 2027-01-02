@@ -2,6 +2,7 @@
 // place of the page. The slot says when nothing of GOAT lies over it, and shows a still picture while something does.
 
 import { AGENT_STEP, PAGE_FINISHES, type AgentStep } from "./appBridge.ts";
+import { getRenderedAppearance, subscribeRenderedAppearance } from "../hooks/useTheme.ts";
 import { observeResize } from "../lib/observeResize.ts";
 import { visibleInterval } from "../lib/visibleInterval.ts";
 
@@ -143,6 +144,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   frame.addEventListener(PAGE_FINISHES, (event) => views.finish(page, (event as CustomEvent<boolean>).detail));
   let free = false;
   let ended = false;
+  let scheme = getRenderedAppearance();
   const moves = focusMoves(slot);
   const isOpening = () => moves.wantKeyboard(performance.now() - OPENS_MS);
   /** Asked once, until the page is free again. */
@@ -160,7 +162,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     asked = keyboard;
     const back = goesBack && free && document.activeElement === slot;
     if (free) goesBack = false;
-    views.place({ page, rect: { x, y, width, height }, free, keyboard, back });
+    views.place({ page, rect: { x, y, width, height }, free, keyboard, back, scheme });
     // The page that went away under the person leaves them nowhere. An iframe would lose the focus, which GOAT notices by itself.
     if (keyboard && slot.closest("[inert]")) askForPlaceToType();
     if (back) watchMoves();
@@ -256,9 +258,13 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     moves.forget();
     if (free) place();
   } });
+  const stopScheme = subscribeRenderedAppearance(() => {
+    scheme = getRenderedAppearance();
+    place();
+  });
   // Main hears nothing when the process of the app dies. Its bridge closes with it.
   const stopPort = takePort(page, source, () => { if (!ended) failed(); });
-  void views.open(request).catch(() => false).then((isOpen) => {
+  void views.open({ ...request, scheme }).catch(() => false).then((isOpen) => {
     if (ended) return;
     if (isOpen) seen.observe(inside);
     else failed();
@@ -270,6 +276,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     clearTimeout(returning);
     askForPlaceToType();
     stopCommands?.();
+    stopScheme();
     stopSaying();
     seen.disconnect();
     inside.remove();
