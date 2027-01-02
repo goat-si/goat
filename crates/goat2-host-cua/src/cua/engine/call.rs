@@ -44,9 +44,9 @@ impl CuaAppEngine {
 
     pub(super) async fn call_inner(
         &self,
-        ctx: AppCallCtx,
+        ctx: &AppCallCtx,
         method: AppMethod,
-        args: Value,
+        args: &Value,
     ) -> Result<AppReply, AppError> {
         let batch_info = args.get("batch").and_then(|b| {
             let size = b.get("size")?.as_u64()?;
@@ -54,17 +54,18 @@ impl CuaAppEngine {
             Some((index, size))
         });
         let batch_step = batch_info
-            .filter(|_| crate::screen::app_port::is_step_batch(&args))
+            .filter(|_| crate::screen::app_port::is_step_batch(args))
             .map(|(index, _)| index);
         // A grouped input's cell marker (batch: {index, size}) is for the cell's group admission
         // only; v1 strips it before any desktop call (DesktopInputPlan.ts:56 desktopCallArgs) and
         // the pinned driver refuses unknown arguments.
-        let args = match args {
-            Value::Object(mut map) => {
-                map.remove("batch");
-                Value::Object(map)
+        let args: std::borrow::Cow<'_, Value> = match args {
+            Value::Object(map) if map.contains_key("batch") => {
+                let mut stripped = map.clone();
+                stripped.remove("batch");
+                std::borrow::Cow::Owned(Value::Object(stripped))
             }
-            other => other,
+            other => std::borrow::Cow::Borrowed(other),
         };
         if self.desk.plan_mode(&ctx.thread).await {
             return Err(not_sent(
@@ -152,7 +153,7 @@ impl CuaAppEngine {
             .grants_missing
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            self.wait_for_grants(&ctx).await?;
+            self.wait_for_grants(ctx).await?;
         } else if self
             .prompted
             .lock()
@@ -209,7 +210,7 @@ impl CuaAppEngine {
         // process (via `inner.bound`, `ctx.binding`, `args.pid`, or `bundle_id`/`app_id`/`app`) is
         // refused `user_in_control` while a paired person holds desktop live control.
         if method != AppMethod::EndForeground {
-            let bound_pid = Self::bound_key(&ctx)
+            let bound_pid = Self::bound_key(ctx)
                 .and_then(|k| inner.bound.get(&k))
                 .and_then(|b| u32::try_from(b.pid).ok())
                 .or(pre_target_pid);
@@ -228,7 +229,7 @@ impl CuaAppEngine {
         // A pause refuses every method at once, reads included, before any driver traffic
         // (owner 2026-12-03: a paused list_windows waited 15 s for its deadline).
         if method != AppMethod::EndForeground {
-            self.hold_while_paused(inner, &ctx).await?;
+            self.hold_while_paused(inner, ctx).await?;
             #[cfg(target_os = "linux")]
             if let Some(error) = self.linux_display_refusal() {
                 return Err(error);
@@ -268,10 +269,12 @@ impl CuaAppEngine {
         if inner.unconfirmed_stop_fence {
             return Err(Self::driver_stop_unconfirmed_error());
         }
-        let args = match self.resolve_anchored_target(inner, &ctx, &args)? {
-            Some(anchored) => anchored,
-            None => args,
-        };
+        let args: std::borrow::Cow<'_, Value> =
+            match self.resolve_anchored_target(inner, ctx, &args)? {
+                Some(anchored) => std::borrow::Cow::Owned(anchored),
+                None => args,
+            };
+        let args = args.as_ref();
         let _in_flight = InFlightGuard::enter(
             &self.in_flight_calls,
             &self.in_flight_threads,
@@ -290,8 +293,8 @@ impl CuaAppEngine {
         ) {
             None
         } else {
-            let bound = Self::bound_key(&ctx).and_then(|key| inner.bound.get(&key));
-            Self::app_cursor_target(&ctx, bound)
+            let bound = Self::bound_key(ctx).and_then(|key| inner.bound.get(&key));
+            Self::app_cursor_target(ctx, bound)
         };
         if method == AppMethod::EndForeground {
             inner.leases.release_thread(&ctx.thread);
@@ -333,16 +336,10 @@ impl CuaAppEngine {
             None
         } else {
             if cursor_target.is_some() {
-                if let Some(bound) = Self::bound_key(&ctx).and_then(|key| inner.bound.get(&key)) {
+                if let Some(bound) = Self::bound_key(ctx).and_then(|key| inner.bound.get(&key)) {
                     if bound.window_id > 0 {
                         let app = bound.bundle_id.as_deref().unwrap_or(bound.app_id.as_str());
-                        self.bind_overlay_target(
-                            &ctx,
-                            bound.window_id,
-                            bound.pid,
-                            app,
-                            Some(bound),
-                        );
+                        self.bind_overlay_target(ctx, bound.window_id, bound.pid, app, Some(bound));
                     }
                 } else if let Some(binding) = ctx.binding
                     && binding.window_id > 0
@@ -353,7 +350,7 @@ impl CuaAppEngine {
                             .get(&(ctx.thread.clone(), pid, binding.window_id))
                 {
                     let app = bundle_id.as_deref().unwrap_or(app_id.as_str());
-                    self.bind_overlay_target(&ctx, binding.window_id, pid, app, None);
+                    self.bind_overlay_target(ctx, binding.window_id, pid, app, None);
                 }
             }
             match (self.cursor_phases(), cursor_target.as_ref()) {
@@ -395,50 +392,44 @@ impl CuaAppEngine {
             });
         if method == AppMethod::WaitFor || verify_state_has_condition {
             let (target_pid, target_window_id, initial_generation) =
-                self.prepare_wait_for(inner, &ctx).await?;
+                self.prepare_wait_for(inner, ctx).await?;
             // Release `self.inner` BEFORE entering `run_desktop_wait` so sleep intervals between
             // poll ticks never block concurrent operations, turn-end cleanup, or emergency stops.
             drop(inner_guard);
             return self
-                .run_wait_for_unlocked(
-                    &ctx,
-                    &args,
-                    target_pid,
-                    target_window_id,
-                    initial_generation,
-                )
+                .run_wait_for_unlocked(ctx, args, target_pid, target_window_id, initial_generation)
                 .await;
         }
         match method {
             AppMethod::ListApps | AppMethod::ListWindows => {
-                on_heap(|| self.list(inner, &ctx, method, &args)).await
+                on_heap(|| self.list(inner, ctx, method, args)).await
             }
-            AppMethod::BindApp => on_heap(|| self.bind(inner, &ctx, &args)).await,
+            AppMethod::BindApp => on_heap(|| self.bind(inner, ctx, args)).await,
             AppMethod::GetWindowState
             | AppMethod::GetAccessibilityTree
             | AppMethod::VerifyState => {
                 let window_id = ctx.binding.map(|binding| binding.window_id);
                 let person_inputs = self.window_yield.person_inputs();
-                let mut reply = on_heap(|| self.observe(inner, &ctx, &args, false)).await?;
+                let mut reply = on_heap(|| self.observe(inner, ctx, args, false)).await?;
                 if Self::result_names_sheet(&reply.value) {
-                    self.invalidate_foreground_lease(inner, &ctx);
+                    self.invalidate_foreground_lease(inner, ctx);
                 }
                 // A person who used the window meanwhile may have changed it without a notification.
                 if answered_from_notifications(&reply.value)
                     && (self.refuse_window_yield(window_id).is_err()
                         || self.window_yield.person_inputs() != person_inputs)
                 {
-                    reply = on_heap(|| self.observe(inner, &ctx, &args, false)).await?;
+                    reply = on_heap(|| self.observe(inner, ctx, args, false)).await?;
                 }
                 // Only a read of the window counts as having looked at it.
                 if !answered_from_notifications(&reply.value) {
                     self.mark_window_observed(window_id);
-                    let read = if crate::screen::app_port::fresh_window_read(method, &args) {
+                    let read = if crate::screen::app_port::fresh_window_read(method, args) {
                         foreign_input::SeenRead::Tree
                     } else {
                         foreign_input::SeenRead::PartOfTree
                     };
-                    inner.note_seen(&ctx, read);
+                    inner.note_seen(ctx, read);
                 }
                 Ok(reply)
             }
@@ -446,14 +437,14 @@ impl CuaAppEngine {
                 let used_by_person = self
                     .refuse_window_yield(ctx.binding.map(|binding| binding.window_id))
                     .is_err();
-                let reply = on_heap(|| self.observe(inner, &ctx, &args, true)).await?;
+                let reply = on_heap(|| self.observe(inner, ctx, args, true)).await?;
                 if Self::result_names_sheet(&reply.value) {
-                    self.invalidate_foreground_lease(inner, &ctx);
+                    self.invalidate_foreground_lease(inner, ctx);
                 }
                 // A picture lets input go on after a person used the window, but places nothing anew.
                 if used_by_person
                     && let Some(bound) =
-                        Self::bound_key(&ctx).and_then(|key| inner.bound.get_mut(&key))
+                        Self::bound_key(ctx).and_then(|key| inner.bound.get_mut(&key))
                 {
                     bound.frames_outdated = true;
                 }
@@ -463,44 +454,44 @@ impl CuaAppEngine {
                         crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(
                             args.as_object().unwrap_or(&Map::new()),
                         );
-                    let region = Self::bound_key(&ctx)
+                    let region = Self::bound_key(ctx)
                         .filter(|_| !ephemeral)
                         .and_then(|key| inner.bound.get(&key)?.latest_screenshot.as_ref())
                         .map(|shot| shot.region_id.clone());
-                    inner.note_seen(&ctx, foreign_input::SeenRead::Picture(region));
+                    inner.note_seen(ctx, foreign_input::SeenRead::Picture(region));
                 }
                 Ok(reply)
             }
             AppMethod::EndForeground | AppMethod::WaitFor => unreachable!("handled above"),
             AppMethod::ListMenuBarExtras => {
-                on_heap(|| self.list_menu_bar_extras(inner, &ctx, &args)).await
+                on_heap(|| self.list_menu_bar_extras(inner, ctx, args)).await
             }
             AppMethod::Hover => {
                 if !hover::hover_route_exists(std::env::consts::OS) {
-                    Self::bound_window(inner, &ctx)?;
+                    Self::bound_window(inner, ctx)?;
                     return Ok(hover::hover_unavailable_on_this_os());
                 }
-                on_heap(|| self.input_guarded(inner, &ctx, "move_cursor", &args, batch_info))
+                on_heap(|| self.input_guarded(inner, ctx, "move_cursor", args, batch_info))
                     .await
                     .map(hover::hover_reply)
             }
-            AppMethod::InvokeMenu => on_heap(|| self.invoke_menu(inner, &ctx, &args)).await,
-            AppMethod::LaunchApp => on_heap(|| self.launch(inner, &ctx, &args)).await,
-            AppMethod::SelectText => on_heap(|| self.select_text(inner, &ctx, &args)).await,
-            AppMethod::SelectOption => on_heap(|| self.select_option(inner, &ctx, &args)).await,
+            AppMethod::InvokeMenu => on_heap(|| self.invoke_menu(inner, ctx, args)).await,
+            AppMethod::LaunchApp => on_heap(|| self.launch(inner, ctx, args)).await,
+            AppMethod::SelectText => on_heap(|| self.select_text(inner, ctx, args)).await,
+            AppMethod::SelectOption => on_heap(|| self.select_option(inner, ctx, args)).await,
             AppMethod::FindText => {
-                let reply = on_heap(|| self.find_text(inner, &ctx, &args)).await?;
+                let reply = on_heap(|| self.find_text(inner, ctx, args)).await?;
                 let points = foreign_input::found_points(&reply.value);
                 if !points.is_empty() {
-                    inner.note_seen(&ctx, foreign_input::SeenRead::Found(points));
+                    inner.note_seen(ctx, foreign_input::SeenRead::Found(points));
                 }
                 Ok(reply)
             }
-            AppMethod::FillSecret => on_heap(|| self.fill_secret(inner, &ctx, &args)).await,
-            AppMethod::FillLogin => on_heap(|| self.fill_login(inner, &ctx, &args)).await,
+            AppMethod::FillSecret => on_heap(|| self.fill_secret(inner, ctx, args)).await,
+            AppMethod::FillLogin => on_heap(|| self.fill_login(inner, ctx, args)).await,
             other => match input_tool(other) {
                 Some(tool) => {
-                    on_heap(|| self.input_guarded(inner, &ctx, tool, &args, batch_info)).await
+                    on_heap(|| self.input_guarded(inner, ctx, tool, args, batch_info)).await
                 }
                 None => Err(not_sent(
                     "unsupported",
