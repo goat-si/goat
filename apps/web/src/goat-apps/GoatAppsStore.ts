@@ -86,7 +86,7 @@ const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
   agreed: new Map(),
 });
 
-/** The list is one read of a small database. A host that needs longer does not answer any more. */
+/** The list is one read of a small database. A host that needs longer is taken for one that does not answer. */
 const LIST_PATIENCE_MS = 10_000;
 
 class GoatAppsStore {
@@ -155,7 +155,7 @@ class GoatAppsStore {
     this.isAskedAgain = false;
     this.set({ loading: true, error: null });
     const patience = new AbortController();
-    const timer = setTimeout(() => { patience.abort(new Error("The GOAT host did not answer in time.")); }, LIST_PATIENCE_MS);
+    const timer = setTimeout(() => { patience.abort(); }, LIST_PATIENCE_MS);
     let isToRepeat = false;
     this.loadingPromise = listGoatApps(transport, patience.signal)
       .then((res) => {
@@ -171,8 +171,12 @@ class GoatAppsStore {
           }
           this.listed = revision ?? 0;
           this.set({ loaded: true, loading: false, error: null, hostKnowsThreads: threads, installed: [...merged.values()] });
-        } else if (this.isAskedAgain) isToRepeat = true;
-        else this.set({ loaded: true, loading: false, error: res.message });
+          return;
+        }
+        // Without a first list there is nothing to show, and nothing else asks for it.
+        const isLate = patience.signal.aborted;
+        isToRepeat = this.isAskedAgain || (isLate && !this.snapshot.loaded);
+        if (!isToRepeat) this.set({ loaded: true, loading: false, error: isLate ? "The GOAT host did not answer in time." : res.message });
       })
       .finally(() => {
         clearTimeout(timer);

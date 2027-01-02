@@ -554,20 +554,28 @@ it("asks again for the apps when a host that comes back never answered the first
     if (!isStuck) return Promise.resolve(Response.json({ revision: 1, apps: [app] }));
     return new Promise((_answer, fail) => { init?.signal?.addEventListener("abort", () => { fail(init.signal!.reason as Error); }); });
   } });
+  const late = () => vi.advanceTimersByTimeAsync(10_000);
+  // Without a first list the window goes on asking by itself.
   void goatAppsStore.refresh();
-  // The connection is back, and an agent needs a page while the first request still waits.
+  await late();
+  isStuck = false;
+  await late();
+  expect([asked, goatAppsStore.getSnapshot().installed.length]).toEqual([3, 1]);
+  // The connection is back, and an agent needs a page while a request still waits.
+  isStuck = true;
+  void goatAppsStore.refresh();
   isStuck = false;
   void goatAppsStore.refresh();
   goatAppsStore.hostEvent({ type: "goat_apps.page", appId: manifest.id, request: "r", threadId: "t", open: true, show: false });
-  await vi.advanceTimersByTimeAsync(10_000);
+  await late();
   expect(goatAppsStore.getSnapshot()).toMatchObject({ loading: false, error: null, installed: [{ revision: 1 }] });
-  expect([asked, answerPage.mock.calls.length]).toEqual([2, 1]);
+  expect([asked, answerPage.mock.calls.length]).toEqual([5, 1]);
   // Nobody asked again. The person sees that the host does not answer, and the apps stay.
   isStuck = true;
   void goatAppsStore.refresh();
-  await vi.advanceTimersByTimeAsync(10_000);
+  await late();
   expect(goatAppsStore.getSnapshot()).toMatchObject({ loading: false, error: "The GOAT host did not answer in time.", installed: [{ revision: 1 }] });
-  expect(asked).toBe(3);
+  expect(asked).toBe(6);
 });
 
 it("never reflects a sidecar refusal body in the import result or store", async () => {

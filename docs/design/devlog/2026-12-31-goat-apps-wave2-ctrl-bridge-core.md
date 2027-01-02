@@ -318,8 +318,8 @@ Follow-ups of low priority, from the reviews:
 - The unpacked folder of a program stays on disk over a restart until the app starts or goes.
 - The store cleans up unused files at its start and holds the start up meanwhile.
 - The kept session of an app's server stays in memory after the app is gone.
-- The order of an uninstall changed on 2027-01-02, see "Removing an app" in
-  [the entry of the platform core](./2026-12-31-goat-apps-platform-core.md).
+- An uninstall deletes the stored data before the registry change commits, so that no app installed later finds it. Should
+  the commit fail, the person gets an error, the app is still listed without its data, and removing it again works.
 - A message from another machine counts as the owner's only when that machine vouches for it, which it does for runs in
   full access. A message a person approved after its run ended counts as from outside.
 - A fork whose original was deleted no longer says who started it, so its agent has no apps.
