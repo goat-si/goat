@@ -310,6 +310,33 @@ fn because(reason: &str, rule: &str, phase: &str, seen: Option<&Collected>) -> V
 pub(crate) const WATCH_START_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__ || (globalThis.__goat2_capture_watch__ = {}); if (r.obs) r.obs.disconnect(); r.count = 0; r.obs = new MutationObserver(function (list) { r.count += list.length; }); r.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true}); return true; })";
 /// Stops counting and answers the number of mutations seen (-1 when the watch is gone).
 pub(crate) const WATCH_STOP_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__; if (!r || !r.obs) return -1; var n = r.count + r.obs.takeRecords().length; r.obs.disconnect(); r.obs = null; return n; })";
+/// Waits up to 3 compositor repaints (capped internally at 900ms, outer cap 1s) after a scaled
+/// screenshot on non-1x displays so subsequent cross-origin iframe clicks are not dropped.
+pub(crate) const REPAINT_SETTLE_FN: &str = "(function () { if (document.visibilityState !== 'visible') return true; return new Promise(function (resolve) { var left = 3; var done = false; var finish = function () { if (!done) { done = true; resolve(true); } }; var timer = setTimeout(finish, 900); function step() { if (done) return; left -= 1; if (left <= 0) { clearTimeout(timer); finish(); } else { requestAnimationFrame(step); } } requestAnimationFrame(step); }); })";
+
+const SCALED_REPAINT_SETTLE_CAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+async fn settle_scaled_screenshot_repaints(handle: &TabHandle, dpr: f64, wire_scale: f64) {
+    let is_scaled = (dpr.is_finite() && (dpr - 1.0).abs() > 1e-3)
+        || (wire_scale.is_finite() && (wire_scale - 1.0).abs() > 1e-3);
+    if !is_scaled {
+        return;
+    }
+    if handle.with_tab(|t| t.paint_state.window_minimized) == Some(true) {
+        return;
+    }
+    let settle_until = handle
+        .deadline
+        .min(tokio::time::Instant::now() + SCALED_REPAINT_SETTLE_CAP);
+    if tokio::time::Instant::now() >= settle_until {
+        return;
+    }
+    let bounded = TabHandle {
+        deadline: settle_until,
+        ..handle.clone()
+    };
+    let _ = tokio::time::timeout_at(settle_until, bounded.call_world(REPAINT_SETTLE_FN, &[])).await;
+}
 
 /// Turns page scripts and animations off (or back on). Restoring uses its own short budget so an
 /// expired request still leaves the page running.
@@ -702,6 +729,7 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
         // pixels count from cropX, cropY (below), and the host adds them.
         t.screenshot_scale = (!full_page).then_some((scale_x, scale_y, offset_x, offset_y));
     });
+    settle_scaled_screenshot_repaints(handle, dpr, wire_scale).await;
     let whole = (pixel_w, pixel_h, css_w, css_h);
     let (pixel_w, pixel_h, css_w, css_h) = match cut {
         None => (pixel_w, pixel_h, css_w, css_h),

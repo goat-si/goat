@@ -2,7 +2,7 @@
 // so every browser live-view module stays strictly <= 600 lines.
 import type { ScopedThreadRef } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useOptionalHostClient } from "../host/HostProvider";
@@ -45,13 +45,20 @@ export function useRemoteBrowserThread(threadRef: ScopedThreadRef): RemoteBrowse
 }
 
 /**
- * A thread on the connected host when this window has no desktop preview bridge (hosted web over WS): its Browser tabs
- * show the host's live frames. Null with the bridge (the local <webview> draws them), no host, or no such card.
+ * A thread on the connected host when this window has no desktop preview bridge (hosted web over WS)
+ * OR when the surface targets a connected external browser tab (`chrome:*`) in the Desktop right panel.
+ * Null for local built-in `<webview>` tabs with the bridge, no host, or no such card.
  */
-export function useHostBrowserThread(threadRef: ScopedThreadRef): BrowserLiveThread | null {
+export function useHostBrowserThread(
+  threadRef: ScopedThreadRef,
+  tabId?: string | null,
+): BrowserLiveThread | null {
   const client = useOptionalHostClient();
+  const isExternalTab = typeof tabId === "string" && tabId.startsWith("chrome:");
   const panelThread =
-    readGoat2PreviewBridge() === null && threadRef.environmentId === GOAT2_ENVIRONMENT_ID ? threadRef.threadId : null;
+    (readGoat2PreviewBridge() === null || isExternalTab) && threadRef.environmentId === GOAT2_ENVIRONMENT_ID
+      ? threadRef.threadId
+      : null;
   const threadId = useSyncExternalStore(
     client && panelThread ? cardsSubscribeOf(client) : noopSubscribe,
     () => {
@@ -99,4 +106,30 @@ export function useHostRelaysRemotePreview(client: HostClient | null): boolean |
     () => (client ? (relayStates.get(client)?.value ?? null) : null),
     () => null,
   );
+}
+
+/** Explicit sentinel tabId for local-owner Follow Active Tab subscriptions (matches Rust FOLLOW_ACTIVE_TAB_ID). */
+const FOLLOW_ACTIVE_BROWSER_TAB_ID = "chrome:follow-active";
+
+/** Local Follow-Active toggle state for connected external browser surfaces. */
+export function useFollowActiveBrowserTab(
+  tabId: string | null,
+  engine: string | undefined,
+  isRemote: boolean,
+): {
+  readonly followActive: boolean;
+  readonly toggleFollowActive: () => void;
+  readonly canFollowActive: boolean;
+  readonly effectiveTabId: string | null;
+} {
+  const [followActive, setFollowActive] = useState(false);
+  const isExternalBrowser = Boolean(
+    tabId?.startsWith("chrome:") || engine === "chrome" || engine === "aside" || followActive,
+  );
+  return {
+    followActive,
+    toggleFollowActive: () => setFollowActive((prev) => !prev),
+    canFollowActive: isExternalBrowser && !isRemote,
+    effectiveTabId: followActive ? FOLLOW_ACTIVE_BROWSER_TAB_ID : tabId,
+  };
 }

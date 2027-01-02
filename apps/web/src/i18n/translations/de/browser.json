@@ -110,6 +110,8 @@
   "browser.remote.closed": "Dieser Tab wurde auf {machine} geschlossen",
   "browser.remote.connecting": "Verbindung zur Live-Browseransicht auf {machine} wird hergestellt…",
   "browser.remote.controllingBanner": "Steuerung aktiv auf {machine}",
+  "browser.remote.followActive": "Aktivem Tab folgen",
+  "browser.remote.followActiveTooltip": "Folgt automatisch dem jeweils aktiven Tab im Browser",
   "browser.remote.forward": "Vorwärts",
   "browser.remote.frameAlt": "Liveansicht des Browser-Tabs des Agenten auf {machine}",
   "browser.remote.live": "Live",

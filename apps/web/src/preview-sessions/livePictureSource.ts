@@ -13,6 +13,7 @@ import {
   type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
 import { createBrowserFramePainter, type PresentedFrame } from "../browser/browserFramePainter.ts";
+import { browserSubKeyTarget, createUnavailableHandler } from "./browserPictureFrame.tsx";
 import type { HostClient } from "../host/client.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { createControlMediaStreamClient } from "./controlMediaStream.ts";
@@ -122,35 +123,24 @@ const EMPTY_FRAME_STATE: {
   readonly event: PictureEvent;
 } = { client: null, subKey: null, event: null };
 
+export function useLiveDesktopFrame(...args: [...FrameArgs, FrameOptions & { browserEpoch: string }]): PresentedFrame | Unavailable | null;
+export function useLiveDesktopFrame(...args: [...FrameArgs, (FrameOptions & { browserEpoch?: undefined })?]): PreviewFrameEvent | null;
+export function useLiveDesktopFrame(...args: [...FrameArgs, (FrameOptions & { browserEpoch?: string | undefined })?]): PictureEvent;
 export function useLiveDesktopFrame(
-  ...args: [...FrameArgs, FrameOptions & { browserEpoch: string }]
-): PresentedFrame | Unavailable | null;
-export function useLiveDesktopFrame(...args: [...FrameArgs, FrameOptions?]): PreviewFrameEvent | null;
-export function useLiveDesktopFrame(
-  client: HostClient | null,
-  target: LivePreviewTarget | null,
-  watching: boolean,
-  options: FrameOptions & { browserEpoch?: string } = {},
+  client: HostClient | null, target: LivePreviewTarget | null, watching: boolean,
+  options: FrameOptions & { browserEpoch?: string | undefined } = {},
 ): PictureEvent {
   const [state, setState] = useState(EMPTY_FRAME_STATE);
-  const cardId = target?.cardId;
-  const threadId = target?.threadId ?? null;
-  // Primitives, so a re-published card (a new machine object) keeps the subscription.
-  const machineNodeId = target?.machine?.nodeId ?? "";
-  const machineName = target?.machine?.name ?? "";
-  const surface = target?.surface;
-  const tabId = target?.tabId;
-  const bundleId = target?.bundleId;
-  const label = target?.target;
+  const cardId = target?.cardId, threadId = target?.threadId ?? null;
+  const machineNodeId = target?.machine?.nodeId ?? "", machineName = target?.machine?.name ?? "";
+  const surface = target?.surface, tabId = target?.tabId, bundleId = target?.bundleId;
+  const { keyCardId, desktopLabel } = browserSubKeyTarget(surface, cardId, tabId, target?.target);
   const maxWidth = options.maxWidth ?? PREVIEW_FRAME_MAX_WIDTH;
   const frameIntervalMs = options.frameIntervalMs ?? PREVIEW_FRAME_MIN_INTERVAL_MS;
   const frameCapJson = options.frameCap ? JSON.stringify(options.frameCap) : "";
   const browserEpoch = options.browserEpoch;
   const key = target
-    ? [
-        cardId, threadId, machineNodeId, surface, tabId, bundleId, label,
-        maxWidth, frameIntervalMs, frameCapJson, browserEpoch,
-      ].join("\0")
+    ? [keyCardId, threadId, machineNodeId, surface, tabId, bundleId, desktopLabel, maxWidth, frameIntervalMs, frameCapJson, browserEpoch].join("\0")
     : null;
   const subKey = watching && client && threadId && typeof client.subscribePreviewFrames === "function" ? key : null;
 
@@ -170,6 +160,7 @@ export function useLiveDesktopFrame(
       painter?.clear();
       publish(event);
     };
+    const handleUnavailable = createUnavailableHandler<Unavailable>(() => active, painter, clear);
     const disconnect = () => {
       if (active && cardId) markPreviewCardDisconnected(cardId);
       clear(null);
@@ -184,14 +175,14 @@ export function useLiveDesktopFrame(
           ...(surface === "browser" ? { surface } : {}),
           ...(surface === "browser" && tabId ? { tabId } : {}),
           ...(bundleId ? { bundleId } : {}),
-          ...(label ? { target: label } : {}),
+          ...(desktopLabel ? { target: desktopLabel } : {}),
           maxWidth,
           frameIntervalMs,
           ...frameCap,
         },
         (event) => {
           if (!active) return;
-          if (event.type !== "frame") clear(event);
+          if (event.type !== "frame") handleUnavailable(event);
           else if (painter) painter.paint(event);
           else publish(event);
         },
@@ -230,7 +221,7 @@ export function useLiveDesktopFrame(
             if (!active || (mime !== "image/jpeg" && mime !== "image/webp")) return;
             painter.paint({ width, height, ...viewport, mime, data: payload });
           },
-          onUnavailable: (reason) => clear({ type: "unavailable", reason }),
+          onUnavailable: (reason) => handleUnavailable({ type: "unavailable", reason }),
           onPrivateWipe: () => {
             if (active && cardId) markPreviewCardPrivate(cardId);
             clear({ type: "unavailable", reason: "private" });
@@ -254,7 +245,7 @@ export function useLiveDesktopFrame(
       setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
     };
   }, [
-    client, subKey, cardId, threadId, machineNodeId, machineName, surface, tabId, bundleId, label,
+    client, subKey, keyCardId, threadId, machineNodeId, machineName, surface, tabId, bundleId, desktopLabel,
     maxWidth, frameIntervalMs, frameCapJson, browserEpoch,
   ]);
 

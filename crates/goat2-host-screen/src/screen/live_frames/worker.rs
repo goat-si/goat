@@ -1,5 +1,20 @@
 //! The capture worker: plans due captures, captures each tab and delivers frames to viewers.
+use super::attached::AttachedResolve;
 use super::*;
+
+/// Only emit destructive `CaptureFailed` after sustained transient capture skips (3-5s window).
+const TRANSIENT_FAILURE_DEBOUNCE: Duration = Duration::from_millis(3_500);
+
+fn is_transient_capture_refusal(reason: &ScreenTabRefusalReason, attached: bool) -> bool {
+    matches!(
+        reason,
+        ScreenTabRefusalReason::Expired | ScreenTabRefusalReason::TransientFrameNavigation
+    ) || (attached && matches!(reason, ScreenTabRefusalReason::Unavailable))
+        || matches!(
+            reason.as_str(),
+            "expired" | "unpainted_tab" | "page_changed" | "transient_frame_navigation"
+        )
+}
 
 impl BrowserLiveFramesHub {
     pub(super) async fn run_worker(
@@ -112,8 +127,9 @@ impl BrowserLiveFramesHub {
         let mut grouped: HashMap<CaptureKey, GroupedTarget> = HashMap::new();
         let mut earliest_wake: Option<Instant> = None;
 
+        let has_attached = self.attached.get().is_some();
         for (&id, entry) in viewers.iter() {
-            let key = entry.key(now);
+            let key = entry.key(now, has_attached);
             if in_flight.contains(&key) {
                 continue;
             }
@@ -126,6 +142,7 @@ impl BrowserLiveFramesHub {
                 continue;
             }
             let cast = key.3;
+            let local_owner = key.4;
             let group = grouped.entry(key).or_insert_with(|| GroupedTarget {
                 thread_id: entry.watch.thread_id.clone(),
                 tab_id: entry.watch.tab_id.clone(),
@@ -133,6 +150,8 @@ impl BrowserLiveFramesHub {
                 max_bytes: entry.watch.ask.max_bytes,
                 dpr: entry.watch.ask.dpr,
                 cast,
+                local_owner,
+                wants_port_cast: entry.watch.ask.cast_interval_ms.is_some(),
                 viewer_ids: Vec::new(),
             });
             group.include(&entry.watch.ask);
@@ -158,19 +177,47 @@ impl BrowserLiveFramesHub {
             );
             return;
         }
-        // GOAT browser comes first, as it does for whoever takes control of "the newest tab".
+        // Explicit Follow-Active always follows the connected external browser; otherwise GOAT browser comes first.
         let (thread, wanted) = (&target.thread_id, target.tab_id.as_deref());
-        let found = self.port.resolve_live_tab(thread, wanted);
+        let follow_active = target.local_owner && wanted == Some(FOLLOW_ACTIVE_TAB_ID);
+        let found = if follow_active {
+            None
+        } else {
+            self.port.resolve_live_tab(thread, wanted)
+        };
         let attached = attached.filter(|_| found.is_none());
-        let found = found.or_else(|| attached?.resolve(thread, wanted));
-        let Some(tab_ref) = found else {
-            self.deliver_unavailable(
-                &target.viewer_ids,
-                PreviewFrameNoPicture::WindowGone,
-                false,
-                now,
-            );
-            return;
+        let tab_ref = match (found, attached) {
+            (Some(tab), _) => tab,
+            (None, Some(tabs)) => match tabs.resolve(thread, wanted, target.local_owner) {
+                AttachedResolve::Tab(tab) => tab,
+                AttachedResolve::Private => {
+                    self.deliver_unavailable(
+                        &target.viewer_ids,
+                        PreviewFrameNoPicture::Private,
+                        true,
+                        now,
+                    );
+                    return;
+                }
+                AttachedResolve::None => {
+                    self.deliver_unavailable(
+                        &target.viewer_ids,
+                        PreviewFrameNoPicture::WindowGone,
+                        false,
+                        now,
+                    );
+                    return;
+                }
+            },
+            (None, None) => {
+                self.deliver_unavailable(
+                    &target.viewer_ids,
+                    PreviewFrameNoPicture::WindowGone,
+                    false,
+                    now,
+                );
+                return;
+            }
         };
 
         let allow_human_owner = self.is_human_takeover(&target.thread_id, tab_ref.tab_id.as_str());
@@ -186,7 +233,10 @@ impl BrowserLiveFramesHub {
         };
         let deadline = now + CAPTURE_DEADLINE;
         let sent = match attached {
-            Some(tabs) => tabs.live_frame(thread, &tab_ref, request, deadline).await,
+            Some(tabs) => {
+                tabs.live_frame(thread, &tab_ref, request, deadline, target.local_owner)
+                    .await
+            }
             None => self.port.send_live_frame(thread, request, deadline).await,
         };
 
@@ -232,7 +282,9 @@ impl BrowserLiveFramesHub {
             TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => match reason {
                 ScreenTabRefusalReason::RedactionRefused
                 | ScreenTabRefusalReason::DevtoolsOpen
-                | ScreenTabRefusalReason::RedactionHistoryLost => {
+                | ScreenTabRefusalReason::RedactionHistoryLost
+                | ScreenTabRefusalReason::RestrictedUrl
+                | ScreenTabRefusalReason::BlockedHost => {
                     self.deliver_unavailable(
                         &target.viewer_ids,
                         PreviewFrameNoPicture::Private,
@@ -248,9 +300,7 @@ impl BrowserLiveFramesHub {
                         captured_done,
                     );
                 }
-                ScreenTabRefusalReason::TabClosed
-                | ScreenTabRefusalReason::StaleGeneration
-                | ScreenTabRefusalReason::NotOwner => {
+                ScreenTabRefusalReason::TabClosed | ScreenTabRefusalReason::NotOwner => {
                     self.port
                         .forget_live_tab(&target.thread_id, tab_ref.tab_id.as_str());
                     self.deliver_unavailable(
@@ -260,6 +310,20 @@ impl BrowserLiveFramesHub {
                         captured_done,
                     );
                 }
+                ScreenTabRefusalReason::StaleGeneration => {
+                    if attached.is_some() {
+                        self.deliver_transient_failure(&target.viewer_ids, captured_done);
+                    } else {
+                        self.port
+                            .forget_live_tab(&target.thread_id, tab_ref.tab_id.as_str());
+                        self.deliver_unavailable(
+                            &target.viewer_ids,
+                            PreviewFrameNoPicture::WindowGone,
+                            true,
+                            captured_done,
+                        );
+                    }
+                }
                 ScreenTabRefusalReason::UnsupportedOp => {
                     self.deliver_unavailable(
                         &target.viewer_ids,
@@ -267,6 +331,9 @@ impl BrowserLiveFramesHub {
                         false,
                         captured_done,
                     );
+                }
+                ref other if is_transient_capture_refusal(other, attached.is_some()) => {
+                    self.deliver_transient_failure(&target.viewer_ids, captured_done);
                 }
                 _ => {
                     self.deliver_unavailable(
@@ -286,12 +353,7 @@ impl BrowserLiveFramesHub {
                 );
             }
             TabSend::Answered(_) | TabSend::NotSent | TabSend::NoAnswer => {
-                self.deliver_unavailable(
-                    &target.viewer_ids,
-                    PreviewFrameNoPicture::CaptureFailed,
-                    false,
-                    captured_done,
-                );
+                self.deliver_transient_failure(&target.viewer_ids, captured_done);
             }
         }
     }
@@ -329,7 +391,32 @@ impl BrowserLiveFramesHub {
                     }
                 } else {
                     entry.last_unavailable = None;
+                    entry.transient_failure_since = None;
                     entry.queue.push_frame(event.clone(), generation);
+                }
+            }
+        }
+    }
+
+    /// Debounces transient capture skips (`expired`, `unpainted_tab`, `page_changed`,
+    /// `stale_generation`, etc.) so single skips never emit destructive `CaptureFailed`.
+    /// Only emits `CaptureFailed` after sustained failure for [TRANSIENT_FAILURE_DEBOUNCE].
+    pub(super) fn deliver_transient_failure(&self, viewer_ids: &[u64], at: Instant) {
+        let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        let gate_gen = self.signal.generation();
+        for id in viewer_ids {
+            if let Some(entry) = viewers.get_mut(id) {
+                let interval = Duration::from_millis(u64::from(entry.watch.ask.frame_interval_ms));
+                entry.next_due_at = Some(at + interval);
+                entry.cast_shown = None;
+                let since = *entry.transient_failure_since.get_or_insert(at);
+                if at.saturating_duration_since(since) >= TRANSIENT_FAILURE_DEBOUNCE {
+                    let reason = PreviewFrameNoPicture::CaptureFailed;
+                    let should_send = entry.last_unavailable != Some(reason);
+                    entry.last_unavailable = Some(reason);
+                    if should_send {
+                        entry.queue.push_unavailable(reason, gate_gen);
+                    }
                 }
             }
         }
@@ -366,6 +453,9 @@ impl BrowserLiveFramesHub {
                 let should_send = reason == PreviewFrameNoPicture::Private
                     || entry.last_unavailable != Some(reason);
                 entry.last_unavailable = Some(reason);
+                if reason != PreviewFrameNoPicture::CaptureFailed {
+                    entry.transient_failure_since = None;
+                }
                 entry.cast_shown = None;
                 if should_send {
                     entry.queue.push_unavailable(reason, gate_gen);
@@ -382,18 +472,20 @@ pub(super) struct CapturePlan {
 }
 
 /// What one capture serves: a thread, its tab, the width its viewers negotiated when it is HD or they follow a cast,
-/// and whether they do.
-pub(super) type CaptureKey = (String, Option<String>, Option<u32>, bool);
+/// whether they follow a cast, and whether they are local-owner viewers.
+pub(super) type CaptureKey = (String, Option<String>, Option<u32>, bool, bool);
 
 impl ViewerEntry {
-    pub(super) fn key(&self, now: Instant) -> CaptureKey {
+    pub(super) fn key(&self, now: Instant, has_attached: bool) -> CaptureKey {
         let ask = &self.watch.ask;
-        let cast = ask.cast_interval_ms.is_some() && self.cast_after.is_none_or(|at| at <= now);
+        let cast = (ask.cast_interval_ms.is_some() || (self.watch.local_owner && has_attached))
+            && self.cast_after.is_none_or(|at| at <= now);
         (
             self.watch.thread_id.as_str().to_owned(),
             self.watch.tab_id.clone(),
             own_width(ask.max_width, cast),
             cast,
+            self.watch.local_owner,
         )
     }
 }
@@ -411,7 +503,9 @@ pub(super) struct GroupedTarget {
     /// None while no viewer in the group sent a frameCap.
     dpr: Option<PreviewFrameDpr>,
     cast: bool,
-    viewer_ids: Vec<u64>,
+    pub(super) local_owner: bool,
+    pub(super) wants_port_cast: bool,
+    pub(super) viewer_ids: Vec<u64>,
 }
 
 impl GroupedTarget {
@@ -421,6 +515,7 @@ impl GroupedTarget {
             self.tab_id.clone(),
             own_width(self.max_width, self.cast),
             self.cast,
+            self.local_owner,
         )
     }
 
@@ -428,6 +523,7 @@ impl GroupedTarget {
     fn include(&mut self, ask: &BrowserViewerAsk) {
         self.max_width = self.max_width.max(ask.max_width);
         self.max_bytes = self.max_bytes.max(ask.max_bytes);
+        self.wants_port_cast |= ask.cast_interval_ms.is_some();
         if let Some(dpr) = ask.dpr
             && self.dpr.is_none_or(|known| known.get() < dpr.get())
         {

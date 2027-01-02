@@ -15,7 +15,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover"
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { AGENT_CARD_WIDTH_PX, EXPANDED_CARD_WIDTH_PX, expandedCardWidth } from "./agentCardsPlacement.ts";
-import { canTakeOver } from "./extensionTabs.ts";
+import { canTakeOver, isCardStoppable, toDetachedPinnedCard } from "./extensionTabs.ts";
 import { FinalScreenshotCard } from "./FinalScreenshotCard.tsx";
 import { CardTooltip, PreviewCardHeader } from "./PreviewCardHeader.tsx";
 import { isCardOf } from "./previewCardIdentity.ts";
@@ -60,7 +60,7 @@ export interface PreviewCard {
   readonly threadId?: string | undefined;
   readonly target: string;
   readonly thread: string;
-  readonly status: "working" | "waiting" | "paused" | "stopped";
+  readonly status: "working" | "waiting" | "paused" | "idle" | "stopped";
   readonly keepLive?: boolean;
   readonly kind: "desktop" | "browser" | "device" | "unresolved";
   readonly image?: string;
@@ -95,9 +95,8 @@ export { resumePhysicalDevice } from "./previewCardControls.ts";
 
 const STATUS_TONE: Record<PreviewCard["status"], string> = {
   working: "border border-foreground bg-transparent motion-safe:animate-status-pulse",
-  waiting: "bg-warning",
-  paused: "bg-warning",
-  stopped: "bg-muted-foreground/60",
+  waiting: "bg-warning", paused: "bg-warning",
+  idle: "border border-muted-foreground/70 bg-transparent", stopped: "bg-muted-foreground/60",
 };
 
 function DesktopSessionInfoButton({
@@ -359,7 +358,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
     ...cards.filter((card) => !isHiddenCard(card)),
     ...pinnedValues
       .filter((card) => (!threadId || card.threadId === threadId) && !isHiddenCard(card) && !cards.some((active) => isCardOf(active, card.id)))
-      .map((card) => ({ ...card, status: "stopped" as const, keepLive: false })),
+      .map(toDetachedPinnedCard),
   ];
   const autoDismissIds = visible
     .filter((card) => !isCardPinned(card.id) && !isBrowserCardTakenOver(card, explicitTakeovers) && hasEnded(card, unavailableReasons[card.id], stopped))
@@ -488,7 +487,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                 onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
               />
             ) : null}
-            {status !== "stopped" && status !== "paused" ? (
+            {isCardStoppable(status) ? (
               <CardTooltip label={t("previewSessions.stopEsc")}>
                 <button
                   className={`${FROSTED_STOP_CIRCLE} top-2 right-2`}

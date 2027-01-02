@@ -162,6 +162,7 @@ function rearmRendererDomainsNonBlocking(
   const stillOwned = (): boolean =>
     ctx.tabEpoch(tabId) === expectedEpoch &&
     ctx.attachedTabs.get(tabId) === expectedRuntime &&
+    ctx.isAgentLeased?.(tabId) !== false &&
     !ctx.isUserCanceled(tabId) &&
     !ctx.humanYield.isPaused(tabId);
 
@@ -209,6 +210,33 @@ async function probeAdoptedTabBrowserProcess(
 
 const sensitivePageOf = (tab: chrome.tabs.Tab) => classifySensitivePageUrl(tab.url) ?? classifySensitivePageUrl(tab.pendingUrl);
 
+async function registerAdoptedRuntime(
+  ctx: SessionHelperContext,
+  tabId: number,
+  tab: chrome.tabs.Tab,
+): Promise<boolean> {
+  if (ctx.attachedTabs.has(tabId)) return false;
+  const runtime: AttachedTabRuntime = newAttachedTabRuntime(tabId);
+  // A screencast can outlive the worker that started it.
+  runtime.sensitivePage = sensitivePageOf(tab);
+  const epoch = ctx.bumpTabEpoch(tabId);
+  ctx.markAgentLeased?.(tabId);
+  ctx.attachedTabs.set(tabId, runtime);
+  ctx.setTabState(tabId, "attached");
+  ctx.resetIdleTimer(runtime);
+
+  // Arm browser-process Target.setAutoAttach (bounded) and start renderer domains non-blockingly.
+  await Promise.race([
+    armFlatAutoAttachHelper(ctx.api, { tabId }),
+    ctx.sleepMs(SW_RECOVERY_PROBE_TIMEOUT_MS),
+  ]).catch(() => {});
+  rearmRendererDomainsNonBlocking(ctx, tabId, epoch, runtime);
+  const adopted = ctx.tabEpoch(tabId) === epoch && ctx.attachedTabs.get(tabId) === runtime;
+  if (adopted) ctx.markWatched?.(tabId);
+  else ctx.rollbackAgentLease?.(tabId);
+  return adopted;
+}
+
 export async function reconcileOrphanAttachmentsHelper(
   ctx: SessionHelperContext,
   trackedTabIds: ReadonlySet<number>,
@@ -230,25 +258,6 @@ export async function reconcileOrphanAttachmentsHelper(
 
   const orphanUnchanged = (orphan: OrphanCandidate): boolean =>
     ctx.tabEpoch(orphan.tabId) === orphan.epoch && !ctx.attachedTabs.has(orphan.tabId);
-
-  const registerAdoptedRuntime = async (tabId: number, tab: chrome.tabs.Tab): Promise<boolean> => {
-    if (ctx.attachedTabs.has(tabId)) return false;
-    const runtime: AttachedTabRuntime = newAttachedTabRuntime(tabId);
-    // A screencast can outlive the worker that started it.
-    runtime.sensitivePage = sensitivePageOf(tab);
-    const epoch = ctx.bumpTabEpoch(tabId);
-    ctx.attachedTabs.set(tabId, runtime);
-    ctx.setTabState(tabId, "attached");
-    ctx.resetIdleTimer(runtime);
-
-    // Arm browser-process Target.setAutoAttach (bounded) and start renderer domains non-blockingly.
-    await Promise.race([
-      armFlatAutoAttachHelper(ctx.api, { tabId }),
-      ctx.sleepMs(SW_RECOVERY_PROBE_TIMEOUT_MS),
-    ]).catch(() => {});
-    rearmRendererDomainsNonBlocking(ctx, tabId, epoch, runtime);
-    return ctx.tabEpoch(tabId) === epoch && ctx.attachedTabs.get(tabId) === runtime;
-  };
 
   const adopted: number[] = [];
   const detached: number[] = [];
@@ -321,7 +330,7 @@ export async function reconcileOrphanAttachmentsHelper(
             const now = (await ctx.api.getTab(orphan.tabId).catch(() => null)) ?? tab;
             if (!orphanUnchanged(orphan)) return "left";
             if (probed && mayAdopt()) {
-              return (await registerAdoptedRuntime(orphan.tabId, now)) ? "adopted" : "left";
+              return (await registerAdoptedRuntime(ctx, orphan.tabId, now)) ? "adopted" : "left";
             }
           }
           if (!(await releaseAttachmentHelper(ctx.api, orphan.tabId))) return "left";

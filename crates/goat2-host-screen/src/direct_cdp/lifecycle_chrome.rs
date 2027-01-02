@@ -7,6 +7,17 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+/// Redacted active-tab metadata returned by `preview.follow_active` or `active_tab.changed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActiveTabSnapshot {
+    pub(crate) tab_id: i64,
+    pub(crate) window_id: i64,
+    pub(crate) url: Option<String>,
+    pub(crate) status: Option<String>,
+    pub(crate) sensitive: bool,
+    pub(crate) incognito: bool,
+}
+
 /// Chrome MV3 extension implementation backed by [`ChromeBridgeBrokerHandle`].
 pub struct ChromeExtensionLifecycle {
     broker: ChromeBridgeBrokerHandle,
@@ -61,6 +72,76 @@ impl ChromeExtensionLifecycle {
             .await
             .map_err(LifecycleError::from_bridge_error)?;
         parse_tab_summary(&val)
+    }
+
+    pub(crate) async fn preview_start(
+        &self,
+        external_tab_id: i64,
+        deadline: Instant,
+    ) -> Result<(), LifecycleError> {
+        let _ = self
+            .broker
+            .send_lifecycle_req(
+                &self.profile_key,
+                "preview.start",
+                json!({ "externalTabId": external_tab_id, "tabId": external_tab_id }),
+                deadline,
+            )
+            .await
+            .map_err(LifecycleError::from_bridge_error)?;
+        Ok(())
+    }
+
+    pub(crate) async fn preview_stop(
+        &self,
+        external_tab_id: Option<i64>,
+        deadline: Instant,
+    ) -> Result<(), LifecycleError> {
+        let payload = match external_tab_id {
+            Some(id) => json!({ "externalTabId": id, "tabId": id }),
+            None => json!({}),
+        };
+        let _ = self
+            .broker
+            .send_lifecycle_req(&self.profile_key, "preview.stop", payload, deadline)
+            .await
+            .map_err(LifecycleError::from_bridge_error)?;
+        Ok(())
+    }
+
+    pub(crate) async fn preview_follow_active(
+        &self,
+        enabled: bool,
+        deadline: Instant,
+    ) -> Result<Option<ActiveTabSnapshot>, LifecycleError> {
+        let val = self
+            .broker
+            .send_lifecycle_req(
+                &self.profile_key,
+                "preview.follow_active",
+                json!({ "enabled": enabled }),
+                deadline,
+            )
+            .await
+            .map_err(LifecycleError::from_bridge_error)?;
+        let active = val.get("activeTab").and_then(|tab| {
+            let tab_id = tab.get("tabId").and_then(Value::as_i64)?;
+            Some(ActiveTabSnapshot {
+                tab_id,
+                window_id: tab.get("windowId").and_then(Value::as_i64).unwrap_or(0),
+                url: tab.get("url").and_then(Value::as_str).map(str::to_owned),
+                status: tab.get("status").and_then(Value::as_str).map(str::to_owned),
+                sensitive: tab
+                    .get("sensitive")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                incognito: tab
+                    .get("incognito")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        });
+        Ok(active)
     }
 }
 

@@ -1,13 +1,18 @@
+// discipline-allow: test-bloat-ratio integration tests covering passivePreviewLease.ts, activeTabTracker.ts, debugger.ts, and debuggerCommandExec.ts
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import pageScripts from "virtual:goat2-page-scripts";
+import { redactActiveTabMetadata } from "../activeTabTracker.ts";
 import { detectBrowserFamilyAndVersion, validateExtensionIdForBrowser } from "../auth.ts";
 import { BridgeController, DEFERRED_RELOAD_ALARM_NAME, SESSION_STATE_KEY } from "../background.ts";
 import { handleLifecycleReqHelper, withCatalogScript } from "../backgroundRoutes.ts";
 import { computeAdvertisedCapabilities, detectRuntimeCapabilities } from "../browserRuntime.ts";
+import { DebuggerManager, IDLE_DETACH_MS, type DebuggerChromeApi } from "../debugger.ts";
 import { HumanYieldManager } from "../humanYield.ts";
+import { UrlGuard } from "../urlGuard.ts";
+import { FakeClock, OWN_EXT_ID, makeTab } from "./testHelpers.ts";
 import {
   BROWSER_TARGETS,
   EXPECTED_EXTENSION_CSP,
@@ -386,5 +391,171 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     expect(caps.supportsOptionalDownloads).toBe(true);
     expect(caps.supportsOptionalNotifications).toBe(true);
     expect(computeAdvertisedCapabilities(caps)).toContain("dynamic_downloads");
+  });
+
+  it("keeps passive mirror attached across notifyTurnEnded, IDLE_DETACH_MS, and humanYield while blocking agent mutations, and switches cleanly on follow-active", async () => {
+    const tabs = new Map<number, chrome.tabs.Tab>([
+      [10, makeTab(10, "https://docs.example/a")],
+      [20, makeTab(20, "https://docs.example/b")],
+      [30, makeTab(30, "https://shop.example/checkout/pay")],
+    ]);
+    const clock = new FakeClock();
+    const detachSpy = vi.fn(async (_target: ChromeDebuggee) => {});
+    const api: DebuggerChromeApi = {
+      attach: vi.fn(async () => {}),
+      detach: detachSpy,
+      sendCommand: vi.fn(async (_target, method) =>
+        method === "Page.getFrameTree" ? { frameTree: { frame: { id: "m" } } } : method === "Page.createIsolatedWorld" ? { executionContextId: 42 } : {},
+      ),
+      getTargets: async () => [],
+      getTab: async (id) => tabs.get(id) ?? null,
+      getWindow: async (id) => ({ id, focused: true, incognito: false, state: "normal" }),
+      isAllowedFileSchemeAccess: async () => false,
+      getExtensionId: () => OWN_EXT_ID,
+    };
+    let dbg!: DebuggerManager;
+    const yieldMgr = new HumanYieldManager({ emitYield: () => {}, emitResume: () => {}, detachTabOnYield: async (id) => dbg.releaseAgentControl(id) }, clock);
+    dbg = new DebuggerManager(api, new UrlGuard(), yieldMgr, { emitCdpEvent: () => {}, emitCdpDetach: () => {}, emitHumanYield: () => {}, emitTabRemoved: () => {} }, clock);
+
+    await dbg.attachTab(10);
+    await dbg.startPassivePreview(10);
+    await dbg.notifyTurnEnded([10]);
+    await clock.advanceAsync(IDLE_DETACH_MS + 50);
+    await yieldMgr.triggerYield(10, "trusted_click");
+    expect([dbg.isAttached(10), detachSpy.mock.calls.length]).toEqual([true, 0]);
+    await expect(dbg.sendCommand(10, "Input.insertText", { text: "blocked" })).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
+    await expect(dbg.sendCommand(10, "Page.startScreencast", { format: "jpeg" }, undefined, undefined, { effect: "read" })).resolves.toEqual({});
+
+    await dbg.stopPassivePreview(10);
+    expect([dbg.isAttached(10), dbg.hasActivePreviewViewers()]).toEqual([false, false]);
+
+    await dbg.setFollowActivePreview(true, 10);
+    await dbg.switchFollowActiveTab(20);
+    expect([dbg.isAttached(10), dbg.isAttached(20)]).toEqual([false, true]);
+    // Sensitive painted URL with harmless pendingUrl MUST still fail closed and stay sensitive.
+    tabs.set(30, { ...makeTab(30, "https://shop.example/checkout/pay"), pendingUrl: "https://shop.example/done" });
+    expect(redactActiveTabMetadata(tabs.get(30)!).sensitive).toBe(true);
+    await dbg.switchFollowActiveTab(30);
+    expect([dbg.isAttached(20), dbg.isAttached(30)]).toEqual([false, false]);
+    // Child iframe attached on passive-only tab does NOT arm agent takeover watchers.
+    await dbg.switchFollowActiveTab(20);
+    dbg.handleDebuggerEvent({ tabId: 20 }, "Target.attachedToTarget", {
+      sessionId: "child-1", targetInfo: { targetId: "f1", type: "iframe", url: "https://docs.example/embed" },
+    });
+    expect(yieldMgr.isPaused(20)).toBe(false);
+    // Concurrent follow switch 20 -> 10 -> disable leaves zero leaked attachments.
+    await Promise.all([dbg.switchFollowActiveTab(10), dbg.setFollowActivePreview(false)]);
+    expect([dbg.isAttached(10), dbg.isAttached(20), dbg.hasActivePreviewViewers()]).toEqual([false, false, false]);
+  });
+
+  it("enforces agent lease during attach, stops iframe watchers on turn end while mirrored, and treats late screencast cleanup as a detached no-op", async () => {
+    const tabs = new Map<number, chrome.tabs.Tab>([
+      [10, makeTab(10, "https://docs.example/a")],
+      [20, makeTab(20, "https://docs.example/b")],
+    ]);
+    const clock = new FakeClock();
+    const yieldSpy = vi.fn();
+    let releasePageEnable: (() => void) | null = null;
+    const iframeResolvers: Array<(v: Record<string, unknown>) => void> = [];
+    let failNextAttach = false;
+    const attachSpy = vi.fn(async () => {
+      if (failNextAttach) {
+        failNextAttach = false;
+        throw new Error("attach boom");
+      }
+    });
+    const sendCommand = vi.fn(async (target: ChromeDebuggee, method: string, params?: Record<string, unknown>) => {
+      if (method === "Page.enable" && target.sessionId === undefined && releasePageEnable === null) {
+        await new Promise<void>((resolve) => { releasePageEnable = resolve; });
+      }
+      if (method === "Page.getFrameTree") {
+        return target.sessionId
+          ? { frameTree: { frame: { id: `f-${target.sessionId}` } } }
+          : { frameTree: { frame: { id: "main-1" } } };
+      }
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
+      if (method === "Runtime.evaluate" && params?.["awaitPromise"] === true && target.sessionId) {
+        return new Promise<Record<string, unknown>>((resolve) => { iframeResolvers.push(resolve); });
+      }
+      return {};
+    });
+    const api: DebuggerChromeApi = {
+      attach: attachSpy,
+      detach: vi.fn(async () => {}),
+      sendCommand,
+      getTargets: async () => [],
+      getTab: async (id) => tabs.get(id) ?? null,
+      getWindow: async (id) => ({ id, focused: true, incognito: false, state: "normal" }),
+      isAllowedFileSchemeAccess: async () => false,
+      getExtensionId: () => OWN_EXT_ID,
+    };
+    let dbg!: DebuggerManager;
+    const yieldMgr = new HumanYieldManager({
+      emitYield: yieldSpy,
+      emitResume: () => {},
+      detachTabOnYield: async (id) => dbg.releaseAgentControl(id),
+      sendIsolatedEval: (id, expr, awaitP, frame) => dbg.evaluateInIsolatedWorld(id, expr, awaitP, frame),
+    }, clock);
+    dbg = new DebuggerManager(api, new UrlGuard(), yieldMgr, { emitCdpEvent: () => {}, emitCdpDetach: () => {}, emitHumanYield: () => {}, emitTabRemoved: () => {} }, clock);
+
+    // Agent lease is active during attach setup, so an iframe appearing mid-attach gets watched.
+    const attaching = dbg.attachTab(10);
+    await vi.waitFor(() => expect(releasePageEnable).not.toBeNull());
+    expect(dbg.isAgentLeased(10)).toBe(true);
+    dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "child-mid", targetInfo: { targetId: "t-mid", type: "iframe", url: "https://embed.example/x" },
+    });
+    await vi.waitFor(() => expect(iframeResolvers.length).toBe(1));
+    releasePageEnable!();
+    await attaching;
+    // Failed attach rolls back agent lease so the tab is not stuck leased.
+    failNextAttach = true;
+    await expect(dbg.attachTab(20)).rejects.toMatchObject({ code: "attach_failed" });
+    expect(dbg.isAgentLeased(20)).toBe(false);
+
+    // After notifyTurnEnded while passive mirror keeps tab 10 attached, an iframe click does not pause or lock out next turn.
+    await dbg.startPassivePreview(10);
+    await dbg.notifyTurnEnded([10]);
+    expect([dbg.isAttached(10), dbg.isAgentLeased(10)]).toEqual([true, false]);
+    iframeResolvers[0]!({ result: { value: "pointerdown" } });
+    await new Promise(setImmediate);
+    expect([yieldMgr.isPaused(10), yieldSpy.mock.calls.length]).toEqual([false, 0]);
+    await expect(dbg.attachTab(10)).resolves.toMatchObject({ externalTabId: 10 });
+
+    // Stopping a turn while an agent command is queued must clear the lease and re-arm watchers on the next turn.
+    const queuedCmd = dbg.sendCommand(10, "Page.getLayoutMetrics");
+    const ending = dbg.notifyTurnEnded([10]);
+    await Promise.all([queuedCmd, ending]);
+    expect([dbg.isAttached(10), dbg.isAgentLeased(10)]).toEqual([true, false]);
+    const evalsBeforeNextTurn = sendCommand.mock.calls.filter(([, m]) => m === "Runtime.evaluate").length;
+    await dbg.attachTab(10);
+    expect(sendCommand.mock.calls.filter(([, m]) => m === "Runtime.evaluate").length).toBeGreaterThan(evalsBeforeNextTurn);
+
+    // Canceling from Chrome's bar, handing back, reconnecting passive mirror, then agent attach must re-arm watchers.
+    await dbg.handleDebuggerDetach({ tabId: 10 }, "canceled_by_user");
+    expect(dbg.isAgentLeased(10)).toBe(false);
+    dbg.resetTabControlStateAfterHandBack(10);
+    yieldMgr.handBack(10);
+    await dbg.startPassivePreview(10);
+    const evalsBeforeReattach = sendCommand.mock.calls.filter(([, m]) => m === "Runtime.evaluate").length;
+    await dbg.attachTab(10);
+    expect(sendCommand.mock.calls.filter(([, m]) => m === "Runtime.evaluate").length).toBeGreaterThan(evalsBeforeReattach);
+
+    // Late screencast cleanup after mirror ends must not re-attach or take an agent lease.
+    await dbg.notifyTurnEnded([10]);
+    await dbg.stopPassivePreview(10);
+    expect(dbg.isAttached(10)).toBe(false);
+    const attachesBefore = attachSpy.mock.calls.length;
+    await expect(dbg.sendCommand(10, "Page.stopScreencast", {}, undefined, undefined, { effect: "read" })).resolves.toEqual({});
+    await expect(dbg.sendCommand(10, "Page.screencastFrameAck", { sessionId: 1 }, undefined, undefined, { effect: "read" })).resolves.toEqual({});
+    expect([dbg.isAttached(10), dbg.isAgentLeased(10), attachSpy.mock.calls.length]).toEqual([false, false, attachesBefore]);
+
+    // Refused preview.start on a sensitive page followed by navigation must never let live-view reads take an agent lease.
+    tabs.set(20, makeTab(20, "https://shop.example/checkout/pay"));
+    await expect(dbg.startPassivePreview(20)).rejects.toMatchObject({ code: "sensitive_surface" });
+    tabs.set(20, makeTab(20, "https://shop.example/done"));
+    await expect(dbg.sendCommand(20, "Page.startScreencast", { format: "jpeg" }, undefined, undefined, { effect: "read" })).rejects.toMatchObject({ code: "capture_surface_unavailable", nothingSent: true });
+    await expect(dbg.sendCommand(20, "Page.captureScreenshot", {}, undefined, undefined, { effect: "read" })).rejects.toMatchObject({ code: "capture_surface_unavailable", nothingSent: true });
+    expect([dbg.isAttached(20), dbg.isAgentLeased(20)]).toEqual([false, false]);
   });
 });

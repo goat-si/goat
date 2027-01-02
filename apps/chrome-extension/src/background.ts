@@ -4,6 +4,7 @@
 // extension origin barrier, vault permission gate, download correlation, and app-mode panel fallback.
 
 import pageScripts from "virtual:goat2-page-scripts";
+import { ActiveTabTracker } from "./activeTabTracker.ts";
 import { PersistentIdentityStore, type ProfileIdentity } from "./auth.ts";
 import {
   buildDebuggerApi,
@@ -42,7 +43,7 @@ import {
   NetworkNavigationGuard,
   WEB_REQUEST_URL_FILTER_PATTERNS,
 } from "./networkGuard.ts";
-import { SCRIPT_CATALOG_CAPABILITY, type CdpCallFrame } from "./protocol.ts";
+import { PROTOCOL_VERSION, SCRIPT_CATALOG_CAPABILITY, type CdpCallFrame } from "./protocol.ts";
 import { TabLifecycleManager } from "./tabLifecycle.ts";
 import { AppModePopupFallbackManager } from "./uiPanelFallback.ts";
 import { UrlGuard } from "./urlGuard.ts";
@@ -74,6 +75,7 @@ export class BridgeController {
   private knowsAttachedTabs = false;
   private cachedIdentity: ProfileIdentity | null = null;
   private cachedFileSchemeAllowed = false;
+  private readonly activeTabTracker: ActiveTabTracker;
   private started = false;
   private readyPromise: Promise<void>;
   private resolveReady: () => void = () => {};
@@ -143,14 +145,17 @@ export class BridgeController {
         void this.persistSessionState();
       },
       detachTabOnYield: async (tabId) => {
-        await this.debuggerManager.detachTab(tabId);
+        await this.debuggerManager.releaseAgentControl(tabId);
       },
       sendIsolatedEval: (...args) => this.debuggerManager.evaluateInIsolatedWorld(...args),
     });
 
     this.debuggerManager = new DebuggerManager(
       this.humanYield.releasingInputOnDetach(buildDebuggerApi(resolvedApi, isAllowedFileScheme,
-        (tabId) => this.tabLifecycle.getTrackedTabIds().has(tabId), (tabId) => this.humanYield.isPaused(tabId),
+        (tabId) =>
+          this.tabLifecycle.getTrackedTabIds().has(tabId) ||
+          this.debuggerManager.isPassiveMirrored(tabId),
+        (tabId) => this.humanYield.isPaused(tabId),
       )),
       this.urlGuard,
       this.humanYield,
@@ -236,6 +241,8 @@ export class BridgeController {
         },
         onDisconnected: () => {
           this.debuggerManager.dropHostCommands();
+          void this.debuggerManager.stopPassivePreview();
+          this.activeTabTracker.reset();
           this.vaultGate.revokeAll();
           this.downloadGuard.disarmAll();
           void this.tabLifecycle.handleHostGone();
@@ -243,6 +250,15 @@ export class BridgeController {
         },
       },
     );
+
+    this.activeTabTracker = new ActiveTabTracker({
+      api: resolvedApi,
+      urlGuard: this.urlGuard,
+      debuggerManager: this.debuggerManager,
+      tabLifecycle: this.tabLifecycle,
+      nativePort: this.nativePort,
+      isFileSchemeAllowed: () => this.cachedFileSchemeAllowed,
+    });
   }
 
   async startWithBrowser(): Promise<void> {
@@ -356,6 +372,7 @@ export class BridgeController {
         await this.debuggerManager.handleTabUrlChanged(tabId, tab);
         this.networkGuard.handleTabUpdated(tabId, changeInfo, tab, allowFile);
         this.tabLifecycle.handleTabUpdated(tabId, changeInfo, tab);
+        await this.activeTabTracker.onTabUpdated(tabId, tab, allowFile);
       });
     });
 
@@ -375,8 +392,7 @@ export class BridgeController {
       void this.readyPromise.then(() => this.tabLifecycle.handleWindowsChanged());
     };
     api.windows.onBoundsChanged?.addListener(onWindowsChanged);
-    // Firefox has no bounds event, and minimizing or restoring a window moves the focus.
-    api.windows.onFocusChanged?.addListener(onWindowsChanged);
+    this.activeTabTracker.bindListeners(this.readyPromise, onWindowsChanged);
 
     api.alarms.onAlarm.addListener((alarm) => {
       void this.readyPromise.then(() => {
@@ -512,6 +528,7 @@ export class BridgeController {
       setCachedIdentity: (identity) => {
         this.cachedIdentity = identity;
       },
+      setPreviewFollowActive: (enabled) => this.activeTabTracker.setFollowActive(enabled),
     };
   }
 }

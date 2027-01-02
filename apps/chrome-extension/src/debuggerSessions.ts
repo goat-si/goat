@@ -2,6 +2,7 @@
 // onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
 import { forwardedParams, trackMainFrame } from "./cdpAllowlist.ts";
+import { seedRuntimePageJudge } from "./passivePreviewLease.ts";
 import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
 import { captureInTime, evaluateInFrame, watchAttachedTab, watchFrames, watchNewFrame, watchPage, type WatchedFrame } from "./takeoverGuards.ts";
@@ -42,6 +43,11 @@ export interface SessionHelperContext {
   readonly recentLosses: Map<number, readonly number[]>;
   readonly getTabState: (tabId: number) => TabDebuggerState;
   readonly isUserCanceled: (tabId: number) => boolean;
+  readonly isPassiveMirrored?: (tabId: number) => boolean;
+  readonly isAgentLeased?: (tabId: number) => boolean;
+  readonly markAgentLeased?: (tabId: number) => void;
+  readonly rollbackAgentLease?: (tabId: number) => void;
+  readonly markWatched?: (tabId: number) => void;
   readonly recordUserCancel: (tabId: number) => void;
   readonly markTabWithheld: (tabId: number, withheldUrl?: string) => void;
   readonly enterWithheldFromEvent?: (tabId: number, withheldUrl?: string) => void;
@@ -52,7 +58,7 @@ export interface SessionHelperContext {
   readonly bumpSurfaceGeneration: (tabId: number, options?: { readonly markMustLookAgain?: boolean }) => void;
   readonly nextDialogSeq: () => number;
   readonly purgePerTabMaps: (tabId: number) => void;
-  readonly attachAndRearmDomains: (tabId: number) => Promise<void>;
+  readonly attachAndRearmDomains: (tabId: number, passiveOnly?: boolean) => Promise<void>;
   readonly resetIdleTimer: (runtime: AttachedTabRuntime) => void;
   readonly setTabState: (tabId: number, state: TabDebuggerState) => void;
   readonly notifyAttachedChanged: () => void;
@@ -143,6 +149,7 @@ export async function armFlatAutoAttachHelper(
 export async function rearmAttachedDomainsAndOverlayHelper(
   ctx: SessionHelperContext,
   tabId: number,
+  passiveOnly = false,
 ): Promise<void> {
   await ctx.api.sendCommand({ tabId }, "Page.enable").catch(() => {});
   await ctx.api
@@ -155,8 +162,9 @@ export async function rearmAttachedDomainsAndOverlayHelper(
     .sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true })
     .catch(() => {});
 
+  await seedRuntimePageJudge(ctx.api, ctx.attachedTabs.get(tabId), tabId, ctx.clock.wallNow());
   await armFlatAutoAttachHelper(ctx.api, { tabId });
-  await watchAttachedTab(ctx, tabId);
+  if (!passiveOnly) await watchAttachedTab(ctx, tabId);
 }
 
 export function handleChildTargetAttachedHelper(
@@ -209,7 +217,7 @@ export function handleChildTargetAttachedHelper(
   runtime.childSessions.set(childSessionId, { targetId, depth: nextDepth });
   const childTarget: ChromeDebuggee = { tabId: runtime.tabId, sessionId: childSessionId };
   void ctx.api.sendCommand(childTarget, "Page.enable").catch(() => {});
-  void watchFrames(ctx, runtime.tabId, childSessionId);
+  if (ctx.isAgentLeased?.(runtime.tabId) !== false) void watchFrames(ctx, runtime.tabId, childSessionId);
   void ctx.api
     .sendCommand(childTarget, "Network.enable", {
       maxTotalBufferSize: 0,
@@ -256,15 +264,16 @@ export async function executeCaptureScreenshotHelper(
   const loaderId = runtime?.mainLoaderId;
   // For the person's own live view: several a second would make the control bar blink, and the agent has seen nothing.
   const isLiveView = effect === "read";
+  const allowPassiveRead = isLiveView && ctx.isPassiveMirrored?.(tabId) === true && !ctx.isUserCanceled(tabId);
   if (!isLiveView) await ctx.humanYield.setOverlayHiddenForScreenshot(tabId, true);
   try {
     const target: ChromeDebuggee =
       sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
 
-    ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
+    if (!allowPassiveRead) ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
     const result = await captureInTime(ctx, tabId, timeoutMs, () => ctx.api.sendCommand(target, "Page.captureScreenshot", params));
     // What a person who took the tab does is not for the agent to see.
-    ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
+    if (!allowPassiveRead) ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
     if (ctx.attachedTabs.get(tabId) !== runtime || runtime?.mainLoaderId !== loaderId) {
       const message = "The page changed while its picture was taken. Take it again.";
       throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
@@ -300,6 +309,7 @@ export async function handleDebuggerDetachHelper(
   }
 
   if (reason === "replaced_with_devtools") {
+    ctx.rollbackAgentLease?.(tabId);
     ctx.revokeVaultForTab?.(tabId);
     ctx.setTabState(tabId, "devtools_open");
     ctx.notifyAttachedChanged();
@@ -317,6 +327,7 @@ function endedWith(ctx: SessionHelperContext, tabId: number, tab: chrome.tabs.Ta
     ctx.api.isDrivenTab?.(tabId) === true &&
     (classifyWithheldTabUrl(tab.pendingUrl).withheld || classifyWithheldTabUrl(tab.url).withheld);
   if (tab !== null && !isWithheld) return false;
+  ctx.rollbackAgentLease?.(tabId);
   if (tab === null) ctx.setTabState(tabId, "closed");
   else ctx.markTabWithheld(tabId, tab.pendingUrl ?? tab.url);
   ctx.revokeVaultForTab?.(tabId);
@@ -359,6 +370,7 @@ async function takeTabBack(ctx: SessionHelperContext, tabId: number): Promise<vo
     ctx.recentLosses.set(tabId, [...losses, reattachStart]);
     if (losses.length >= MAX_REATTACH_LOSSES) {
       // Nothing tells the host: it would wait for a reattach. A command that waits here takes the tab back itself.
+      ctx.rollbackAgentLease?.(tabId);
       ctx.setTabState(tabId, "detached_idle");
       ctx.bumpSurfaceGeneration(tabId);
       mayGoOn = true;
@@ -389,8 +401,9 @@ async function takeTabBack(ctx: SessionHelperContext, tabId: number): Promise<vo
       }
       if (isSettled()) return;
       try {
-        await ctx.attachAndRearmDomains(tabId);
-        if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
+        const passiveOnly = ctx.isPassiveMirrored?.(tabId) === true && ctx.isAgentLeased?.(tabId) !== true;
+        await ctx.attachAndRearmDomains(tabId, passiveOnly);
+        if (ctx.isUserCanceled(tabId) || (!passiveOnly && ctx.humanYield.isPaused(tabId))) {
           ctx.setTabState(tabId, "user_in_control");
           return;
         }
@@ -410,12 +423,14 @@ async function takeTabBack(ctx: SessionHelperContext, tabId: number): Promise<vo
     }
 
     if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
+      ctx.rollbackAgentLease?.(tabId);
       ctx.setTabState(tabId, "user_in_control");
       return;
     }
 
     const finalTab = tabStillAlive ? await ctx.api.getTab(tabId).catch(() => null) : null;
     if (isOvertaken() || endedWith(ctx, tabId, finalTab) || isSettled()) return;
+    ctx.rollbackAgentLease?.(tabId);
     ctx.setTabState(tabId, "detached_idle");
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
   } finally {
@@ -510,17 +525,19 @@ export function handleDebuggerEventHelper(
         ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: restoredUnasked(ctx, runtime, isBfCacheRestore) });
         ctx.humanYield.resetOverlayForNavigation(tabId);
-        void watchPage(ctx, tabId, isBfCacheRestore);
+        if (ctx.isAgentLeased?.(tabId) !== false) {
+          void watchPage(ctx, tabId, isBfCacheRestore);
+        }
       } else if (isBfCacheRestore) {
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
       }
     }
-    watchNewFrame(ctx, runtime, source.sessionId, method, safeParams);
+    if (ctx.isAgentLeased?.(tabId) !== false) watchNewFrame(ctx, runtime, source.sessionId, method, safeParams);
     const dialogSeq = trackDialog(ctx, runtime, source.sessionId, method, safeParams);
     if (dialogSeq !== undefined) safeParams["dialogSeq"] = dialogSeq;
   }
 
-  const sent = forwardedParams(method, safeParams, runtime, ctx.getTabState(tabId));
+  const sent = forwardedParams(method, safeParams, runtime, ctx.getTabState(tabId), ctx.isPassiveMirrored?.(tabId) === true);
   if (!sent) return;
   ctx.callbacks.emitCdpEvent({
     v: PROTOCOL_VERSION,

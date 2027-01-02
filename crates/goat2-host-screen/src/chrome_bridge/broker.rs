@@ -975,6 +975,10 @@ async fn handle_inbound_message(
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                     minimized: msg.get("minimized").and_then(Value::as_bool),
+                    sensitive: msg
+                        .get("sensitive")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 });
             }
         }
@@ -986,6 +990,37 @@ async fn handle_inbound_message(
                 inner.events.emit(ChromeBridgeEvent::TabRemoved {
                     profile_key: profile_key.to_owned(),
                     tab_id,
+                });
+            }
+        }
+        "active_tab.changed" => {
+            if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
+                let window_id = msg.get("windowId").and_then(Value::as_i64).unwrap_or(0);
+                let url = msg.get("url").and_then(Value::as_str).map(str::to_owned);
+                let sensitive = msg
+                    .get("sensitive")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let incognito = msg
+                    .get("incognito")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !sensitive
+                    && !incognito
+                    && let Some(ref u) = url
+                    && let Some(origin) = crate::secrets::normalize_secret_origin(u)
+                    && let Ok(mut map) = inner.tab_origins.lock()
+                {
+                    map.insert((profile_key.to_owned(), tab_id), origin);
+                }
+                inner.events.emit(ChromeBridgeEvent::ActiveTabChanged {
+                    profile_key: profile_key.to_owned(),
+                    tab_id,
+                    window_id,
+                    url,
+                    status: msg.get("status").and_then(Value::as_str).map(str::to_owned),
+                    sensitive,
+                    incognito,
                 });
             }
         }

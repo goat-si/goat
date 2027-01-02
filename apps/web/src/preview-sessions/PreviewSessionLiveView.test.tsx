@@ -16,6 +16,7 @@ import {
 } from "./livePictureSource.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+HTMLImageElement.prototype.decode = async () => {};
 
 class ScriptedTransport implements Transport {
   state: ConnectionState = "open";

@@ -110,6 +110,8 @@
   "browser.remote.closed": "Esta aba foi fechada em {machine}",
   "browser.remote.connecting": "Conectando à visualização do navegador ao vivo em {machine}…",
   "browser.remote.controllingBanner": "Controlando {machine}",
+  "browser.remote.followActive": "Seguir aba ativa",
+  "browser.remote.followActiveTooltip": "Acompanha automaticamente a aba ativa no seu navegador",
   "browser.remote.forward": "Avançar",
   "browser.remote.frameAlt": "Visualização ao vivo da aba do navegador do agente em {machine}",
   "browser.remote.live": "Ao vivo",

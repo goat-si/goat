@@ -11,7 +11,7 @@ pub(crate) mod challenge;
 mod ops_screenshot;
 
 pub(crate) use ops_screenshot::{
-    Screening, WATCH_START_FN, WATCH_STOP_FN, freeze, masked_running_viewport,
+    REPAINT_SETTLE_FN, Screening, WATCH_START_FN, WATCH_STOP_FN, freeze, masked_running_viewport,
 };
 
 use super::dynamic_secrets::{DynamicSecrets, merge};

@@ -42,6 +42,10 @@ mod follow_cast;
 mod frame_cap;
 pub use self::frame_cap::*;
 
+/// Explicit sentinel `tab_id` indicating an authenticated local-owner Follow Active Tab stream.
+/// Unscoped subscriptions (`tab_id: None`) never enable Follow Active on the user's browser.
+pub const FOLLOW_ACTIVE_TAB_ID: &str = "chrome:follow-active";
+
 /// Per-frame capture deadline sent to the desktop or the headless browser.
 const CAPTURE_DEADLINE: Duration = Duration::from_millis(2_500);
 /// Default JPEG quality requested for browser live frames.
@@ -269,6 +273,8 @@ struct ViewerEntry {
     queue: Arc<ViewerQueue>,
     next_due_at: Option<Instant>,
     last_unavailable: Option<PreviewFrameNoPicture>,
+    /// Start of a sustained transient capture skip streak (cleared on any frame or hard failure).
+    transient_failure_since: Option<Instant>,
     /// The cast's picture it had last, and the gate generation that one passed.
     cast_shown: Option<(u64, u64)>,
     /// It polls until then.
@@ -337,7 +343,7 @@ pub struct BrowserLiveFramesHub {
     /// Active phone/UI human takeover leases keyed by `(thread_id, tab_id_or_star)`.
     human_takeover: Mutex<HashSet<(String, String)>>,
     control: LiveControlTable,
-    wake: Notify,
+    wake: Arc<Notify>,
     /// Told to every follower of a cast, where `wake` reaches the worker alone.
     viewers_changed: tokio::sync::watch::Sender<()>,
     worker_running: AtomicBool,
@@ -364,7 +370,7 @@ impl BrowserLiveFramesHub {
             viewers: Mutex::new(HashMap::new()),
             human_takeover: Mutex::new(HashSet::new()),
             control: LiveControlTable::default(),
-            wake: Notify::new(),
+            wake: Arc::new(Notify::new()),
             viewers_changed: tokio::sync::watch::Sender::new(()),
             worker_running: AtomicBool::new(false),
         })
@@ -498,6 +504,7 @@ impl BrowserLiveFramesHub {
     pub fn subscribe(self: &Arc<Self>, watch: BrowserPreviewWatch) -> BrowserLiveFramesRx {
         let id = self.next_viewer_id.fetch_add(1, Ordering::Relaxed);
         let queue = ViewerQueue::new();
+        let notify_attached = watch.local_owner.then(|| watch.tab_id.clone());
         {
             let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
             viewers.insert(
@@ -507,11 +514,17 @@ impl BrowserLiveFramesHub {
                     queue: queue.clone(),
                     next_due_at: None,
                     last_unavailable: None,
+                    transient_failure_since: None,
                     cast_shown: None,
                     cast_after: None,
                     line: Line::default(),
                 },
             );
+        }
+        if let Some(tab_id) = notify_attached
+            && let Some(attached) = self.attached.get()
+        {
+            attached.on_viewer_subscribed(tab_id.as_deref());
         }
         self.ensure_worker_started();
         self.viewers_changed.send_replace(());
@@ -542,9 +555,16 @@ impl BrowserLiveFramesHub {
     }
 
     fn remove_viewer(&self, viewer_id: u64) {
-        let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
-        viewers.remove(&viewer_id);
-        drop(viewers);
+        let removed = {
+            let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+            viewers.remove(&viewer_id)
+        };
+        if let Some(entry) = removed
+            && entry.watch.local_owner
+            && let Some(attached) = self.attached.get()
+        {
+            attached.on_viewer_unsubscribed(entry.watch.tab_id.as_deref());
+        }
         self.viewers_changed.send_replace(());
         self.wake.notify_one();
     }

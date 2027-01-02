@@ -168,9 +168,12 @@ export function forwardedParams(
   params: Record<string, unknown>,
   runtime: AttachedTabRuntime | undefined,
   state: TabDebuggerState,
+  passiveMirror = false,
 ): Record<string, unknown> | undefined {
   if (method !== "Page.screencastFrame" && method !== "Log.entryAdded") return params;
   const isOpen = state === "attached" && runtime !== undefined && runtime.sensitivePage === null && !runtime.isPageBlocked;
   if (method === "Log.entryAdded") return runtime && browserMessage(params, runtime, isOpen);
-  return isOpen ? params : undefined;
+  const canMirror =
+    (isOpen || (passiveMirror && state === "user_in_control" && runtime !== undefined && runtime.sensitivePage === null && !runtime.isPageBlocked));
+  return canMirror ? params : undefined;
 }

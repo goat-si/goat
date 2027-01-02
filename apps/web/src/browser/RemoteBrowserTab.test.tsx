@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio integration tests covering remoteBrowserTabs.ts, remoteBrowserHooks.ts, V1BrowserTab.tsx, RemoteBrowserLiveView.tsx, and RemoteBrowserToolbar.tsx
 // Part 6A: a thread on another machine opens Browser tabs there (screen.openTab / screen.tab). This window shows them as
 // right-panel Browser tabs fed by that machine's live browser frames (ui_remote_panels.browser_preview/1), never a local
 // <webview>.
@@ -300,6 +301,60 @@ describe("remote thread Browser tabs", () => {
     expect(fake.previewSubs).toHaveLength(1);
     await render(<V1BrowserTab threadRef={PANEL_REF} tabId="tab-9" visible={false} surfaces={[]} />);
     expect(fake.previewSubs[0]?.closed).toBe(true);
+  });
+
+  it("surfaces connected chrome:* external tabs in the Desktop right panel and toggles Follow Active Tab", async () => {
+    const localRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, "t-local" as never);
+    const state = remoteState([]);
+    state.cards["t-local"] = {
+      ...thread_card__example,
+      id: "t-local",
+      activeRunId: "r1",
+      archivedAt: null,
+      fenced: null,
+      machine: null,
+    } as never;
+    state.threads["t-local"] = {
+      ...emptyThread("t-local", null),
+      lines: [
+        screenRun("t-local", "r1", "ext-1", [{ kind: "tab", label: "chrome.example", tabId: "chrome:p1:7" }]),
+      ],
+    } as never;
+    const fake = fakeClient(state);
+
+    // Even on Desktop (where previewBridge !== null), chrome:* external tabs register in the right panel.
+    await mount(fake.client, <Goat2BrowserHost />);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, localRef).surfaces).toEqual([
+      { id: "browser:chrome:p1:7", kind: "preview", resourceId: "chrome:p1:7" },
+    ]);
+
+    // V1BrowserTab renders RemoteBrowserLiveView (no local webview) and supports Follow Active Tab toggle.
+    const { container } = await mount(
+      fake.client,
+      <V1BrowserTab threadRef={localRef} tabId="chrome:p1:7" visible surfaces={[]} />,
+    );
+    expect(container.querySelector("[data-goat2-browser-tab]")).toBeNull();
+    expect(desktopCalls).not.toContain("createTab");
+    expect(fake.previewSubs).toHaveLength(1);
+    expect(fake.previewSubs[0]?.input).toMatchObject({
+      threadId: "t-local",
+      surface: "browser",
+      tabId: "chrome:p1:7",
+    });
+
+    const toggle = container.querySelector<HTMLButtonElement>("[data-remote-browser-follow-active]");
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => {
+      toggle?.click();
+    });
+    expect(toggle?.getAttribute("aria-pressed")).toBe("true");
+    expect(fake.previewSubs).toHaveLength(2);
+    expect(fake.previewSubs[0]?.closed).toBe(true);
+    expect(fake.previewSubs[1]?.input.threadId).toBe("t-local");
+    expect(fake.previewSubs[1]?.input.surface).toBe("browser");
+    expect(fake.previewSubs[1]?.input.tabId).toBe("chrome:follow-active");
   });
 });
 

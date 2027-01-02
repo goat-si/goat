@@ -128,6 +128,7 @@ pub(super) fn watch(thread: &str, ask: BrowserViewerAsk) -> BrowserPreviewWatch 
         thread_id: ThreadId::new(thread),
         tab_id: Some("tab-1".into()),
         ask,
+        local_owner: false,
     }
 }
 
@@ -194,6 +195,7 @@ async fn delivers_redacted_jpeg_frame_and_stops_when_viewer_drops() {
         thread_id: ThreadId::new("t-1"),
         tab_id: None,
         ask: BrowserViewerAsk::clamped(Some(720), Some(100)),
+        local_owner: false,
     });
 
     let (event, _gen, carry_private) = next(&mut rx).await;

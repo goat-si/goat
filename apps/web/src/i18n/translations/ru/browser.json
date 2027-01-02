@@ -110,6 +110,8 @@
   "browser.remote.closed": "Эта вкладка закрыта на {machine}",
   "browser.remote.connecting": "Подключение к прямому просмотру браузера на {machine}…",
   "browser.remote.controllingBanner": "Управление {machine}",
+  "browser.remote.followActive": "Следовать за активной вкладкой",
+  "browser.remote.followActiveTooltip": "Автоматически следовать за активной вкладкой в браузере",
   "browser.remote.forward": "Вперёд",
   "browser.remote.frameAlt": "Прямой просмотр вкладки браузера агента на {machine}",
   "browser.remote.live": "В эфире",

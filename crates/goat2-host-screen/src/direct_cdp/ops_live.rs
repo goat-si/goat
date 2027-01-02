@@ -22,7 +22,7 @@ use goat2_contracts::{
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-mod attached;
+pub(crate) mod attached;
 pub(crate) mod cast;
 #[cfg(test)]
 mod cast_tests;
@@ -206,7 +206,18 @@ async fn take_live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Re
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
     let captured = if handle.external_tab_id.is_some() {
-        Err(attached::picture(handle).await?)
+        if super::script_effect::is_local_owner_view() {
+            // Authenticated local-owner self-view skips the ~10-CDP redaction double-pass while
+            // strictly preserving payment/OAuth/internal/DevTools/blocked-host fences.
+            let thread = attached::holder(handle, true)?;
+            let plain = plain_capture(handle).await?;
+            if attached::holder(handle, true)? != thread {
+                return Err(refused("not_owner"));
+            }
+            Ok(plain)
+        } else {
+            Err(attached::picture(handle).await?)
+        }
     } else {
         Ok(plain_capture(handle).await?)
     };

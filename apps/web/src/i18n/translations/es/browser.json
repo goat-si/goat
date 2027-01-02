@@ -110,6 +110,8 @@
   "browser.remote.closed": "Esta pestaña se cerró en {machine}",
   "browser.remote.connecting": "Conectando con la vista del navegador en directo de {machine}…",
   "browser.remote.controllingBanner": "Controlando {machine}",
+  "browser.remote.followActive": "Seguir pestaña activa",
+  "browser.remote.followActiveTooltip": "Sigue automáticamente la pestaña activa en tu navegador",
   "browser.remote.forward": "Adelante",
   "browser.remote.frameAlt": "Vista en directo de la pestaña del navegador del agente en {machine}",
   "browser.remote.live": "En directo",

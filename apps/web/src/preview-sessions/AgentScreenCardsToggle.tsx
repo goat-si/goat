@@ -28,6 +28,7 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { preloadStageMode } from "./stageModeSurfaces.ts";
 import { preloadPreviewSessionStack } from "./deferredPreviewSessionStack.ts";
+import type { PreviewCard } from "./PreviewSessionStack.tsx";
 import "../i18n/groups/drawerView.ts";
 import { deviceErrorText } from "../device/deviceErrorText.ts";
 
@@ -59,6 +60,15 @@ function stageAvailabilityRef(threadId: string): (node: HTMLButtonElement | null
   return ref;
 }
 
+function isActiveBrowserSessionCard(
+  card: PreviewCard,
+  explicitTakeovers: ReturnType<typeof useExplicitTakeoverTabs>,
+): boolean {
+  if (card.kind !== "browser" || card.status === "idle") return false;
+  if (card.status === "stopped" && !(card.keepLive === true && !!card.runId)) return false;
+  return !isBrowserCardTakenOver(card, explicitTakeovers);
+}
+
 export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
   const { cards, desktopActive, stopped, client } = useComputerUseSessions();
@@ -88,11 +98,9 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   for (const card of own) {
     if (card.kind === "desktop" && card.machine && card.status !== "stopped") remoteDesktopMachines.set(card.machine.nodeId, card.machine);
   }
-  const activeBrowserCards = remoteView ? [] : cards.filter((card) => {
-    if (card.kind !== "browser") return false;
-    if (card.status === "stopped" && !(card.keepLive === true && !!card.runId)) return false;
-    return !isBrowserCardTakenOver(card, explicitTakeovers);
-  });
+  const activeBrowserCards = remoteView
+    ? []
+    : cards.filter((card) => isActiveBrowserSessionCard(card, explicitTakeovers));
   const activeDeviceTargets = new Map<
     string,
     { readonly hostId: string; readonly deviceId: string; readonly platform: "ios" | "android"; readonly physical?: boolean }

@@ -16,6 +16,7 @@ use super::transport::{CdpError, CdpTarget, CdpTransport};
 
 #[path = "lifecycle_chrome.rs"]
 mod chrome;
+pub(crate) use chrome::ActiveTabSnapshot;
 pub use chrome::ChromeExtensionLifecycle;
 
 /// Summary of one browser tab managed or discoverable by a [`TabLifecycleAdapter`].

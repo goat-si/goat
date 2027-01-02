@@ -1,4 +1,4 @@
-// discipline-allow: test-bloat-ratio one end-to-end test for chrome_live.rs, attached.rs, ops_live/attached.rs and ops_screenshot_live.rs
+// discipline-allow: test-bloat-ratio end-to-end tests for chrome_live.rs, attached.rs, worker.rs, follow_cast.rs, and ops_live/attached.rs
 //! The live view of a tab in the person's own Chrome, from the hub through the real broker to a scripted extension.
 
 use super::*;
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::io::{ReadHalf, WriteHalf};
 
 const SHOP: &str = "https://shop.test/";
+const DOCS: &str = "https://docs.test/";
 
 /// A page of 200x100 with a password field, in a window that can be minimized. Each picture of it is another red.
 /// While somebody pinches it, its zoom is another one each time it is read.
@@ -25,9 +26,12 @@ struct Chrome {
     writer: tokio::sync::Mutex<WriteHalf<IpcStream>>,
     minimized: AtomicBool,
     pinched: AtomicBool,
+    fail_next_unpainted: AtomicBool,
+    active_tab_id: AtomicU64,
     reads: AtomicU64,
     shots: AtomicU64,
     asked: Mutex<Vec<Value>>,
+    asked_notify: tokio::sync::Notify,
 }
 
 impl Chrome {
@@ -37,9 +41,12 @@ impl Chrome {
             writer: tokio::sync::Mutex::new(writer),
             minimized: AtomicBool::new(false),
             pinched: AtomicBool::new(false),
+            fail_next_unpainted: AtomicBool::new(false),
+            active_tab_id: AtomicU64::new(7),
             reads: AtomicU64::new(0),
             shots: AtomicU64::new(0),
             asked: Mutex::default(),
+            asked_notify: tokio::sync::Notify::new(),
         });
         let serving = tokio::spawn(chrome.clone().answer_all(reader));
         (chrome, serving)
@@ -48,13 +55,23 @@ impl Chrome {
     async fn answer_all(self: Arc<Self>, mut reader: ReadHalf<IpcStream>) {
         while let Ok(bytes) = read_frame_async(&mut reader, MAX_HOST_FRAME_BYTES).await {
             let asked: Value = serde_json::from_slice(&bytes).expect("json");
-            let (t, result) = match asked["t"].as_str() {
-                Some("lifecycle.req") => ("lifecycle.res", self.lifecycle(&asked)),
-                Some("cdp.call") => ("cdp.res", self.cdp(&asked)),
+            let answer = match asked["t"].as_str() {
+                Some("lifecycle.req") => {
+                    let result = self.lifecycle(&asked);
+                    json!({"t": "lifecycle.res", "reqId": asked["reqId"], "ok": true, "result": result})
+                }
+                Some("cdp.call") => match self.cdp(&asked) {
+                    Ok(result) => {
+                        json!({"t": "cdp.res", "reqId": asked["reqId"], "ok": true, "result": result})
+                    }
+                    Err(code) => {
+                        json!({"t": "cdp.res", "reqId": asked["reqId"], "ok": false, "error": {"code": code, "message": code, "nothingSent": true}})
+                    }
+                },
                 _ => continue,
             };
-            let answer = json!({"t": t, "reqId": asked["reqId"], "ok": true, "result": result});
             self.asked.lock().unwrap().push(asked);
+            self.asked_notify.notify_waiters();
             self.tell(answer).await;
         }
     }
@@ -67,27 +84,75 @@ impl Chrome {
     }
 
     async fn show(&self, url: &str, minimized: bool) {
+        self.show_tab(7, url, minimized).await;
+    }
+
+    async fn show_tab(&self, tab_id: u64, url: &str, minimized: bool) {
         self.minimized.store(minimized, Ordering::Release);
-        let update = json!({"t": "tab.updated", "tabId": 7, "url": url, "status": "complete", "discarded": false, "minimized": minimized});
+        let update = json!({"t": "tab.updated", "tabId": tab_id, "url": url, "status": "complete", "discarded": false, "minimized": minimized});
         self.tell(update).await;
     }
 
+    async fn activate_tab(&self, tab_id: u64, url: &str, sensitive: bool) {
+        self.active_tab_id.store(tab_id, Ordering::Release);
+        let ev = json!({
+            "t": "active_tab.changed",
+            "tabId": tab_id,
+            "windowId": 1,
+            "url": url,
+            "status": "complete",
+            "sensitive": sensitive,
+            "incognito": false,
+        });
+        self.tell(ev).await;
+    }
+
     fn lifecycle(&self, asked: &Value) -> Value {
-        let tab = json!({
-            "externalTabId": 7, "windowId": 1, "url": SHOP, "title": "Shop", "active": false, "pinned": false,
+        let active_id = self.active_tab_id.load(Ordering::Acquire);
+        let tab7 = json!({
+            "externalTabId": 7, "windowId": 1, "url": SHOP, "title": "Shop", "active": active_id == 7, "pinned": false,
+            "incognito": false, "discarded": false, "agentOwned": false,
+            "windowMinimized": self.minimized.load(Ordering::Acquire),
+        });
+        let tab8 = json!({
+            "externalTabId": 8, "windowId": 1, "url": DOCS, "title": "Docs", "active": active_id == 8, "pinned": false,
             "incognito": false, "discarded": false, "agentOwned": false,
             "windowMinimized": self.minimized.load(Ordering::Acquire),
         });
         match asked["op"].as_str() {
-            Some("claim_user_tab") => tab,
-            Some("list_tabs") => json!({"tabs": [tab]}),
+            Some("claim_user_tab") => tab7,
+            Some("list_tabs") => json!({"tabs": [tab7, tab8]}),
+            Some("preview.follow_active") => {
+                if asked["payload"]["enabled"].as_bool() == Some(true) {
+                    json!({
+                        "enabled": true,
+                        "activeTab": {
+                            "tabId": active_id,
+                            "windowId": 1,
+                            "url": if active_id == 8 { DOCS } else { SHOP },
+                            "status": "complete",
+                            "sensitive": false,
+                            "incognito": false,
+                        }
+                    })
+                } else {
+                    json!({"enabled": false})
+                }
+            }
+            Some("preview.start") => json!({"started": true}),
+            Some("preview.stop") => json!({"stopped": true}),
             _ => json!({}),
         }
     }
 
-    fn cdp(&self, asked: &Value) -> Value {
-        match asked["method"].as_str().unwrap() {
-            "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "main", "url": SHOP}}}),
+    fn cdp(&self, asked: &Value) -> Result<Value, &'static str> {
+        let tab_url = if asked["tabId"].as_u64() == Some(8) {
+            DOCS
+        } else {
+            SHOP
+        };
+        Ok(match asked["method"].as_str().unwrap() {
+            "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "main", "url": tab_url}}}),
             "Page.createIsolatedWorld" => json!({"executionContextId": 5}),
             "Page.getLayoutMetrics" => {
                 json!({"cssLayoutViewport": {"clientWidth": 200, "clientHeight": 100}})
@@ -95,6 +160,9 @@ impl Chrome {
             "Network.getCookies" => json!({"cookies": []}),
             "DOM.getDocument" => json!({"root": {"nodeType": 9, "nodeName": "#document"}}),
             "Page.captureScreenshot" => {
+                if self.fail_next_unpainted.swap(false, Ordering::AcqRel) {
+                    return Err("unpainted_tab");
+                }
                 let shade = 150 + 10 * (self.shots.fetch_add(1, Ordering::AcqRel) % 10) as u8;
                 let page = image::RgbImage::from_pixel(200, 100, image::Rgb([shade, 0, 0]));
                 let mut jpeg = Vec::new();
@@ -112,7 +180,7 @@ impl Chrome {
                 json!({"result": {"value": match asked["scriptId"].as_str() {
                     Some("sensitive_values") => json!({"values": ["hunter2-zebra"], "complete": true}),
                     Some("collect_redaction") => json!({
-                        "ok": true, "origin": "https://shop.test", "dpr": 1.0, "pageScale": zoom, "viewportWidth": 200.0, "viewportHeight": 100.0,
+                        "ok": true, "origin": tab_url.trim_end_matches('/'), "dpr": 1.0, "pageScale": zoom, "viewportWidth": 200.0, "viewportHeight": 100.0,
                         "scrollX": 0.0, "scrollY": 0.0, "docWidth": 200.0, "docHeight": 100.0, "texts": [], "opaque": [], "overflow": false,
                         "fields": [{"index": 0, "type": "password", "autocomplete": null, "name": "pw", "id": null, "ariaLabel": null, "placeholder": null,
                             "title": null, "labelTexts": [], "value": "hunter2-zebra", "maskedByCss": false, "rects": [{"x": 0.0, "y": 0.0, "width": 60.0, "height": 40.0}]}],
@@ -121,7 +189,7 @@ impl Chrome {
                 }}})
             }
             _ => json!({}),
-        }
+        })
     }
 
     fn sent(&self, of: impl Fn(&Value) -> bool) -> usize {
@@ -218,6 +286,7 @@ async fn a_tab_in_the_persons_chrome_moves_in_the_live_view_masked_and_only_whil
             thread_id: ThreadId::new(thread),
             tab_id: tab_id.map(str::to_owned),
             ask: BrowserViewerAsk::clamped(Some(200), Some(100)),
+            local_owner: false,
         })
     };
 
@@ -291,6 +360,172 @@ async fn a_tab_in_the_persons_chrome_moves_in_the_live_view_masked_and_only_whil
     assert_eq!(chrome.sent(|a| a["method"] == "Page.bringToFront"), 0);
     assert_eq!(chrome.sent(|a| a["op"] == "claim_user_tab"), 1);
     assert!(router.choice_since(&thread, mark).is_none());
+    serving.abort();
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_owner_continuous_preview_survives_turn_end_follows_active_tab_and_wipes_private() {
+    use PreviewFrameNoPicture::{CaptureFailed, Private, WindowGone};
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("broker");
+    let (stream, _, _) =
+        connect_fake_extension(tmp.path(), "chrome", &"2".repeat(32), "Work", None).await;
+    let (chrome, serving) = Chrome::serve(stream);
+
+    let relay = Arc::new(TabRelay::new());
+    relay.set_environment("env".into());
+    let builtin = Arc::new(FallbackTabPort::new(relay, None));
+    let engine = Arc::new(ChromeExtensionEngine::new(
+        "mac",
+        Some(broker.handle()),
+        None,
+    ));
+    let external = vec![engine.clone() as _];
+    let router = Arc::new(RoutingTabPort::new(
+        builtin.clone(),
+        external,
+        EngineSelection::Default,
+        "mac",
+    ));
+    // No active_run consent at all — local owner sidebar preview is decoupled from active_run.
+    let consent = Arc::new(Consent(AtomicBool::new(false)));
+    router.set_chrome_authorizer(consent);
+    let hub = BrowserLiveFramesHub::from_tabs(builtin);
+    hub.show_attached(router.clone(), engine);
+
+    let thread = ThreadId::new("t-owner");
+    // Unscoped local-owner subscription (tab_id: None) MUST NOT enable Follow-Active on the user's browser.
+    let unscoped = hub.subscribe(BrowserPreviewWatch {
+        thread_id: thread.clone(),
+        tab_id: None,
+        ask: BrowserViewerAsk::clamped(Some(200), Some(100)),
+        local_owner: true,
+    });
+    drop(unscoped);
+    assert_eq!(
+        chrome.sent(|a| a["op"] == "preview.follow_active"),
+        0,
+        "unscoped tab_id: None must never enable Follow-Active"
+    );
+
+    let mut viewer = hub.subscribe(BrowserPreviewWatch {
+        thread_id: thread.clone(),
+        tab_id: Some(FOLLOW_ACTIVE_TAB_ID.to_owned()),
+        ask: BrowserViewerAsk::clamped(Some(200), Some(100)),
+        local_owner: true,
+    });
+
+    // 1. Streams live frames while idle (no active_run) and requests preview.follow_active(true).
+    let first = until(&mut viewer, None).await;
+    assert!(!first.is_empty());
+    assert!(
+        chrome.sent(|a| a["op"] == "preview.follow_active" && a["payload"]["enabled"] == true) >= 1
+    );
+    // Local-owner self-view skips the ~10-CDP collect_redaction double-pass.
+    assert_eq!(
+        chrome.sent(|a| a["scriptId"] == "collect_redaction"),
+        0,
+        "local-owner self-view should skip redundant DOM redaction pass"
+    );
+
+    // 2. Continuous preview across notify_turn_ended without emitting WindowGone.
+    router.notify_turn_ended(&thread).await;
+    let after_turn_end = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some((event, ..)) = viewer.next_stamped().await {
+            match event {
+                PreviewFrameEvent::Frame { data, .. } => return data,
+                PreviewFrameEvent::Unavailable { reason } => {
+                    assert_ne!(
+                        reason, WindowGone,
+                        "local-owner preview must survive notify_turn_ended"
+                    );
+                }
+            }
+        }
+        panic!("stream ended");
+    })
+    .await
+    .expect("frame after notify_turn_ended");
+    assert!(!after_turn_end.is_empty());
+
+    // 3. Follow-Active tab switches across >8 tabs (8..=17) never hit the 8-tab agent limit or emit WindowGone.
+    for next_id in 8u64..=17 {
+        chrome.activate_tab(next_id, DOCS, false).await;
+    }
+    let switched = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some((event, ..)) = viewer.next_stamped().await {
+            match event {
+                PreviewFrameEvent::Frame { .. } => {
+                    if chrome.sent(|a| a["tabId"] == 17 && a["method"] == "Page.captureScreenshot")
+                        > 0
+                    {
+                        return true;
+                    }
+                }
+                PreviewFrameEvent::Unavailable { reason } => {
+                    assert_ne!(
+                        reason, WindowGone,
+                        "follow-active tab switch must not emit WindowGone"
+                    );
+                }
+            }
+        }
+        false
+    })
+    .await
+    .expect("switched past 8-tab limit to tab 17");
+    assert!(switched);
+
+    // 4. Single transient unpainted_tab skip does NOT emit CaptureFailed.
+    chrome.fail_next_unpainted.store(true, Ordering::Release);
+    let recovered = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut saw_frame_after_skip = false;
+        while let Some((event, ..)) = viewer.next_stamped().await {
+            match event {
+                PreviewFrameEvent::Frame { .. } => {
+                    if !chrome.fail_next_unpainted.load(Ordering::Acquire) {
+                        saw_frame_after_skip = true;
+                        break;
+                    }
+                }
+                PreviewFrameEvent::Unavailable { reason } => {
+                    assert_ne!(
+                        reason, CaptureFailed,
+                        "single transient unpainted_tab skip must not emit CaptureFailed"
+                    );
+                }
+            }
+        }
+        saw_frame_after_skip
+    })
+    .await
+    .expect("recovered from transient unpainted_tab skip");
+    assert!(recovered);
+
+    // 5. Navigating active tab to a sensitive payment URL immediately wipes with Private.
+    chrome
+        .show_tab(17, "https://docs.test/checkout/pay", false)
+        .await;
+    until(&mut viewer, Some(Private)).await;
+
+    // 6. Dropping the last viewer stops follow-active preview on the extension.
+    drop(viewer);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let notified = chrome.asked_notify.notified();
+            if chrome
+                .sent(|a| a["op"] == "preview.follow_active" && a["payload"]["enabled"] == false)
+                > 0
+            {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("preview.follow_active(false) sent when last viewer closed");
+
     serving.abort();
     broker.shutdown().await;
 }

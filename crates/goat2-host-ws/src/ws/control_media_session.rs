@@ -486,6 +486,7 @@ fn spawn_frame_producer(
                     meta.frame_interval_ms,
                     meta.frame_cap,
                 ),
+                local_owner: !meta.is_remote,
             };
             let mut rx = hub.subscribe(watch);
             let signal = rx.state_signal();

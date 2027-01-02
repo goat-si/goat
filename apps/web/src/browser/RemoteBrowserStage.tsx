@@ -60,6 +60,19 @@ interface RemoteBrowserStageProps {
   readonly onSafeReleasePointerCapture: (node: HTMLElement | null, pointerId: number | null) => void;
 }
 
+function bindStageFrame(
+  frame: PresentedFrame,
+  node: HTMLDivElement | null,
+  alt: string,
+  control: LiveViewControlState | null,
+  stageRef: RefObject<HTMLDivElement | null>,
+  depsRef: RefObject<{ readonly inControl: boolean; readonly onClearOrRecoverDrag: RemoteBrowserStageProps["onClearOrRecoverDrag"] }>,
+) {
+  frame.mount(node, alt, control);
+  if (!node) return;
+  return frame.onInterrupted(() => depsRef.current.onClearOrRecoverDrag(stageRef.current, depsRef.current.inControl));
+}
+
 export function RemoteBrowserStage({
   frame,
   control,
@@ -319,7 +332,7 @@ export function RemoteBrowserStage({
         ariaLabel={alt}
         onInput={onSendImmediateInput}
       />
-      <div className="contents" ref={(node) => frame.mount(node, alt, control)} />
+      <div className="contents" ref={(node) => bindStageFrame(frame, node, alt, control, stageRef, stageDepsRef)} />
       <BrowserLiveMirrorCursor
         threadId={controlStoreThreadId}
         tabId={tabId}

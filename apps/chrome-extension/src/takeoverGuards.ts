@@ -323,19 +323,23 @@ export async function evaluateInFrame(api: DebuggerChromeApi, tabId: number, fra
   return api.sendCommand(target, "Runtime.evaluate", { contextId, expression, awaitPromise, returnByValue: true });
 }
 
-type WatchContext = Pick<SessionHelperContext, "clock" | "api" | "attachedTabs" | "humanYield">;
+type WatchContext = Pick<SessionHelperContext, "clock" | "api" | "attachedTabs" | "humanYield" | "isAgentLeased" | "markWatched">;
 
 const sessionsOf = (ctx: WatchContext, tabId: number): readonly (string | undefined)[] => [undefined, ...(ctx.attachedTabs.get(tabId)?.childSessions.keys() ?? [])];
 
 /** Hears the person in the frames that the page, or a child session, has now. */
-export async function watchFrames({ api, humanYield }: WatchContext, tabId: number, sessionId?: string): Promise<void> {
+export async function watchFrames(ctx: WatchContext, tabId: number, sessionId?: string): Promise<void> {
+  const { api, humanYield } = ctx;
   // After a release the marks its listeners left are read first.
-  if (humanYield.frames.isReleasedIdle(tabId)) return;
-  for (const frame of await framesOf(api, tabId, sessionId)) void humanYield.frames.watch(tabId, frame);
+  if (ctx.isAgentLeased?.(tabId) === false || humanYield.frames.isReleasedIdle(tabId)) return;
+  const found = await framesOf(api, tabId, sessionId);
+  if (ctx.isAgentLeased?.(tabId) === false || humanYield.frames.isReleasedIdle(tabId)) return;
+  for (const frame of found) void humanYield.frames.watch(tabId, frame);
 }
 
 /** Watches a page whose document is new, and all its frames. */
 export async function watchPage(ctx: WatchContext, tabId: number, restored = false): Promise<void> {
+  if (ctx.isAgentLeased?.(tabId) === false) return;
   // First, because the page itself may take long to answer.
   for (const sessionId of sessionsOf(ctx, tabId)) void watchFrames(ctx, tabId, sessionId);
   await ctx.humanYield.mountOverlayAndWatch(tabId, restored);
@@ -354,16 +358,19 @@ export async function watchAttachedTab(ctx: WatchContext, tabId: number): Promis
   await api.sendCommand({ tabId }, "Log.enable").catch(() => {});
   const win = tab ? await api.getWindow(tab.windowId).catch(() => null) : null;
   frames.setPopup(tabId, win?.type === "popup");
+  if (ctx.isAgentLeased?.(tabId) === false) return;
   if (frames.isReleasedIdle(tabId)) {
     const known = await Promise.all(sessionsOf(ctx, tabId).map(async (sessionId) => (await frames.inTime(framesOf(api, tabId, sessionId))) ?? []));
     // Not awaited: letting go of the tab waits for this attachment.
     if (await frames.didPersonAct(tabId, known.flat())) return void humanYield.triggerYield(tabId, "trusted_click");
   }
   await watchPage(ctx, tabId);
+  if (ctx.attachedTabs.has(tabId) && ctx.isAgentLeased?.(tabId) !== false) ctx.markWatched?.(tabId);
 }
 
 /** Watches a frame that is new, or whose document is. An empty one never navigates, and a script that writes a document anew ends its listeners. */
 export function watchNewFrame(ctx: WatchContext, runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>): void {
+  if (ctx.isAgentLeased?.(runtime.tabId) === false) return;
   const frameId = method === "Page.frameAttached" ? params["frameId"] : isRecord(params["frame"]) ? params["frame"]["id"] : undefined;
   if (!/^Page\.(?:frameAttached|frameNavigated|documentOpened)$/u.test(method) || typeof frameId !== "string") return;
   if (frameId !== runtime.mainFrameId) return void ctx.humanYield.frames.watch(runtime.tabId, { frameId, ...(sessionId === undefined ? {} : { sessionId }) });

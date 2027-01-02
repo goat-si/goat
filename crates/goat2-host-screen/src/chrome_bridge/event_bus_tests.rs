@@ -181,6 +181,7 @@ fn a_replayed_update_keeps_the_window_state_that_a_later_one_leaves_out() {
             status: None,
             discarded: false,
             minimized,
+            sensitive: false,
         });
     }
     let states = ledger.changed_between(PROFILE, 0, ledger.sent);

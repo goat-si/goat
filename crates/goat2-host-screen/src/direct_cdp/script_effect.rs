@@ -40,11 +40,22 @@ pub(crate) const MOVE_FN: &str = "(function () { var held = globalThis.__goat2_s
 
 tokio::task_local! { static LOOKING: (); }
 tokio::task_local! { static WATCHING: (); }
+tokio::task_local! { static LOCAL_OWNER_VIEW: (); }
 
 /// Runs a capture for a person's live view. It is no look of the agent's: the agent still has to observe the page after a
 /// hand-back, and GOAT's control bar stays where the person can press it.
 pub(crate) async fn watching<F: Future>(operation: F) -> F::Output {
     WATCHING.scope((), operation).await
+}
+
+/// Runs a capture for an authenticated local-owner self-view (sidebar preview on this machine).
+/// Never set for remote viewers, paired phones, or agents.
+pub(crate) async fn local_owner_view<F: Future>(operation: F) -> F::Output {
+    LOCAL_OWNER_VIEW.scope((), operation).await
+}
+
+pub(crate) fn is_local_owner_view() -> bool {
+    LOCAL_OWNER_VIEW.try_with(|()| ()).is_ok()
 }
 
 /// Runs the agent's own observe or read. The same page script also resolves selectors and waits, and those are no look.
@@ -69,6 +80,7 @@ const READS: &[&str] = &[
     ORIGIN_FN,
     ops::WATCH_START_FN,
     ops::WATCH_STOP_FN,
+    ops::REPAINT_SETTLE_FN,
     ops::FILTER_IDS_IN_SCOPE_FN,
     STILL_FN,
     MOVE_FN,
@@ -98,7 +110,16 @@ pub(crate) fn effect_of(method: &str, params: &Value) -> Effect {
                 Effect::Act
             }
         }
-        _ if method == "Page.captureScreenshot" && WATCHING.try_with(|()| ()).is_ok() => {
+        _ if matches!(
+            method,
+            "Page.captureScreenshot"
+                | "Page.startScreencast"
+                | "Page.stopScreencast"
+                | "Page.screencastFrameAck"
+                | "Page.getLayoutMetrics"
+                | "Page.getFrameTree"
+        ) && WATCHING.try_with(|()| ()).is_ok() =>
+        {
             Effect::Read
         }
         _ => Effect::Act,

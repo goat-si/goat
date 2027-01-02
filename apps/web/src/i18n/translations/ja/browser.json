@@ -110,6 +110,8 @@
   "browser.remote.closed": "このタブは {machine} で閉じられました",
   "browser.remote.connecting": "{machine} のライブブラウザビューに接続しています…",
   "browser.remote.controllingBanner": "{machine} を操作中",
+  "browser.remote.followActive": "アクティブなタブを追従",
+  "browser.remote.followActiveTooltip": "ブラウザで現在アクティブなタブを自動で追従します",
   "browser.remote.forward": "進む",
   "browser.remote.frameAlt": "{machine} でエージェントが開いたブラウザタブのライブビュー",
   "browser.remote.live": "ライブ",
