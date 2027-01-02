@@ -399,8 +399,8 @@ describe("linked personal browser SSRF & self-origin defense", () => {
               value: {
                 isGoatControlUi: isChild,
                 marker: isChild ? "[data-goat2-composer]" : null,
+                locationHref: isChild ? "https://proxied-goat.corp/private/path?token=secret#frag" : "https://host-app.corp/",
                 frameUrls: [],
-                locationHref: isChild ? "https://proxied-goat.corp/" : "https://host-app.corp/",
                 incomplete: false,
               },
             },
@@ -414,10 +414,16 @@ describe("linked personal browser SSRF & self-origin defense", () => {
       sessionId: "child-sess-1",
       targetInfo: { type: "iframe", url: "https://proxied-goat.corp/" },
     });
-    await expect(oopifHarness.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({
-      code: "blocked_host",
-      nothingSent: true,
-    });
+    let oopifErr: unknown;
+    try {
+      await oopifHarness.dbg.sendCommand(10, "Page.captureScreenshot");
+    } catch (err) {
+      oopifErr = err;
+    }
+    expect(oopifErr).toMatchObject({ code: "blocked_host", nothingSent: true });
+    // Error carries canonical HTTP(S) origin only, never private path/query/fragment.
+    expect(String((oopifErr as Error).message)).toContain("<origin=https://proxied-goat.corp>");
+    expect(String((oopifErr as Error).message)).not.toMatch(/private|token=secret|#frag/u);
     expect(oopifHarness.sent.filter((c) => c.method === "Page.captureScreenshot")).toHaveLength(0);
     // Child OOPIF marker poisons the child origin, NOT the clean parent origin.
     expect(oopifHarness.urlGuard.checkUrl("https://proxied-goat.corp/").allowed).toBe(false);
@@ -475,7 +481,8 @@ describe("linked personal browser SSRF & self-origin defense", () => {
       code: "stale_generation",
     });
 
-    // Mixed-frame regression: a verified same-origin child frame MUST NOT satisfy an inaccessible cross-origin iframe.
+    // Mixed-frame regression: root has 1 verified same-origin child (crossOriginFrames=0) AND 1 unrepresented
+    // cross-origin iframe (crossOriginFrames=1 on root only) -> fails closed.
     const mixedFrames = makeDebuggerHarness({
       tabs: new Map([[10, makeTab(10, "https://host-app.corp/")]]),
       selfOriginProbePassThrough: true,
@@ -488,18 +495,19 @@ describe("linked personal browser SSRF & self-origin defense", () => {
             },
           };
         }
-        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: params?.["frameId"] === "same-origin-child" ? 2 : 1 };
         if (method === "Runtime.evaluate" && String(params?.["expression"] ?? "").includes("__goat2SelfOriginDomProbe")) {
+          const isMain = params?.["contextId"] === 1;
           return {
             result: {
               value: {
                 isGoatControlUi: false,
                 marker: null,
                 matchedInEmbeddedFrame: false,
-                frameUrls: ["https://unknown-embed.corp/"],
-                locationHref: "https://host-app.corp/",
+                frameUrls: isMain ? ["https://unknown-embed.corp/"] : [],
+                locationHref: isMain ? "https://host-app.corp/" : "https://host-app.corp/sub",
                 incomplete: false,
-                crossOriginFrames: 1,
+                crossOriginFrames: isMain ? 1 : 0,
               },
             },
           };
@@ -508,6 +516,61 @@ describe("linked personal browser SSRF & self-origin defense", () => {
       },
     });
     await expect(mixedFrames.dbg.attachTab(10)).rejects.toMatchObject({ code: "blocked_host", nothingSent: true });
+
+    // Clean same-origin wrapper containing one verified cross-origin OOPIF succeeds without double-counting.
+    let admitWrappedOopif = false;
+    const wrappedOopif = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://host-app.corp/")]]),
+      selfOriginProbePassThrough: true,
+      sendCommandImpl: async (target, method, params) => {
+        if (method === "Page.getFrameTree") {
+          if (target.sessionId === "sess-oo") {
+            return { frameTree: { frame: { id: "oo-1", url: "https://widget.corp/", securityOrigin: "https://widget.corp" } } };
+          }
+          return {
+            frameTree: {
+              frame: { id: "main", url: "https://host-app.corp/", securityOrigin: "https://host-app.corp" },
+              childFrames: [
+                {
+                  frame: { id: "wrapper", url: "https://host-app.corp/wrap", securityOrigin: "https://host-app.corp" },
+                  childFrames: admitWrappedOopif
+                    ? [{ frame: { id: "oo-1", url: "https://widget.corp/", securityOrigin: "https://widget.corp" } }]
+                    : [],
+                },
+              ],
+            },
+          };
+        }
+        if (method === "Page.createIsolatedWorld") {
+          if (!target.sessionId && params?.["frameId"] === "oo-1") throw new Error("OOPIF frame");
+          return { executionContextId: params?.["frameId"] === "wrapper" ? 2 : 1 };
+        }
+        if (method === "Runtime.evaluate" && String(params?.["expression"] ?? "").includes("__goat2SelfOriginDomProbe")) {
+          const isWrapper = !target.sessionId && params?.["contextId"] === 2;
+          return {
+            result: {
+              value: {
+                isGoatControlUi: false,
+                marker: null,
+                matchedInEmbeddedFrame: false,
+                frameUrls: [],
+                locationHref: target.sessionId ? "https://widget.corp/" : "https://host-app.corp/",
+                incomplete: false,
+                crossOriginFrames: isWrapper && admitWrappedOopif ? 1 : 0,
+              },
+            },
+          };
+        }
+        return { data: "ok" };
+      },
+    });
+    await wrappedOopif.dbg.attachTab(10);
+    admitWrappedOopif = true;
+    wrappedOopif.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "sess-oo",
+      targetInfo: { type: "iframe", url: "https://widget.corp/" },
+    });
+    await expect(wrappedOopif.dbg.sendCommand(10, "DOM.getDocument")).resolves.toEqual({ data: "ok" });
 
     // Nested OOPIF reconciliation: parent -> child-1 -> child-2 succeeds when all sessions are admitted,
     // and fails closed when child-2's session is missing.

@@ -157,10 +157,10 @@ pub(super) fn verified_bridge_url(raw: Option<&str>) -> Option<&str> {
     matches!(parsed.scheme(), "file").then_some(trimmed)
 }
 
-/// Extracts an embedded-frame origin tag (`[origin=...]`) from a Layer 2 embedded refusal message.
+/// Extracts an IPv6-safe canonical origin tag (`<origin=...>`) from a Layer 2 embedded refusal message.
 pub(super) fn extract_embedded_origin_hint(message: &str) -> Option<&str> {
-    let (_, after) = message.split_once("[origin=")?;
-    let (origin, _) = after.split_once(']')?;
+    let (_, after) = message.split_once("<origin=")?;
+    let (origin, _) = after.split_once('>')?;
     let trimmed = origin.trim();
     (!trimmed.is_empty()).then_some(trimmed)
 }

@@ -61,6 +61,10 @@
   - P1 #3: `broker_allowlist.rs` + `broker_scope.rs` pass `session_id` into `ingest_bootstrap_response`, reject empty/unparseable URLs via `verified_bridge_url`, restrict parent identity updates to top-level `Page.getFrameTree` and top-level `type == "page"` `Target.getTargetInfo`, while still tainting the tab on blocked child responses.
   - P2 attribution: `selfOriginDomGuard.ts` marks `matchedInEmbeddedFrame` and includes `[origin=...]` on embedded-frame DOM marker refusals; `broker_allowlist.rs` registers only the extracted child origin hint on embedded refusals without poisoning the parent origin.
 
+- **Round 4 (`thr_c627b36024e615ce1841facf89641b5d`, `gpt-6.3-astra`, reviewed `80a09d3c39`)**: Verdict `BLOCKED` (0 P0, 2 owned P1s + 1 P2 attribution). Addressed all:
+  - P1 #1: `selfOriginDomGuard.ts` counts `crossOriginFrames` only on immediate children of each probed frame (never double-counting inside recursive `contentDocument` walks) and reconciles each frame's own `directCrossOriginChildIds` against `allVerifiedFrameIds`; updated mixed-frame fixture to report `crossOriginFrames=1` on root only and added a clean same-origin-wrapper -> verified OOPIF positive regression test.
+  - P1 #2 + P2: Added `toCanonicalHttpOrigin` so embedded-frame refusal errors emit only canonical HTTP(S) origins inside IPv6-safe `<origin=...>` delimiters (zero path/query/fragment leakage), never promote shared/unproven origins on recursive matches, and parse `<origin=...>` safely in `broker_scope.rs` (including IPv6 `[::1]:8080`).
+
 ## Verification Proofs
 - `pnpm --filter @goat2/chrome-extension test`: PASS (17/17 files, 197/197 tests)
 - `pnpm --filter @goat2/chrome-extension typecheck`: PASS (`tsc --noEmit`, 0 errors)

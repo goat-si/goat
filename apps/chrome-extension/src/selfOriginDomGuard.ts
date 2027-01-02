@@ -44,6 +44,17 @@ export interface SelfOriginDomProbeResult {
 const MAX_PROBE_ATTEMPTS = 2;
 const SELF_ORIGIN_PROBE_TIMEOUT_MS = 5_000;
 
+function toCanonicalHttpOrigin(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string" || raw.trim().length === 0) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin === "null" ? null : parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 export function buildSelfOriginDomProbeExpression(): string {
   return `(() => {
     // __goat2SelfOriginDomProbe: Layer 2 self-origin DOM marker verification (read-only).
@@ -91,7 +102,7 @@ export function buildSelfOriginDomProbeExpression(): string {
             seenDocs.add(innerDoc);
             const nested = inspectRoot(innerDoc, depth + 1, true);
             if (nested !== null) return nested;
-          } else if (!innerDoc) {
+          } else if (!innerDoc && !inChildFrame) {
             crossOriginFrames += 1;
           }
         }
@@ -137,22 +148,31 @@ export function parseSelfOriginDomProbe(raw: unknown): SelfOriginDomProbeResult 
 interface CommittedFrameEntry {
   readonly id: string;
   readonly isChild: boolean;
-  readonly securityOrigin: string | null;
+  readonly directCrossOriginChildIds: readonly string[];
 }
 
 function collectCommittedFrames(node: unknown, outUrls: string[], outFrames: CommittedFrameEntry[], depth: number): boolean {
   if (!isRecord(node)) return false;
   if (depth > 16 || outUrls.length >= 256 || outFrames.length >= 64) return true;
   const frame = isRecord(node["frame"]) ? node["frame"] : undefined;
+  const children = Array.isArray(node["childFrames"]) ? node["childFrames"] : [];
   if (frame) {
     const secOrigin = typeof frame["securityOrigin"] === "string" && frame["securityOrigin"].length > 0 ? frame["securityOrigin"] : null;
+    const directCrossOriginChildIds: string[] = [];
+    for (const child of children) {
+      const cf = isRecord(child) && isRecord(child["frame"]) ? child["frame"] : undefined;
+      if (!cf || typeof cf["id"] !== "string" || cf["id"].length === 0) continue;
+      const childOrigin = typeof cf["securityOrigin"] === "string" && cf["securityOrigin"].length > 0 ? cf["securityOrigin"] : null;
+      if (secOrigin === null || childOrigin === null || childOrigin === "null" || childOrigin !== secOrigin) {
+        directCrossOriginChildIds.push(cf["id"]);
+      }
+    }
     if (typeof frame["id"] === "string" && frame["id"].length > 0) {
-      outFrames.push({ id: frame["id"], isChild: depth > 0, securityOrigin: secOrigin });
+      outFrames.push({ id: frame["id"], isChild: depth > 0, directCrossOriginChildIds });
     }
     if (typeof frame["url"] === "string" && frame["url"].length > 0) outUrls.push(frame["url"]);
     if (secOrigin !== null) outUrls.push(secOrigin);
   }
-  const children = Array.isArray(node["childFrames"]) ? node["childFrames"] : [];
   for (const child of children) {
     if (collectCommittedFrames(child, outUrls, outFrames, depth + 1)) return true;
   }
@@ -162,7 +182,7 @@ function collectCommittedFrames(node: unknown, outUrls: string[], outFrames: Com
 interface EvaluatedFrameProbe {
   readonly frameId: string | undefined;
   readonly isChildFrame: boolean;
-  readonly isCrossOriginChild: boolean;
+  readonly directCrossOriginChildIds: readonly string[];
   readonly raw: Record<string, unknown> | undefined;
 }
 
@@ -194,24 +214,31 @@ async function evaluateSelfOriginProbe(ctx: CommandExecContext, target: ChromeDe
   const committedUrls: string[] = [];
   const frames: CommittedFrameEntry[] = [];
   const treeIncomplete = collectCommittedFrames(tree, committedUrls, frames, 0);
-  const rootFrameId = frames[0]?.id;
-  const rootOrigin = frames[0]?.securityOrigin ?? null;
+  const rootFrame = frames[0];
   const frameProbes: EvaluatedFrameProbe[] = [];
   const unverifiedChildFrameIds: string[] = [];
 
-  frameProbes.push({ frameId: rootFrameId, isChildFrame: false, isCrossOriginChild: false, raw: await probeSingleFrame(ctx, target, rootFrameId) });
+  frameProbes.push({
+    frameId: rootFrame?.id,
+    isChildFrame: false,
+    directCrossOriginChildIds: rootFrame?.directCrossOriginChildIds ?? [],
+    raw: await probeSingleFrame(ctx, target, rootFrame?.id),
+  });
   for (let i = 1; i < frames.length; i += 1) {
     const child = frames[i];
     if (!child) continue;
-    const isCrossOriginChild =
-      rootOrigin === null || child.securityOrigin === null || child.securityOrigin === "null" || child.securityOrigin !== rootOrigin;
     try {
-      frameProbes.push({ frameId: child.id, isChildFrame: true, isCrossOriginChild, raw: await probeSingleFrame(ctx, target, child.id) });
+      frameProbes.push({
+        frameId: child.id,
+        isChildFrame: true,
+        directCrossOriginChildIds: child.directCrossOriginChildIds,
+        raw: await probeSingleFrame(ctx, target, child.id),
+      });
     } catch {
       unverifiedChildFrameIds.push(child.id);
     }
   }
-  return { rootFrameId, committedUrls, treeIncomplete, frameProbes, unverifiedChildFrameIds };
+  return { rootFrameId: rootFrame?.id, committedUrls, treeIncomplete, frameProbes, unverifiedChildFrameIds };
 }
 
 function withProbeDeadline<T>(ctx: CommandExecContext, work: Promise<T>): Promise<T> {
@@ -253,12 +280,15 @@ function assertNotTakenOver(
   if (method !== undefined) ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
 }
 
-interface VerifiedTargetStats {
-  readonly rootFrameId: string | undefined;
-  readonly verifiedFrameIds: readonly string[];
-  readonly verifiedCrossOriginIds: readonly string[];
-  readonly unverifiedChildFrameIds: readonly string[];
+interface FrameEdgeCheck {
+  readonly directCrossOriginChildIds: readonly string[];
   readonly domCrossOriginFrames: number;
+}
+
+interface VerifiedTargetStats {
+  readonly verifiedFrameIds: readonly string[];
+  readonly unverifiedChildFrameIds: readonly string[];
+  readonly frameEdgeChecks: readonly FrameEdgeCheck[];
 }
 
 async function inspectTargetOnce(
@@ -299,46 +329,50 @@ async function inspectTargetOnce(
     return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin protection blocked access: committed frame URL matches a GOAT control UI origin.", []);
   }
 
-  let domCrossOriginFrames = 0;
   const verifiedFrameIds: string[] = [];
-  const verifiedCrossOriginIds: string[] = [];
+  const frameEdgeChecks: FrameEdgeCheck[] = [];
   for (const entry of outcome.frameProbes) {
     const probe = parseSelfOriginDomProbe(entry.raw);
     if (probe === null || probe.incomplete) {
       return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin DOM verification was incomplete or invalid; refusing command fail-closed.", []);
     }
-    const embedded = isChildSession || entry.isChildFrame || probe.matchedInEmbeddedFrame;
+    const distinctChildProbe = isChildSession || entry.isChildFrame;
+    const embedded = distinctChildProbe || probe.matchedInEmbeddedFrame;
+    const canonicalProbeOrigin = toCanonicalHttpOrigin(probe.locationHref);
     if (probe.isGoatControlUi) {
-      const originTag = probe.locationHref ? ` [origin=${probe.locationHref}]` : "";
+      const originTag = distinctChildProbe && canonicalProbeOrigin !== null ? ` <origin=${canonicalProbeOrigin}>` : "";
       const msg = embedded
         ? `Self-origin protection blocked access: GOAT control UI detected in embedded frame via DOM marker (${probe.marker ?? "unknown"})${originTag}.`
         : `Self-origin protection blocked access: GOAT control UI detected via DOM marker (${probe.marker ?? "unknown"}).`;
-      return await detachAndRefuseSelfOrigin(ctx, tabId, msg, embedded ? [probe.locationHref] : [tabUrl, probe.locationHref]);
+      const poison = distinctChildProbe
+        ? [canonicalProbeOrigin]
+        : probe.matchedInEmbeddedFrame
+          ? []
+          : [toCanonicalHttpOrigin(tabUrl), canonicalProbeOrigin];
+      return await detachAndRefuseSelfOrigin(ctx, tabId, msg, poison);
     }
     if (probe.locationHref !== null && ctx.urlGuard.isSelfOriginUrl(probe.locationHref)) {
       return await detachAndRefuseSelfOrigin(
         ctx,
         tabId,
         "Self-origin protection blocked access: document location matches a GOAT control UI origin.",
-        embedded ? [probe.locationHref] : [tabUrl, probe.locationHref],
+        distinctChildProbe ? [canonicalProbeOrigin] : [toCanonicalHttpOrigin(tabUrl), canonicalProbeOrigin],
       );
     }
     if (probe.frameUrls.some((url) => ctx.urlGuard.isSelfOriginUrl(url))) {
       return await detachAndRefuseSelfOrigin(ctx, tabId, "Self-origin protection blocked access: page embeds a GOAT control UI iframe.", []);
     }
-    domCrossOriginFrames += probe.crossOriginFrames;
-    if (entry.frameId !== undefined) {
-      verifiedFrameIds.push(entry.frameId);
-      if (entry.isCrossOriginChild) verifiedCrossOriginIds.push(entry.frameId);
-    }
+    if (entry.frameId !== undefined) verifiedFrameIds.push(entry.frameId);
+    frameEdgeChecks.push({
+      directCrossOriginChildIds: entry.directCrossOriginChildIds,
+      domCrossOriginFrames: probe.crossOriginFrames,
+    });
   }
 
   return {
-    rootFrameId: outcome.rootFrameId,
     verifiedFrameIds,
-    verifiedCrossOriginIds,
     unverifiedChildFrameIds: outcome.unverifiedChildFrameIds,
-    domCrossOriginFrames,
+    frameEdgeChecks,
   };
 }
 
@@ -364,19 +398,21 @@ export async function assertNotGoatControlUiDom(
 
     const childSessionIds = new Set<string>(runtime.childSessions.keys());
     if (sessionId !== undefined && sessionId.length > 0) childSessionIds.add(sessionId);
-    const verifiedCrossOriginIds = new Set<string>(allStats[0]?.verifiedCrossOriginIds ?? []);
     const allVerifiedFrameIds = new Set<string>(allStats[0]?.verifiedFrameIds ?? []);
     for (const childId of childSessionIds) {
       const childStats = await inspectTargetOnce(ctx, runtime, tabId, tabUrl, childId, method, params, effect);
       allStats.push(childStats);
       for (const id of childStats.verifiedFrameIds) allVerifiedFrameIds.add(id);
-      for (const id of childStats.verifiedCrossOriginIds) verifiedCrossOriginIds.add(id);
-      if (childStats.rootFrameId !== undefined) verifiedCrossOriginIds.add(childStats.rootFrameId);
     }
 
     const uncoveredFrames = allStats.flatMap((s) => s.unverifiedChildFrameIds).filter((id) => !allVerifiedFrameIds.has(id));
-    const totalInaccessibleCrossOrigin = allStats.reduce((sum, s) => sum + s.domCrossOriginFrames, 0);
-    if (uncoveredFrames.length > 0 || totalInaccessibleCrossOrigin > verifiedCrossOriginIds.size) {
+    const hasUncoveredEdge = allStats.some((s) =>
+      s.frameEdgeChecks.some((edge) => {
+        const verifiedDirect = edge.directCrossOriginChildIds.filter((id) => allVerifiedFrameIds.has(id)).length;
+        return edge.domCrossOriginFrames > verifiedDirect;
+      }),
+    );
+    if (uncoveredFrames.length > 0 || hasUncoveredEdge) {
       return await detachAndRefuseSelfOrigin(
         ctx,
         tabId,

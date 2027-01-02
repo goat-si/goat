@@ -936,22 +936,34 @@ mod tests {
         );
         assert!(may_emit(&handle.inner, pk, 98, "Page.screencastFrame"));
 
-        // 6. Post-dispatch rejection sets nothing_sent = false; embedded-frame marker promotes child origin only.
+        // 6. Post-dispatch rejection sets nothing_sent = false; embedded-frame marker promotes child origin only (incl. IPv6).
         handle.record_bridge_tab_url(pk, 42, "https://clean-parent.corp/page");
-        poison_tab_self_origin_from_extension_refusal(
-            &handle.inner,
-            pk,
-            42,
-            &ChromeBridgeError::Remote {
-                code: "blocked_host".to_owned(),
-                cdp_code: None,
-                message: "Self-origin protection blocked access: GOAT control UI detected in embedded frame via DOM marker ([data-goat2-composer]) [origin=https://embedded-goat.corp/ui].".to_owned(),
-                nothing_sent: true,
-                next_step: None,
-            },
-        );
+        for (tab_id, origin_tag, expected_blocked) in [
+            (
+                42,
+                "<origin=https://embedded-goat.corp>",
+                "https://embedded-goat.corp/other",
+            ),
+            (43, "<origin=http://[::1]:8080>", "http://[::1]:8080/ui"),
+        ] {
+            handle.record_bridge_tab_url(pk, tab_id, "https://clean-parent.corp/page");
+            poison_tab_self_origin_from_extension_refusal(
+                &handle.inner,
+                pk,
+                tab_id,
+                &ChromeBridgeError::Remote {
+                    code: "blocked_host".to_owned(),
+                    cdp_code: None,
+                    message: format!(
+                        "Self-origin protection blocked access: GOAT control UI detected in embedded frame via DOM marker ([data-goat2-composer]) {origin_tag}."
+                    ),
+                    nothing_sent: true,
+                    next_step: None,
+                },
+            );
+            assert!(handle.is_self_control_url(expected_blocked));
+        }
         assert!(!handle.is_self_control_url("https://clean-parent.corp/other"));
-        assert!(handle.is_self_control_url("https://embedded-goat.corp/other"));
         let post_err = verify_bridge_scope_with_sent(
             &handle.inner,
             pk,
@@ -988,7 +1000,7 @@ mod tests {
         assert_eq!(
             handle
                 .check_bridge_scope(pk, 40, "Page.captureScreenshot", &json!({}))
-                .expect_err("poisoned tab must fail closed")
+                .expect_err("poisoned")
                 .wire_code(),
             "blocked_host"
         );
