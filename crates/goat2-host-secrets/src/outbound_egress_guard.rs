@@ -361,7 +361,8 @@ pub fn safe_stream_prefix_len(text: &str) -> usize {
     if has_outbound_secret(text.as_bytes()) {
         return 0;
     }
-    let (live_matched, live_safe_end) = goat2_secret_redaction::redact_prefix(text, b"", false);
+    let (live_matched, live_safe_end) =
+        goat2_secret_redaction::live::redact_prefix(text, b"", false);
     if live_matched.is_some() {
         return 0;
     }
