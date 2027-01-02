@@ -458,65 +458,47 @@ impl ForgeHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forge::protocol::PullRequestDetail as ProtoDetail;
-    use crate::forge::{ForgeBackend, ForgeBackendError, ForgeService};
-    use futures_util::poll;
-    use std::num::NonZeroU32;
+    use crate::forge::protocol::PullRequestDetail as Proto;
+    use crate::forge::{ForgeBackend as B, ForgeBackendError as E, ForgeService};
     use tokio::sync::Semaphore;
 
-    struct GatedBackend(Arc<Semaphore>);
+    struct Gate(Arc<Semaphore>);
     #[async_trait::async_trait]
-    impl ForgeBackend for GatedBackend {
-        async fn read_pull_request(
-            &self,
-            r: &PullRequestRef,
-        ) -> Result<PullRequestSummary, ForgeBackendError> {
-            Ok(summary(r, "summary-ok"))
+    impl B for Gate {
+        async fn read_pull_request(&self, r: &PullRequestRef) -> Result<PullRequestSummary, E> {
+            Ok(sum(r, "summary-ok"))
         }
-        async fn read_detail(&self, r: &PullRequestRef) -> Result<ProtoDetail, ForgeBackendError> {
+        async fn read_detail(&self, r: &PullRequestRef) -> Result<Proto, E> {
             let _ = self.0.acquire().await.unwrap();
-            Ok(crate::forge::tests::empty_detail(summary(r, "detail-ok")))
+            Ok(crate::forge::tests::empty_detail(sum(r, "detail-ok")))
         }
     }
-    fn summary(r: &PullRequestRef, title: &str) -> PullRequestSummary {
-        serde_json::from_value(serde_json::json!({
-            "host": r.host, "repository": r.repository, "number": r.number, "title": title,
-            "url": "https://github.com/o/r/pull/42", "state": "open", "headBranch": "h",
-            "baseBranch": "b", "isDraft": false, "syncedAt": "2026-11-29T00:00:00Z"
-        }))
-        .unwrap()
+    fn sum(r: &PullRequestRef, t: &str) -> PullRequestSummary {
+        let j = serde_json::json!({"host":r.host,"repository":r.repository,"number":r.number,"title":t,"url":"https://github.com/o/r/pull/42","state":"open","headBranch":"h","baseBranch":"b","isDraft":false,"syncedAt":"2026-11-29T00:00:00Z"});
+        serde_json::from_value(j).unwrap()
     }
 
     #[tokio::test]
     async fn refresh_read_does_not_invalidate_concurrent_in_flight_pr_detail_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let gate = Arc::new(Semaphore::new(0));
-        let svc = ForgeService::new(Arc::new(GatedBackend(gate.clone())));
-        let forge = ForgeHost::open(
+        let (dir, g) = (tempfile::tempdir().unwrap(), Arc::new(Semaphore::new(0)));
+        let svc = Some(ForgeService::new(Arc::new(Gate(g.clone()))));
+        let cfg = Some(ForgeHostConfig {
+            service: svc,
+            ..Default::default()
+        });
+        let (p, forge) = (
             dir.path().to_path_buf(),
-            Some(ForgeHostConfig {
-                service: Some(svc),
-                ..Default::default()
-            }),
-            None,
+            ForgeHost::open(dir.path().into(), cfg, None),
         );
-        let pr = goat2_contracts::PullRequestRef {
-            host: "github.com".into(),
-            repository: "owner/repo".into(),
-            number: NonZeroU32::new(42).unwrap(),
-        };
-        let mut detail_fut =
-            Box::pin(forge.pull_request_get(dir.path().to_path_buf(), pr.clone(), true, true));
-        assert!(poll!(detail_fut.as_mut()).is_pending());
-        let (s, d) = forge
-            .pull_request_get(dir.path().to_path_buf(), pr, false, true)
-            .await
-            .unwrap();
+        let pr: goat2_contracts::PullRequestRef =
+            serde_json::from_str(r#"{"host":"github.com","repository":"owner/repo","number":42}"#)
+                .unwrap();
+        let mut fut = Box::pin(forge.pull_request_get(p.clone(), pr.clone(), true, true));
+        assert!(futures_util::poll!(fut.as_mut()).is_pending());
+        let (s, d) = forge.pull_request_get(p, pr, false, true).await.unwrap();
         assert_eq!((s.title.as_str(), d.is_none()), ("summary-ok", true));
-        gate.add_permits(1);
-        let (ds, dd) = detail_fut
-            .await
-            .expect("in-flight detail must not be invalidated");
+        g.add_permits(1);
+        let (ds, dd) = fut.await.expect("detail must not be invalidated");
         assert_eq!((ds.title.as_str(), dd.is_some()), ("detail-ok", true));
     }
 }

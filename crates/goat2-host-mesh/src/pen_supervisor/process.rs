@@ -232,71 +232,41 @@ impl PenProcess for RealPenProcess {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use tokio::sync::Notify;
-
-    struct HungProc(Arc<Notify>);
-    impl Drop for HungProc {
-        fn drop(&mut self) {
-            self.0.notify_one();
-        }
-    }
-    impl PenProcess for HungProc {
-        fn pid(&self) -> Option<u32> {
-            Some(4242)
-        }
-        fn wait(&mut self) -> Pin<Box<dyn Future<Output = PenExitInfo> + Send + '_>> {
-            Box::pin(std::future::pending())
-        }
-        fn probe_health(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
-            Box::pin(async { true })
-        }
-        fn terminate(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-            Box::pin(std::future::pending())
-        }
-    }
-    struct OneSpawner(Arc<Notify>);
-    impl ProcessSpawner for OneSpawner {
-        fn spawn(&self, _: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
-            Ok(Box::new(HungProc(self.0.clone())))
-        }
-    }
+    use tokio::time::{sleep, timeout};
 
     #[tokio::test]
-    async fn dropping_or_timing_out_supervisor_aborts_task_and_drops_child() {
+    async fn dropping_or_timing_out_supervisor_aborts_task_and_stops_child() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = SupervisorConfig::new(
-            "/x/goat2-pen-rust".into(),
-            dir.path().into(),
-            PenChannel::Release,
-        );
+        let mut cfg =
+            SupervisorConfig::new("/bin/sleep".into(), dir.path().into(), PenChannel::Release);
         assert!(cfg.graceful_stop_timeout <= Duration::from_millis(4000));
+        cfg.extra_args = vec!["30".into()];
+        let spawner = Arc::new(RealProcessSpawner::raw());
         for cancel_stop in [false, true] {
-            let dropped = Arc::new(Notify::new());
-            let sup = PenSupervisor::start_with_spawner(
-                cfg.clone(),
-                Arc::new(OneSpawner(dropped.clone())),
-            );
+            let sup = PenSupervisor::start_with_spawner(cfg.clone(), spawner.clone());
             let mut rx = sup.subscribe();
-            tokio::time::timeout(Duration::from_secs(2), rx.wait_for(|s| s.pid == Some(4242)))
+            let snap = timeout(Duration::from_secs(2), rx.wait_for(|s| s.pid.is_some()))
                 .await
                 .unwrap()
                 .unwrap();
-            let done = dropped.notified();
+            let pid = snap.pid.unwrap();
             if cancel_stop {
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(20), sup.stop())
-                        .await
-                        .is_err()
-                );
+                let _ = timeout(Duration::from_millis(1), sup.stop()).await;
             } else {
                 drop(sup);
             }
-            tokio::time::timeout(Duration::from_secs(1), done)
-                .await
-                .expect("supervisor must drop child");
+            let gone = timeout(Duration::from_secs(3), async {
+                while goat2_engine_api::spawn_guard::process_exists(pid) {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            });
+            assert!(
+                gone.await.is_ok(),
+                "child {pid} must exit after drop/cancel"
+            );
         }
     }
 }
