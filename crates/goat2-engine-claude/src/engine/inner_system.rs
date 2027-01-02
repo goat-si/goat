@@ -139,6 +139,15 @@ impl Inner {
             self.complete(state, &turn_id, item, Some(&id));
             return;
         }
+        // `SDKStatusMessage` (`subtype == "status"`) with `compact_result: "success"` clears any
+        // prior failure flag without emitting a duplicate compaction item or clobbering token
+        // usage; `compact_boundary` owns the completed compaction item and occupancy reset.
+        if subtype == "status" {
+            if let Some(turn) = state.turn.as_mut() {
+                turn.compaction_failed = false;
+            }
+            return;
+        }
         // A successful compaction clears any prior compaction failure flag and immediately
         // invalidates stale pre-`/compact` token occupancy even when `post_tokens` is absent.
         if let Some(turn) = state.turn.as_mut() {

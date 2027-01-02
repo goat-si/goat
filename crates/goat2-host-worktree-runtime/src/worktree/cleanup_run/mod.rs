@@ -697,13 +697,40 @@ async fn run_pass_inner(
                 &data_dir,
                 &d.facts.entry.repository,
             );
+            let expected_checkout_id = match d
+                .facts
+                .entry
+                .checkout_id
+                .as_deref()
+                .map(goat2_host_worktree::checkout_id::CheckoutId::new)
+            {
+                Some(id) => Some(id),
+                None if !d.facts.entry.main && !d.facts.entry.missing => {
+                    match goat2_host_worktree::checkout_id::probe_checkout_id(
+                        &path,
+                        goat2_host_worktree::checkout_id::CheckoutIdProbeKind::DeleteVerify,
+                    )
+                    .await
+                    {
+                        Ok(id) => Some(id),
+                        Err(
+                            goat2_host_worktree::checkout_id::CheckoutIdProbeError::NotLinkedWorktree,
+                        ) => None,
+                        Err(err) => {
+                            progress.checked(&StorageCleanupOutcome::Kept);
+                            entries.push(sized(entry(
+                                StorageCleanupOutcome::Kept,
+                                format!("could not verify checkout identity: {err}"),
+                            )));
+                            continue;
+                        }
+                    }
+                }
+                None => None,
+            };
             let checked = goat2_host_worktree::checkout_id::CheckedDeleteRequest::new(
                 input,
-                d.facts
-                    .entry
-                    .checkout_id
-                    .as_deref()
-                    .map(goat2_host_worktree::checkout_id::CheckoutId::new),
+                expected_checkout_id,
             );
             let outcome = match goat2_host_worktree::checkout_id::remove_checked(
                 &scoped_git,

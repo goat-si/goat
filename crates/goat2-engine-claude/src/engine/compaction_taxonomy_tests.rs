@@ -102,8 +102,8 @@ fn failed_auto_compaction_result_frames_surface_explicitly_without_silent_loop()
         );
     }
 
-    // `SDKStatusMessage` (`subtype: "status"`) with `compact_error` marks compaction failed,
-    // settles without looping, and emits a failed compaction item.
+    // `SDKStatusMessage` (`subtype: "status"`) with `compact_result: "failed"` (even without
+    // `compact_error`) marks compaction failed and settles with context exhaustion.
     let (inner, mut rx) = tool_redaction_tests::test_inner_with_events("fixture", &[]);
     let mut state = inner.state.lock().unwrap();
     state.lifecycle = Lifecycle::Reported;
@@ -124,7 +124,7 @@ fn failed_auto_compaction_result_frames_surface_explicitly_without_silent_loop()
             "subtype": "status",
             "uuid": "cb-fail-1",
             "status": null,
-            "compact_error": "prompt exceeds context window"
+            "compact_result": "failed"
         }),
     );
     inner.on_message(
@@ -154,6 +154,32 @@ fn failed_auto_compaction_result_frames_surface_explicitly_without_silent_loop()
             ..
         } if reason == AUTO_COMPACT_EXHAUSTED_MESSAGE
     )));
+
+    // `SDKStatusMessage` with `compact_result: "success"` clears `compaction_failed` without
+    // emitting a duplicate compaction item or overwriting token occupancy.
+    let mut turn = Turn::new("turn-compact-status-ok".into(), Some(840_000), None, None);
+    turn.compaction_failed = true;
+    turn.last_usage = Some(UsageSample::Count(42_000));
+    state.turn = Some(turn);
+    inner.on_message(
+        &mut state,
+        &json!({
+            "type": "system",
+            "subtype": "status",
+            "uuid": "cb-status-ok",
+            "status": null,
+            "compact_result": "success"
+        }),
+    );
+    assert!(!state.turn.as_ref().unwrap().compaction_failed);
+    assert!(matches!(
+        state.turn.as_ref().unwrap().last_usage,
+        Some(UsageSample::Count(42_000))
+    ));
+    assert!(
+        tool_redaction_tests::drain_events(&mut rx).is_empty(),
+        "status compact_result=success must not duplicate compact_boundary items or zero usage"
+    );
 
     // Recovery: if real non-synthetic assistant text arrives after a failed compaction, the turn
     // clears `compaction_failed` and completes normally.
@@ -368,6 +394,15 @@ fn missed_images_defer_past_slash_commands_and_wakes_until_ordinary_prompt() {
     let wake_inputs = vec![mk_input("Background subagent finished.", vec![])];
     assert!(deferred.take_for_turn(&wake_inputs, true).is_none());
     assert!(!deferred.is_empty());
+
+    // Custom skill command with a screenshot is NOT a deferred control command: it keeps its
+    // own image inline and consumes any previously deferred missed images.
+    let skill_with_img = vec![mk_input(
+        "/fix-ui header bug",
+        vec![mk_image("img_2", "ui.png")],
+    )];
+    assert!(!is_slash_command_inputs(&skill_with_img));
+    assert!(is_ordinary_user_prompt(&skill_with_img, false));
 
     // Leading filesystem path is an ordinary prompt (not a slash command) and consumes images.
     let path_prompt = vec![mk_input("/Users/dev/project/src/main.rs fix this", vec![])];

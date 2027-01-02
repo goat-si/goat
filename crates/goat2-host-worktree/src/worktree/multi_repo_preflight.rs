@@ -69,10 +69,25 @@ pub trait PathSafetyOracle: Send + Sync {
     fn wsl_distro_status(&self, distro: &str) -> WslDistroStatus;
 }
 
-/// Production passive oracle: inspects OS mount tables, `external_volume` / `fs_gate` state, and
-/// lexical WSL UNC syntax without ever touching an unmounted volume or spawning `wsl.exe`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct HostPathSafetyOracle;
+/// Production passive oracle: inspects OS mount tables (snapshotted once per preflight),
+/// `external_volume` / `fs_gate` state, and lexical WSL UNC syntax without ever touching an
+/// unmounted volume or spawning `wsl.exe`.
+#[derive(Debug, Default, Clone)]
+pub struct HostPathSafetyOracle {
+    #[cfg(target_os = "linux")]
+    linux_mounts: Option<Vec<(PathBuf, bool)>>,
+}
+
+impl HostPathSafetyOracle {
+    /// Capture a single OS mount-table snapshot for one preflight pass so `/proc/mounts` is not
+    /// re-read for every path component.
+    pub fn snapshot() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            linux_mounts: read_linux_mounts(),
+        }
+    }
+}
 
 /// Known mount container prefixes whose direct children are mount points.
 const MOUNT_CONTAINERS: &[&str] = &["/Volumes", "/mnt", "/media", "/run/media"];
@@ -87,7 +102,11 @@ impl PathSafetyOracle for HostPathSafetyOracle {
             }
             return ExternalVolumeStatus::MountedExternal;
         }
-        if is_unmounted_container_path(path) {
+        #[cfg(target_os = "linux")]
+        let unmounted = is_unmounted_container_path(path, self.linux_mounts.as_deref());
+        #[cfg(not(target_os = "linux"))]
+        let unmounted = is_unmounted_container_path(path);
+        if unmounted {
             return ExternalVolumeStatus::UnmountedOrBlockedExternal;
         }
         ExternalVolumeStatus::Local
@@ -122,6 +141,22 @@ fn is_under_mount_container(path: &Path) -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "linux")]
+fn is_unmounted_container_path(path: &Path, mounts: Option<&[(PathBuf, bool)]>) -> bool {
+    // Only treat a path as an unmounted/autofs trigger when `/proc/mounts` lists an `autofs`
+    // mount as the top-most mount at or above it, so plain local directories like `/mnt/work`
+    // and mounted automounts (where a real filesystem is stacked above `autofs`) still resolve
+    // symlinks safely.
+    match mounts {
+        Some(entries) => linux_path_hits_autofs_in(path, entries),
+        None => match read_linux_mounts() {
+            Some(entries) => linux_path_hits_autofs_in(path, &entries),
+            None => is_under_mount_container(path).is_some(),
+        },
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 fn is_unmounted_container_path(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -129,14 +164,7 @@ fn is_unmounted_container_path(path: &Path) -> bool {
         // Reaching here under `/Volumes/<name>` means the volume is not currently mounted.
         is_under_mount_container(path).is_some() && path.starts_with("/Volumes/")
     }
-    #[cfg(target_os = "linux")]
-    {
-        // Read the kernel virtual mount table without touching any mount point. Only treat a path
-        // as an unmounted/autofs trigger when `/proc/mounts` lists an `autofs` mount at or above
-        // it, so plain local directories like `/mnt/work` still resolve real symlinks safely.
-        linux_path_hits_autofs(path)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = path;
         false
@@ -144,13 +172,9 @@ fn is_unmounted_container_path(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_path_hits_autofs(path: &Path) -> bool {
-    let Ok(table) = std::fs::read_to_string("/proc/mounts") else {
-        return is_under_mount_container(path).is_some();
-    };
-    let normalized = normalize(path);
-    let mut active_non_autofs: Option<usize> = None;
-    let mut active_autofs: Option<usize> = None;
+fn read_linux_mounts() -> Option<Vec<(PathBuf, bool)>> {
+    let table = std::fs::read_to_string("/proc/mounts").ok()?;
+    let mut entries = Vec::new();
     for line in table.lines() {
         let mut fields = line.split_whitespace();
         let _source = fields.next();
@@ -160,22 +184,36 @@ fn linux_path_hits_autofs(path: &Path) -> bool {
         let Some(fstype) = fields.next() else {
             continue;
         };
-        let mount_path = PathBuf::from(unescape_proc_mount_path(point));
-        if !normalized.starts_with(&mount_path) {
+        entries.push((
+            PathBuf::from(unescape_proc_mount_path(point)),
+            fstype == "autofs",
+        ));
+    }
+    Some(entries)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_path_hits_autofs_in(path: &Path, mounts: &[(PathBuf, bool)]) -> bool {
+    let normalized = normalize(path);
+    // Track the deepest matching mount entry; at equal depth, later `/proc/mounts` lines stack
+    // on top of earlier ones (so a mounted real fs stacked over an `autofs` stub wins).
+    let mut best: Option<(usize, usize, bool)> = None;
+    for (idx, (mount_path, is_autofs)) in mounts.iter().enumerate() {
+        if !normalized.starts_with(mount_path) {
             continue;
         }
         let depth = mount_path.components().count();
-        if fstype == "autofs" {
-            active_autofs = Some(active_autofs.map_or(depth, |prev| prev.max(depth)));
-        } else {
-            active_non_autofs = Some(active_non_autofs.map_or(depth, |prev| prev.max(depth)));
+        let replaces = match best {
+            None => true,
+            Some((best_depth, best_idx, _)) => {
+                depth > best_depth || (depth == best_depth && idx >= best_idx)
+            }
+        };
+        if replaces {
+            best = Some((depth, idx, *is_autofs));
         }
     }
-    match (active_autofs, active_non_autofs) {
-        (Some(auto_depth), Some(real_depth)) => auto_depth >= real_depth,
-        (Some(_), None) => true,
-        _ => false,
-    }
+    best.is_some_and(|(_, _, is_autofs)| is_autofs)
 }
 
 #[cfg(target_os = "linux")]
@@ -444,11 +482,8 @@ pub fn preflight_multi_repo_deletion(
     companion_repos: &[PathBuf],
     registered_workspace_roots: &[PathBuf],
 ) -> Result<(), MultiRepoDeleteRefusal> {
-    preflight_multi_repo_deletion_with_oracle(
-        companion_repos,
-        registered_workspace_roots,
-        &HostPathSafetyOracle,
-    )
+    let oracle = HostPathSafetyOracle::snapshot();
+    preflight_multi_repo_deletion_with_oracle(companion_repos, registered_workspace_roots, &oracle)
 }
 
 /// [`preflight_multi_repo_deletion`] with an injectable [`PathSafetyOracle`] for deterministic

@@ -275,3 +275,82 @@ fn a_quote_stays_with_its_queued_input_also_when_the_text_is_edited() {
     }
     assert_eq!(fold.queued_inputs[0].text, "why row two?");
 }
+
+#[test]
+fn control_slash_command_preserves_pending_carryover_until_ordinary_turn() {
+    let created = sample_created();
+    let (id, epoch) = (ThreadId::new("t-carry"), Epoch::new("ep-1"));
+    let (mut card, mut fold) = initial(&id, &created, &epoch, 1, "2026-12-02T00:00:00Z");
+    let feed = |card: &mut ThreadCard, fold: &mut Fold, seq: u64, value: serde_json::Value| {
+        let event: LogEvent = serde_json::from_value(value).unwrap();
+        apply(
+            card,
+            fold,
+            &LogLine::new(seq, "2026-12-02T00:00:01Z", event),
+        );
+    };
+    feed(
+        &mut card,
+        &mut fold,
+        2,
+        serde_json::json!({
+            "type": "branch.switched",
+            "activeHeadRunId": "r1",
+            "previousHeadRunId": "r1",
+            "rewoundBeforeRunId": "r2",
+            "executionMode": "context_carryover",
+        }),
+    );
+    assert!(
+        fold.branch_state
+            .as_ref()
+            .and_then(|b| b.pending_carryover.as_ref())
+            .is_some()
+    );
+    // Control slash command `/status` does not clear pending carryover.
+    for (seq, ev) in [
+        (
+            3,
+            serde_json::json!({"type": "input.accepted", "inputId": "in-s", "from": {"kind": "user"}, "mode": "steer", "text": "/status", "clientRequestId": "c1"}),
+        ),
+        (
+            4,
+            serde_json::json!({"type": "run.started", "runId": "r2", "generation": 1, "inputIds": ["in-s"]}),
+        ),
+        (
+            5,
+            serde_json::json!({"type": "input.delivered", "inputId": "in-s", "runId": "r2", "as": "turn", "outcome": "accepted"}),
+        ),
+        (
+            6,
+            serde_json::json!({"type": "run.finished", "runId": "r2", "outcome": "completed"}),
+        ),
+    ] {
+        feed(&mut card, &mut fold, seq, ev);
+    }
+    assert!(
+        fold.branch_state
+            .as_ref()
+            .and_then(|b| b.pending_carryover.as_ref())
+            .is_some(),
+        "/status must preserve pending carryover"
+    );
+    // Next ordinary prompt consumes and clears pending carryover.
+    for (seq, ev) in [
+        (
+            7,
+            serde_json::json!({"type": "input.accepted", "inputId": "in-o", "from": {"kind": "user"}, "mode": "steer", "text": "continue work", "clientRequestId": "c2"}),
+        ),
+        (
+            8,
+            serde_json::json!({"type": "run.started", "runId": "r3", "generation": 1, "inputIds": ["in-o"]}),
+        ),
+        (
+            9,
+            serde_json::json!({"type": "input.delivered", "inputId": "in-o", "runId": "r3", "as": "turn", "outcome": "accepted"}),
+        ),
+    ] {
+        feed(&mut card, &mut fold, seq, ev);
+    }
+    assert_eq!(fold.branch_state.unwrap().pending_carryover, None);
+}

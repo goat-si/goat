@@ -113,8 +113,27 @@ impl TakenDeferredContext {
     }
 }
 
-/// True when `inputs` represent a slash command (`/compact`, `/clear`, `/status`, including
-/// multi-line slash commands) rather than an ordinary prompt or leading filesystem path.
+/// Known non-prompt control slash commands that cannot consume image attachments or prompt
+/// context (unlike custom prompt/skill commands such as `/fix-ui` or `/review`).
+const DEFERRED_CONTROL_SLASH_COMMANDS: &[&str] = &[
+    "compact",
+    "clear",
+    "status",
+    "help",
+    "model",
+    "memory",
+    "cost",
+    "context",
+    "usage",
+    "doctor",
+    "config",
+    "permissions",
+    "mcp",
+];
+
+/// True when `inputs` represent a known control slash command (`/compact`, `/clear`, `/status`,
+/// including multi-line forms) rather than an ordinary prompt, custom skill command (`/fix-ui`),
+/// or leading filesystem path.
 pub fn is_slash_command_inputs(inputs: &[EngineInput]) -> bool {
     if inputs.is_empty() {
         return false;
@@ -133,7 +152,13 @@ pub fn is_slash_command_inputs(inputs: &[EngineInput]) -> bool {
         return false;
     };
     let first_line = first_non_empty.lines().next().unwrap_or("");
-    crate::catalog::is_slash_command(first_line)
+    let Some(rest) = first_line.strip_prefix('/') else {
+        return false;
+    };
+    let command = rest.split_whitespace().next().unwrap_or("");
+    DEFERRED_CONTROL_SLASH_COMMANDS
+        .iter()
+        .any(|known| command.eq_ignore_ascii_case(known))
 }
 
 /// True when a turn may consume pending missed image attachments: never on provider wake-up turns,

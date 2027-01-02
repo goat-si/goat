@@ -44,8 +44,8 @@ impl GatewayContextFull {
     }
 }
 
-/// True when a `system` `status` frame (`SDKStatusMessage`) carries compaction completion or error
-/// fields (`compact_result` / `compact_error`).
+/// True when a `system` `status` frame (`SDKStatusMessage`) carries a `compact_error` or
+/// `compact_result` (`'success' | 'failed'`) field.
 pub(crate) fn is_status_compaction_frame(message: &Value) -> bool {
     message.get("compact_error").is_some_and(|v| !v.is_null())
         || message.get("compact_result").is_some_and(|v| !v.is_null())
@@ -100,6 +100,9 @@ pub(crate) fn is_compaction_system_failure(subtype: &str, message: &Value) -> bo
             return true;
         }
         if let Some(res) = message.get("compact_result") {
+            if let Some(text) = res.as_str() {
+                return text.eq_ignore_ascii_case("failed") || text.eq_ignore_ascii_case("error");
+            }
             let res_failed = res.get("failed").and_then(Value::as_bool) == Some(true)
                 || res.get("ok").and_then(Value::as_bool) == Some(false)
                 || res

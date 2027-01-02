@@ -418,7 +418,8 @@ pub async fn catalog_checkout_id(
 }
 
 /// Bounded catalog entry probe: resolves canonical key, missing status, and linked `checkout_id`
-/// while skipping blocking filesystem calls on mounts already marked not responding.
+/// inside a single serialized blocking probe bounded by [`CATALOG_PROBE_DEADLINE`] (500ms) so a
+/// newly hung mount can never stall workspace listing.
 pub(super) async fn catalog_entry_probe(
     path: &Path,
     main: bool,
@@ -426,10 +427,42 @@ pub(super) async fn catalog_entry_probe(
     if super::fs_gate::is_not_responding(path) {
         return (path.to_path_buf(), false, None);
     }
-    let key = super::inventory_core::real(path);
-    let missing = matches!(path.try_exists(), Ok(false));
-    let checkout_id = catalog_checkout_id(path, main, missing).await;
-    (key, missing, checkout_id)
+    let deadline = tokio::time::Instant::now() + CATALOG_PROBE_DEADLINE;
+    let key = root_lock_key(path);
+    let mutex = root_mutex(&key);
+    let Ok(root_guard) = tokio::time::timeout_at(deadline, mutex.lock_owned()).await else {
+        return (path.to_path_buf(), false, None);
+    };
+    let mount_sem = mount_semaphore(mount_bucket_key(path));
+    let Ok(Ok(mount_slot)) = tokio::time::timeout_at(deadline, mount_sem.acquire_owned()).await
+    else {
+        return (path.to_path_buf(), false, None);
+    };
+    let Ok(Ok(global_slot)) =
+        tokio::time::timeout_at(deadline, Arc::clone(&CATALOG_PROBE_SLOTS).acquire_owned()).await
+    else {
+        return (path.to_path_buf(), false, None);
+    };
+    let owned_path = path.to_path_buf();
+    let task = tokio::task::spawn_blocking(move || {
+        let _root_guard = root_guard;
+        let _mount_slot = mount_slot;
+        let _global_slot = global_slot;
+        let real_key = super::inventory_core::real(&owned_path);
+        let missing = matches!(owned_path.try_exists(), Ok(false));
+        let checkout_id = if main || missing {
+            None
+        } else {
+            derive_checkout_id_sync(&owned_path)
+                .ok()
+                .map(CheckoutId::into_inner)
+        };
+        (real_key, missing, checkout_id)
+    });
+    match tokio::time::timeout_at(deadline, task).await {
+        Ok(Ok(result)) => result,
+        _ => (path.to_path_buf(), false, None),
+    }
 }
 
 /// Probe `worktree_path`'s `checkout_id`, serialized per root with an explicit wall-clock deadline.

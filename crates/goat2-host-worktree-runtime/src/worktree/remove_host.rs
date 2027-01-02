@@ -12,13 +12,16 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::{ProjectText, WorktreeRemoval};
 
-use super::checkout_id::{CheckedDeleteRequest, CheckoutId, WorktreeDeleteRefusal, remove_checked};
+use super::checkout_id::{
+    CheckedDeleteRequest, CheckoutId, CheckoutIdProbeError, CheckoutIdProbeKind,
+    WorktreeDeleteRefusal, probe_checkout_id, remove_checked,
+};
 use super::git::{Git, GitOptions};
 use super::inventory::{
     CleanupEntry, CleanupPreview, InventoryError, WorktreeFacts, host_context, scan_one, scan_with,
     sweep_blocker, threads_within, unsaved_work,
 };
-use super::multi_repo_preflight::preflight_multi_repo_deletion_async;
+use super::multi_repo_preflight::{MultiRepoDeleteRefusal, preflight_multi_repo_deletion_async};
 use super::removal::{BRAIN_PERMIT_RAN_OUT, RemovalInput, RemovalOutcome};
 
 pub use super::remove_core::*;
@@ -337,46 +340,22 @@ async fn host_remove_worktree_with_path_inner(
             "Refused to remove {shown}: it is, or contains, a GOAT project's folder."
         )));
     }
-    // Atomic multi-repo nested-worktree preflight: check this worktree (and any companion
-    // member repositories of a multi-repo project) against registered workspace roots without
-    // waking unmounted external volumes or stopped WSL distributions.
-    let target_real = real(&facts.entry.path);
-    let mut companion_repos = vec![facts.entry.path.clone()];
-    let mut companion_self_roots: Vec<PathBuf> = vec![target_real.clone()];
-    if let Ok(projects) = host.forge_state().projects() {
-        let repo_real = real(&facts.entry.repository);
-        for project in projects.list(false) {
-            if project.member_roots.is_empty() {
-                continue;
-            }
-            let primary_real = real(Path::new(project.workspace_root.as_str()));
-            let matches_project = primary_real == repo_real
-                || project
-                    .member_roots
-                    .iter()
-                    .any(|m| real(Path::new(m.path.as_str())) == repo_real);
-            if matches_project {
-                for member in &project.member_roots {
-                    let member_path = PathBuf::from(member.path.as_str());
-                    let member_real = real(&member_path);
-                    if member_real != repo_real {
-                        companion_self_roots.push(member_real);
-                        companion_repos.push(member_path);
-                    }
-                }
-            }
-        }
-    }
-    let registered_roots: Vec<PathBuf> = ctx
-        .project_roots
-        .iter()
-        .filter(|root| !companion_self_roots.iter().any(|s| s == &real(root)))
-        .cloned()
-        .collect();
-    if let Err(refusal) =
-        preflight_multi_repo_deletion_async(companion_repos, registered_roots).await
+    // Preflight only the worktree path this operation removes against registered project roots
+    // off the async worker without waking unmounted external volumes or stopped WSL distributions.
+    if let Err(refusal) = preflight_multi_repo_deletion_async(
+        vec![facts.entry.path.clone()],
+        ctx.project_roots.clone(),
+    )
+    .await
     {
-        return Err(RemoveRefusal::ProjectFolder(refusal.to_string()));
+        return Err(match refusal {
+            MultiRepoDeleteRefusal::NestedActiveWorktree { reason, .. } => {
+                RemoveRefusal::ProjectFolder(reason)
+            }
+            MultiRepoDeleteRefusal::PreflightTimedOut { .. } => {
+                RemoveRefusal::Unavailable(refusal.to_string())
+            }
+        });
     }
     if let Some(busy) = facts.entry.threads.iter().find(|t| t.busy) {
         return Err(RemoveRefusal::Busy(format!(
@@ -414,7 +393,7 @@ async fn host_remove_worktree_with_path_inner(
             }
         });
     }
-    let expected_checkout_id = request
+    let expected_checkout_id = match request
         .expected_checkout_id
         .as_deref()
         .map(CheckoutId::new)
@@ -422,7 +401,23 @@ async fn host_remove_worktree_with_path_inner(
             (!facts.entry.main && !facts.entry.missing)
                 .then(|| facts.entry.checkout_id.as_deref().map(CheckoutId::new))
                 .flatten()
-        });
+        }) {
+        Some(id) => Some(id),
+        None if !facts.entry.main && !facts.entry.missing => {
+            // If the 500ms catalog probe timed out or was omitted, re-probe with the 3,000ms
+            // delete-verification budget and fail closed rather than skipping TOCTOU checks.
+            match probe_checkout_id(&facts.entry.path, CheckoutIdProbeKind::DeleteVerify).await {
+                Ok(id) => Some(id),
+                Err(CheckoutIdProbeError::NotLinkedWorktree) => None,
+                Err(err) => {
+                    return Err(RemoveRefusal::Unavailable(format!(
+                        "Refused to remove {shown}: could not verify checkout identity ({err})."
+                    )));
+                }
+            }
+        }
+        None => None,
+    };
     let repository = facts.entry.repository.clone();
     let mut recoverable = None;
     let mut retained = false;
